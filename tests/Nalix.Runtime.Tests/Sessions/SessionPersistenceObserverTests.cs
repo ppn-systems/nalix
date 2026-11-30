@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Threading;
@@ -9,9 +10,11 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
+using Nalix.Framework.Memory.Objects;
 using Nalix.Network.Connections;
 using Nalix.Runtime.Sessions;
 using Nalix.Runtime.Tests.TestSupport;
@@ -65,6 +68,26 @@ public sealed class SessionPersistenceObserverTests
         captured.ObservedAttribute.Should().Be("preserved-value", "SaveSessionAsync must observe the connection's Attributes before Dispose returns them to the pool");
     }
 
+    [Fact]
+    public void Observe_WhenAttributesThrowObjectDisposedException_DoesNotThrowOrPersist()
+    {
+        using ThrowOnAttributesConnection connection = new();
+        using ConnectionHub hub = new();
+        bool saveCalled = false;
+        RecordingSessionService sessionService = new(() => saveCalled = true);
+        using SessionPersistenceObserver observer = new(hub, sessionService);
+
+        MethodInfo? onConnectionClosed = typeof(SessionPersistenceObserver).GetMethod(
+            "OnConnectionClosed",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        onConnectionClosed.Should().NotBeNull();
+
+        Action act = () => onConnectionClosed!.Invoke(observer, [connection]);
+
+        act.Should().NotThrow("concurrent disposal while snapshotting a closing connection must be ignored gracefully");
+        saveCalled.Should().BeFalse();
+    }
+
     private interface IConnectionSnapshotResult
     {
         bool WasDisposedDuringSave { get; }
@@ -96,5 +119,64 @@ public sealed class SessionPersistenceObserverTests
             => new(new SessionScope(null));
 
         public void Dispose() { }
+    }
+
+    private sealed class RecordingSessionService(Action onSave) : ISessionService
+    {
+        public ValueTask SaveSessionAsync(IConnection connection, CancellationToken cancellationToken = default)
+        {
+            onSave();
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask<SessionScope> ConsumeAsync(ulong sessionToken, Func<SessionEntry, bool>? predicate = null, CancellationToken cancellationToken = default)
+            => new(new SessionScope(null));
+
+        public void Dispose() { }
+    }
+
+    private sealed class ThrowOnAttributesConnection : IConnection
+    {
+        private readonly FakeConnection _inner = new();
+
+        public bool IsDisposed => false;
+        public ulong ConnectionId => _inner.ConnectionId;
+        public string? UserId { get => _inner.UserId; set => _inner.UserId = value; }
+        public long UpTime => _inner.UpTime;
+        public long LastPingTime => _inner.LastPingTime;
+        public bool ExcludeFromIdleTimeout { get => _inner.ExcludeFromIdleTimeout; set => _inner.ExcludeFromIdleTimeout = value; }
+        public IOpCodeExtractor PacketClassifier => _inner.PacketClassifier;
+        public INetworkEndpoint NetworkEndpoint => _inner.NetworkEndpoint;
+        public IObjectMap<AttributeKey, object> Attributes => throw new ObjectDisposedException(nameof(Connection));
+        public ConcurrentDictionary<ushort, object> RateLimitCache => _inner.RateLimitCache;
+        public Bytes32 Secret { get => _inner.Secret; set => _inner.Secret = value; }
+        public PermissionLevel Level { get => _inner.Level; set => _inner.Level = value; }
+        public CipherSuiteType Algorithm { get => _inner.Algorithm; set => _inner.Algorithm = value; }
+        public IConnection.ITransport Transport => _inner.Transport;
+        public int ErrorCount => _inner.ErrorCount;
+        public int IdleTimeoutMs => _inner.IdleTimeoutMs;
+
+        public event EventHandler<IConnectionEventArgs>? ConnectionClosed
+        {
+            add => _inner.ConnectionClosed += value;
+            remove => _inner.ConnectionClosed -= value;
+        }
+
+        public event EventHandler<IConnectionEventArgs>? MessageProcessing
+        {
+            add => _inner.MessageProcessing += value;
+            remove => _inner.MessageProcessing -= value;
+        }
+
+        public event EventHandler<IConnectionEventArgs>? MessageProcessed
+        {
+            add => _inner.MessageProcessed += value;
+            remove => _inner.MessageProcessed -= value;
+        }
+
+        public void Disconnect(string? reason = null) => _inner.Disconnect(reason);
+        public void IncrementErrorCount() => _inner.IncrementErrorCount();
+        public void UpdateIdleTimeout(int newTimeoutMs) => _inner.UpdateIdleTimeout(newTimeoutMs);
+        public void Dispose() => _inner.Dispose();
     }
 }
