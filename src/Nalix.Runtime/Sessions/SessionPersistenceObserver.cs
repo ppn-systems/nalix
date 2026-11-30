@@ -15,6 +15,7 @@ using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Extensions;
+using Nalix.Runtime.Internal;
 
 namespace Nalix.Runtime.Sessions;
 
@@ -47,8 +48,21 @@ public sealed class SessionPersistenceObserver : IDisposable
             return;
         }
 
-        SnapshotConnection snapshot = new(connection);
-        _ = PersistBackgroundAsync(_sessionService, snapshot);
+        SnapshotConnection? snapshot = null;
+        try
+        {
+            snapshot = new(connection);
+            _ = PersistBackgroundAsync(_sessionService, snapshot);
+            snapshot = null;
+        }
+        catch (ObjectDisposedException)
+        {
+            // Connection was disposed concurrently before the snapshot completed.
+        }
+        finally
+        {
+            snapshot?.Dispose();
+        }
     }
 
     private static async Task PersistBackgroundAsync(ISessionService service, SnapshotConnection snapshot)
@@ -126,26 +140,40 @@ public sealed class SessionPersistenceObserver : IDisposable
             this.ErrorCount = source.ErrorCount;
             _secret = source.Secret;
 
-            uint tcpSend = source.Transport is not null ? source.Transport.SendSequence.Current() : 0;
-            uint tcpRecv = source.Transport is not null ? source.Transport.ReceiveSequence.Current() : 0;
-            TransportFraming tcpFraming = source.Transport is not null ? source.Transport.Framing : TransportFraming.UInt16LengthPrefixed;
-            this.Transport = new SnapshotTransport(tcpSend, tcpRecv, tcpFraming);
-
+            bool handshakeEstablished = false;
             _attributes = ObjectMap<AttributeKey, object>.Rent();
-            if (source.Attributes is not null)
+            try
             {
-                foreach (KeyValuePair<AttributeKey, object> kvp in source.Attributes)
-                {
-                    if (kvp.Key == ConnectionAttributes.RuntimeState)
-                    {
-                        continue;
-                    }
+                uint tcpSend = source.Transport is not null ? source.Transport.SendSequence.Current() : 0;
+                uint tcpRecv = source.Transport is not null ? source.Transport.ReceiveSequence.Current() : 0;
+                TransportFraming tcpFraming = source.Transport is not null ? source.Transport.Framing : TransportFraming.UInt16LengthPrefixed;
+                this.Transport = new SnapshotTransport(tcpSend, tcpRecv, tcpFraming);
 
-                    _attributes[kvp.Key] = kvp.Value;
+                IObjectMap<AttributeKey, object>? sourceAttributes = source.Attributes;
+                if (sourceAttributes is not null)
+                {
+                    foreach (KeyValuePair<AttributeKey, object> kvp in sourceAttributes)
+                    {
+                        if (kvp.Key == ConnectionAttributes.RuntimeState)
+                        {
+                            if (kvp.Value is RuntimeConnectionState runtimeState)
+                            {
+                                handshakeEstablished = runtimeState.HandshakeEstablished;
+                            }
+
+                            continue;
+                        }
+
+                        _attributes[kvp.Key] = kvp.Value;
+                    }
                 }
             }
+            catch
+            {
+                _attributes.Return();
+                throw;
+            }
 
-            bool handshakeEstablished = source.GetRuntimeState().HandshakeEstablished;
             this.GetRuntimeState().HandshakeEstablished = handshakeEstablished;
         }
 
