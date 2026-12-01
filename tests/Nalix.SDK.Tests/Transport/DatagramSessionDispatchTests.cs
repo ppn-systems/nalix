@@ -85,9 +85,11 @@ public sealed class DatagramSessionDispatchTests
             System.Net.Sockets.AddressFamily.InterNetwork,
             System.Net.Sockets.SocketType.Dgram,
             System.Net.Sockets.ProtocolType.Udp);
+        socket.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        socket.ReceiveTimeout = 50;
 
-        // An unbound datagram socket causes Receive() to fail immediately with SocketException (InvalidArgument),
-        // exercising the unexpected SocketException handler (OnError + Teardown) deterministically.
+        // A short ReceiveTimeout on a quiet bound UDP socket causes Receive() to raise SocketException(TimedOut)
+        // on both Windows and Linux, exercising the unexpected SocketException handler (OnError + Teardown) deterministically.
         Task loopTask = Task.Run(() => receiveLoop!.Invoke(session, [socket, CancellationToken.None]), TestContext.Current.CancellationToken);
 
         await loopTask.WaitAsync(s_timeout, TestContext.Current.CancellationToken);
