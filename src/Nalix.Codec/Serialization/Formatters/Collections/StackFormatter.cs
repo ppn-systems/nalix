@@ -160,49 +160,68 @@ internal sealed class StackFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public System.Collections.Generic.Stack<T>? Deserialize(ref DataReader reader)
     {
-        int count = reader.ReadInt32();
-
-        if (count == SerializerBounds.Null)
-        {
-            return null;
-        }
-
-        if (!CollectionGuard.TryEnsureRead(ref reader, count))
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return default;
         }
 
-        System.Collections.Generic.Stack<T> stack = new(count);
-
-        if (count is 0)
+        try
         {
+            int count = reader.ReadInt32();
+
+            if (count == SerializerBounds.Null)
+            {
+                return null;
+            }
+
+            if (!CollectionGuard.TryEnsureRead<T>(ref reader, count))
+            {
+                return default;
+            }
+
+            System.Collections.Generic.Stack<T> stack = new(CollectionGuard.SafeInitialCapacity(count));
+
+            if (count is 0)
+            {
+                return stack;
+            }
+
+            // Serialize ghi top -> bottom
+            // Nếu Push() thẳng thì stack bị đảo ngược -> cần đọc vào array rồi Push ngược lại
+            T[] buffer = System.Buffers.ArrayPool<T>.Shared.Rent(count);
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (reader.IsFailed)
+                    {
+                        return null;
+                    }
+
+                    buffer[i] = GetElementFormatter().Deserialize(ref reader);
+                    if (reader.IsFailed)
+                    {
+                        return null;
+                    }
+                }
+
+                // Push từ bottom -> top để khôi phục đúng thứ tự LIFO ban đầu
+                for (int i = count - 1; i >= 0; i--)
+                {
+                    stack.Push(buffer[i]);
+                }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<T>.Shared.Return(buffer, clearArray: System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+            }
+
             return stack;
         }
-
-        // Serialize ghi top -> bottom
-        // Nếu Push() thẳng thì stack bị đảo ngược -> cần đọc vào array rồi Push ngược lại
-        T[] buffer = new T[count];
-        for (int i = 0; i < count; i++)
+        finally
         {
-            if (reader.IsFailed)
-            {
-                return null;
-            }
-
-            buffer[i] = GetElementFormatter().Deserialize(ref reader);
-            if (reader.IsFailed)
-            {
-                return null;
-            }
+            FormatterProvider.ExitReadDepth();
         }
-
-        // Push từ bottom -> top để khôi phục đúng thứ tự LIFO ban đầu
-        for (int i = count - 1; i >= 0; i--)
-        {
-            stack.Push(buffer[i]);
-        }
-
-        return stack;
     }
 
     /// <inheritdoc/>
@@ -215,37 +234,56 @@ internal sealed class StackFormatter<
             return;
         }
 
-        int count = reader.ReadInt32();
-        value.Clear();
-
-        if (count == SerializerBounds.Null || count == 0)
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return;
         }
 
-        if (!CollectionGuard.TryEnsureRead(ref reader, count))
+        try
         {
-            return;
-        }
+            int count = reader.ReadInt32();
+            value.Clear();
 
-        T[] buffer = new T[count];
-        for (int i = 0; i < count; i++)
-        {
-            if (reader.IsFailed)
+            if (count == SerializerBounds.Null || count == 0)
             {
                 return;
             }
 
-            buffer[i] = GetElementFormatter().Deserialize(ref reader);
-            if (reader.IsFailed)
+            if (!CollectionGuard.TryEnsureRead<T>(ref reader, count))
             {
                 return;
             }
-        }
 
-        for (int i = count - 1; i >= 0; i--)
+            T[] buffer = System.Buffers.ArrayPool<T>.Shared.Rent(count);
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (reader.IsFailed)
+                    {
+                        return;
+                    }
+
+                    buffer[i] = GetElementFormatter().Deserialize(ref reader);
+                    if (reader.IsFailed)
+                    {
+                        return;
+                    }
+                }
+
+                for (int i = count - 1; i >= 0; i--)
+                {
+                    value.Push(buffer[i]);
+                }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<T>.Shared.Return(buffer, clearArray: System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+            }
+        }
+        finally
         {
-            value.Push(buffer[i]);
+            FormatterProvider.ExitReadDepth();
         }
     }
 }

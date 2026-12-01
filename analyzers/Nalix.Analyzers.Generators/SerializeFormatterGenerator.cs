@@ -19,6 +19,39 @@ namespace Nalix.Analyzers.Generators;
 [Generator]
 public sealed class SerializeFormatterGenerator : IIncrementalGenerator
 {
+    public readonly struct ClosedGenericRegistration : IEquatable<ClosedGenericRegistration>
+    {
+        public string FullTypeName { get; }
+        public string FormatterConstructionExpr { get; }
+        public bool IsClass { get; }
+
+        public ClosedGenericRegistration(string fullTypeName, string formatterConstructionExpr, bool isClass)
+        {
+            this.FullTypeName = fullTypeName;
+            this.FormatterConstructionExpr = formatterConstructionExpr;
+            this.IsClass = isClass;
+        }
+
+        public bool Equals(ClosedGenericRegistration other)
+            => this.FullTypeName == other.FullTypeName &&
+               this.FormatterConstructionExpr == other.FormatterConstructionExpr &&
+               this.IsClass == other.IsClass;
+
+        public override bool Equals(object obj) => obj is ClosedGenericRegistration other && this.Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 23) + (this.FullTypeName?.GetHashCode() ?? 0);
+                hash = (hash * 23) + (this.FormatterConstructionExpr?.GetHashCode() ?? 0);
+                hash = (hash * 23) + this.IsClass.GetHashCode();
+                return hash;
+            }
+        }
+    }
+
     public readonly struct SerializeFormatterModel : IEquatable<SerializeFormatterModel>
     {
         public string HintName { get; }
@@ -27,12 +60,30 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         public string FormatterFullName { get; }
         public string FormatterName { get; }
         public bool IsClass { get; }
+        public bool IsGeneric { get; }
         public string? GeneratedNamespace { get; }
         public Diagnostic? Diagnostic { get; }
         public ImmutableArray<string> EnumTypes { get; }
         public ImmutableArray<string> TupleArgs { get; }
+        public ImmutableArray<string> ExtraCollectionElementTypes { get; }
+        public ImmutableArray<string> DictionaryTypes { get; }
+        public ImmutableArray<ClosedGenericRegistration> ClosedGenerics { get; }
 
-        public SerializeFormatterModel(string hintName, string sourceCode, string fullTypeName, string formatterFullName, string formatterName, bool isClass, string? generatedNamespace, Diagnostic? diagnostic, ImmutableArray<string> enumTypes, ImmutableArray<string> tupleArgs)
+        public SerializeFormatterModel(
+            string hintName,
+            string sourceCode,
+            string fullTypeName,
+            string formatterFullName,
+            string formatterName,
+            bool isClass,
+            bool isGeneric,
+            string? generatedNamespace,
+            Diagnostic? diagnostic,
+            ImmutableArray<string> enumTypes,
+            ImmutableArray<string> tupleArgs,
+            ImmutableArray<string> extraCollectionElementTypes,
+            ImmutableArray<string> dictionaryTypes,
+            ImmutableArray<ClosedGenericRegistration> closedGenerics)
         {
             this.HintName = hintName;
             this.SourceCode = sourceCode;
@@ -40,10 +91,14 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             this.FormatterFullName = formatterFullName;
             this.FormatterName = formatterName;
             this.IsClass = isClass;
+            this.IsGeneric = isGeneric;
             this.GeneratedNamespace = generatedNamespace;
             this.Diagnostic = diagnostic;
             this.EnumTypes = enumTypes;
             this.TupleArgs = tupleArgs;
+            this.ExtraCollectionElementTypes = extraCollectionElementTypes;
+            this.DictionaryTypes = dictionaryTypes;
+            this.ClosedGenerics = closedGenerics;
         }
 
         public bool Equals(SerializeFormatterModel other)
@@ -54,6 +109,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                 this.FormatterFullName != other.FormatterFullName ||
                 this.FormatterName != other.FormatterName ||
                 this.IsClass != other.IsClass ||
+                this.IsGeneric != other.IsGeneric ||
                 this.GeneratedNamespace != other.GeneratedNamespace)
             {
                 return false;
@@ -78,7 +134,10 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             // `return default` path. Accessing a default ImmutableArray throws NRE, which the
             // incremental generator surfaces as an IDE-wide crash. Compare through the null-safe helper.
             return Internal.ModelEquality.SequenceEqual(this.EnumTypes, other.EnumTypes)
-                && Internal.ModelEquality.SequenceEqual(this.TupleArgs, other.TupleArgs);
+                && Internal.ModelEquality.SequenceEqual(this.TupleArgs, other.TupleArgs)
+                && Internal.ModelEquality.SequenceEqual(this.ExtraCollectionElementTypes, other.ExtraCollectionElementTypes)
+                && Internal.ModelEquality.SequenceEqual(this.DictionaryTypes, other.DictionaryTypes)
+                && Internal.ModelEquality.SequenceEqual(this.ClosedGenerics, other.ClosedGenerics);
         }
 
         public override bool Equals(object obj) => obj is SerializeFormatterModel other && this.Equals(other);
@@ -92,6 +151,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                 hash = (hash * 23) + (this.FullTypeName?.GetHashCode() ?? 0);
                 hash = (hash * 23) + (this.FormatterFullName?.GetHashCode() ?? 0);
                 hash = (hash * 23) + this.IsClass.GetHashCode();
+                hash = (hash * 23) + this.IsGeneric.GetHashCode();
                 return hash;
             }
         }
@@ -104,7 +164,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             .CreateSyntaxProvider(
                 predicate: static (node, _) =>
                     node is TypeDeclarationSyntax { AttributeLists.Count: > 0 } tds &&
-                    (tds is ClassDeclarationSyntax or StructDeclarationSyntax) &&
+                    (tds is ClassDeclarationSyntax or StructDeclarationSyntax or RecordDeclarationSyntax) &&
                     !tds.Modifiers.Any(static m =>
                         m.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.AbstractKeyword) ||
                         m.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.StaticKeyword)),
@@ -114,144 +174,224 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         context.RegisterSourceOutput(provider.Collect(), Execute);
     }
 
-    // TODO: Recursive nested enum collection registration.
-    //       Currently only top-level enum wrappers are auto-registered (e.g. List<MyEnum>,
-    //       Dictionary<string, MyEnum>). Deeply nested shapes like
-    //       List<Dictionary<string, List<MyEnum>>> are NOT covered because
-    //       RegisterAllFormatters<MyEnum>() only registers single-level wrappers.
-    //       The generator should either:
-    //         (a) recursively register every collection-of-collection variant, or
-    //         (b) emit targeted RegisterCollectionFormatters / RegisterDictionary calls
-    //             for each distinct nested shape found in DTO fields.
-
-    /// <summary>
-    /// Recursively collects all enum types used within a type symbol.
-    /// Handles: direct enum, Nullable&lt;Enum&gt;, arrays, List&lt;T&gt;,
-    /// HashSet&lt;T&gt;, Queue&lt;T&gt;, Stack&lt;T&gt;, Dictionary&lt;K,V&gt;,
-    /// ValueTuple, Memory&lt;T&gt;, ReadOnlyMemory&lt;T&gt;.
-    /// </summary>
-    private static void CollectEnumTypes(ITypeSymbol type, HashSet<ITypeSymbol> enums)
+    private sealed class CollectedMetadata
     {
-        // Direct enum
-        if (type.TypeKind == TypeKind.Enum)
+        public HashSet<ITypeSymbol> EnumTypes { get; } = new(SymbolEqualityComparer.Default);
+        public HashSet<INamedTypeSymbol> TupleTypes { get; } = new(SymbolEqualityComparer.Default);
+        public HashSet<ITypeSymbol> ExtraCollectionElements { get; } = new(SymbolEqualityComparer.Default);
+        public HashSet<(ITypeSymbol Key, ITypeSymbol Value)> DictionaryTypes { get; } = new(PairComparer.Instance);
+        public HashSet<INamedTypeSymbol> ClosedGenericDtos { get; } = new(SymbolEqualityComparer.Default);
+        public HashSet<ITypeSymbol> Visited { get; } = new(SymbolEqualityComparer.Default);
+
+        private sealed class PairComparer : IEqualityComparer<(ITypeSymbol Key, ITypeSymbol Value)>
         {
-            _ = enums.Add(type);
-            return;
-        }
-
-        // Nullable<T>
-        if (type is INamedTypeSymbol namedNullable && namedNullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T && namedNullable.TypeArguments.Length == 1)
-        {
-            CollectEnumTypes(namedNullable.TypeArguments[0], enums);
-            return;
-        }
-
-        // Arrays: T[]
-        if (type is IArrayTypeSymbol arrayType)
-        {
-            CollectEnumTypes(arrayType.ElementType, enums);
-            return;
-        }
-
-        // Named generic types: List<T>, Dictionary<K,V>, etc.
-        if (type is INamedTypeSymbol named && !named.TypeArguments.IsDefaultOrEmpty)
-        {
-            // Use OriginalDefinition for collection detection (it keeps the generic arity marker),
-            // but use named (with type args) for ValueTuple detection since OriginalDefinition
-            // returns "ValueTuple<,>" without type args.
-            string origDefName = named.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            if (origDefName is "global::System.Collections.Generic.List<T>" or "global::System.Collections.Generic.HashSet<T>" or "global::System.Collections.Generic.Queue<T>" or "global::System.Collections.Generic.Stack<T>" or "global::System.Memory<T>" or "global::System.ReadOnlyMemory<T>")
-            {
-                CollectEnumTypes(named.TypeArguments[0], enums);
-                return;
-            }
-
-            // Dictionary<K,V>
-            if (origDefName == "global::System.Collections.Generic.Dictionary<TKey, TValue>" && named.TypeArguments.Length == 2)
-            {
-                CollectEnumTypes(named.TypeArguments[0], enums);
-                CollectEnumTypes(named.TypeArguments[1], enums);
-                return;
-            }
-
-            // ValueTuple — use IsTupleType for reliable detection
-            if (named.IsTupleType)
-            {
-                foreach (ITypeSymbol arg in named.TypeArguments)
-                {
-                    CollectEnumTypes(arg, enums);
-                }
-
-                return;
-            }
+            public static readonly PairComparer Instance = new();
+            public bool Equals((ITypeSymbol Key, ITypeSymbol Value) x, (ITypeSymbol Key, ITypeSymbol Value) y)
+                => SymbolEqualityComparer.Default.Equals(x.Key, y.Key) && SymbolEqualityComparer.Default.Equals(x.Value, y.Value);
+            public int GetHashCode((ITypeSymbol Key, ITypeSymbol Value) obj)
+                => unchecked((SymbolEqualityComparer.Default.GetHashCode(obj.Key) * 397) ^ SymbolEqualityComparer.Default.GetHashCode(obj.Value));
         }
     }
 
     /// <summary>
-    /// Recursively collects fully-qualified type names of ValueTuple types that contain
-    /// enum types and therefore need explicit ValueTupleFormatter registration.
+    /// Recursively collects all enum types, ValueTuples containing enums or complex/nested types,
+    /// nested/extended collection element types, dictionaries, and closed generic DTOs used within a type symbol.
+    /// Handles: direct enum, Nullable&lt;Enum&gt;, arrays, List&lt;T&gt;, IReadOnlyList&lt;T&gt;,
+    /// ImmutableArray&lt;T&gt;, HashSet&lt;T&gt;, Queue&lt;T&gt;, Stack&lt;T&gt;, Dictionary&lt;K,V&gt;,
+    /// ValueTuple, Memory&lt;T&gt;, ReadOnlyMemory&lt;T&gt;, and closed generic DTOs.
     /// </summary>
-    private static void CollectValueTupleTypes(ITypeSymbol type, HashSet<INamedTypeSymbol> tupleTypes)
+    private static void CollectTypeMetadata(ITypeSymbol type, CollectedMetadata meta)
     {
-        // Nullable<T>
-        if (type is INamedTypeSymbol namedNullable && namedNullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T && namedNullable.TypeArguments.Length == 1)
+        if (type.TypeKind == TypeKind.TypeParameter)
         {
-            CollectValueTupleTypes(namedNullable.TypeArguments[0], tupleTypes);
+            return;
+        }
+
+        // Direct enum
+        if (type.TypeKind == TypeKind.Enum)
+        {
+            _ = meta.EnumTypes.Add(type);
+            return;
+        }
+
+        // Nullable<T>
+        if (type is INamedTypeSymbol namedNullable &&
+            namedNullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
+            namedNullable.TypeArguments.Length == 1)
+        {
+            CollectTypeMetadata(namedNullable.TypeArguments[0], meta);
             return;
         }
 
         // Arrays: T[]
         if (type is IArrayTypeSymbol arrayType)
         {
-            CollectValueTupleTypes(arrayType.ElementType, tupleTypes);
+            ITypeSymbol elem = arrayType.ElementType;
+            CollectTypeMetadata(elem, meta);
+            if (NeedsExtraCollectionRegistration(elem))
+            {
+                _ = meta.ExtraCollectionElements.Add(elem);
+            }
             return;
         }
 
-        if (type is INamedTypeSymbol named && !named.TypeArguments.IsDefaultOrEmpty)
+        // Named generic types: List<T>, Dictionary<K,V>, etc.
+        if (type is INamedTypeSymbol named)
         {
-            string origDefName = named.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-
-            // Single type argument generics — recurse into element type
-            if (origDefName is "global::System.Collections.Generic.List<T>" or "global::System.Collections.Generic.HashSet<T>" or "global::System.Collections.Generic.Queue<T>" or "global::System.Collections.Generic.Stack<T>" or "global::System.Memory<T>" or "global::System.ReadOnlyMemory<T>")
+            if (named.IsGenericType && !named.IsUnboundGenericType &&
+                HasGenerateFormatterAttribute(named.OriginalDefinition) &&
+                !ContainsTypeParameter(named))
             {
-                CollectValueTupleTypes(named.TypeArguments[0], tupleTypes);
+                if (meta.ClosedGenericDtos.Add(named) && meta.Visited.Add(named))
+                {
+                    foreach (ISymbol member in SerializationMember.Resolve(named))
+                    {
+                        CollectTypeMetadata(GetSymbolType(member), meta);
+                    }
+                }
+                return;
+            }
+
+            if (named.TypeArguments.IsDefaultOrEmpty)
+            {
+                return;
+            }
+
+            // Use OriginalDefinition for collection detection (it keeps the generic arity marker),
+            // but use named (with type args) for ValueTuple detection since OriginalDefinition
+            // returns "ValueTuple<,>" without type args.
+            string origDefName = named.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            if (origDefName is
+                "global::System.Collections.Generic.List<T>" or
+                "global::System.Collections.Generic.IReadOnlyList<T>" or
+                "global::System.Collections.Immutable.ImmutableArray<T>" or
+                "global::System.Collections.Generic.HashSet<T>" or
+                "global::System.Collections.Generic.Queue<T>" or
+                "global::System.Collections.Generic.Stack<T>" or
+                "global::System.Memory<T>" or
+                "global::System.ReadOnlyMemory<T>")
+            {
+                ITypeSymbol elem = named.TypeArguments[0];
+                CollectTypeMetadata(elem, meta);
+
+                if (origDefName is not ("global::System.Memory<T>" or "global::System.ReadOnlyMemory<T>") &&
+                    NeedsExtraCollectionRegistration(elem))
+                {
+                    _ = meta.ExtraCollectionElements.Add(elem);
+                }
                 return;
             }
 
             // Dictionary<K,V>
             if (origDefName == "global::System.Collections.Generic.Dictionary<TKey, TValue>" && named.TypeArguments.Length == 2)
             {
-                CollectValueTupleTypes(named.TypeArguments[0], tupleTypes);
-                CollectValueTupleTypes(named.TypeArguments[1], tupleTypes);
+                ITypeSymbol keyType = named.TypeArguments[0];
+                ITypeSymbol valType = named.TypeArguments[1];
+                CollectTypeMetadata(keyType, meta);
+                CollectTypeMetadata(valType, meta);
+
+                if (!ContainsTypeParameter(keyType) && !ContainsTypeParameter(valType))
+                {
+                    _ = meta.DictionaryTypes.Add((keyType, valType));
+                }
                 return;
             }
 
             // ValueTuple — use IsTupleType for reliable detection
             if (named.IsTupleType)
             {
-                bool containsEnum = false;
-                foreach (ITypeSymbol arg in named.TypeArguments)
+                if (named.TypeArguments.Length <= 5 &&
+                    !ContainsTypeParameter(named) &&
+                    (named.TypeArguments.Any(ContainsEnumType) || named.TypeArguments.Any(ContainsComplexOrNestedType)))
                 {
-                    if (ContainsEnumType(arg))
-                    {
-                        containsEnum = true;
-                    }
-                }
-
-                if (containsEnum)
-                {
-                    _ = tupleTypes.Add(named);
+                    _ = meta.TupleTypes.Add(named);
                 }
 
                 // Also recurse into nested tuples
                 foreach (ITypeSymbol arg in named.TypeArguments)
                 {
-                    CollectValueTupleTypes(arg, tupleTypes);
+                    CollectTypeMetadata(arg, meta);
                 }
-
                 return;
             }
         }
+    }
+
+    private static bool NeedsExtraCollectionRegistration(ITypeSymbol elem)
+    {
+        if (ContainsTypeParameter(elem))
+        {
+            return false;
+        }
+
+        // Built-in unmanaged primitives and string are already registered by FormatterProvider's static constructor;
+        // enums have RegisterAllFormatters<TEnum>() called for them, EXCEPT non-trivial collections (e.g. List<MyEnum?>
+        // is already in RegisterAllUnmanaged, whereas List<List<MyEnum>>, List<IReadOnlyList<...>>, List<StructDto>,
+        // HashSet<ClassDto>, Queue<ClassDto>, Stack<ClassDto>, List<Dictionary<...>> need RegisterExtraCollections<E>()).
+        if (elem.TypeKind == TypeKind.Enum ||
+            elem.SpecialType == SpecialType.System_String ||
+            IsNullableValueType(elem) ||
+            IsBuiltInPreRegisteredType(elem))
+        {
+            return false;
+        }
+
+        // Struct DTOs (non-unmanaged or unmanaged user structs) and nested collections/dictionaries/tuples/classes.
+        return true;
+    }
+
+    private static bool IsBuiltInPreRegisteredType(ITypeSymbol type)
+    {
+        if (type.SpecialType is
+            SpecialType.System_Char or
+            SpecialType.System_Byte or
+            SpecialType.System_SByte or
+            SpecialType.System_Int16 or
+            SpecialType.System_Int32 or
+            SpecialType.System_Int64 or
+            SpecialType.System_UInt16 or
+            SpecialType.System_UInt32 or
+            SpecialType.System_UInt64 or
+            SpecialType.System_Single or
+            SpecialType.System_Double or
+            SpecialType.System_Boolean or
+            SpecialType.System_Decimal or
+            SpecialType.System_DateTime or
+            SpecialType.System_String)
+        {
+            return true;
+        }
+
+        string fq = type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        return fq is "global::System.Half" or "global::System.Int128" or "global::System.UInt128"
+            or "global::System.Guid" or "global::System.DateOnly" or "global::System.TimeSpan"
+            or "global::System.TimeOnly" or "global::System.DateTimeOffset";
+    }
+
+    private static bool ContainsTypeParameter(ITypeSymbol type)
+    {
+        if (type.TypeKind == TypeKind.TypeParameter)
+        {
+            return true;
+        }
+
+        if (type is IArrayTypeSymbol arr)
+        {
+            return ContainsTypeParameter(arr.ElementType);
+        }
+
+        if (type is INamedTypeSymbol named && !named.TypeArguments.IsDefaultOrEmpty)
+        {
+            foreach (ITypeSymbol arg in named.TypeArguments)
+            {
+                if (ContainsTypeParameter(arg))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -288,6 +428,62 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         return false;
     }
 
+    private static bool ContainsComplexOrNestedType(ITypeSymbol type)
+    {
+        if (HasGenerateFormatterAttribute(type))
+        {
+            return true;
+        }
+
+        if (type is IArrayTypeSymbol)
+        {
+            return true;
+        }
+
+        if (type is INamedTypeSymbol named && !named.TypeArguments.IsDefaultOrEmpty)
+        {
+            if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+            {
+                return ContainsComplexOrNestedType(named.TypeArguments[0]);
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasGenerateFormatterAttribute(ITypeSymbol type)
+    {
+        foreach (AttributeData attr in type.GetAttributes())
+        {
+            if (attr.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private sealed class FormatterFieldRegistry
+    {
+        private readonly Dictionary<string, string> _typeToField = new(StringComparer.Ordinal);
+        private readonly List<(string FieldName, string TypeName)> _fields = [];
+
+        public string GetOrAddField(string typeName)
+        {
+            if (!_typeToField.TryGetValue(typeName, out string? fieldName))
+            {
+                fieldName = $"s_fmt{_fields.Count}";
+                _typeToField[typeName] = fieldName;
+                _fields.Add((fieldName, typeName));
+            }
+            return fieldName;
+        }
+
+        public IReadOnlyList<(string FieldName, string TypeName)> Fields => _fields;
+    }
+
     private static SerializeFormatterModel GetSemanticTarget(GeneratorSyntaxContext context)
     {
         if (context.Node is not TypeDeclarationSyntax typeDef)
@@ -295,66 +491,138 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             return default;
         }
 
-        if (context.SemanticModel.GetDeclaredSymbol(typeDef) is not ITypeSymbol symbol)
+        if (context.SemanticModel.GetDeclaredSymbol(typeDef) is not INamedTypeSymbol symbol)
         {
             return default;
         }
 
-        bool hasAttr = false;
-        foreach (AttributeData attr in symbol.GetAttributes())
-        {
-            if (attr.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName)
-            {
-                hasAttr = true;
-                break;
-            }
-        }
-        if (!hasAttr)
+        if (!HasGenerateFormatterAttribute(symbol))
         {
             return default;
         }
 
         bool isClass = symbol.IsReferenceType;
+        bool isRecord = symbol.IsRecord;
+        bool isGeneric = symbol.IsGenericType;
         string typeName = GetTypeName(symbol);
-        string formatterName = $"{GetFormatterName(symbol)}Formatter";
-        string hintName = formatterName;
+        string baseFormatterName = $"{GetFormatterName(symbol)}Formatter";
+        string genericTypeParamsDecl = isGeneric ? GetTypeParametersDecl(symbol) : "";
+        string genericConstraints = isGeneric ? GetTypeParameterConstraints(symbol) : "";
+        string formatterClassDeclName = $"{baseFormatterName}{genericTypeParamsDecl}";
+        string hintName = baseFormatterName;
         string generatedNamespace = SourceGenNamespaces.Get(symbol);
-        string formatterFullName = $"global::{generatedNamespace}.{KnownNames.FormatterName}.{formatterName}";
+        string formatterFullName = $"global::{generatedNamespace}.{KnownNames.FormatterName}.{formatterClassDeclName}";
 
-        if (isClass && !HasStaticCreateMethod(symbol))
-        {
-            return new SerializeFormatterModel(
-                hintName, "", typeName, formatterFullName, formatterName, isClass, generatedNamespace,
-                Diagnostic.Create(GeneratorDiagnosticDescriptors.MissingStaticCreateMethod, symbol.Locations[0], symbol.ToDisplayString()),
-                ImmutableArray<string>.Empty, ImmutableArray<string>.Empty);
-        }
-
-        HashSet<ITypeSymbol> enumTypesSet = new(SymbolEqualityComparer.Default);
-        HashSet<INamedTypeSymbol> tupleTypesSet = new(SymbolEqualityComparer.Default);
+        bool hasStaticCreate = isClass && HasStaticCreateMethod(symbol);
+        bool hasParameterlessCtor = HasAccessibleParameterlessConstructor(symbol);
+        IMethodSymbol? positionalCtor = null;
 
         List<ISymbol> members = SerializationMember.Resolve(symbol);
-        foreach (ISymbol member in members)
+        bool hasInitOrRequiredMembers = members.Any(IsInitOnlyOrRequired);
+
+        if (isClass && !isRecord && !hasStaticCreate && !hasInitOrRequiredMembers)
         {
-            ITypeSymbol memberType = GetSymbolType(member);
-            CollectEnumTypes(memberType, enumTypesSet);
-            CollectValueTupleTypes(memberType, tupleTypesSet);
+            return new SerializeFormatterModel(
+                hintName, "", typeName, formatterFullName, formatterClassDeclName, isClass, isGeneric, generatedNamespace,
+                Diagnostic.Create(GeneratorDiagnosticDescriptors.MissingStaticCreateMethod, symbol.Locations[0], symbol.ToDisplayString()),
+                ImmutableArray<string>.Empty, ImmutableArray<string>.Empty,
+                ImmutableArray<string>.Empty, ImmutableArray<string>.Empty, ImmutableArray<ClosedGenericRegistration>.Empty);
         }
 
-        ImmutableArray<string> enumList = [.. enumTypesSet.Select(e => e.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).OrderBy(e => e)];
-        ImmutableArray<string> tupleList = [.. tupleTypesSet.Select(t =>
+        if (isClass && isRecord && !hasStaticCreate && !hasParameterlessCtor)
         {
-            StringBuilder args = new();
-            for (int i = 0; i < t.TypeArguments.Length; i++)
-            {
-                if (i > 0)
-                {
-                    _ = args.Append(", ");
-                }
+            positionalCtor = FindMatchingPositionalConstructor(symbol, members);
+        }
+        else if (!isClass && !hasParameterlessCtor)
+        {
+            positionalCtor = FindMatchingPositionalConstructor(symbol, members);
+        }
 
-                _ = args.Append(t.TypeArguments[i].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+        CollectedMetadata meta = new();
+        foreach (ISymbol member in members)
+        {
+            CollectTypeMetadata(GetSymbolType(member), meta);
+        }
+
+        ImmutableArray<string> enumList = [.. meta.EnumTypes
+            .Where(static e => !ContainsTypeParameter(e))
+            .Select(static e => e.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+            .OrderBy(static e => e, StringComparer.Ordinal)];
+
+        ImmutableArray<string> tupleList = [.. meta.TupleTypes
+            .Select(static t => string.Join(", ", t.TypeArguments.Select(static a => a.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))))
+            .OrderBy(static e => e, StringComparer.Ordinal)];
+
+        ImmutableArray<string> extraCollectionList = [.. meta.ExtraCollectionElements
+            .Select(static e => e.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+            .OrderBy(static e => e, StringComparer.Ordinal)];
+
+        ImmutableArray<string> dictList = [.. meta.DictionaryTypes
+            .Select(static kv => $"{kv.Key.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}, {kv.Value.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}")
+            .OrderBy(static e => e, StringComparer.Ordinal)];
+
+        ImmutableArray<ClosedGenericRegistration> closedGenerics = [.. meta.ClosedGenericDtos
+            .Select(static dto =>
+            {
+                string dtoNs = SourceGenNamespaces.Get(dto.OriginalDefinition);
+                string fmtBase = $"{GetFormatterName(dto.OriginalDefinition)}Formatter";
+                string args = string.Join(", ", dto.TypeArguments.Select(static a => a.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+                string fmtExpr = $"global::{dtoNs}.{KnownNames.FormatterName}.{fmtBase}<{args}>";
+                return new ClosedGenericRegistration(dto.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), fmtExpr, dto.IsReferenceType);
+            })
+            .OrderBy(static c => c.FullTypeName, StringComparer.Ordinal)];
+
+        bool useObjectInitializerForDeserialize = hasInitOrRequiredMembers || (!hasStaticCreate && hasParameterlessCtor);
+        bool usePositionalCtor = positionalCtor is not null && !hasParameterlessCtor && (!hasStaticCreate || hasInitOrRequiredMembers);
+
+        // Build method bodies first so FormatterFieldRegistry collects all cached static fields needed.
+        FormatterFieldRegistry fieldRegistry = new();
+        string serializeBody = GenerateSerializeBody(members, fieldRegistry);
+
+        string deserializeBody;
+        string? fillBody = null;
+
+        if (isClass && hasStaticCreate && !hasInitOrRequiredMembers && !usePositionalCtor)
+        {
+            fillBody = GenerateAssignmentBody(members, "value", fieldRegistry, isFillContext: true, includeInitOnly: false);
+            deserializeBody =
+                $"        if (reader.IsFailed) return null!;\r\n" +
+                $"        {typeName} instance = {typeName}.Create();\r\n" +
+                $"        this.Fill(ref reader, instance);\r\n" +
+                $"        return instance;\r\n";
+        }
+        else if (usePositionalCtor && positionalCtor is not null)
+        {
+            deserializeBody = GeneratePositionalDeserializeBody(typeName, isClass, members, positionalCtor, fieldRegistry);
+            if (isClass)
+            {
+                fillBody = GenerateAssignmentBody(members, "value", fieldRegistry, isFillContext: true, includeInitOnly: false);
             }
-            return args.ToString();
-        }).OrderBy(e => e)];
+        }
+        else if (useObjectInitializerForDeserialize)
+        {
+            deserializeBody = GenerateObjectInitializerDeserializeBody(typeName, isClass, members, fieldRegistry);
+            if (isClass)
+            {
+                fillBody = GenerateAssignmentBody(members, "value", fieldRegistry, isFillContext: true, includeInitOnly: false);
+            }
+        }
+        else
+        {
+            string structAssign = GenerateAssignmentBody(members, "instance", fieldRegistry, isFillContext: false, includeInitOnly: false);
+            deserializeBody =
+                $"        if (!FormatterProvider.EnterReadDepth(ref reader)) return default;\r\n" +
+                $"        try\r\n" +
+                $"        {{\r\n" +
+                $"            {typeName} instance = default;\r\n" +
+                IndentLines(structAssign, 4) +
+                $"            return instance;\r\n" +
+                $"        }}\r\n" +
+                $"        finally\r\n" +
+                $"        {{\r\n" +
+                $"            FormatterProvider.ExitReadDepth();\r\n" +
+                $"        }}\r\n";
+        }
 
         string interfaceName = isClass ? $"IFillableFormatter<{typeName}>" : $"IFormatter<{typeName}>";
 
@@ -374,8 +642,17 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         _ = sb.AppendLine("[System.Diagnostics.StackTraceHidden]");
         _ = sb.AppendLine("[System.Diagnostics.DebuggerStepThrough]");
         _ = sb.AppendLine("[System.Runtime.CompilerServices.SkipLocalsInit]");
-        _ = sb.AppendLine($"internal sealed class {formatterName} : {interfaceName}");
+        _ = sb.AppendLine($"internal sealed class {formatterClassDeclName} : {interfaceName}{genericConstraints}");
         _ = sb.AppendLine("{");
+
+        if (fieldRegistry.Fields.Count > 0)
+        {
+            foreach ((string fieldName, string fieldTypeName) in fieldRegistry.Fields)
+            {
+                _ = sb.AppendLine($"    private static IFormatter<{fieldTypeName}>? {fieldName};");
+            }
+            _ = sb.AppendLine();
+        }
 
         // ==================== Serialize ====================
         _ = sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]");
@@ -390,7 +667,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         {
             _ = sb.AppendLine($"        writer.Expand({typeName}.Size);");
         }
-        _ = sb.Append(GenerateSerializeBody(members));
+        _ = sb.Append(serializeBody);
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
@@ -398,37 +675,240 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         _ = sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]");
         _ = sb.AppendLine($"    public {typeName} Deserialize(ref DataReader reader)");
         _ = sb.AppendLine("    {");
-        if (isClass)
-        {
-            _ = sb.AppendLine("        if (reader.IsFailed) return null!;");
-            _ = sb.AppendLine($"        {typeName} instance = {typeName}.Create();");
-            _ = sb.AppendLine("        this.Fill(ref reader, instance);");
-            _ = sb.AppendLine("        return instance;");
-        }
-        else
-        {
-            _ = sb.AppendLine($"        {typeName} instance = default;");
-            _ = sb.Append(GenerateAssignmentBody(members, "instance"));
-            _ = sb.AppendLine("        return instance;");
-        }
+        _ = sb.Append(deserializeBody);
         _ = sb.AppendLine("    }");
 
         // ==================== Fill ====================
-        if (isClass)
+        if (isClass && fillBody is not null)
         {
             _ = sb.AppendLine();
             _ = sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]");
             _ = sb.AppendLine($"    public void Fill(ref DataReader reader, {typeName} value)");
             _ = sb.AppendLine("    {");
             _ = sb.AppendLine("        System.ArgumentNullException.ThrowIfNull(value);");
-            _ = sb.AppendLine();
-            _ = sb.Append(GenerateAssignmentBody(members, "value", true));
+            _ = sb.AppendLine("        if (!FormatterProvider.EnterReadDepth(ref reader)) return;");
+            _ = sb.AppendLine("        try");
+            _ = sb.AppendLine("        {");
+            _ = sb.Append(IndentLines(fillBody, 4));
+            _ = sb.AppendLine("        }");
+            _ = sb.AppendLine("        finally");
+            _ = sb.AppendLine("        {");
+            _ = sb.AppendLine("            FormatterProvider.ExitReadDepth();");
+            _ = sb.AppendLine("        }");
             _ = sb.AppendLine("    }");
         }
 
         _ = sb.AppendLine("}");
 
-        return new SerializeFormatterModel(hintName, sb.ToString(), typeName, formatterFullName, formatterName, isClass, generatedNamespace, null, enumList, tupleList);
+        return new SerializeFormatterModel(
+            hintName, sb.ToString(), typeName, formatterFullName, formatterClassDeclName,
+            isClass, isGeneric, generatedNamespace, null,
+            enumList, tupleList, extraCollectionList, dictList, closedGenerics);
+    }
+
+    private static string GenerateObjectInitializerDeserializeBody(
+        string typeName,
+        bool isClass,
+        List<ISymbol> members,
+        FormatterFieldRegistry fieldRegistry)
+    {
+        StringBuilder sb = new();
+        if (isClass)
+        {
+            _ = sb.AppendLine("        if (reader.IsFailed) return null!;");
+        }
+        _ = sb.AppendLine($"        if (!FormatterProvider.EnterReadDepth(ref reader)) return {(isClass ? "null!" : "default")};");
+        _ = sb.AppendLine("        try");
+        _ = sb.AppendLine("        {");
+
+        List<(ISymbol Member, string LocalName)> readLocals = new(members.Count);
+        for (int i = 0; i < members.Count; i++)
+        {
+            ISymbol m = members[i];
+            if (!IsReadableForAssignment(m, includeInitOnly: true))
+            {
+                continue;
+            }
+
+            string localName = $"_m{i}_{m.Name}";
+            string readExpr = GenerateReadExpression(GetSymbolType(m), fieldRegistry);
+            _ = sb.AppendLine($"            {GetTypeName(GetSymbolType(m))} {localName} = {readExpr};");
+            readLocals.Add((m, localName));
+        }
+
+        _ = sb.AppendLine($"            return new {typeName}");
+        _ = sb.AppendLine("            {");
+        foreach ((ISymbol m, string localName) in readLocals)
+        {
+            _ = sb.AppendLine($"                {m.Name} = {localName},");
+        }
+        _ = sb.AppendLine("            };");
+        _ = sb.AppendLine("        }");
+        _ = sb.AppendLine("        finally");
+        _ = sb.AppendLine("        {");
+        _ = sb.AppendLine("            FormatterProvider.ExitReadDepth();");
+        _ = sb.AppendLine("        }");
+        return sb.ToString();
+    }
+
+    private static string GeneratePositionalDeserializeBody(
+        string typeName,
+        bool isClass,
+        List<ISymbol> members,
+        IMethodSymbol ctor,
+        FormatterFieldRegistry fieldRegistry)
+    {
+        StringBuilder sb = new();
+        if (isClass)
+        {
+            _ = sb.AppendLine("        if (reader.IsFailed) return null!;");
+        }
+        _ = sb.AppendLine($"        if (!FormatterProvider.EnterReadDepth(ref reader)) return {(isClass ? "null!" : "default")};");
+        _ = sb.AppendLine("        try");
+        _ = sb.AppendLine("        {");
+
+        Dictionary<string, string> memberValuesByName = new(StringComparer.OrdinalIgnoreCase);
+        List<(ISymbol Member, string LocalName)> extraInitMembers = [];
+
+        for (int i = 0; i < members.Count; i++)
+        {
+            ISymbol m = members[i];
+            string localName = $"_m{i}_{m.Name}";
+            string readExpr = GenerateReadExpression(GetSymbolType(m), fieldRegistry);
+            _ = sb.AppendLine($"            {GetTypeName(GetSymbolType(m))} {localName} = {readExpr};");
+            memberValuesByName[m.Name] = localName;
+
+            bool isCtorParam = ctor.Parameters.Any(p => string.Equals(p.Name, m.Name, StringComparison.OrdinalIgnoreCase));
+            if (!isCtorParam && IsReadableForAssignment(m, includeInitOnly: true))
+            {
+                extraInitMembers.Add((m, localName));
+            }
+        }
+
+        string ctorArgs = string.Join(", ", ctor.Parameters.Select(p =>
+            memberValuesByName.TryGetValue(p.Name, out string? local) ? local : "default!"));
+
+        if (extraInitMembers.Count == 0)
+        {
+            _ = sb.AppendLine($"            return new {typeName}({ctorArgs});");
+        }
+        else
+        {
+            _ = sb.AppendLine($"            return new {typeName}({ctorArgs})");
+            _ = sb.AppendLine("            {");
+            foreach ((ISymbol m, string localName) in extraInitMembers)
+            {
+                _ = sb.AppendLine($"                {m.Name} = {localName},");
+            }
+            _ = sb.AppendLine("            };");
+        }
+
+        _ = sb.AppendLine("        }");
+        _ = sb.AppendLine("        finally");
+        _ = sb.AppendLine("        {");
+        _ = sb.AppendLine("            FormatterProvider.ExitReadDepth();");
+        _ = sb.AppendLine("        }");
+        return sb.ToString();
+    }
+
+    private static string IndentLines(string text, int spaces)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        string pad = new(' ', spaces);
+        StringBuilder sb = new(text.Length + 64);
+        string[] lines = text.Split(["\r\n", "\n"], StringSplitOptions.None);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i];
+            if (i == lines.Length - 1 && line.Length == 0)
+            {
+                continue;
+            }
+            if (line.Length > 0)
+            {
+                _ = sb.Append(pad);
+            }
+            _ = sb.AppendLine(line);
+        }
+        return sb.ToString();
+    }
+
+    private static bool IsInitOnlyOrRequired(ISymbol member) =>
+        member is IPropertySymbol prop &&
+        (prop.IsRequired || (prop.SetMethod is { IsInitOnly: true }));
+
+    private static bool IsReadableForAssignment(ISymbol member, bool includeInitOnly)
+    {
+        if (member is IFieldSymbol field)
+        {
+            return !field.IsReadOnly && !field.IsConst;
+        }
+
+        if (member is IPropertySymbol prop)
+        {
+            if (prop.SetMethod is null)
+            {
+                return false;
+            }
+
+            if (prop.SetMethod.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
+            {
+                return false;
+            }
+
+            return includeInitOnly || !prop.SetMethod.IsInitOnly;
+        }
+
+        return false;
+    }
+
+    private static bool HasAccessibleParameterlessConstructor(INamedTypeSymbol symbol)
+    {
+        if (!symbol.IsReferenceType)
+        {
+            // Structs always have an implicit default value/parameterless constructor unless explicitly inaccessible.
+            return true;
+        }
+
+        return symbol.InstanceConstructors.Any(static c =>
+            c.Parameters.Length == 0 &&
+            c.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal);
+    }
+
+    private static IMethodSymbol? FindMatchingPositionalConstructor(INamedTypeSymbol symbol, List<ISymbol> members)
+    {
+        HashSet<string> memberNames = new(members.Select(static m => m.Name), StringComparer.OrdinalIgnoreCase);
+
+        IMethodSymbol? best = null;
+        foreach (IMethodSymbol ctor in symbol.InstanceConstructors)
+        {
+            if (ctor.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal) ||
+                ctor.Parameters.Length == 0)
+            {
+                continue;
+            }
+
+            // Skip copy constructor on records: single parameter of the record's own type.
+            if (symbol.IsRecord && ctor.Parameters.Length == 1 &&
+                SymbolEqualityComparer.Default.Equals(ctor.Parameters[0].Type, symbol))
+            {
+                continue;
+            }
+
+            if (ctor.Parameters.All(p => memberNames.Contains(p.Name)))
+            {
+                if (best is null || ctor.Parameters.Length > best.Parameters.Length)
+                {
+                    best = ctor;
+                }
+            }
+        }
+
+        return best;
     }
 
     private static bool HasStaticCreateMethod(ITypeSymbol type)
@@ -457,8 +937,11 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         }
 
         List<SerializeFormatterModel> registered = new(targets.Length);
-        HashSet<string> enumTypes = new();
-        HashSet<string> tupleTypes = new();
+        HashSet<string> enumTypes = new(StringComparer.Ordinal);
+        HashSet<string> tupleTypes = new(StringComparer.Ordinal);
+        HashSet<string> extraCollections = new(StringComparer.Ordinal);
+        HashSet<string> dictionaryTypes = new(StringComparer.Ordinal);
+        Dictionary<string, ClosedGenericRegistration> closedGenerics = new(StringComparer.Ordinal);
         string generatedNamespace = null!;
 
         foreach (SerializeFormatterModel m in targets)
@@ -481,6 +964,21 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                     _ = tupleTypes.Add(t);
                 }
 
+                foreach (string c in m.ExtraCollectionElementTypes)
+                {
+                    _ = extraCollections.Add(c);
+                }
+
+                foreach (string d in m.DictionaryTypes)
+                {
+                    _ = dictionaryTypes.Add(d);
+                }
+
+                foreach (ClosedGenericRegistration cg in m.ClosedGenerics)
+                {
+                    closedGenerics[cg.FullTypeName] = cg;
+                }
+
                 context.AddSource($"{m.HintName}.g.cs", SourceText.From(m.SourceCode, Encoding.UTF8));
             }
         }
@@ -490,7 +988,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             return;
         }
 
-        GenerateBootstrapper(context, registered, enumTypes, tupleTypes, generatedNamespace);
+        GenerateBootstrapper(context, registered, enumTypes, tupleTypes, extraCollections, dictionaryTypes, closedGenerics.Values, generatedNamespace);
     }
 
     private static bool ImplementsFixedSizeSerializable(ITypeSymbol type)
@@ -513,6 +1011,50 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
 
     private static string GetTypeName(ITypeSymbol type) => type.ToDisplayString(s_fullyQualifiedNullableFormat);
 
+    private static string GetTypeParametersDecl(INamedTypeSymbol symbol)
+        => $"<{string.Join(", ", symbol.TypeParameters.Select(static tp => tp.Name))}>";
+
+    private static string GetTypeParameterConstraints(INamedTypeSymbol symbol)
+    {
+        StringBuilder sb = new();
+        foreach (ITypeParameterSymbol tp in symbol.TypeParameters)
+        {
+            List<string> parts = [];
+            if (tp.HasReferenceTypeConstraint)
+            {
+                parts.Add(tp.ReferenceTypeConstraintNullableAnnotation == NullableAnnotation.Annotated ? "class?" : "class");
+            }
+            else if (tp.HasUnmanagedTypeConstraint)
+            {
+                parts.Add("unmanaged");
+            }
+            else if (tp.HasValueTypeConstraint)
+            {
+                parts.Add("struct");
+            }
+            else if (tp.HasNotNullConstraint)
+            {
+                parts.Add("notnull");
+            }
+
+            foreach (ITypeSymbol c in tp.ConstraintTypes)
+            {
+                parts.Add(GetTypeName(c));
+            }
+
+            if (tp.HasConstructorConstraint)
+            {
+                parts.Add("new()");
+            }
+
+            if (parts.Count > 0)
+            {
+                _ = sb.Append($" where {tp.Name} : {string.Join(", ", parts)}");
+            }
+        }
+        return sb.ToString();
+    }
+
     private static string GetFormatterName(ITypeSymbol type)
     {
         Stack<string> names = new();
@@ -525,7 +1067,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         return string.Join("_", names);
     }
 
-    private static string GenerateSerializeBody(List<ISymbol> members)
+    private static string GenerateSerializeBody(List<ISymbol> members, FormatterFieldRegistry fieldRegistry)
     {
         StringBuilder code = new(members.Count * 64);
 
@@ -540,14 +1082,16 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             else if (IsNullableValueType(type))
             {
                 // Nullable<T> where T is a value type — route through FormatterProvider
-                _ = code.AppendLine($"        FormatterProvider.Get<{GetTypeName(type)}>().Serialize(ref writer, value.{m.Name}!);");
+                string fmtType = GetTypeName(type);
+                string fld = fieldRegistry.GetOrAddField(fmtType);
+                _ = code.AppendLine($"        ({fld} ??= FormatterProvider.Get<{fmtType}>()).Serialize(ref writer, value.{m.Name}!);");
             }
             else if (type.IsUnmanagedType && type.TypeKind == TypeKind.Struct)
             {
                 // Custom unmanaged struct
                 _ = code.AppendLine($"        writer.WriteUnmanaged(value.{m.Name});");
             }
-            else if (type.SpecialType != SpecialType.None && type.SpecialType != SpecialType.System_String)
+            else if (IsDedicatedPrimitiveSpecialType(type))
             {
                 // Primitive types (byte, int, bool, float, double, char...)
                 _ = code.AppendLine($"        writer.Write(value.{m.Name});");
@@ -555,19 +1099,60 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             else
             {
                 // string + complex types + reference types
-                _ = code.AppendLine($"        FormatterProvider.Get<{GetTypeName(type)}>().Serialize(ref writer, value.{m.Name}!);");
+                string fmtType = GetTypeName(type);
+                string fld = fieldRegistry.GetOrAddField(fmtType);
+                _ = code.AppendLine($"        ({fld} ??= FormatterProvider.Get<{fmtType}>()).Serialize(ref writer, value.{m.Name}!);");
             }
         }
 
         return code.ToString();
     }
 
-    private static string GenerateAssignmentBody(List<ISymbol> members, string targetName, bool isFillContext = false)
+    private static string GenerateReadExpression(ITypeSymbol type, FormatterFieldRegistry fieldRegistry)
+    {
+        if (type.TypeKind == TypeKind.Enum)
+        {
+            return $"reader.{GetEnumReadMethod(type)}<{GetTypeName(type)}>()";
+        }
+
+        if (IsNullableValueType(type))
+        {
+            string fmtType = GetTypeName(type);
+            string fld = fieldRegistry.GetOrAddField(fmtType);
+            return $"({fld} ??= FormatterProvider.Get<{fmtType}>()).Deserialize(ref reader)";
+        }
+
+        if (GetPrimitiveReadMethod(type) is { } primitiveReadMethod)
+        {
+            return $"reader.{primitiveReadMethod}()";
+        }
+
+        if (type.IsUnmanagedType && type.TypeKind == TypeKind.Struct)
+        {
+            return $"reader.ReadUnmanaged<{GetTypeName(type)}>()";
+        }
+
+        string complexType = GetTypeName(type);
+        string complexField = fieldRegistry.GetOrAddField(complexType);
+        return $"({complexField} ??= FormatterProvider.Get<{complexType}>()).Deserialize(ref reader)";
+    }
+
+    private static string GenerateAssignmentBody(
+        List<ISymbol> members,
+        string targetName,
+        FormatterFieldRegistry fieldRegistry,
+        bool isFillContext = false,
+        bool includeInitOnly = false)
     {
         StringBuilder code = new(members.Count * 80);
 
         foreach (ISymbol m in members)
         {
+            if (!IsReadableForAssignment(m, includeInitOnly))
+            {
+                continue;
+            }
+
             ITypeSymbol type = GetSymbolType(m);
             string memberAccess = $"{targetName}.{m.Name}";
 
@@ -578,12 +1163,14 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             else if (IsNullableValueType(type))
             {
                 // Nullable<T> where T is a value type — route through FormatterProvider
-                _ = code.AppendLine($"        {memberAccess} = FormatterProvider.Get<{GetTypeName(type)}>().Deserialize(ref reader);");
+                string fmtType = GetTypeName(type);
+                string fld = fieldRegistry.GetOrAddField(fmtType);
+                _ = code.AppendLine($"        {memberAccess} = ({fld} ??= FormatterProvider.Get<{fmtType}>()).Deserialize(ref reader);");
             }
-            else if (type.SpecialType != SpecialType.None && type.SpecialType != SpecialType.System_String)
+            else if (GetPrimitiveReadMethod(type) is { } primitiveReadMethod)
             {
                 // Primitive types
-                _ = code.AppendLine($"        {memberAccess} = reader.{GetPrimitiveReadMethod(type)}();");
+                _ = code.AppendLine($"        {memberAccess} = reader.{primitiveReadMethod}();");
             }
             else if (type.IsUnmanagedType && type.TypeKind == TypeKind.Struct)
             {
@@ -593,25 +1180,29 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             else
             {
                 // Complex types + string + array + reference types
+                string fmtType = GetTypeName(type);
+                string fld = fieldRegistry.GetOrAddField(fmtType);
                 if (isFillContext && type.IsReferenceType && type.SpecialType != SpecialType.System_String && type.TypeKind != TypeKind.Array)
                 {
                     _ = code.AppendLine($"        if ({memberAccess} is not null)");
                     _ = code.AppendLine("        {");
-                    _ = code.AppendLine($"            ((IFillableFormatter<{GetTypeName(type)}>)FormatterProvider.Get<{GetTypeName(type)}>()).Fill(ref reader, {memberAccess});");
+                    _ = code.AppendLine($"            ((IFillableFormatter<{fmtType}>)({fld} ??= FormatterProvider.Get<{fmtType}>())).Fill(ref reader, {memberAccess});");
                     _ = code.AppendLine("        }");
                     _ = code.AppendLine("        else");
                     _ = code.AppendLine("        {");
-                    _ = code.AppendLine($"            {memberAccess} = FormatterProvider.Get<{GetTypeName(type)}>().Deserialize(ref reader);");
+                    _ = code.AppendLine($"            {memberAccess} = ({fld} ??= FormatterProvider.Get<{fmtType}>()).Deserialize(ref reader);");
                     _ = code.AppendLine("        }");
                 }
                 else
                 {
-                    _ = code.AppendLine($"        {memberAccess} = FormatterProvider.Get<{GetTypeName(type)}>().Deserialize(ref reader);");
+                    _ = code.AppendLine($"        {memberAccess} = ({fld} ??= FormatterProvider.Get<{fmtType}>()).Deserialize(ref reader);");
                 }
             }
         }
         return code.ToString();
     }
+
+    private static bool IsDedicatedPrimitiveSpecialType(ITypeSymbol type) => GetPrimitiveReadMethod(type) is not null;
 
     /// <summary>
     /// Returns true if <paramref name="type"/> is Nullable&lt;T&gt; where T is a value type.
@@ -643,7 +1234,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         };
     }
 
-    private static string GetPrimitiveReadMethod(ITypeSymbol type) => type.SpecialType switch
+    private static string? GetPrimitiveReadMethod(ITypeSymbol type) => type.SpecialType switch
     {
         SpecialType.System_Char => "ReadChar",
         SpecialType.System_Byte => "ReadByte",
@@ -657,7 +1248,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         SpecialType.System_UInt64 => "ReadUInt64",
         SpecialType.System_Single => "ReadSingle",
         SpecialType.System_Double => "ReadDouble",
-        _ => "ReadUnmanaged"
+        _ => null
     };
 
     private static ITypeSymbol GetSymbolType(ISymbol symbol) => symbol is IPropertySymbol p ? p.Type : ((IFieldSymbol)symbol).Type;
@@ -667,8 +1258,12 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         List<SerializeFormatterModel> registered,
         HashSet<string> enumTypes,
         HashSet<string> tupleTypes,
+        HashSet<string> extraCollections,
+        HashSet<string> dictionaryTypes,
+        IEnumerable<ClosedGenericRegistration> closedGenerics,
         string generatedNamespace)
     {
+        List<ClosedGenericRegistration> closedGenericList = [.. closedGenerics.OrderBy(static c => c.FullTypeName, StringComparer.Ordinal)];
         int totalEntries = registered.Count;
         StringBuilder sb = new((totalEntries * 120) + (enumTypes.Count * 80) + (tupleTypes.Count * 80) + 512);
         _ = sb.AppendLine("using System.Runtime.CompilerServices;");
@@ -687,29 +1282,29 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         _ = sb.AppendLine("    public static void Initialize()");
         _ = sb.AppendLine("    {");
 
-        // ── Step 1: Register enum formatter families BEFORE DTO formatters.
-        // This ensures FormatterProvider.Get<List<MyEnum>>(), Get<MyEnum[]>(),
-        // Get<Dictionary<string, MyEnum>>(), etc. all resolve correctly
-        // when the generated DTO formatter is constructed.
+        string providerPrefix = $"global::{KnownNames.LiteSerializerNamespace}.{KnownNames.FormatterProviderName}";
+
         if (enumTypes.Count > 0)
         {
-            _ = sb.AppendLine("        // ── Auto-register enum formatter families used by generated DTOs ──");
-            foreach (string enumFullName in enumTypes.OrderBy(e => e))
+            // ── Step 1: Register enum formatter families BEFORE DTO formatters.
+            // This ensures FormatterProvider.Get<List<MyEnum>>(), Get<MyEnum[]>(),
+            // Get<Dictionary<string, MyEnum>>(), etc. all resolve correctly
+            // when the generated DTO formatter is constructed.
+            foreach (string enumFullName in enumTypes.OrderBy(e => e, StringComparer.Ordinal))
             {
-                _ = sb.AppendLine($"        global::{KnownNames.LiteSerializerNamespace}.{KnownNames.FormatterProviderName}.RegisterAllFormatters<{enumFullName}>();");
+                _ = sb.AppendLine($"        {providerPrefix}.RegisterAllFormatters<{enumFullName}>();");
             }
             _ = sb.AppendLine();
         }
 
-        // ── Step 1b: Register ValueTuple formatters that contain enum types.
-        // These are composite types that RegisterAllFormatters cannot handle.
         if (tupleTypes.Count > 0)
         {
-            _ = sb.AppendLine("        // ── Auto-register ValueTuple formatters containing enum types ──");
-            foreach (string tupleArgs in tupleTypes.OrderBy(t => t))
+            // ── Step 1b: Register ValueTuple formatters that contain enum or complex types.
+            // These are composite types that RegisterAllFormatters cannot handle.
+            foreach (string tupleArgs in tupleTypes.OrderBy(t => t, StringComparer.Ordinal))
             {
                 // Build type arguments for RegisterTuple<T1, T2, ...>() call
-                _ = sb.AppendLine($"        global::{KnownNames.LiteSerializerNamespace}.{KnownNames.FormatterProviderName}.RegisterTuple<{tupleArgs}>();");
+                _ = sb.AppendLine($"        {providerPrefix}.RegisterTuple<{tupleArgs}>();");
             }
             _ = sb.AppendLine();
         }
@@ -717,15 +1312,55 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         // ── Step 2: Register generated DTO formatters ──
         foreach (SerializeFormatterModel r in registered)
         {
-            _ = sb.AppendLine($"        global::{KnownNames.LiteSerializerNamespace}.{KnownNames.FormatterProviderName}.RegisterGenerated(new {r.FormatterFullName}());");
+            if (!r.IsGeneric)
+            {
+                _ = sb.AppendLine($"        {providerPrefix}.RegisterGenerated(new {r.FormatterFullName}());");
+            }
         }
 
-        // ── Step 3: Register List<T> and T[] formatters for class types ──
+        foreach (ClosedGenericRegistration cg in closedGenericList)
+        {
+            _ = sb.AppendLine($"        {providerPrefix}.RegisterGenerated(new {cg.FormatterConstructionExpr}());");
+        }
+
+        // ── Step 3: Register List<T> and T[] formatters for class types, plus nested/extended collections & dictionaries ──
         foreach (SerializeFormatterModel r in registered)
         {
-            if (r.IsClass)
+            if (!r.IsGeneric && r.IsClass)
             {
-                _ = sb.AppendLine($"        global::{KnownNames.LiteSerializerNamespace}.{KnownNames.FormatterProviderName}.RegisterCollectionFormatters<{r.FullTypeName}>();");
+                _ = sb.AppendLine($"        {providerPrefix}.RegisterCollectionFormatters<{r.FullTypeName}>();");
+            }
+        }
+
+        foreach (ClosedGenericRegistration cg in closedGenericList)
+        {
+            if (cg.IsClass)
+            {
+                _ = sb.AppendLine($"        {providerPrefix}.RegisterCollectionFormatters<{cg.FullTypeName}>();");
+            }
+            else
+            {
+                _ = sb.AppendLine($"        {providerPrefix}.RegisterExtraCollections<{cg.FullTypeName}>();");
+            }
+        }
+
+        if (extraCollections.Count > 0)
+        {
+            _ = sb.AppendLine();
+            _ = sb.AppendLine("        // ── Auto-register nested/extended collection formatters ──");
+            foreach (string elemType in extraCollections.OrderBy(static e => e, StringComparer.Ordinal))
+            {
+                _ = sb.AppendLine($"        {providerPrefix}.RegisterExtraCollections<{elemType}>();");
+            }
+        }
+
+        if (dictionaryTypes.Count > 0)
+        {
+            _ = sb.AppendLine();
+            _ = sb.AppendLine("        // ── Auto-register dictionary formatters ──");
+            foreach (string kvArgs in dictionaryTypes.OrderBy(static d => d, StringComparer.Ordinal))
+            {
+                _ = sb.AppendLine($"        {providerPrefix}.RegisterDictionary<{kvArgs}>();");
             }
         }
 
@@ -742,9 +1377,23 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
 
         foreach (SerializeFormatterModel r in registered)
         {
+            if (r.IsGeneric)
+            {
+                continue;
+            }
+
             _ = sb.AppendLine($"        if (typeof(T) == typeof({r.FullTypeName}))");
             _ = sb.AppendLine("        {");
             _ = sb.AppendLine($"            formatter = (global::{KnownNames.LiteSerializerNamespace}.IFormatter<T>)(object)new {r.FormatterFullName}();");
+            _ = sb.AppendLine("            return true;");
+            _ = sb.AppendLine("        }");
+        }
+
+        foreach (ClosedGenericRegistration cg in closedGenericList)
+        {
+            _ = sb.AppendLine($"        if (typeof(T) == typeof({cg.FullTypeName}))");
+            _ = sb.AppendLine("        {");
+            _ = sb.AppendLine($"            formatter = (global::{KnownNames.LiteSerializerNamespace}.IFormatter<T>)(object)new {cg.FormatterConstructionExpr}();");
             _ = sb.AppendLine("            return true;");
             _ = sb.AppendLine("        }");
         }

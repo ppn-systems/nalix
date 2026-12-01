@@ -183,40 +183,53 @@ internal sealed class DictionaryFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public System.Collections.Generic.Dictionary<TKey, TValue>? Deserialize(ref DataReader reader)
     {
-        int count = reader.ReadInt32();
-
-        if (count == SerializerBounds.Null)
-        {
-            return null;
-        }
-
-        if (!CollectionGuard.TryEnsureRead(ref reader, count))
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return default;
         }
 
-        System.Collections.Generic.Dictionary<TKey, TValue> dict = new(count);
-
-        IFormatter<TKey> kf = GetKeyFormatter();
-        IFormatter<TValue> vf = GetValueFormatter();
-        for (int i = 0; i < count; i++)
+        try
         {
-            if (reader.IsFailed)
+            int count = reader.ReadInt32();
+
+            if (count == SerializerBounds.Null)
             {
                 return null;
             }
 
-            TKey key = kf.Deserialize(ref reader);
-            TValue val = vf.Deserialize(ref reader);
-            if (reader.IsFailed)
+            int minEntryBytes = CollectionGuard.MinSerializedSize<TKey>() + CollectionGuard.MinSerializedSize<TValue>();
+            if (!CollectionGuard.TryEnsureRead(ref reader, count, minEntryBytes))
             {
-                return null;
+                return default;
             }
 
-            dict[key] = val;
+            System.Collections.Generic.Dictionary<TKey, TValue> dict = new(CollectionGuard.SafeInitialCapacity(count));
+
+            IFormatter<TKey> kf = GetKeyFormatter();
+            IFormatter<TValue> vf = GetValueFormatter();
+            for (int i = 0; i < count; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    return null;
+                }
+
+                TKey key = kf.Deserialize(ref reader);
+                TValue val = vf.Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    return null;
+                }
+
+                dict[key] = val;
+            }
+
+            return dict;
         }
-
-        return dict;
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
     }
 
     /// <inheritdoc/>
@@ -229,36 +242,49 @@ internal sealed class DictionaryFormatter<
             return;
         }
 
-        int count = reader.ReadInt32();
-        value.Clear();
-
-        if (count == SerializerBounds.Null || count == 0)
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return;
         }
 
-        if (!CollectionGuard.TryEnsureRead(ref reader, count))
+        try
         {
-            return;
+            int count = reader.ReadInt32();
+            value.Clear();
+
+            if (count == SerializerBounds.Null || count == 0)
+            {
+                return;
+            }
+
+            int minEntryBytes = CollectionGuard.MinSerializedSize<TKey>() + CollectionGuard.MinSerializedSize<TValue>();
+            if (!CollectionGuard.TryEnsureRead(ref reader, count, minEntryBytes))
+            {
+                return;
+            }
+
+            IFormatter<TKey> kf = GetKeyFormatter();
+            IFormatter<TValue> vf = GetValueFormatter();
+            for (int i = 0; i < count; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                TKey key = kf.Deserialize(ref reader);
+                TValue val = vf.Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                value[key] = val;
+            }
         }
-
-        IFormatter<TKey> kf = GetKeyFormatter();
-        IFormatter<TValue> vf = GetValueFormatter();
-        for (int i = 0; i < count; i++)
+        finally
         {
-            if (reader.IsFailed)
-            {
-                break;
-            }
-
-            TKey key = kf.Deserialize(ref reader);
-            TValue val = vf.Deserialize(ref reader);
-            if (reader.IsFailed)
-            {
-                break;
-            }
-
-            value[key] = val;
+            FormatterProvider.ExitReadDepth();
         }
     }
 }

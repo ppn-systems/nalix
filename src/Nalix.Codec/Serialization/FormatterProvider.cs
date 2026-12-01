@@ -15,6 +15,8 @@ using Nalix.Abstractions.Exceptions;
 using Nalix.Codec.Serialization.Formatters.Cache;
 using Nalix.Codec.Serialization.Formatters.Collections;
 using Nalix.Codec.Serialization.Formatters.Primitives;
+using Nalix.Codec.Serialization.Internal;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Codec.Serialization;
 
@@ -27,6 +29,9 @@ namespace Nalix.Codec.Serialization;
 public static class FormatterProvider
 {
     #region Fields
+
+    [ThreadStatic]
+    private static int s_readDepth;
 
     private static readonly DiagnosticListener s_listener = DiagnosticsEvents.Source;
 
@@ -48,11 +53,15 @@ public static class FormatterProvider
         Register(new StringArrayFormatter());
         Register(new ReferenceListFormatter<string>());
         Register(new ReferenceArrayFormatter<string>());
+        Register(new ReadOnlyListFormatter<string>());
+        Register(new ImmutableArrayFormatter<string>());
         Register(new QueueFormatter<string>());
         Register(new StackFormatter<string>());
         Register(new HashSetFormatter<string>());
         Register(new ReferenceArrayFormatter<object>());
         Register(new ReferenceListFormatter<object>());
+        Register(new ReadOnlyListFormatter<object>());
+        Register(new ImmutableArrayFormatter<object>());
 
         // Pre-register all formatter variants for every built-in unmanaged type.
         // The AOT compiler emits closed generics for each new XxxFormatter<T>() call
@@ -70,15 +79,15 @@ public static class FormatterProvider
         RegisterAllUnmanaged<double>();
         RegisterAllUnmanaged<bool>();
         RegisterAllUnmanaged<decimal>();
+        RegisterAllUnmanaged<Half>();
+        RegisterAllUnmanaged<Int128>();
+        RegisterAllUnmanaged<UInt128>();
         RegisterAllUnmanaged<Guid>();
         RegisterAllUnmanaged<DateOnly>();
         RegisterAllUnmanaged<DateTime>();
         RegisterAllUnmanaged<TimeSpan>();
         RegisterAllUnmanaged<TimeOnly>();
         RegisterAllUnmanaged<DateTimeOffset>();
-
-        // Pre-register NullableValueListFormatter for all built-in unmanaged types.
-        RegisterNullableValueLists();
 
         // Pre-register common Dictionary<K,V> formatters.
         Register(new DictionaryFormatter<string, string>());
@@ -137,6 +146,9 @@ public static class FormatterProvider
         Register(new NullableFormatter<T>());
         Register(new NullableArrayFormatter<T>());
         Register(new ListFormatter<T>());
+        Register(new NullableValueListFormatter<T>());
+        Register(new ReadOnlyListFormatter<T>());
+        Register(new ImmutableArrayFormatter<T>());
         Register(new QueueFormatter<T>());
         Register(new StackFormatter<T>());
         Register(new HashSetFormatter<T>());
@@ -147,35 +159,6 @@ public static class FormatterProvider
         Register(new DictionaryFormatter<string, T>());
         Register(new DictionaryFormatter<int, T>());
         Register(new DictionaryFormatter<long, T>());
-    }
-
-    /// <summary>
-    /// Pre-registers <see cref="NullableValueListFormatter{T}"/> for all built-in unmanaged types.
-    /// This cannot use a generic helper because the formatter's type parameter is the
-    /// underlying (non-nullable) type, not the nullable wrapper.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RegisterNullableValueLists()
-    {
-        Register(new NullableValueListFormatter<char>());
-        Register(new NullableValueListFormatter<byte>());
-        Register(new NullableValueListFormatter<sbyte>());
-        Register(new NullableValueListFormatter<short>());
-        Register(new NullableValueListFormatter<int>());
-        Register(new NullableValueListFormatter<long>());
-        Register(new NullableValueListFormatter<ushort>());
-        Register(new NullableValueListFormatter<uint>());
-        Register(new NullableValueListFormatter<ulong>());
-        Register(new NullableValueListFormatter<float>());
-        Register(new NullableValueListFormatter<double>());
-        Register(new NullableValueListFormatter<decimal>());
-        Register(new NullableValueListFormatter<bool>());
-        Register(new NullableValueListFormatter<Guid>());
-        Register(new NullableValueListFormatter<DateOnly>());
-        Register(new NullableValueListFormatter<DateTime>());
-        Register(new NullableValueListFormatter<TimeSpan>());
-        Register(new NullableValueListFormatter<TimeOnly>());
-        Register(new NullableValueListFormatter<DateTimeOffset>());
     }
 
     #endregion Static Constructor
@@ -253,6 +236,64 @@ public static class FormatterProvider
     {
         Register(new ReferenceListFormatter<T>());
         Register(new ReferenceArrayFormatter<T>());
+        Register(new ReadOnlyListFormatter<T>());
+        Register(new ImmutableArrayFormatter<T>());
+    }
+
+    /// <summary>
+    /// Pre-registers extended collection formatters (<see cref="List{T}"/>, <c>T[]</c>, <see cref="IReadOnlyList{T}"/>,
+    /// <see cref="System.Collections.Immutable.ImmutableArray{T}"/>, <see cref="HashSet{T}"/>, <see cref="Queue{T}"/>, and <see cref="Stack{T}"/>)
+    /// for any element type <typeparamref name="T"/>, including nested collections and non-unmanaged structs.
+    /// </summary>
+    /// <typeparam name="T">The collection element type.</typeparam>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static void RegisterExtraCollections<
+        [DynamicallyAccessedMembers(
+            DynamicallyAccessedMemberTypes.PublicConstructors |
+            DynamicallyAccessedMemberTypes.PublicProperties |
+            DynamicallyAccessedMemberTypes.NonPublicProperties)] T>() where T : notnull
+    {
+        Register(new ReferenceListFormatter<T>());
+        Register(new ReferenceArrayFormatter<T>());
+        Register(new ReadOnlyListFormatter<T>());
+        Register(new ImmutableArrayFormatter<T>());
+        if (!typeof(T).IsClass || typeof(T) == typeof(string))
+        {
+            Register(new HashSetFormatter<T>());
+            Register(new QueueFormatter<T>());
+            Register(new StackFormatter<T>());
+        }
+    }
+
+    /// <summary>
+    /// Enters a nested deserialization depth scope and enforces <see cref="Options.SerializationOptions.MaxDeserializationDepth"/>.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool EnterReadDepth(ref DataReader reader)
+    {
+        int next = ++s_readDepth;
+        if (next > SerializationStaticOptions.Instance.MaxDeserializationDepth)
+        {
+            s_readDepth = next - 1;
+            SerializationDiagnostics.Poison(ref reader, "Maximum deserialization depth exceeded");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Exits the current nested deserialization depth scope.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void ExitReadDepth()
+    {
+        if (s_readDepth > 0)
+        {
+            s_readDepth--;
+        }
     }
 
     /// <summary>
@@ -361,7 +402,12 @@ public static class FormatterProvider
         if (ut.IsPrimitive ||
             ut == typeof(Guid) ||
             ut == typeof(char) ||
+            ut == typeof(Half) ||
             ut == typeof(decimal) ||
+            ut == typeof(Int128) ||
+            ut == typeof(UInt128) ||
+            ut == typeof(DateOnly) ||
+            ut == typeof(TimeOnly) ||
             ut == typeof(DateTime) ||
             ut == typeof(TimeSpan) ||
             ut == typeof(DateTimeOffset)) { _ = Interlocked.Increment(ref s_cntPrimitives); return; }
@@ -466,7 +512,7 @@ public static class FormatterProvider
             IFormatter<T> existing = ComplexTypeCache<T>.Struct;
             if (existing is not null)
             {
-                return existing;
+                return CacheOrGetExisting(existing);
             }
 
             throw MissingGeneratedFormatter(type, "struct");
@@ -477,7 +523,7 @@ public static class FormatterProvider
             IFormatter<T> existing = ComplexTypeCache<T>.Class;
             if (existing is not null)
             {
-                return existing;
+                return CacheOrGetExisting(existing);
             }
 
             throw MissingGeneratedFormatter(type, "class");

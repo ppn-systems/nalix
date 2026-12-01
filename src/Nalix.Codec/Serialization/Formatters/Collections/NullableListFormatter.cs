@@ -81,7 +81,7 @@ internal sealed class NullableValueListFormatter<
             return [];
         }
 
-        if (!CollectionGuard.TryEnsureRead(ref reader, length))
+        if (!CollectionGuard.TryEnsureRead(ref reader, length, sizeof(byte)))
         {
             return default!;
         }
@@ -134,7 +134,7 @@ internal sealed class NullableValueListFormatter<
             return;
         }
 
-        if (!CollectionGuard.TryEnsureRead(ref reader, length))
+        if (!CollectionGuard.TryEnsureRead(ref reader, length, sizeof(byte)))
         {
             return;
         }

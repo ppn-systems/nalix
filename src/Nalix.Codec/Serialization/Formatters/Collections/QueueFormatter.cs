@@ -165,37 +165,49 @@ internal sealed class QueueFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public System.Collections.Generic.Queue<T>? Deserialize(ref DataReader reader)
     {
-        int count = reader.ReadInt32();
-
-        if (count == SerializerBounds.Null)
-        {
-            return null;
-        }
-
-        if (!CollectionGuard.TryEnsureRead(ref reader, count))
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return default;
         }
 
-        System.Collections.Generic.Queue<T> queue = new(count);
-
-        for (int i = 0; i < count; i++)
+        try
         {
-            if (reader.IsFailed)
+            int count = reader.ReadInt32();
+
+            if (count == SerializerBounds.Null)
             {
                 return null;
             }
 
-            T item = GetElementFormatter().Deserialize(ref reader);
-            if (reader.IsFailed)
+            if (!CollectionGuard.TryEnsureRead<T>(ref reader, count))
             {
-                return null;
+                return default;
             }
 
-            queue.Enqueue(item);
+            System.Collections.Generic.Queue<T> queue = new(CollectionGuard.SafeInitialCapacity(count));
+
+            for (int i = 0; i < count; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    return null;
+                }
+
+                T item = GetElementFormatter().Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    return null;
+                }
+
+                queue.Enqueue(item);
+            }
+
+            return queue;
         }
-
-        return queue;
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(
@@ -207,33 +219,45 @@ internal sealed class QueueFormatter<
             return;
         }
 
-        int count = reader.ReadInt32();
-        value.Clear();
-
-        if (count == SerializerBounds.Null || count == 0)
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return;
         }
 
-        if (!CollectionGuard.TryEnsureRead(ref reader, count))
+        try
         {
-            return;
+            int count = reader.ReadInt32();
+            value.Clear();
+
+            if (count == SerializerBounds.Null || count == 0)
+            {
+                return;
+            }
+
+            if (!CollectionGuard.TryEnsureRead<T>(ref reader, count))
+            {
+                return;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                T item = GetElementFormatter().Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                value.Enqueue(item);
+            }
         }
-
-        for (int i = 0; i < count; i++)
+        finally
         {
-            if (reader.IsFailed)
-            {
-                break;
-            }
-
-            T item = GetElementFormatter().Deserialize(ref reader);
-            if (reader.IsFailed)
-            {
-                break;
-            }
-
-            value.Enqueue(item);
+            FormatterProvider.ExitReadDepth();
         }
     }
 }
