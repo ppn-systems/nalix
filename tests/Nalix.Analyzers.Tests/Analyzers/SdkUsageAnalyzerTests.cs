@@ -157,4 +157,90 @@ public static class Usage
 
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync([source, PolicyTestSources.Stubs]);
     }
+
+    // ─── NALIX100 ────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Analyze_RpcServiceSupportedReturnTypes_ReportsNoNalix100()
+    {
+        const string source = """
+namespace Nalix.Abstractions.Networking.Rpc
+{
+    using System;
+
+    [AttributeUsage(AttributeTargets.Interface)]
+    public sealed class RpcServiceAttribute : Attribute { }
+}
+
+namespace Nalix.SDK.Transport.Rpc
+{
+    public readonly struct RpcCall<T> { }
+    public readonly struct RpcStream<T> { }
+}
+
+namespace Demo
+{
+    using System.Threading.Tasks;
+    using Nalix.Abstractions.Networking.Packets;
+    using Nalix.Abstractions.Networking.Rpc;
+    using Nalix.SDK.Transport.Rpc;
+
+    public sealed class ReqPacket : IPacket { }
+    public sealed class RespPacket : IPacket { }
+
+    [RpcService]
+    public interface IValidRpc
+    {
+        Task NotifyAsync(ReqPacket req);
+        Task<RespPacket> QueryTaskAsync(ReqPacket req);
+        ValueTask NotifyFastAsync(ReqPacket req);
+        ValueTask<RespPacket> QueryFastAsync(ReqPacket req);
+        RpcCall<RespPacket> CallAsync(ReqPacket req);
+        RpcStream<RespPacket> StreamAsync(ReqPacket req);
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
+
+    [Theory]
+    [InlineData("void Ping(ReqPacket req);")]
+    [InlineData("int Count(ReqPacket req);")]
+    [InlineData("string Name(ReqPacket req);")]
+    public async Task Analyze_RpcServiceUnsupportedReturnType_ReportsNalix100(string signature)
+    {
+        string source = $$"""
+namespace Nalix.Abstractions.Networking.Rpc
+{
+    using System;
+
+    [AttributeUsage(AttributeTargets.Interface)]
+    public sealed class RpcServiceAttribute : Attribute { }
+}
+
+namespace Nalix.SDK.Transport.Rpc
+{
+    public readonly struct RpcCall<T> { }
+    public readonly struct RpcStream<T> { }
+}
+
+namespace Demo
+{
+    using Nalix.Abstractions.Networking.Packets;
+    using Nalix.Abstractions.Networking.Rpc;
+    using Nalix.SDK.Transport.Rpc;
+
+    public sealed class ReqPacket : IPacket { }
+
+    [RpcService]
+    public interface IInvalidRpc
+    {
+        {{signature}}
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX100");
+    }
 }

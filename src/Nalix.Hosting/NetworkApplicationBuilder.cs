@@ -505,7 +505,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
         ConstructorInfo? dispatchAndLoggerCtor = protocolType.GetConstructor([typeof(IPacketDispatch), typeof(ILogger)]);
         if (dispatchAndLoggerCtor is not null)
         {
-            return (IProtocol)InstanceManager.Instance.CreateInstance(protocolType, _state.Logger, dispatch);
+            return (IProtocol)InstanceManager.Instance.CreateInstance(protocolType, dispatch, _state.Logger);
         }
 
         // 2. Check for constructor taking (IPacketDispatch)

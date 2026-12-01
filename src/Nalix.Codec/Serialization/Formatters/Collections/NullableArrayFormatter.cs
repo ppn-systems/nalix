@@ -77,7 +77,7 @@ internal sealed class NullableArrayFormatter<
             return [];
         }
 
-        if (!CollectionGuard.TryEnsureRead(ref reader, length))
+        if (!CollectionGuard.TryEnsureRead(ref reader, length, sizeof(byte)))
         {
             return default!;
         }

@@ -87,21 +87,33 @@ internal sealed class NullableFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public T? Deserialize(ref DataReader reader)
     {
-        byte hasValue = reader.ReadByte();
+        if (!FormatterProvider.EnterReadDepth(ref reader))
+        {
+            return null;
+        }
 
-        if (hasValue == NoValueFlag)
+        try
         {
-            return null;
+            byte hasValue = reader.ReadByte();
+
+            if (hasValue == NoValueFlag)
+            {
+                return null;
+            }
+            else if (hasValue != HasValueFlag)
+            {
+                SerializationDiagnostics.Poison(ref reader, "Invalid nullable data!");
+                return null;
+            }
+            else
+            {
+                // Delegate the actual value decoding to the registered formatter for T.
+                return GetValueFormatter().Deserialize(ref reader);
+            }
         }
-        else if (hasValue != HasValueFlag)
+        finally
         {
-            SerializationDiagnostics.Poison(ref reader, "Invalid nullable data!");
-            return null;
-        }
-        else
-        {
-            // Delegate the actual value decoding to the registered formatter for T.
-            return GetValueFormatter().Deserialize(ref reader);
+            FormatterProvider.ExitReadDepth();
         }
     }
 }

@@ -89,6 +89,15 @@ override Nalix.SDK.Transport.DatagramSession.ResetSequenceCounters() -> void
 override Nalix.SDK.Transport.DatagramSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.DatagramSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.DatagramSession.SendAsync(System.ReadOnlyMemory<byte> payload, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Nalix.SDK.Options.TransportOptions.Dispatcher.get -> Nalix.SDK.IThreadDispatcher?
+Nalix.SDK.Options.TransportOptions.Dispatcher.set -> void
+Nalix.SDK.Options.TransportOptions.TofuKeyPersister.get -> System.Action<string!>?
+Nalix.SDK.Options.TransportOptions.TofuKeyPersister.set -> void
+Nalix.SDK.Transport.Rpc.RpcCall<TResponse>.GetResponseAsync(System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<TResponse!>
+Nalix.SDK.Transport.Rpc.RpcCall<TResponse>.RpcCall(Nalix.SDK.Transport.ITransportSession! session, Nalix.Abstractions.Networking.Packets.IPacket! request, Nalix.SDK.Options.RequestOptions? options, System.Func<TResponse!, bool>? predicate, System.Threading.CancellationToken ct) -> void
+Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.GetAsyncEnumerator(System.Threading.CancellationToken cancellationToken) -> System.Collections.Generic.IAsyncEnumerator<TResponse!>!
+Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.GetStreamAsync(System.Threading.CancellationToken ct) -> System.Collections.Generic.IAsyncEnumerable<TResponse!>!
+Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.RpcStream(Nalix.SDK.Transport.ITransportSession! session, Nalix.Abstractions.Networking.Packets.IPacket! request, Nalix.SDK.Options.RequestOptions? options, System.Func<TResponse!, bool>? predicate, System.Threading.CancellationToken ct) -> void
 *REMOVED*Nalix.SDK.Options.TransportOptions.MaxUdpDatagramSize.get -> int
 *REMOVED*Nalix.SDK.Options.TransportOptions.MaxUdpDatagramSize.set -> void
 *REMOVED*Nalix.SDK.Transport.UdpSession

@@ -16,22 +16,39 @@ namespace Nalix.Analyzers.Generators;
 [Generator]
 public sealed class RpcClientGenerator : IIncrementalGenerator
 {
+    private static readonly SymbolDisplayFormat s_fullyQualifiedNullableFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
+            SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions |
+            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    public enum RpcParameterKind : byte
+    {
+        Packet = 0,
+        Encrypt = 1,
+        CancellationToken = 2,
+        RequestOptions = 3,
+        Predicate = 4,
+        Other = 5
+    }
+
     public readonly struct RpcParameterModel : IEquatable<RpcParameterModel>
     {
         public string Type { get; }
         public string Name { get; }
         public string DefaultValue { get; }
+        public RpcParameterKind Kind { get; }
 
-        public RpcParameterModel(string type, string name, string defaultValue)
+        public RpcParameterModel(string type, string name, string defaultValue, RpcParameterKind kind)
         {
             this.Type = type;
             this.Name = name;
             this.DefaultValue = defaultValue;
+            this.Kind = kind;
         }
 
-        public bool Equals(RpcParameterModel other) => this.Type == other.Type && this.Name == other.Name && this.DefaultValue == other.DefaultValue;
+        public bool Equals(RpcParameterModel other) => this.Type == other.Type && this.Name == other.Name && this.DefaultValue == other.DefaultValue && this.Kind == other.Kind;
         public override bool Equals(object obj) => obj is RpcParameterModel other && this.Equals(other);
-        public override int GetHashCode() => (this.Type, this.Name, this.DefaultValue).GetHashCode();
+        public override int GetHashCode() => (this.Type, this.Name, this.DefaultValue, this.Kind).GetHashCode();
     }
 
     public readonly struct RpcMethodModel : IEquatable<RpcMethodModel>
@@ -151,14 +168,16 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
             }
 
             ImmutableArray<RpcParameterModel>.Builder parameters = ImmutableArray.CreateBuilder<RpcParameterModel>();
-            foreach (IParameterSymbol param in method.Parameters)
+            for (int i = 0; i < method.Parameters.Length; i++)
             {
-                string paramType = param.Type.ToDisplayString();
+                IParameterSymbol param = method.Parameters[i];
+                string paramType = param.Type.ToDisplayString(s_fullyQualifiedNullableFormat);
                 string paramName = param.Name;
                 string defaultVal = param.HasExplicitDefaultValue
-                    ? (param.ExplicitDefaultValue == null ? "null" : param.ExplicitDefaultValue.ToString().ToLower())
+                    ? FormatDefaultValue(param)
                     : "";
-                parameters.Add(new RpcParameterModel(paramType, paramName, defaultVal));
+                RpcParameterKind kind = i == 0 ? RpcParameterKind.Packet : ClassifyParameter(param.Type);
+                parameters.Add(new RpcParameterModel(paramType, paramName, defaultVal, kind));
             }
 
             methods.Add(new RpcMethodModel(method.Name, returnType, genericArgument, parameters.ToImmutable()));
@@ -238,6 +257,77 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
     private static string StripGlobalPrefix(string typeName)
         => typeName.StartsWith("global::") ? typeName.Substring("global::".Length) : typeName;
 
+    private static RpcParameterKind ClassifyParameter(ITypeSymbol type)
+    {
+        if (type is INamedTypeSymbol nullable &&
+            nullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
+            nullable.TypeArguments.Length == 1)
+        {
+            ITypeSymbol inner = nullable.TypeArguments[0];
+            if (inner.SpecialType == SpecialType.System_Boolean)
+            {
+                return RpcParameterKind.Encrypt;
+            }
+
+            if (IsPredicateFunc(inner))
+            {
+                return RpcParameterKind.Predicate;
+            }
+        }
+
+        if (IsPredicateFunc(type))
+        {
+            return RpcParameterKind.Predicate;
+        }
+
+        string fqName = type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        return fqName switch
+        {
+            "global::System.Threading.CancellationToken" => RpcParameterKind.CancellationToken,
+            "global::Nalix.SDK.Options.RequestOptions" => RpcParameterKind.RequestOptions,
+            _ => RpcParameterKind.Other
+        };
+    }
+
+    private static bool IsPredicateFunc(ITypeSymbol type) =>
+        type is INamedTypeSymbol fn &&
+        fn.TypeArguments.Length == 2 &&
+        fn.TypeArguments[1].SpecialType == SpecialType.System_Boolean &&
+        fn.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::System.Func<T, TResult>";
+
+    private static string FormatDefaultValue(IParameterSymbol param)
+    {
+        object? val = param.ExplicitDefaultValue;
+        if (val is null)
+        {
+            return param.Type.IsValueType && param.Type.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T
+                ? "default"
+                : "null";
+        }
+
+        if (val is bool b)
+        {
+            return b ? "true" : "false";
+        }
+
+        if (val is string s)
+        {
+            return Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(s, quote: true);
+        }
+
+        if (val is char c)
+        {
+            return Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(c, quote: true);
+        }
+
+        if (param.Type.TypeKind == TypeKind.Enum)
+        {
+            return $"({param.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}){Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture)}";
+        }
+
+        return Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture) ?? "default";
+    }
+
     private static void GenerateMethod(SourceProductionContext context, string interfaceName, StringBuilder sb, RpcMethodModel method)
     {
         List<string> parameters = new();
@@ -259,6 +349,7 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         string? encryptArg = null;
         string? ctArg = null;
         string? optionsArg = null;
+        string? predicateArg = null;
 
         foreach (RpcParameterModel param in method.Parameters)
         {
@@ -270,21 +361,26 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
 
             parameters.Add(paramDecl);
 
-            if (packetArg == null) // First parameter is always IPacket
+            switch (param.Kind)
             {
-                packetArg = param.Name;
-            }
-            else if (param.Type == "bool?")
-            {
-                encryptArg = param.Name;
-            }
-            else if (param.Type == "System.Threading.CancellationToken")
-            {
-                ctArg = param.Name;
-            }
-            else if (param.Type == "Nalix.SDK.Options.RequestOptions?")
-            {
-                optionsArg = param.Name;
+                case RpcParameterKind.Packet:
+                    packetArg ??= param.Name;
+                    break;
+                case RpcParameterKind.Encrypt:
+                    encryptArg = param.Name;
+                    break;
+                case RpcParameterKind.CancellationToken:
+                    ctArg = param.Name;
+                    break;
+                case RpcParameterKind.RequestOptions:
+                    optionsArg = param.Name;
+                    break;
+                case RpcParameterKind.Predicate:
+                    predicateArg = param.Name;
+                    break;
+                case RpcParameterKind.Other:
+                default:
+                    break;
             }
         }
 
@@ -295,6 +391,10 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         string encryptPass = encryptArg ?? "null";
         string ctPass = ctArg ?? "default";
         string optPass = optionsArg ?? "null";
+        string predPass = predicateArg ?? "null";
+        string effectiveOptPass = encryptArg is not null
+            ? $"({encryptArg} is bool __encrypt ? ({optPass} ?? RequestOptions.Default).WithEncrypt(__encrypt) : {optPass})"
+            : optPass;
 
         if (isValueTask)
         {
@@ -306,17 +406,17 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         }
         else if (isGenericValueTask)
         {
-            _ = sb.AppendLine($"            return _session.RequestAsync<{method.GenericArgument}>({packetArg}, {optPass}, ct: {ctPass});");
+            _ = sb.AppendLine($"            return _session.RequestAsync<{method.GenericArgument}>({packetArg}, {effectiveOptPass}, {predPass}, {ctPass});");
         }
         else if (isGenericTask)
         {
-            _ = sb.AppendLine($"            return _session.RequestAsync<{method.GenericArgument}>({packetArg}, {optPass}, ct: {ctPass}).AsTask();");
+            _ = sb.AppendLine($"            return _session.RequestAsync<{method.GenericArgument}>({packetArg}, {effectiveOptPass}, {predPass}, {ctPass}).AsTask();");
         }
         else if (isRpcCall || isRpcStream)
         {
             string genericArgs = string.IsNullOrEmpty(method.GenericArgument) ? "" : $"<{method.GenericArgument}>";
             string typeName = isRpcCall ? "RpcCall" : "RpcStream";
-            _ = sb.AppendLine($"            return new {typeName}{genericArgs}(_session, {packetArg}, {optPass});");
+            _ = sb.AppendLine($"            return new {typeName}{genericArgs}(_session, {packetArg}, {effectiveOptPass}, {predPass}, {ctPass});");
         }
         else
         {

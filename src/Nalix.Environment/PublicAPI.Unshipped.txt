@@ -99,3 +99,10 @@ const Nalix.Environment.Options.DatagramEngineOptions.MaxChannels = 64 -> int
 const Nalix.Environment.Options.DatagramEngineOptions.MinimumMtu = 1200 -> int
 static Nalix.Environment.Datagrams.DatagramPeerLimits.From(Nalix.Environment.Options.DatagramEngineOptions! options) -> Nalix.Environment.Datagrams.DatagramPeerLimits
 Nalix.Environment.Memory.BufferLease.Generation.get -> int
+static Nalix.Environment.Time.Clock.ApplyOffset(System.TimeSpan offset) -> void
+static Nalix.Environment.Time.Clock.NudgeOffset(System.TimeSpan delta) -> void
+static Nalix.Environment.Time.Clock.ResetSynchronization() -> void
+static Nalix.Environment.Time.Clock.SynchronizationOffset.get -> System.TimeSpan
+static Nalix.Environment.Time.Clock.SynchronizationOffsetMilliseconds.get -> double
+static Nalix.Environment.Time.Clock.Synchronize(System.DateTime authoritativeUtc) -> void
+static Nalix.Environment.Time.Clock.TimeProvider.get -> System.TimeProvider!

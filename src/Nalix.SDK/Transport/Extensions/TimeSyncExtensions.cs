@@ -73,16 +73,22 @@ public static class TimeSyncExtensions
     {
         ArgumentNullException.ThrowIfNull(session);
 
-        ushort seq = unchecked((ushort)Interlocked.Increment(ref s_syncSequence));
+        ushort seq = session is TransportSession ts
+            ? ts.NextSequenceId()
+            : unchecked((ushort)Interlocked.Increment(ref s_syncSequence));
+        if (seq == 0)
+        {
+            seq = unchecked((ushort)Interlocked.Increment(ref s_syncSequence));
+        }
 
-        TimeSync req = session
+        using TimeSync req = session
             .NewTimeSync(ControlType.TIMESYNCREQUEST)
             .WithSeq(seq)
             .Build();
 
         long t1Mono = req.MonoTicks;
 
-        TimeSync res = await session.RequestAsync<TimeSync>(
+        using TimeSync res = await session.RequestAsync<TimeSync>(
             req,
             options: RequestOptions.Default.WithTimeout(timeoutMs).WithEncrypt(false),
             predicate: p => p.Type == ControlType.TIMESYNCRESPONSE && p.SequenceId == seq,
@@ -97,7 +103,9 @@ public static class TimeSyncExtensions
         if (session.Options.TimeSyncEnabled)
         {
             double offset = TimeSyncCalculator.CalculateOffsetMs(res.Timestamp, rttMs);
-            session.Options.TimeOffsetMs = (session.Options.TimeOffsetMs * 0.9) + (offset * 0.1);
+            double stepMs = offset * 0.1;
+            session.Options.TimeOffsetMs = (session.Options.TimeOffsetMs * 0.9) + stepMs;
+            Clock.NudgeOffset(TimeSpan.FromMilliseconds(stepMs));
 
             adjustedMs = session.Options.TimeOffsetMs;
         }

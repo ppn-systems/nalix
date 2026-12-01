@@ -254,7 +254,18 @@ public sealed partial class NalixUsageAnalyzer : DiagnosticAnalyzer
     {
         INamedTypeSymbol typeSymbol = (INamedTypeSymbol)context.Symbol;
 
-        if (typeSymbol.TypeKind is not (TypeKind.Class or TypeKind.Struct) || typeSymbol.IsAbstract || typeSymbol.IsImplicitlyDeclared)
+        if (typeSymbol.IsImplicitlyDeclared)
+        {
+            return;
+        }
+
+        if (typeSymbol.TypeKind == TypeKind.Interface)
+        {
+            AnalyzeRpcServiceType(context, typeSymbol, symbols);
+            return;
+        }
+
+        if (typeSymbol.TypeKind is not (TypeKind.Class or TypeKind.Struct) || typeSymbol.IsAbstract)
         {
             return;
         }
@@ -263,7 +274,6 @@ public sealed partial class NalixUsageAnalyzer : DiagnosticAnalyzer
         AnalyzeSerializationType(context, typeSymbol, symbols);
         AnalyzeConfigurationType(context, typeSymbol, symbols);
         AnalyzeMiddlewareType(context, typeSymbol, symbols);
-        AnalyzeRpcServiceType(context, typeSymbol, symbols);
 
         if (HasAttribute(typeSymbol, symbols.ControllerAttribute))
         {

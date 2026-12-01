@@ -53,6 +53,58 @@ public sealed class DatagramSessionDispatchTests
         Assert.Equal([20, 21], handled);
     }
 
+    [Fact]
+    public void SupportsAutoReconnect_IsFalseOnDatagramSession()
+    {
+        using var stream = new Nalix.SDK.Tests.TestSupport.FakeSession(true);
+        using var session = new DatagramSession(stream);
+
+        System.Reflection.PropertyInfo? prop = typeof(TransportSession).GetProperty(
+            "SupportsAutoReconnect",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+        Assert.NotNull(prop);
+        Assert.False((bool)prop!.GetValue(session)!);
+    }
+
+    [Fact]
+    public async Task ReceiveLoop_UnexpectedSocketException_RaisesOnErrorAndExits()
+    {
+        using var stream = new Nalix.SDK.Tests.TestSupport.FakeSession(false);
+        using var session = new DatagramSession(stream);
+
+        TaskCompletionSource<Exception> errorTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.OnError += (_, ex) => _ = errorTcs.TrySetResult(ex);
+
+        System.Reflection.MethodInfo? receiveLoop = typeof(DatagramSession).GetMethod(
+            "ReceiveLoop",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(receiveLoop);
+
+        using var socket = new System.Net.Sockets.Socket(
+            System.Net.Sockets.AddressFamily.InterNetwork,
+            System.Net.Sockets.SocketType.Dgram,
+            System.Net.Sockets.ProtocolType.Udp);
+        socket.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        socket.ReceiveTimeout = 50;
+
+        // A short ReceiveTimeout on a quiet bound UDP socket causes Receive() to raise SocketException(TimedOut)
+        // on both Windows and Linux, exercising the unexpected SocketException handler (OnError + Teardown) deterministically.
+        Task loopTask = Task.Run(() => receiveLoop!.Invoke(session, [socket, CancellationToken.None]), TestContext.Current.CancellationToken);
+
+        await loopTask.WaitAsync(s_timeout, TestContext.Current.CancellationToken);
+        Exception captured = await errorTcs.Task.WaitAsync(s_timeout, TestContext.Current.CancellationToken);
+        _ = Assert.IsType<System.Net.Sockets.SocketException>(captured);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_CalledViaAwaitUsing_CompletesCleanly()
+    {
+        using var stream = new Nalix.SDK.Tests.TestSupport.FakeSession(true);
+        await using var session = new DatagramSession(stream);
+        Assert.False(session.IsConnected);
+    }
+
     /// <summary>Queues a plain frame of <paramref name="length"/> bytes as if the engine had delivered it.</summary>
     private static void Deliver(DatagramSession session, int length)
     {

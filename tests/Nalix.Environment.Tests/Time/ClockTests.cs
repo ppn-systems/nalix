@@ -73,4 +73,36 @@ public sealed class ClockTests
         Assert.True(second >= first);
         Assert.True(third >= second);
     }
+
+    [Fact]
+    public void SynchronizationApi_UpdatesOffset_TimeProvider_AndResetsCleanly()
+    {
+        try
+        {
+            Clock.ResetSynchronization();
+            Assert.Equal(TimeSpan.Zero, Clock.SynchronizationOffset);
+            Assert.Equal(0.0, Clock.SynchronizationOffsetMilliseconds);
+
+            TimeSpan fiveSeconds = TimeSpan.FromSeconds(5);
+            Clock.ApplyOffset(fiveSeconds);
+            Assert.Equal(fiveSeconds, Clock.SynchronizationOffset);
+            Assert.Equal(5000.0, Clock.SynchronizationOffsetMilliseconds, 1);
+
+            TimeSpan delta = Clock.TimeProvider.GetUtcNow().UtcDateTime - DateTime.UtcNow;
+            Assert.True(delta >= TimeSpan.FromSeconds(4) && delta <= TimeSpan.FromSeconds(6));
+
+            Clock.NudgeOffset(TimeSpan.FromSeconds(2));
+            Assert.Equal(TimeSpan.FromSeconds(7), Clock.SynchronizationOffset);
+
+            DateTime targetUtc = DateTime.UtcNow.AddSeconds(30);
+            Clock.Synchronize(targetUtc);
+            Assert.InRange(Clock.SynchronizationOffset.TotalSeconds, 28.0, 32.0);
+        }
+        finally
+        {
+            Clock.ResetSynchronization();
+        }
+
+        Assert.Equal(TimeSpan.Zero, Clock.SynchronizationOffset);
+    }
 }

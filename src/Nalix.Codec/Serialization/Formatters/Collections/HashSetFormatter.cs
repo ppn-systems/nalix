@@ -163,37 +163,49 @@ internal sealed class HashSetFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public System.Collections.Generic.HashSet<T>? Deserialize(ref DataReader reader)
     {
-        int count = reader.ReadInt32();
-
-        if (count == SerializerBounds.Null)
-        {
-            return null;
-        }
-
-        if (!CollectionGuard.TryEnsureRead(ref reader, count))
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return default;
         }
 
-        System.Collections.Generic.HashSet<T> set = new(count);
-
-        for (int i = 0; i < count; i++)
+        try
         {
-            if (reader.IsFailed)
+            int count = reader.ReadInt32();
+
+            if (count == SerializerBounds.Null)
             {
                 return null;
             }
 
-            T item = GetElementFormatter().Deserialize(ref reader);
-            if (reader.IsFailed)
+            if (!CollectionGuard.TryEnsureRead<T>(ref reader, count))
             {
-                return null;
+                return default;
             }
 
-            _ = set.Add(item);
+            System.Collections.Generic.HashSet<T> set = new(CollectionGuard.SafeInitialCapacity(count));
+
+            for (int i = 0; i < count; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    return null;
+                }
+
+                T item = GetElementFormatter().Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    return null;
+                }
+
+                _ = set.Add(item);
+            }
+
+            return set;
         }
-
-        return set;
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
     }
 
     /// <inheritdoc/>
@@ -206,33 +218,45 @@ internal sealed class HashSetFormatter<
             return;
         }
 
-        int count = reader.ReadInt32();
-        value.Clear();
-
-        if (count == SerializerBounds.Null || count == 0)
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return;
         }
 
-        if (!CollectionGuard.TryEnsureRead(ref reader, count))
+        try
         {
-            return;
+            int count = reader.ReadInt32();
+            value.Clear();
+
+            if (count == SerializerBounds.Null || count == 0)
+            {
+                return;
+            }
+
+            if (!CollectionGuard.TryEnsureRead<T>(ref reader, count))
+            {
+                return;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                T item = GetElementFormatter().Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                _ = value.Add(item);
+            }
         }
-
-        for (int i = 0; i < count; i++)
+        finally
         {
-            if (reader.IsFailed)
-            {
-                break;
-            }
-
-            T item = GetElementFormatter().Deserialize(ref reader);
-            if (reader.IsFailed)
-            {
-                break;
-            }
-
-            _ = value.Add(item);
+            FormatterProvider.ExitReadDepth();
         }
     }
 }

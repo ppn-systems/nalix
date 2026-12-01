@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace Nalix.Environment.Time;
 
@@ -35,8 +36,7 @@ public static partial class Clock
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static DateTime NowUtc()
     {
-        long swTicks = s_utcStopwatch.ElapsedTicks;
-        long ticks = s_utcBaseTicks + (long)(swTicks * s_swToDateTimeTicks);
+        long ticks = GetUnsynchronizedUtcTicks() + Interlocked.Read(ref s_offsetTicks);
 
         return new DateTime(ticks, DateTimeKind.Utc);
     }

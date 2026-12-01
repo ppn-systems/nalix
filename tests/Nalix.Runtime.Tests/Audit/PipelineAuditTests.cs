@@ -141,4 +141,29 @@ public sealed class PipelineAuditTests
             0,
             "a failed execution must not remain counted as active");
     }
+
+    [MiddlewareStage(MiddlewareStage.Inbound)]
+    private sealed class ThrowingInboundMiddleware : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+            => throw new InvalidOperationException("inbound-boom");
+    }
+
+    [Fact]
+    public void ExecuteAsync_WhenErrorHandlerThrowsSynchronously_DoesNotLeakActiveExecutionCounter()
+    {
+        MiddlewarePipeline<IPacket> pipeline = new();
+        PacketDispatchOptions<IPacket> dispatch = new();
+        pipeline.Use(new ThrowingInboundMiddleware());
+        pipeline.ConfigureErrorHandling(continueOnError: true, (_, _) => throw new InvalidOperationException("error-handler-boom"));
+
+        PacketContext<IPacket> ctx = CreateContext();
+
+        Action act = () => pipeline.ExecuteAsync(ctx, dispatch, CreateThrowingHandler(), CancellationToken.None).GetAwaiter().GetResult();
+        act.Should().Throw<InvalidOperationException>().WithMessage("*error-handler-boom*");
+
+        pipeline.Metrics.ActiveExecutions.Should().Be(
+            0,
+            "synchronous failure in runner.RunAsync must still decrement active executions and return the runner");
+    }
 }

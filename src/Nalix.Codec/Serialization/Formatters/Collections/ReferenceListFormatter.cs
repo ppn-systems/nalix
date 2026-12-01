@@ -81,42 +81,76 @@ internal sealed class ReferenceListFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public System.Collections.Generic.List<T> Deserialize(ref DataReader reader)
     {
-        int count = reader.ReadInt32();
-
-        if (count == 0)
-        {
-            return [];
-        }
-
-        if (count == SerializerBounds.Null)
-        {
-            return null!;
-        }
-
-        if (!CollectionGuard.TryEnsureRead(ref reader, count))
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return default!;
         }
 
-        System.Collections.Generic.List<T> list = new(count);
-        CollectionsMarshal.SetCount(list, count);
-        Span<T> span = CollectionsMarshal.AsSpan(list);
-        IFormatter<T> elem = GetElementFormatter();
-        for (int i = 0; i < span.Length; i++)
+        try
         {
-            if (reader.IsFailed)
+            int count = reader.ReadInt32();
+
+            if (count == 0)
+            {
+                return [];
+            }
+
+            if (count == SerializerBounds.Null)
             {
                 return null!;
             }
 
-            span[i] = elem.Deserialize(ref reader);
-            if (reader.IsFailed)
+            if (!CollectionGuard.TryEnsureRead<T>(ref reader, count))
             {
-                return null!;
+                return default!;
             }
+
+            IFormatter<T> elem = GetElementFormatter();
+            if (count <= CollectionGuard.MaxInitialCapacity)
+            {
+                System.Collections.Generic.List<T> list = new(count);
+                CollectionsMarshal.SetCount(list, count);
+                Span<T> span = CollectionsMarshal.AsSpan(list);
+                for (int i = 0; i < span.Length; i++)
+                {
+                    if (reader.IsFailed)
+                    {
+                        return null!;
+                    }
+
+                    span[i] = elem.Deserialize(ref reader);
+                    if (reader.IsFailed)
+                    {
+                        return null!;
+                    }
+                }
+
+                return list;
+            }
+
+            System.Collections.Generic.List<T> largeList = new(CollectionGuard.MaxInitialCapacity);
+            for (int i = 0; i < count; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    return null!;
+                }
+
+                T item = elem.Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    return null!;
+                }
+
+                largeList.Add(item);
+            }
+
+            return largeList;
         }
-
-        return list;
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
     }
 
     /// <inheritdoc/>
@@ -124,36 +158,68 @@ internal sealed class ReferenceListFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public void Fill(ref DataReader reader, System.Collections.Generic.List<T> value)
     {
-        int length = reader.ReadInt32();
-
-        if (length == SerializerBounds.Null || length == 0)
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
+            return;
+        }
+
+        try
+        {
+            int length = reader.ReadInt32();
+
+            if (length == SerializerBounds.Null || length == 0)
+            {
+                value.Clear();
+                return;
+            }
+
+            if (!CollectionGuard.TryEnsureRead<T>(ref reader, length))
+            {
+                return;
+            }
+
             value.Clear();
-            return;
-        }
-
-        if (!CollectionGuard.TryEnsureRead(ref reader, length))
-        {
-            return;
-        }
-
-        value.Clear();
-        CollectionsMarshal.SetCount(value, length);
-
-        Span<T> span = CollectionsMarshal.AsSpan(value);
-        IFormatter<T> fillElem = GetElementFormatter();
-        for (int i = 0; i < length; i++)
-        {
-            if (reader.IsFailed)
+            IFormatter<T> fillElem = GetElementFormatter();
+            if (length <= CollectionGuard.MaxInitialCapacity)
             {
-                break;
+                CollectionsMarshal.SetCount(value, length);
+                Span<T> span = CollectionsMarshal.AsSpan(value);
+                for (int i = 0; i < length; i++)
+                {
+                    if (reader.IsFailed)
+                    {
+                        break;
+                    }
+
+                    span[i] = fillElem.Deserialize(ref reader);
+                    if (reader.IsFailed)
+                    {
+                        break;
+                    }
+                }
+
+                return;
             }
 
-            span[i] = fillElem.Deserialize(ref reader);
-            if (reader.IsFailed)
+            for (int i = 0; i < length; i++)
             {
-                break;
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                T item = fillElem.Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                value.Add(item);
             }
+        }
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
         }
     }
 }

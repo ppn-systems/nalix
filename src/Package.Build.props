@@ -3,9 +3,9 @@
 		<RepositoryRoot Condition="'$(RepositoryRoot)' == ''">$(MSBuildThisFileDirectory)..\</RepositoryRoot>
 
 		<PackageTags>Nalix,.NET 10,library,network,security</PackageTags>
-		<SignAssembly Condition="'$(AssemblyOriginatorKeyFile)' != ''">true</SignAssembly>
 		<AssemblyOriginatorKeyFile Condition="Exists('$(MSBuildThisFileDirectory)Nalix.snk')">$(MSBuildThisFileDirectory)Nalix.snk</AssemblyOriginatorKeyFile>
 		<AssemblyOriginatorKeyFile Condition="'$(AssemblyOriginatorKeyFile)' == '' AND Exists('$(RepositoryRoot)Nalix.snk')">$(RepositoryRoot)Nalix.snk</AssemblyOriginatorKeyFile>
+		<SignAssembly Condition="'$(AssemblyOriginatorKeyFile)' != ''">true</SignAssembly>
 
 		<DebugType>portable</DebugType>
 		<IncludeSymbols>true</IncludeSymbols>

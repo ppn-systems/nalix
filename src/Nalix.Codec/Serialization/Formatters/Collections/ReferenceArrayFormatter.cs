@@ -75,39 +75,51 @@ internal sealed class ReferenceArrayFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public T[] Deserialize(ref DataReader reader)
     {
-        int length = reader.ReadInt32();
-
-        if (length == SerializerBounds.Null)
-        {
-            return null!;
-        }
-
-        if (length == 0)
-        {
-            return [];
-        }
-
-        if (!CollectionGuard.TryEnsureRead(ref reader, length))
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return default!;
         }
 
-        T[] array = new T[length];
-        IFormatter<T> elem = GetElementFormatter();
-        for (int i = 0; i < length; i++)
+        try
         {
-            if (reader.IsFailed)
+            int length = reader.ReadInt32();
+
+            if (length == SerializerBounds.Null)
             {
                 return null!;
             }
 
-            array[i] = elem.Deserialize(ref reader);
-            if (reader.IsFailed)
+            if (length == 0)
             {
-                return null!;
+                return [];
             }
+
+            if (!CollectionGuard.TryEnsureRead<T>(ref reader, length))
+            {
+                return default!;
+            }
+
+            T[] array = new T[length];
+            IFormatter<T> elem = GetElementFormatter();
+            for (int i = 0; i < length; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    return null!;
+                }
+
+                array[i] = elem.Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    return null!;
+                }
+            }
+
+            return array;
         }
-
-        return array;
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
     }
 }

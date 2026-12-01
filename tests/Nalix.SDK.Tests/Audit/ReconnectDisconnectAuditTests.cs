@@ -68,5 +68,44 @@ public sealed class ReconnectDisconnectAuditTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task DisconnectAsync_DuringLongReconnectBackoff_CancelsImmediately()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+        using var session = new Nalix.SDK.Transport.TcpSession(new Nalix.SDK.Options.TransportOptions
+        {
+            Address = "127.0.0.1",
+            Port = port,
+            AutoReconnectEnabled = true,
+            ReconnectBaseDelayMillis = 20_000,
+            ReconnectMaxDelayMillis = 30_000,
+            ReconnectMaxAttempts = 5
+        });
+
+        TaskCompletionSource<bool> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.OnDisconnected += (_, _) => _ = disconnected.TrySetResult(true);
+
+        Task<System.Net.Sockets.Socket> acceptTask = listener.AcceptSocketAsync();
+        await session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+        using System.Net.Sockets.Socket serverSocket = await acceptTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // Close the server side so ReconnectSupervisor enters its 20s backoff delay.
+        listener.Stop();
+        serverSocket.Shutdown(System.Net.Sockets.SocketShutdown.Both);
+        serverSocket.Dispose();
+
+        Assert.True(await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await session.DisconnectAsync();
+        sw.Stop();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"DisconnectAsync waited {sw.Elapsed} instead of cancelling backoff immediately.");
+    }
+
     public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
 }

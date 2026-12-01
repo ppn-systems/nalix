@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Security;
 using Nalix.Abstractions.Validation;
@@ -190,4 +191,18 @@ public sealed partial class TransportOptions : ConfigurationLoader
     /// </summary>
     [IniComment("Current time offset in milliseconds applied by the time synchronization process")]
     public double TimeOffsetMs { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional <see cref="IThreadDispatcher"/> used to marshal session events
+    /// onto a target thread (for example a Blazor WebAssembly or MAUI UI thread).
+    /// </summary>
+    [ConfiguredIgnore]
+    public IThreadDispatcher? Dispatcher { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional callback invoked to persist a TOFU-discovered server public key
+    /// when <see cref="PersistTofuKey"/> is enabled (for example browser <c>localStorage</c> in Blazor WASM).
+    /// </summary>
+    [ConfiguredIgnore]
+    public Action<string>? TofuKeyPersister { get; set; }
 }

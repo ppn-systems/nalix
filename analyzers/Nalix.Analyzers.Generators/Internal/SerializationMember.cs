@@ -24,7 +24,7 @@ internal static class SerializationMember
             // First pass: add all members that have explicit serialization attributes
             foreach (ISymbol member in members)
             {
-                if (member is not (IPropertySymbol or IFieldSymbol) || member.IsStatic)
+                if (member is not (IPropertySymbol or IFieldSymbol) || member.IsStatic || member.IsImplicitlyDeclared)
                 {
                     continue;
                 }

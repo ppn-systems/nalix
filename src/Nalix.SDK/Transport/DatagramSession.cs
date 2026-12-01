@@ -100,6 +100,8 @@ public sealed class DatagramSession : TransportSession
 
     internal override bool HasDirectPendingDispatch => true;
 
+    internal override bool SupportsAutoReconnect => false;
+
     /// <inheritdoc/>
     public override event EventHandler? OnConnected;
 
@@ -202,12 +204,12 @@ public sealed class DatagramSession : TransportSession
                 throw new NetworkException("The datagram session was not established before the ticket expired.");
             }
 
-            this.OnConnected?.Invoke(this, EventArgs.Empty);
+            this.DispatchEvent(this.OnConnected);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
             this.Teardown(raiseDisconnected: false);
-            this.OnError?.Invoke(this, ex);
+            this.DispatchEvent(this.OnError, ex);
             throw ex as NetworkException ?? new NetworkException($"Datagram session failed: {ex.Message}", ex);
         }
         finally
@@ -319,6 +321,52 @@ public sealed class DatagramSession : TransportSession
     }
 
     /// <inheritdoc/>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2215:Dispose methods should call base class dispose",
+        Justification = "Replaces the base disconnect (DisconnectAsync) with one that also waits for the receive loop.")]
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        if (Volatile.Read(ref _disposed) == 1)
+        {
+            return;
+        }
+
+        this.MarkIntentionalDisconnect();
+        await _connectionLock.WaitAsync().ConfigureAwait(false);
+        Task? loopTask;
+        try
+        {
+            lock (_engineLock)
+            {
+                loopTask = _loopTask;
+                if (_engine is { State: < DatagramEngineState.Draining } engine)
+                {
+                    long now = DatagramEngine.NowMicros();
+                    engine.Close(DatagramCloseCode.NoError, null, now);
+                    this.SendAllLocked(now);
+                }
+            }
+
+            this.Teardown(raiseDisconnected: true);
+        }
+        finally
+        {
+            _ = this.ConsumeIntentionalDisconnect();
+            _ = _connectionLock.Release();
+        }
+
+        if (loopTask is { IsCompleted: false })
+        {
+            try
+            {
+                await loopTask.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+            }
+        }
+    }
+
+    /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
         if (!disposing || Interlocked.CompareExchange(ref _disposed, 1, 0) != 0)
@@ -395,6 +443,18 @@ public sealed class DatagramSession : TransportSession
             catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused or SocketError.MessageSize)
             {
                 continue; // ICMP errors are not authenticated: ignore them.
+            }
+            catch (SocketException ex)
+            {
+                this.DispatchEvent(this.OnError, ex);
+                this.Teardown(raiseDisconnected: !this.IsDisconnectSuppressed, ex);
+                return;
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                this.DispatchEvent(this.OnError, ex);
+                this.Teardown(raiseDisconnected: !this.IsDisconnectSuppressed, ex);
+                return;
             }
 
             lock (_engineLock)
@@ -620,12 +680,12 @@ public sealed class DatagramSession : TransportSession
                 if (FramePipeline.TryProcessInbound(ref current, this.State.Secret.AsSpan(), this.Options.Algorithm, out _))
                 {
                     this.DispatchPendingMessage(current);
-                    this.OnMessageReceived?.Invoke(this, current);
+                    this.DispatchLeaseEvent(this.OnMessageReceived, current);
                 }
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
-                this.OnError?.Invoke(this, ex);
+                this.DispatchEvent(this.OnError, ex);
             }
             finally
             {
@@ -690,7 +750,7 @@ public sealed class DatagramSession : TransportSession
                 ? new("The datagram session was disconnected.")
                 : new("The datagram session was disconnected.", reason);
             this.DispatchPendingDisconnect(error);
-            this.OnDisconnected?.Invoke(this, error);
+            this.RaiseDisconnected(this.OnDisconnected, error);
         }
     }
 

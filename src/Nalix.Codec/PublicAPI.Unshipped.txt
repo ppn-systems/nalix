@@ -79,6 +79,9 @@ static Nalix.Codec.Transforms.FrameTransformer.Decrypt(Nalix.Abstractions.LeaseR
 static Nalix.Codec.Transforms.FrameTransformer.Encrypt(Nalix.Abstractions.LeaseRef src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, uint? seq, Nalix.Abstractions.Security.CipherSuiteType suite) -> void
 static Nalix.Codec.Transforms.FrameTransformer.TryDecompress(Nalix.Abstractions.LeaseRef src, Nalix.Abstractions.IBufferLease! dest) -> bool
 static Nalix.Codec.Transforms.FrameTransformer.TryDecrypt(Nalix.Abstractions.LeaseRef src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq) -> bool
+static Nalix.Codec.Serialization.FormatterProvider.EnterReadDepth(ref Nalix.Environment.Memory.DataReader reader) -> bool
+static Nalix.Codec.Serialization.FormatterProvider.ExitReadDepth() -> void
+static Nalix.Codec.Serialization.FormatterProvider.RegisterExtraCollections<T>() -> void
 *REMOVED*static Nalix.Codec.Transforms.FrameCipher.DecryptFrame(Nalix.Abstractions.IBufferLease! src, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq) -> Nalix.Abstractions.IBufferLease!
 *REMOVED*static Nalix.Codec.Transforms.FrameCipher.EncryptFrame(Nalix.Abstractions.IBufferLease! src, System.ReadOnlySpan<byte> key, uint? seq, Nalix.Abstractions.Security.CipherSuiteType suite) -> Nalix.Abstractions.IBufferLease!
 *REMOVED*static Nalix.Codec.Transforms.FrameCipher.TryDecryptFrame(Nalix.Abstractions.IBufferLease! src, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq, out Nalix.Abstractions.IBufferLease? dest) -> bool

@@ -168,4 +168,57 @@ public sealed class RpcClientGeneratorTests
         Assert.Empty(result.GeneratedSources);
         Assert.Empty(result.GeneratorDiagnostics);
     }
+
+    [Fact]
+    public void Generate_PredicateCancellationEncryptAndStringDefault_ForwardsAllArguments()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.SDK.Options;
+            using Nalix.SDK.Transport.Rpc;
+
+            namespace GenHarness.Rpc;
+
+            public sealed class EchoRequest : PacketBase<EchoRequest>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0101;
+            }
+
+            public sealed class EchoReply : PacketBase<EchoReply>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0102;
+            }
+
+            public sealed class EchoChunk : PacketBase<EchoChunk>, IPacketStaticOpcode, IPacketStreamable
+            {
+                public static ushort StaticOpCode => 0x0103;
+            }
+
+            [RpcService]
+            public interface IAdvancedRpcService
+            {
+                Task PingAsync(EchoRequest request, bool? encrypt = true, CancellationToken ct = default);
+                Task<EchoReply> RequestAsync(EchoRequest request, Func<EchoReply, bool>? filter = null, string? tag = "v1", CancellationToken ct = default);
+                RpcCall<EchoReply> CallAsync(EchoRequest request, RequestOptions? options, Func<EchoReply, bool>? filter, bool? encrypt = true, CancellationToken ct = default);
+                RpcStream<EchoChunk> StreamAsync(EchoRequest request, RequestOptions? options, Func<EchoChunk, bool>? filter, CancellationToken ct = default);
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        var generated = Assert.Single(result.GeneratedSources);
+
+        Assert.Contains("_session.SendAsync(request, encrypt: encrypt, ct: ct)", generated.Text);
+        Assert.Contains("WithEncrypt(__encrypt)", generated.Text);
+        Assert.Contains("filter, ct).AsTask()", generated.Text);
+        Assert.Contains("return new RpcCall<GenHarness.Rpc.EchoReply>(_session, request, (encrypt is bool __encrypt ? (options ?? RequestOptions.Default).WithEncrypt(__encrypt) : options), filter, ct);", generated.Text);
+        Assert.Contains("return new RpcStream<GenHarness.Rpc.EchoChunk>(_session, request, options, filter, ct);", generated.Text);
+        Assert.Contains("\"v1\"", generated.Text);
+    }
 }
