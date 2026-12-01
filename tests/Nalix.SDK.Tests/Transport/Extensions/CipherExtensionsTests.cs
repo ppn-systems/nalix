@@ -2,7 +2,9 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Threading;
 using System.Threading.Tasks;
+using Nalix.Abstractions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
@@ -70,6 +72,87 @@ public sealed class CipherExtensionsTests : IDisposable
         {
             await app.DeactivateAsync();
         }
+    }
+
+    [Fact]
+    public async Task UpdateCipherAsync_SwitchesAlgorithmBeforeSendAsyncReturnsToCaller()
+    {
+        ImmediateAckSession session = new();
+        session.Options.Algorithm = CipherSuiteType.Chacha20Poly1305;
+
+        await session.UpdateCipherAsync(CipherSuiteType.Salsa20Poly1305, timeoutMs: 1000);
+
+        Assert.Equal(CipherSuiteType.Salsa20Poly1305, session.Options.Algorithm);
+        Assert.True(session.UsedSendThenSwitch);
+    }
+
+    [Fact]
+    public async Task UpdateCipherAsync_OnDatagramSession_ThrowsWithoutMutatingStreamAlgorithm()
+    {
+        using var tcp = new TcpSession(new TransportOptions { Algorithm = CipherSuiteType.Chacha20Poly1305 });
+        using var udp = new DatagramSession(tcp);
+
+        _ = await Assert.ThrowsAsync<NotSupportedException>(async () =>
+            await udp.UpdateCipherAsync(CipherSuiteType.Salsa20Poly1305, timeoutMs: 200));
+
+        Assert.Equal(CipherSuiteType.Chacha20Poly1305, tcp.Options.Algorithm);
+    }
+
+    private sealed class ImmediateAckSession : TransportSession
+    {
+        public bool UsedSendThenSwitch { get; private set; }
+
+        public override TransportOptions Options { get; } = new();
+        public override bool IsConnected => true;
+        internal override bool HasDirectPendingDispatch => true;
+
+#pragma warning disable CS0067
+        public override event EventHandler? OnConnected;
+        public override event EventHandler<Exception>? OnDisconnected;
+        public override event EventHandler<IBufferLease>? OnMessageReceived;
+        public override event EventHandler<Exception>? OnError;
+#pragma warning restore CS0067
+
+        public override Task ConnectAsync(string? host = null, ushort? port = null, CancellationToken ct = default) => Task.CompletedTask;
+        public override Task DisconnectAsync() => Task.CompletedTask;
+        public override void ResetSequenceCounters() { }
+
+        public override Task SendAsync(IPacket packet, CancellationToken ct = default)
+        {
+            this.DispatchAck((Control)packet);
+            return Task.CompletedTask;
+        }
+
+        public override Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default) => this.SendAsync(packet, ct);
+        public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default) => Task.CompletedTask;
+
+        internal override async Task SendThenSwitchAsync(IPacket packet, Action afterWrite, CancellationToken ct)
+        {
+            this.UsedSendThenSwitch = true;
+            afterWrite();
+            this.DispatchAck((Control)packet);
+            await Task.CompletedTask;
+        }
+
+        private void DispatchAck(Control request)
+        {
+            // Simulate the server responding with CIPHER_UPDATE_ACK encrypted under the new cipher immediately
+            // after the request hits the wire. If Algorithm hasn't switched yet, the client cannot accept it.
+            if (this.Options.Algorithm != CipherSuiteType.Salsa20Poly1305)
+            {
+                return;
+            }
+
+            using PacketScope<Control> ackScope = PacketFactory<Control>.Acquire();
+            Control ack = ackScope.Value;
+            ack.Initialize(ControlType.CIPHER_UPDATE_ACK, request.SequenceId, PacketFlags.SYSTEM, ProtocolReason.NONE);
+
+            byte[] raw = ack.Serialize();
+            using var lease = Nalix.Environment.Memory.BufferLease.CopyFrom(raw);
+            this.DispatchPendingMessage(lease);
+        }
+
+        protected override void Dispose(bool disposing) { }
     }
 
     public void Dispose() => InstanceManager.Instance.Clear(dispose: false);

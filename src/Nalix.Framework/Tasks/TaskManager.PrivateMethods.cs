@@ -728,9 +728,9 @@ public partial class TaskManager
                 }
                 else
                 {
-                    // If the job fell behind, skip the missed slots instead of replaying every one.
-                    long missed = ((-delayTicks) + step - 1) / step;
-                    next += (missed + 1) * step;
+                    // If the job fell behind, advance past any skipped slots; finally adds the final step.
+                    long missed = (-delayTicks) / step;
+                    next += missed * step;
                 }
 
                 if (s.Options.NonReentrant)
@@ -752,7 +752,6 @@ public partial class TaskManager
                 {
                     if (s.IsPaused)
                     {
-                        next += step;
                         continue;
                     }
 

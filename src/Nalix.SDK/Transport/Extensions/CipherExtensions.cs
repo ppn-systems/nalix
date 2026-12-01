@@ -8,6 +8,7 @@ using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
+using Nalix.Environment.Random;
 using Nalix.SDK.Transport.Internal;
 
 namespace Nalix.SDK.Transport.Extensions;
@@ -27,6 +28,7 @@ public static class CipherExtensions
     /// <param name="ct">A cancellation token for the operation.</param>
     /// <returns>A task representing the async operation.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="session"/> is null.</exception>
+    /// <exception cref="NotSupportedException">Thrown if <paramref name="session"/> is a <see cref="DatagramSession"/>.</exception>
     /// <exception cref="NetworkException">Thrown if the session is not connected.</exception>
     public static async ValueTask UpdateCipherAsync(
         this ITransportSession session,
@@ -36,7 +38,15 @@ public static class CipherExtensions
     {
         ArgumentNullException.ThrowIfNull(session);
 
-        ushort seq = (ushort)Random.Shared.Next(1, ushort.MaxValue);
+        if (session is DatagramSession)
+        {
+            throw new NotSupportedException("Datagram sessions always use ChaCha20-Poly1305 and do not support dynamic cipher switching.");
+        }
+
+        TransportSession? transport = session as TransportSession;
+        ushort seq = transport is not null
+            ? transport.NextSequenceId()
+            : (ushort)Csprng.GetInt32(1, ushort.MaxValue + 1);
         CipherSuiteType previousCipher = session.Options.Algorithm;
 
         // HACK: Payload Overloading.
@@ -48,11 +58,18 @@ public static class CipherExtensions
             .WithReason((ProtocolReason)cipherSuite)
             .Build();
 
+        bool switched = false;
+
+        void SWITCH_CIPHER()
+        {
+            session.Options.Algorithm = cipherSuite;
+            switched = true;
+        }
+
         // Use PacketAwaiter directly to tightly orchestrate the switch: 
         // 1. Subscribe Event
-        // 2. Send (Encrypted with Old Cipher)
-        // 3. Switch Local Session Algorithm (New Cipher)
-        // 4. Await Server's ACK (Which will be encrypted with New Cipher)
+        // 2. Send (Encrypted with Old Cipher) and atomically switch local algorithm under the send lock
+        // 3. Await Server's ACK (Which will be encrypted with New Cipher)
         try
         {
             _ = await PacketAwaiter.AwaitAsync<Control>(
@@ -61,14 +78,24 @@ public static class CipherExtensions
                 timeoutMs: timeoutMs,
                 sendAsync: async token =>
                 {
-                    await session.SendAsync(req, token).ConfigureAwait(false);
-                    session.Options.Algorithm = cipherSuite;
+                    if (transport is not null)
+                    {
+                        await transport.SendThenSwitchAsync(req, SWITCH_CIPHER, token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await session.SendAsync(req, token).ConfigureAwait(false);
+                        SWITCH_CIPHER();
+                    }
                 },
                 ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            RestoreCipher(session, previousCipher);
+            if (switched && transport is not { DeliversRekeyReliably: true })
+            {
+                RestoreCipher(session, previousCipher);
+            }
             throw;
         }
     }

@@ -196,9 +196,19 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
         // Initialize for full pipeline execution.
         // Terminal handler info is stored as typed fields — no delegate allocation.
-        runner.Initialize(this, snapshot, context, dispatch, descriptor, ct);
+        ValueTask pending;
+        try
+        {
+            runner.Initialize(this, snapshot, context, dispatch, descriptor, ct);
+            pending = runner.RunAsync();
+        }
+        catch
+        {
+            this.RETURN_RUNNER_SYNC(runner);
+            this.RECORD_EXECUTION(startTicks);
+            throw;
+        }
 
-        ValueTask pending = runner.RunAsync();
         if (pending.IsCompletedSuccessfully)
         {
             try
@@ -210,9 +220,9 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             finally
             {
                 this.RETURN_RUNNER_SYNC(runner);
+                this.RECORD_EXECUTION(startTicks);
             }
 
-            this.RECORD_EXECUTION(startTicks);
             return ValueTask.CompletedTask;
         }
 

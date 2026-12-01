@@ -416,4 +416,45 @@ public sealed partial class TaskManagerTests
 
         Assert.Null(ex);
     }
+
+    [Fact]
+    public async Task ScheduleRecurring_WhenPausedAcrossOneTick_ResumesOnNextSingleInterval()
+    {
+        using TaskManager manager = this.CreateManager();
+        int runs = 0;
+        TaskCompletionSource<bool> firstRun = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> secondRun = TaskManagerTestHost.CreateCompletionSource<bool>();
+        IRecurringHandle? handle = null;
+
+        handle = manager.ScheduleRecurring(
+            "recurring.pause.single.skip",
+            TimeSpan.FromMilliseconds(300),
+            cancellationToken =>
+            {
+                int count = Interlocked.Increment(ref runs);
+                if (count == 1)
+                {
+                    manager.PauseRecurring("recurring.pause.single.skip");
+                    _ = firstRun.TrySetResult(true);
+                }
+                else if (count == 2)
+                {
+                    _ = secondRun.TrySetResult(true);
+                }
+                return ValueTask.CompletedTask;
+            },
+            new RecurringOptions { Jitter = TimeSpan.Zero, NonReentrant = false });
+
+        // Wait for run 1 at ~300ms (which pauses the job).
+        _ = await firstRun.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Sleep past the ~600ms skipped tick (~380ms -> t~680ms), then resume before ~900ms.
+        await Task.Delay(380);
+        manager.ResumeRecurring(handle.Name);
+
+        // With single-step advance in finally, run 2 fires at ~900ms (~220ms after resume).
+        // With the double-advance bug, next jumped to ~1200ms so waiting 400ms (~1080ms) times out.
+        _ = await secondRun.Task.WaitAsync(TimeSpan.FromMilliseconds(400));
+        manager.CancelRecurring(handle.Name);
+    }
 }

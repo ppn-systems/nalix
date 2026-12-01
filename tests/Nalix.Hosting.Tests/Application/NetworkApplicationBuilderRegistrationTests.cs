@@ -116,6 +116,19 @@ public sealed class NetworkApplicationBuilderRegistrationTests
     }
 
     [Fact]
+    public void CreateProtocol_WithDispatchAndLoggerConstructor_PassesDispatchAndLogger()
+    {
+        var mockDispatch = new StubPacketDispatch();
+
+        IProtocol protocol = InvokeCreateProtocol<TestProtocolWithDispatchAndLogger>(mockDispatch);
+
+        protocol.Should().NotBeNull();
+        protocol.Should().BeOfType<TestProtocolWithDispatchAndLogger>();
+        ((TestProtocolWithDispatchAndLogger)protocol).ReceivedDispatch.Should().BeSameAs(mockDispatch);
+        ((TestProtocolWithDispatchAndLogger)protocol).ReceivedLogger.Should().NotBeNull();
+    }
+
+    [Fact]
     public void CreateProtocol_WithoutDispatchConstructor_UsesParameterlessCtor()
     {
         var mockDispatch = new StubPacketDispatch();
@@ -190,6 +203,23 @@ public sealed class NetworkApplicationBuilderRegistrationTests
         public TestProtocolWithDispatch(IPacketDispatch dispatch)
         {
             ReceivedDispatch = dispatch;
+        }
+
+        public override void ProcessMessage(object? sender, IConnectionEventArgs args) { }
+    }
+
+    [Nalix.Abstractions.Injection.Injectable]
+    internal sealed class TestProtocolWithDispatchAndLogger : Protocol
+    {
+        public IPacketDispatch? ReceivedDispatch { get; }
+        public Microsoft.Extensions.Logging.ILogger? ReceivedLogger { get; }
+        public override IFrameProcessor FrameProcessor => null!;
+        public override Nalix.Abstractions.Networking.Protocols.IOpCodeExtractor OpCodeExtractor => null!;
+
+        public TestProtocolWithDispatchAndLogger(IPacketDispatch dispatch, Microsoft.Extensions.Logging.ILogger logger)
+        {
+            ReceivedDispatch = dispatch;
+            ReceivedLogger = logger;
         }
 
         public override void ProcessMessage(object? sender, IConnectionEventArgs args) { }
