@@ -320,6 +320,8 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
         }
     }
 
+    internal virtual bool SupportsAutoReconnect => true;
+
     /// <summary>
     /// Gets the reconnect supervisor for this session. Always created in the constructor so
     /// <see cref="OnDisconnected"/> is subscribed from the start and <see cref="WaitUntilReadyAsync"/>
@@ -338,6 +340,7 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     {
         _ = Interlocked.Exchange(ref _intentionalDisconnect, 1);
         _ = Interlocked.Increment(ref _intentionalDisconnectEpoch);
+        this.ReconnectSupervisor.CancelPendingReconnect();
     }
 
     /// <summary>
@@ -382,7 +385,117 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
 
         if (Volatile.Read(ref _deferReadyCount) == 0)
         {
-            this.OnReady?.Invoke(this, EventArgs.Empty);
+            this.DispatchEvent(this.OnReady);
+        }
+    }
+
+    /// <summary>
+    /// Invokes <paramref name="action"/> via <see cref="Options.TransportOptions.Dispatcher"/> when a custom
+    /// dispatcher is configured, or runs it inline otherwise.
+    /// </summary>
+    private protected void DispatchToThread(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        if (this.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
+        {
+            dispatcher.Post(action);
+        }
+        else
+        {
+            action();
+        }
+    }
+
+    /// <summary>
+    /// Raises an <see cref="EventHandler"/> using <see cref="Options.TransportOptions.Dispatcher"/> when configured.
+    /// </summary>
+    private protected void DispatchEvent(EventHandler? handler)
+    {
+        if (handler is null)
+        {
+            return;
+        }
+
+        if (this.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
+        {
+            dispatcher.Post(() => handler.Invoke(this, EventArgs.Empty));
+        }
+        else
+        {
+            handler.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Raises an <see cref="EventHandler{TEventArgs}"/> using <see cref="Options.TransportOptions.Dispatcher"/> when configured.
+    /// </summary>
+    private protected void DispatchEvent<TEventArgs>(EventHandler<TEventArgs>? handler, TEventArgs args)
+    {
+        if (handler is null)
+        {
+            return;
+        }
+
+        if (this.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
+        {
+            dispatcher.Post(() => handler.Invoke(this, args));
+        }
+        else
+        {
+            handler.Invoke(this, args);
+        }
+    }
+
+    /// <summary>
+    /// Raises <see cref="OnDisconnected"/> while keeping <see cref="ReconnectSupervisor"/> synchronized on the caller thread.
+    /// </summary>
+    private protected void RaiseDisconnected(EventHandler<Exception>? handler, Exception error)
+    {
+        if (this.SupportsAutoReconnect)
+        {
+            this.ReconnectSupervisor.HandleTransportDisconnected(error);
+        }
+
+        this.DispatchEvent(handler, error);
+    }
+
+    /// <summary>
+    /// Raises <see cref="OnMessageReceived"/>, retaining <paramref name="lease"/> across thread dispatch if needed.
+    /// </summary>
+    private protected void DispatchLeaseEvent(EventHandler<IBufferLease>? handler, [Borrowed] IBufferLease lease)
+    {
+        if (handler is null)
+        {
+            return;
+        }
+
+        if (this.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
+        {
+            lease.Retain();
+            try
+            {
+                dispatcher.Post(() =>
+                {
+                    try
+                    {
+                        handler.Invoke(this, lease);
+                    }
+                    finally
+                    {
+                        lease.Dispose();
+                    }
+                });
+            }
+            catch
+            {
+                lease.Dispose();
+                throw;
+            }
+        }
+        else
+        {
+            handler.Invoke(this, lease);
         }
     }
 
@@ -593,7 +706,7 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     /// <param name="ct">The token to observe while waiting.</param>
     /// <exception cref="TimeoutException">Auto-reconnect exhausted its configured attempts.</exception>
     public Task WaitUntilReadyAsync(CancellationToken ct = default)
-        => this.ReconnectSupervisor.ReadyAsync(ct);
+        => this.SupportsAutoReconnect ? this.ReconnectSupervisor.ReadyAsync(ct) : Task.CompletedTask;
 
     #endregion Properties
 

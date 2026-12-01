@@ -251,7 +251,7 @@ public class WebSocketSession : TransportSession
             connected = true;
             if (raiseConnected)
             {
-                this.OnConnected?.Invoke(this, EventArgs.Empty);
+                this.DispatchEvent(this.OnConnected);
             }
 
             _loopCts = new CancellationTokenSource();
@@ -274,7 +274,7 @@ public class WebSocketSession : TransportSession
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Session.ConnectFailed, new DiagnosticLog("SDK.WebSocketSession:Connect", "connect-failed", ex));
             }
-            this.OnError?.Invoke(this, ex);
+            this.DispatchEvent(this.OnError, ex);
             throw new NetworkException($"WebSocket Connection failed: {ex.Message}", ex);
         }
         finally
@@ -352,7 +352,7 @@ public class WebSocketSession : TransportSession
         {
             if (Volatile.Read(ref _disposed) == 0)
             {
-                this.OnError?.Invoke(this, ex);
+                this.DispatchEvent(this.OnError, ex);
             }
         }
         finally
@@ -374,7 +374,7 @@ public class WebSocketSession : TransportSession
             {
                 if (Volatile.Read(ref _disposed) == 0)
                 {
-                    this.OnError?.Invoke(this, ex);
+                    this.DispatchEvent(this.OnError, ex);
                 }
             }
 
@@ -397,7 +397,7 @@ public class WebSocketSession : TransportSession
             // OnDisconnected per real transport close" not a guarantee callers can build on.
             if (raiseDisconnected)
             {
-                this.OnDisconnected?.Invoke(this, disconnectEx);
+                this.RaiseDisconnected(this.OnDisconnected, disconnectEx);
             }
         }
 
@@ -415,7 +415,7 @@ public class WebSocketSession : TransportSession
             {
                 if (Volatile.Read(ref _disposed) == 0)
                 {
-                    this.OnError?.Invoke(this, ex);
+                    this.DispatchEvent(this.OnError, ex);
                 }
             }
         }
@@ -519,7 +519,7 @@ public class WebSocketSession : TransportSession
     /// <inheritdoc/>
     private protected override async Task FaultFromKeepAliveAsync(Exception ex)
     {
-        this.OnError?.Invoke(this, ex);
+        this.DispatchEvent(this.OnError, ex);
         await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true).ConfigureAwait(false);
     }
 
@@ -549,7 +549,7 @@ public class WebSocketSession : TransportSession
         {
             DiagnosticsEvents.Write(DiagnosticsEvents.Session.TransportError, new DiagnosticLog("SDK.WebSocketSession:HandleError", "transport-error", ex));
         }
-        this.OnError?.Invoke(this, ex);
+        this.DispatchEvent(this.OnError, ex);
         // Do not go through the public DisconnectAsync() path — that marks the disconnect as
         // intentional (app-initiated), which would suppress auto-reconnect for what is actually
         // an unexpected fault.
@@ -561,57 +561,60 @@ public class WebSocketSession : TransportSession
         try
         {
             this.DispatchPendingMessage(lease);
-            this.OnMessageReceived?.Invoke(this, lease);
+            this.DispatchLeaseEvent(this.OnMessageReceived, lease);
 
             if (this.OnMessageAsync is { } asyncHandler)
             {
                 lease.Retain();
 
-                Task dispatchTask;
-                try
+                this.DispatchToThread(() =>
                 {
-                    dispatchTask = asyncHandler(lease.Memory);
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    lease.Dispose();
-                    this.OnError?.Invoke(this, ex);
-                    return;
-                }
-
-                if (dispatchTask.IsCompletedSuccessfully)
-                {
-                    lease.Dispose();
-                }
-                else
-                {
-                    _ = dispatchTask.ContinueWith(static (task, state) =>
+                    Task dispatchTask;
+                    try
                     {
-                        if (state is not Tuple<WebSocketSession, IBufferLease> payload)
-                        {
-                            return;
-                        }
+                        dispatchTask = asyncHandler(lease.Memory);
+                    }
+                    catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                    {
+                        lease.Dispose();
+                        this.DispatchEvent(this.OnError, ex);
+                        return;
+                    }
 
-                        WebSocketSession self = payload.Item1;
-                        IBufferLease retained = payload.Item2;
-                        try
+                    if (dispatchTask.IsCompletedSuccessfully)
+                    {
+                        lease.Dispose();
+                    }
+                    else
+                    {
+                        _ = dispatchTask.ContinueWith(static (task, state) =>
                         {
-                            if (task.Exception?.GetBaseException() is Exception ex)
+                            if (state is not Tuple<WebSocketSession, IBufferLease> payload)
                             {
-                                self.OnError?.Invoke(self, ex);
+                                return;
                             }
-                        }
-                        finally
-                        {
-                            retained.Dispose();
-                        }
-                    }, Tuple.Create(this, lease), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                }
+
+                            WebSocketSession self = payload.Item1;
+                            IBufferLease retained = payload.Item2;
+                            try
+                            {
+                                if (task.Exception?.GetBaseException() is Exception ex)
+                                {
+                                    self.DispatchEvent(self.OnError, ex);
+                                }
+                            }
+                            finally
+                            {
+                                retained.Dispose();
+                            }
+                        }, Tuple.Create(this, lease), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+                });
             }
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            this.OnError?.Invoke(this, ex);
+            this.DispatchEvent(this.OnError, ex);
         }
     }
 

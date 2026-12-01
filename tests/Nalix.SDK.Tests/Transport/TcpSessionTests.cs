@@ -185,6 +185,94 @@ public sealed class TcpSessionTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task ConnectAsync_IPv6Loopback_AndCustomDispatcher_MarshalsEventsAndRetainsLease()
+    {
+        if (!global::System.Net.Sockets.Socket.OSSupportsIPv6)
+        {
+            return;
+        }
+
+        using var listener = new global::System.Net.Sockets.TcpListener(global::System.Net.IPAddress.IPv6Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((global::System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+        AsyncCaptureDispatcher dispatcher = new();
+        TransportOptions opts = new()
+        {
+            Address = "::1",
+            Port = port,
+            AutoReconnectEnabled = false,
+            Dispatcher = dispatcher
+        };
+
+        using TcpSession client = new(opts);
+        TaskCompletionSource<bool> connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<byte[]> received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        client.OnConnected += (_, _) => _ = connected.TrySetResult(true);
+        client.OnMessageReceived += (_, lease) => _ = received.TrySetResult(lease.Span.ToArray());
+        client.OnDisconnected += (_, _) => _ = disconnected.TrySetResult(true);
+
+        Task<global::System.Net.Sockets.Socket> acceptTask = listener.AcceptSocketAsync();
+        await client.ConnectAsync(ct: TestContext.Current.CancellationToken);
+        using global::System.Net.Sockets.Socket serverSocket = await acceptTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(global::System.Net.Sockets.AddressFamily.InterNetworkV6, serverSocket.AddressFamily);
+        Assert.True(await connected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        byte[] payload = new byte[32];
+        for (int i = 12; i < payload.Length; i++)
+        {
+            payload[i] = (byte)(i + 1);
+        }
+
+        byte[] wireFrame = new byte[TcpSession.HeaderSize + payload.Length];
+        global::System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(wireFrame, (ushort)wireFrame.Length);
+        payload.CopyTo(wireFrame, TcpSession.HeaderSize);
+
+        _ = await serverSocket.SendAsync(wireFrame, global::System.Net.Sockets.SocketFlags.None, TestContext.Current.CancellationToken);
+
+        byte[] delivered = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(payload, delivered);
+
+        serverSocket.Shutdown(global::System.Net.Sockets.SocketShutdown.Both);
+        serverSocket.Dispose();
+
+        Assert.True(await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        await dispatcher.DrainAsync();
+        Assert.True(dispatcher.PostCount >= 3);
+        Assert.Empty(dispatcher.Errors);
+    }
+
+    private sealed class AsyncCaptureDispatcher : Nalix.SDK.IThreadDispatcher
+    {
+        private int _postCount;
+        private readonly global::System.Collections.Concurrent.ConcurrentQueue<Task> _tasks = new();
+        public global::System.Collections.Concurrent.ConcurrentQueue<Exception> Errors { get; } = new();
+        public int PostCount => Volatile.Read(ref _postCount);
+
+        public void Post(Action action)
+        {
+            _ = Interlocked.Increment(ref _postCount);
+            _tasks.Enqueue(Task.Run(async () =>
+            {
+                await Task.Delay(25).ConfigureAwait(false);
+                try
+                {
+                    action();
+                }
+                catch (Exception ex)
+                {
+                    this.Errors.Enqueue(ex);
+                }
+            }));
+        }
+
+        public Task DrainAsync() => Task.WhenAll([.. _tasks]);
+    }
+
     // Subscribes to every SDK diagnostic while these tests run, so the diagnostics on the reconnect, resume,
     // handshake and request paths they take are built and written (and cannot throw) instead of skipped.
     private readonly DiagnosticCapture _diagnostics = new(string.Empty);

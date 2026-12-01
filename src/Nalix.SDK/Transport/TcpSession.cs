@@ -167,8 +167,8 @@ public class TcpSession : TransportSession
 
             // Sequence counters are not reset here: a resume continues them, and a full handshake resets them.
 
-            // Initialize socket with NoDelay to reduce latency
-            _socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = this.Options.NoDelay };
+            // Initialize socket with IPv6/DualStack support (or parsed literal family) and NoDelay to reduce latency
+            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay);
 
             using CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (this.Options.ConnectTimeoutMillis > 0)
@@ -194,7 +194,7 @@ public class TcpSession : TransportSession
             connected = true;
             if (raiseConnected)
             {
-                this.OnConnected?.Invoke(this, EventArgs.Empty);
+                this.DispatchEvent(this.OnConnected);
             }
 
             // Start background worker for reading frames
@@ -211,7 +211,7 @@ public class TcpSession : TransportSession
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Session.ConnectFailed, new DiagnosticLog("SDK.TcpSession:Connect", $"connect-failed host={effectiveHost} port={effectivePort}", ex));
             }
-            this.OnError?.Invoke(this, ex);
+            this.DispatchEvent(this.OnError, ex);
             throw new NetworkException($"Connection failed: {ex.Message}", ex);
         }
         finally
@@ -256,8 +256,8 @@ public class TcpSession : TransportSession
 
             // Sequence counters are not reset here: a resume continues them, and a full handshake resets them.
 
-            // Initialize socket with NoDelay to reduce latency
-            _socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = this.Options.NoDelay };
+            // Initialize socket with IPv6/DualStack support (or parsed literal family) and NoDelay to reduce latency
+            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay);
 
             using CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (this.Options.ConnectTimeoutMillis > 0)
@@ -284,7 +284,7 @@ public class TcpSession : TransportSession
             _ = await _socket.SendAsync(proxyProtocolV2, SocketFlags.None, connectCts.Token).ConfigureAwait(false);
 
             connected = true;
-            this.OnConnected?.Invoke(this, EventArgs.Empty);
+            this.DispatchEvent(this.OnConnected);
 
             // Start background worker for reading frames
             _loopCts = new CancellationTokenSource();
@@ -300,7 +300,7 @@ public class TcpSession : TransportSession
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Session.ConnectFailed, new DiagnosticLog("SDK.TcpSession:Connect", $"connect-failed host={(string.IsNullOrWhiteSpace(host) ? this.Options.Address : host)} port={port ?? this.Options.Port} proxy-v2=true", ex));
             }
-            this.OnError?.Invoke(this, ex);
+            this.DispatchEvent(this.OnError, ex);
             throw new NetworkException($"Connection failed: {ex.Message}", ex);
         }
         finally
@@ -370,7 +370,7 @@ public class TcpSession : TransportSession
         {
             if (Volatile.Read(ref _disposed) == 0)
             {
-                this.OnError?.Invoke(this, ex);
+                this.DispatchEvent(this.OnError, ex);
             }
         }
         finally
@@ -391,14 +391,14 @@ public class TcpSession : TransportSession
             {
                 if (Volatile.Read(ref _disposed) == 0)
                 {
-                    this.OnError?.Invoke(this, ex);
+                    this.DispatchEvent(this.OnError, ex);
                 }
             }
             catch (ObjectDisposedException ex)
             {
                 if (Volatile.Read(ref _disposed) == 0)
                 {
-                    this.OnError?.Invoke(this, ex);
+                    this.DispatchEvent(this.OnError, ex);
                 }
             }
 
@@ -414,7 +414,7 @@ public class TcpSession : TransportSession
 
             if (raiseDisconnected)
             {
-                this.OnDisconnected?.Invoke(this, disconnectEx);
+                this.RaiseDisconnected(this.OnDisconnected, disconnectEx);
             }
         }
 
@@ -428,7 +428,7 @@ public class TcpSession : TransportSession
             {
                 if (Volatile.Read(ref _disposed) == 0)
                 {
-                    this.OnError?.Invoke(this, ex);
+                    this.DispatchEvent(this.OnError, ex);
                 }
             }
         }
@@ -542,6 +542,11 @@ public class TcpSession : TransportSession
 
     #region Private
 
+    private static Socket CreateTcpSocket(string host, bool noDelay)
+        => IPAddress.TryParse(host, out IPAddress? ip)
+            ? new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = noDelay }
+            : new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = noDelay };
+
     private void HandleError(Exception ex, Socket? originatingSocket = null)
     {
         if (originatingSocket is not null && !ReferenceEquals(Volatile.Read(ref _socket), originatingSocket))
@@ -553,7 +558,7 @@ public class TcpSession : TransportSession
         {
             DiagnosticsEvents.Write(DiagnosticsEvents.Session.TransportError, new DiagnosticLog("SDK.TcpSession:HandleError", "transport-error", ex));
         }
-        this.OnError?.Invoke(this, ex);
+        this.DispatchEvent(this.OnError, ex);
         // Do not go through the public DisconnectAsync() path — that marks the disconnect as
         // intentional (app-initiated), which would suppress auto-reconnect for what is actually
         // an unexpected fault.
@@ -569,58 +574,61 @@ public class TcpSession : TransportSession
         {
             // Direct synchronous dispatch (hot path for benchmarks)
             this.DispatchPendingMessage(lease);
-            this.OnMessageReceived?.Invoke(this, lease);
+            this.DispatchLeaseEvent(this.OnMessageReceived, lease);
 
             // Concurrent asynchronous dispatch
             if (this.OnMessageAsync is { } asyncHandler)
             {
                 lease.Retain();
 
-                Task dispatchTask;
-                try
+                this.DispatchToThread(() =>
                 {
-                    dispatchTask = asyncHandler(lease.Memory);
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    lease.Dispose();
-                    this.OnError?.Invoke(this, ex);
-                    return;
-                }
-
-                if (dispatchTask.IsCompletedSuccessfully)
-                {
-                    lease.Dispose();
-                }
-                else
-                {
-                    _ = dispatchTask.ContinueWith(static (task, state) =>
+                    Task dispatchTask;
+                    try
                     {
-                        if (state is not Tuple<TcpSession, IBufferLease> payload)
-                        {
-                            return;
-                        }
+                        dispatchTask = asyncHandler(lease.Memory);
+                    }
+                    catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                    {
+                        lease.Dispose();
+                        this.DispatchEvent(this.OnError, ex);
+                        return;
+                    }
 
-                        TcpSession self = payload.Item1;
-                        IBufferLease retained = payload.Item2;
-                        try
+                    if (dispatchTask.IsCompletedSuccessfully)
+                    {
+                        lease.Dispose();
+                    }
+                    else
+                    {
+                        _ = dispatchTask.ContinueWith(static (task, state) =>
                         {
-                            if (task.Exception?.GetBaseException() is Exception ex)
+                            if (state is not Tuple<TcpSession, IBufferLease> payload)
                             {
-                                self.OnError?.Invoke(self, ex);
+                                return;
                             }
-                        }
-                        finally
-                        {
-                            retained.Dispose();
-                        }
-                    }, Tuple.Create(this, lease), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                }
+
+                            TcpSession self = payload.Item1;
+                            IBufferLease retained = payload.Item2;
+                            try
+                            {
+                                if (task.Exception?.GetBaseException() is Exception ex)
+                                {
+                                    self.DispatchEvent(self.OnError, ex);
+                                }
+                            }
+                            finally
+                            {
+                                retained.Dispose();
+                            }
+                        }, Tuple.Create(this, lease), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+                });
             }
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            this.OnError?.Invoke(this, ex);
+            this.DispatchEvent(this.OnError, ex);
         }
     }
 

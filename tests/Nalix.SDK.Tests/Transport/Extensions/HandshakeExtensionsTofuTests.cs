@@ -77,6 +77,43 @@ public sealed class HandshakeExtensionsTofuTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task HandshakeAsync_PersistTofuKey_InvokesTofuKeyPersisterCallback()
+    {
+        TestEnvironment.SetupCertificate();
+        int port = TestEnvironment.GetFreePort();
+        var builder = Nalix.Hosting.NetworkApplication.CreateBuilder();
+        _ = builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
+        _ = builder.UseSecureConnections();
+        _ = builder.UseSystemControl();
+
+        using Nalix.Hosting.NetworkApplication app = builder.Build();
+        await app.ActivateAsync();
+
+        try
+        {
+            string? persistedKey = null;
+            using TcpSession session = new(new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = (ushort)port,
+                AllowTofu = true,
+                PersistTofuKey = true,
+                TofuKeyPersister = key => persistedKey = key
+            });
+
+            await session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+            await session.HandshakeAsync(ct: TestContext.Current.CancellationToken);
+
+            Assert.Equal(TestEnvironment.GetServerPublicKey(), persistedKey);
+            Assert.Equal(persistedKey, session.Options.ServerPublicKey);
+        }
+        finally
+        {
+            await app.DeactivateAsync();
+        }
+    }
+
     // Subscribes to every SDK diagnostic while these tests run, so the diagnostics on the reconnect, resume,
     // handshake and request paths they take are built and written (and cannot throw) instead of skipped.
     private readonly DiagnosticCapture _diagnostics = new(string.Empty);

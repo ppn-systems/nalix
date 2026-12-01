@@ -281,6 +281,24 @@ public static class HandshakeExtensions
                             DiagnosticsEvents.Write(DiagnosticsEvents.Handshake.TofuNotPersisted, new DiagnosticLog("SDK.HandshakeExtensions:Handshake", "tofu-not-persisted reason=disabled"));
                         }
                     }
+                    else if (session.Options.TofuKeyPersister is { } persister)
+                    {
+                        try
+                        {
+                            persister(tofuFetchedKeyHex);
+                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Handshake.TofuPersisted))
+                            {
+                                DiagnosticsEvents.Write(DiagnosticsEvents.Handshake.TofuPersisted, new DiagnosticLog("SDK.HandshakeExtensions:Handshake", "tofu-persisted target=custom"));
+                            }
+                        }
+                        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                        {
+                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Handshake.TofuNotPersisted))
+                            {
+                                DiagnosticsEvents.Write(DiagnosticsEvents.Handshake.TofuNotPersisted, new DiagnosticLog("SDK.HandshakeExtensions:Handshake", "tofu-not-persisted reason=error", ex));
+                            }
+                        }
+                    }
                     else if (OperatingSystem.IsBrowser())
                     {
                         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Handshake.TofuNotPersisted))

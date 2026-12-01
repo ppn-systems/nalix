@@ -55,4 +55,19 @@ public interface ITestRpcService
 
     RpcStream<TestRpcStreamResponse> StreamAsync(TestRpcRequest request);
     RpcStream<TestRpcStreamResponse> StreamWithOptionsAsync(TestRpcRequest request, RequestOptions? options);
+
+    Task TaskPingAsync(TestRpcRequest request, CancellationToken ct = default);
+    Task<TestRpcResponse> TaskRequestAsync(TestRpcRequest request, Func<TestRpcResponse, bool>? predicate = null, CancellationToken ct = default);
+
+    RpcCall<TestRpcResponse> RequestWithPredicateAsync(
+        TestRpcRequest request,
+        RequestOptions? options,
+        Func<TestRpcResponse, bool>? predicate,
+        CancellationToken ct = default);
+
+    RpcStream<TestRpcStreamResponse> StreamWithPredicateAsync(
+        TestRpcRequest request,
+        RequestOptions? options,
+        Func<TestRpcStreamResponse, bool>? predicate,
+        CancellationToken ct = default);
 }

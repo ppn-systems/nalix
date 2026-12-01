@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
-using System.IO;
 using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -85,7 +84,12 @@ internal sealed class WsFrameReader : IDisposable
                 else
                 {
                     // Slow path: large message spanning multiple frames
-                    await this.RECEIVE_LARGE_FRAME_ASYNC(socket, buffer, result.Count, ct).ConfigureAwait(false);
+                    Exception? largeCloseReason = await this.RECEIVE_LARGE_FRAME_ASYNC(socket, buffer, result.Count, ct).ConfigureAwait(false);
+                    if (largeCloseReason is not null)
+                    {
+                        disconnectReason = largeCloseReason;
+                        break;
+                    }
                 }
             }
         }
@@ -112,51 +116,83 @@ internal sealed class WsFrameReader : IDisposable
         }
     }
 
-    private async Task RECEIVE_LARGE_FRAME_ASYNC(ClientWebSocket socket, byte[] initialBuffer, int initialCount, CancellationToken ct)
+    private async Task<Exception?> RECEIVE_LARGE_FRAME_ASYNC(ClientWebSocket socket, byte[] initialBuffer, int initialCount, CancellationToken ct)
     {
-        using MemoryStream ms = new();
-        await ms.WriteAsync(initialBuffer.AsMemory(0, initialCount), ct).ConfigureAwait(false);
-
-        if (ms.Length > _webSocketOptions.MaxMessageSize)
+        int maxMessageSize = _webSocketOptions.MaxMessageSize;
+        if (initialCount > maxMessageSize)
         {
             throw new InvalidOperationException(
-                $"WebSocket message size {ms.Length} exceeds maximum {_webSocketOptions.MaxMessageSize}.");
+                $"WebSocket message size {initialCount} exceeds maximum {maxMessageSize}.");
         }
 
-        byte[] tempBuffer = BufferLease.ByteArrayPool.Rent(65536);
+        int capacity = Math.Min(maxMessageSize, Math.Max(initialCount * 2, 65536));
+        byte[] assembled = BufferLease.ByteArrayPool.Rent(capacity);
+        int total = initialCount;
+        initialBuffer.AsSpan(0, initialCount).CopyTo(assembled);
+
         try
         {
             WebSocketReceiveResult result;
             do
             {
-                result = await socket.ReceiveAsync(new ArraySegment<byte>(tempBuffer), ct).ConfigureAwait(false);
-                if (result.MessageType == WebSocketMessageType.Close)
+                int available = assembled.Length - total;
+                if (available == 0)
                 {
-                    return;
+                    if (assembled.Length >= maxMessageSize)
+                    {
+                        // Buffer is already at MaxMessageSize; read into initialBuffer to detect Close or overflow.
+                        result = await socket.ReceiveAsync(new ArraySegment<byte>(initialBuffer), ct).ConfigureAwait(false);
+                        if (result.MessageType == WebSocketMessageType.Close)
+                        {
+                            return new WebSocketException(
+                                WebSocketError.ConnectionClosedPrematurely,
+                                $"The WebSocket session was closed by the remote host (close status {(int?)result.CloseStatus ?? 1005}: {result.CloseStatusDescription}).");
+                        }
+
+                        if (result.Count > 0 || !result.EndOfMessage)
+                        {
+                            throw new InvalidOperationException(
+                                $"WebSocket message size {total + result.Count} exceeds maximum {maxMessageSize}.");
+                        }
+
+                        break;
+                    }
+
+                    int nextCapacity = Math.Min(maxMessageSize, Math.Max(assembled.Length * 2, total + 65536));
+                    byte[] grown = BufferLease.ByteArrayPool.Rent(nextCapacity);
+                    assembled.AsSpan(0, total).CopyTo(grown);
+                    BufferLease.ByteArrayPool.Return(assembled);
+                    assembled = grown;
+                    available = assembled.Length - total;
                 }
 
-                await ms.WriteAsync(tempBuffer.AsMemory(0, result.Count), ct).ConfigureAwait(false);
+                result = await socket.ReceiveAsync(new ArraySegment<byte>(assembled, total, available), ct).ConfigureAwait(false);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    return new WebSocketException(
+                        WebSocketError.ConnectionClosedPrematurely,
+                        $"The WebSocket session was closed by the remote host (close status {(int?)result.CloseStatus ?? 1005}: {result.CloseStatusDescription}).");
+                }
 
-                if (ms.Length > _webSocketOptions.MaxMessageSize)
+                total += result.Count;
+                if (total > maxMessageSize)
                 {
                     throw new InvalidOperationException(
-                        $"WebSocket message size {ms.Length} exceeds maximum {_webSocketOptions.MaxMessageSize}.");
+                        $"WebSocket message size {total} exceeds maximum {maxMessageSize}.");
                 }
             }
             while (!result.EndOfMessage);
 
-            if (ms.TryGetBuffer(out ArraySegment<byte> fullBuffer))
-            {
-                this.PROCESS_FRAME(fullBuffer.AsSpan(), socket);
-            }
-            else
-            {
-                this.PROCESS_FRAME(ms.ToArray(), socket);
-            }
+            BufferLease lease = BufferLease.Rent(total);
+            assembled.AsSpan(0, total).CopyTo(lease.SpanFull);
+            lease.CommitLength(total);
+
+            this.PROCESS_ASSEMBLED_FRAME(lease, socket);
+            return null;
         }
         finally
         {
-            BufferLease.ByteArrayPool.Return(tempBuffer);
+            BufferLease.ByteArrayPool.Return(assembled);
         }
     }
 

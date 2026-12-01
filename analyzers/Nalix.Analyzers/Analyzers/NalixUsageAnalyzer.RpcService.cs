@@ -50,7 +50,10 @@ public sealed partial class NalixUsageAnalyzer
         {
             if (IsSymbol(namedReturn.OriginalDefinition, symbols.RpcCallType) ||
                 IsSymbol(namedReturn.OriginalDefinition, symbols.RpcStreamType) ||
-                IsSymbol(namedReturn.OriginalDefinition, symbols.ValueTaskType))
+                IsSymbol(namedReturn.OriginalDefinition, symbols.ValueTaskType) ||
+                IsSymbol(namedReturn.OriginalDefinition, symbols.GenericValueTaskType) ||
+                IsSymbol(namedReturn.OriginalDefinition, symbols.TaskType) ||
+                IsSymbol(namedReturn.OriginalDefinition, symbols.GenericTaskType))
             {
                 isSupportedReturnType = true;
             }
@@ -92,12 +95,10 @@ public sealed partial class NalixUsageAnalyzer
                 {
                     isSupportedParam = true; // bool? encrypt
                 }
-                else if (namedParam.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
-                         namedParam.TypeArguments[0] is INamedTypeSymbol funcParam &&
-                         funcParam.OriginalDefinition.ToDisplayString() == "System.Func<T, TResult>" &&
-                         funcParam.TypeArguments[1].SpecialType == SpecialType.System_Boolean)
+                else if (namedParam.OriginalDefinition.ToDisplayString() == "System.Func<T, TResult>" &&
+                         namedParam.TypeArguments[1].SpecialType == SpecialType.System_Boolean)
                 {
-                    isSupportedParam = true; // Func<TResponse, bool>?
+                    isSupportedParam = true; // Func<TResponse, bool> / Func<TResponse, bool>?
                 }
             }
 
