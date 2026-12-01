@@ -97,6 +97,14 @@ public sealed class DatagramSessionDispatchTests
         _ = Assert.IsType<System.Net.Sockets.SocketException>(captured);
     }
 
+    [Fact]
+    public async Task DisposeAsync_CalledViaAwaitUsing_CompletesCleanly()
+    {
+        using var stream = new Nalix.SDK.Tests.TestSupport.FakeSession(true);
+        await using var session = new DatagramSession(stream);
+        Assert.False(session.IsConnected);
+    }
+
     /// <summary>Queues a plain frame of <paramref name="length"/> bytes as if the engine had delivered it.</summary>
     private static void Deliver(DatagramSession session, int length)
     {

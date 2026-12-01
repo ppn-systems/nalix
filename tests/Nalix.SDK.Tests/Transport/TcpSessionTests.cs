@@ -215,6 +215,35 @@ public sealed class TcpSessionTests : IDisposable
         client.OnMessageReceived += (_, lease) => _ = received.TrySetResult(lease.Span.ToArray());
         client.OnDisconnected += (_, _) => _ = disconnected.TrySetResult(true);
 
+        global::System.Collections.Concurrent.ConcurrentQueue<Exception> errors = new();
+        TaskCompletionSource<bool> asyncErrorReported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.OnError += (_, ex) =>
+        {
+            errors.Enqueue(ex);
+            if (ex.Message == "async-tcp-handler-error")
+            {
+                _ = asyncErrorReported.TrySetResult(true);
+            }
+        };
+        int asyncIdx = 0;
+        client.OnMessageAsync += _ =>
+        {
+            int idx = Interlocked.Increment(ref asyncIdx);
+            if (idx == 1)
+            {
+                return Task.CompletedTask;
+            }
+            if (idx == 2)
+            {
+                throw new InvalidOperationException("sync-tcp-handler-error");
+            }
+            return Task.Run(async () =>
+            {
+                await Task.Delay(10);
+                throw new InvalidOperationException("async-tcp-handler-error");
+            });
+        };
+
         Task<global::System.Net.Sockets.Socket> acceptTask = listener.AcceptSocketAsync();
         await client.ConnectAsync(ct: TestContext.Current.CancellationToken);
         using global::System.Net.Sockets.Socket serverSocket = await acceptTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -233,17 +262,58 @@ public sealed class TcpSessionTests : IDisposable
         payload.CopyTo(wireFrame, TcpSession.HeaderSize);
 
         _ = await serverSocket.SendAsync(wireFrame, global::System.Net.Sockets.SocketFlags.None, TestContext.Current.CancellationToken);
-
         byte[] delivered = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(payload, delivered);
+
+        // Send two more frames to cover OnMessageAsync synchronous throw and async continuation fault paths.
+        _ = await serverSocket.SendAsync(wireFrame, global::System.Net.Sockets.SocketFlags.None, TestContext.Current.CancellationToken);
+        _ = await serverSocket.SendAsync(wireFrame, global::System.Net.Sockets.SocketFlags.None, TestContext.Current.CancellationToken);
 
         serverSocket.Shutdown(global::System.Net.Sockets.SocketShutdown.Both);
         serverSocket.Dispose();
 
         Assert.True(await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        Assert.True(await asyncErrorReported.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         await dispatcher.DrainAsync();
         Assert.True(dispatcher.PostCount >= 3);
         Assert.Empty(dispatcher.Errors);
+        Assert.Contains(errors, e => e.Message == "sync-tcp-handler-error");
+        Assert.Contains(errors, e => e.Message == "async-tcp-handler-error");
+    }
+
+    [Fact]
+    public async Task ConnectAsync_Hostname_UsesDualModeSocket_AndConnectFailureDispatchesOnError()
+    {
+        using var listener = new global::System.Net.Sockets.TcpListener(global::System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((global::System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+        using TcpSession session = new(new TransportOptions
+        {
+            Address = "localhost",
+            Port = port,
+            AutoReconnectEnabled = false
+        });
+
+        Task<global::System.Net.Sockets.Socket> acceptTask = listener.AcceptSocketAsync();
+        await session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+        using global::System.Net.Sockets.Socket accepted = await acceptTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.True(session.IsConnected);
+        await session.DisconnectAsync();
+        listener.Stop();
+
+        using TcpSession failed = new(new TransportOptions
+        {
+            Address = "127.0.0.1",
+            Port = port,
+            AutoReconnectEnabled = false,
+            ConnectTimeoutMillis = 1500
+        });
+        TaskCompletionSource<Exception> errorTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        failed.OnError += (_, ex) => _ = errorTcs.TrySetResult(ex);
+        _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(
+            () => failed.ConnectAsync(ct: TestContext.Current.CancellationToken));
+        _ = await errorTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
     private sealed class AsyncCaptureDispatcher : Nalix.SDK.IThreadDispatcher

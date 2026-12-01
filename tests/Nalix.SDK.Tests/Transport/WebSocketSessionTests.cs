@@ -1,0 +1,210 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Exceptions;
+using Nalix.SDK.Options;
+using Nalix.SDK.Transport;
+using Xunit;
+
+namespace Nalix.SDK.Tests.Transport;
+
+public sealed class WebSocketSessionTests
+{
+    [Fact]
+    public async Task ConnectReceiveSendAndOnMessageAsync_WithDispatcher_CoversLifecycleAndErrors()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
+
+        Task serverTask = Task.Run(async () =>
+        {
+            using TcpClient client = await listener.AcceptTcpClientAsync();
+            using NetworkStream stream = client.GetStream();
+            await CompleteHandshakeAsync(stream);
+
+            byte[] frame1 = BuildUnmaskedPayload(12);
+            byte[] frame2 = BuildUnmaskedPayload(13);
+            byte[] frame3 = BuildUnmaskedPayload(14);
+            await SendServerFrameAsync(stream, opcode: 0x02, frame1);
+            await SendServerFrameAsync(stream, opcode: 0x02, frame2);
+            await SendServerFrameAsync(stream, opcode: 0x02, frame3);
+
+            // Drain one masked client frame sent via SendAsync
+            byte[] drain = new byte[256];
+            _ = await stream.ReadAsync(drain);
+
+            await SendServerFrameAsync(stream, opcode: 0x08, new byte[] { 0x03, 0xE8 });
+        }, TestContext.Current.CancellationToken);
+
+        TestDispatcher dispatcher = new();
+        await using var session = new WebSocketSession(
+            new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = port,
+                AutoReconnectEnabled = false,
+                Dispatcher = dispatcher
+            },
+            new WebSocketTransportOptions { SubProtocol = string.Empty });
+
+        TaskCompletionSource<bool> connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> asyncErrorReported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrentQueue<byte> markers = new();
+        ConcurrentQueue<Exception> errors = new();
+        int asyncCallIndex = 0;
+
+        session.OnConnected += (_, _) => _ = connected.TrySetResult(true);
+        session.OnDisconnected += (_, _) => _ = disconnected.TrySetResult(true);
+        session.OnError += (_, ex) =>
+        {
+            errors.Enqueue(ex);
+            if (ex.Message == "async-ws-handler-error")
+            {
+                _ = asyncErrorReported.TrySetResult(true);
+            }
+        };
+        session.OnMessageReceived += (_, lease) => markers.Enqueue(lease.Span[11]);
+        session.OnMessageAsync += memory =>
+        {
+            int idx = Interlocked.Increment(ref asyncCallIndex);
+            if (idx == 1)
+            {
+                return Task.CompletedTask;
+            }
+            if (idx == 2)
+            {
+                throw new InvalidOperationException("sync-ws-handler-error");
+            }
+            return Task.Run(async () =>
+            {
+                await Task.Delay(10);
+                throw new InvalidOperationException("async-ws-handler-error");
+            });
+        };
+
+        await session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+        Assert.True(await connected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        await session.SendAsync(BuildUnmaskedPayload(99), ct: TestContext.Current.CancellationToken);
+
+        Assert.True(await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.True(await asyncErrorReported.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        await dispatcher.DrainAsync();
+        Assert.Equal([12, 13, 14], [.. markers]);
+        Assert.Contains(errors, e => e.Message == "sync-ws-handler-error");
+        Assert.Contains(errors, e => e.Message == "async-ws-handler-error");
+        Assert.True(dispatcher.PostCount >= 4);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ToClosedPort_DispatchesOnErrorAndThrowsNetworkException()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        ushort unusedPort = (ushort)((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        await using var session = new WebSocketSession(
+            new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = unusedPort,
+                AutoReconnectEnabled = false,
+                ConnectTimeoutMillis = 1500
+            },
+            new WebSocketTransportOptions { SubProtocol = string.Empty });
+
+        TaskCompletionSource<Exception> errorTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.OnError += (_, ex) => _ = errorTcs.TrySetResult(ex);
+
+        _ = await Assert.ThrowsAsync<NetworkException>(async () =>
+            await session.ConnectAsync(ct: TestContext.Current.CancellationToken));
+
+        Exception reported = await errorTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.NotNull(reported);
+    }
+
+    private static byte[] BuildUnmaskedPayload(byte marker)
+    {
+        byte[] payload = new byte[16];
+        payload[11] = marker;
+        return payload;
+    }
+
+    private static async Task CompleteHandshakeAsync(NetworkStream stream)
+    {
+        byte[] buf = new byte[4096];
+        int total = 0;
+        string text = string.Empty;
+        while (!text.Contains("\r\n\r\n", StringComparison.Ordinal))
+        {
+            int n = await stream.ReadAsync(buf.AsMemory(total));
+            if (n == 0)
+            {
+                throw new InvalidOperationException("EOF during handshake.");
+            }
+            total += n;
+            text = Encoding.ASCII.GetString(buf, 0, total);
+        }
+
+        string key = string.Empty;
+        foreach (string line in text.Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
+            {
+                key = line["Sec-WebSocket-Key:".Length..].Trim();
+                break;
+            }
+        }
+
+        string accept = Convert.ToBase64String(SHA1.HashData(
+            Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+
+        string reply =
+            "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            $"Sec-WebSocket-Accept: {accept}\r\n\r\n";
+
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(reply));
+        await stream.FlushAsync();
+    }
+
+    private static async Task SendServerFrameAsync(NetworkStream stream, byte opcode, ReadOnlyMemory<byte> payload)
+    {
+        byte[] header = [(byte)(0x80 | (opcode & 0x0F)), (byte)payload.Length];
+        await stream.WriteAsync(header);
+        if (!payload.IsEmpty)
+        {
+            await stream.WriteAsync(payload);
+        }
+        await stream.FlushAsync();
+    }
+
+    private sealed class TestDispatcher : IThreadDispatcher
+    {
+        private int _postCount;
+        private readonly ConcurrentQueue<Task> _tasks = new();
+        public int PostCount => Volatile.Read(ref _postCount);
+
+        public void Post(Action action)
+        {
+            _ = Interlocked.Increment(ref _postCount);
+            _tasks.Enqueue(Task.Run(action));
+        }
+
+        public Task DrainAsync() => Task.WhenAll([.. _tasks]);
+    }
+}

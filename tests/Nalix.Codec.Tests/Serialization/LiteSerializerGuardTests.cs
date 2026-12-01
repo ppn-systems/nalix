@@ -83,6 +83,155 @@ public sealed class LiteSerializerGuardTests
         Assert.Equal(10, CountChain(recovered));
     }
 
+    [Fact]
+    public void CollectionFormatters_NullEmptyFillTruncatedAndMaxDepth_HandledSafely()
+    {
+        // Null & Empty round-trips
+        Assert.Null(LiteSerializer.Deserialize<System.Collections.Generic.Stack<int>?>(
+            LiteSerializer.Serialize<System.Collections.Generic.Stack<int>?>(null), out _));
+        Assert.Empty(LiteSerializer.Deserialize<System.Collections.Generic.Stack<int>>(
+            LiteSerializer.Serialize(new System.Collections.Generic.Stack<int>()), out _)!);
+
+        Assert.Null(LiteSerializer.Deserialize<System.Collections.Generic.HashSet<int>?>(
+            LiteSerializer.Serialize<System.Collections.Generic.HashSet<int>?>(null), out _));
+        Assert.Empty(LiteSerializer.Deserialize<System.Collections.Generic.HashSet<int>>(
+            LiteSerializer.Serialize(new System.Collections.Generic.HashSet<int>()), out _)!);
+
+        Assert.Null(LiteSerializer.Deserialize<System.Collections.Generic.Queue<int>?>(
+            LiteSerializer.Serialize<System.Collections.Generic.Queue<int>?>(null), out _));
+        Assert.Empty(LiteSerializer.Deserialize<System.Collections.Generic.Queue<int>>(
+            LiteSerializer.Serialize(new System.Collections.Generic.Queue<int>()), out _)!);
+
+        Assert.Null(LiteSerializer.Deserialize<System.Collections.Generic.Dictionary<int, string>?>(
+            LiteSerializer.Serialize<System.Collections.Generic.Dictionary<int, string>?>(null), out _));
+        Assert.Empty(LiteSerializer.Deserialize<System.Collections.Generic.Dictionary<int, string>>(
+            LiteSerializer.Serialize(new System.Collections.Generic.Dictionary<int, string>()), out _)!);
+
+        Assert.Null(LiteSerializer.Deserialize<System.Collections.Generic.IReadOnlyList<int>?>(
+            LiteSerializer.Serialize<System.Collections.Generic.IReadOnlyList<int>?>(null), out _));
+        Assert.Empty(LiteSerializer.Deserialize<System.Collections.Generic.IReadOnlyList<int>>(
+            LiteSerializer.Serialize<System.Collections.Generic.IReadOnlyList<int>>([]), out _)!);
+
+        System.Collections.Immutable.ImmutableArray<int> defaultImm = default;
+        Assert.True(LiteSerializer.Deserialize<System.Collections.Immutable.ImmutableArray<int>>(
+            LiteSerializer.Serialize(in defaultImm), out _).IsDefault);
+        System.Collections.Immutable.ImmutableArray<int> emptyImm = [];
+        Assert.Empty(LiteSerializer.Deserialize<System.Collections.Immutable.ImmutableArray<int>>(
+            LiteSerializer.Serialize(in emptyImm), out _));
+
+        // Nullable collections & Nullable<T>
+        int? nullInt = null;
+        int? someInt = 42;
+        Assert.Null(LiteSerializer.Deserialize<int?>(LiteSerializer.Serialize(in nullInt), out _));
+        Assert.Equal(42, LiteSerializer.Deserialize<int?>(LiteSerializer.Serialize(in someInt), out _));
+
+        System.Collections.Generic.List<int?> nullableList = [1, null, 3];
+        Assert.Equal(nullableList, LiteSerializer.Deserialize<System.Collections.Generic.List<int?>>(
+            LiteSerializer.Serialize(nullableList), out _));
+        int?[] nullableArr = [null, 7, null];
+        Assert.Equal(nullableArr, LiteSerializer.Deserialize<int?[]>(LiteSerializer.Serialize(nullableArr), out _));
+
+        // Non-empty Fill() paths on Stack, HashSet, Queue, Dictionary, ReferenceList, NullableList
+        VerifyFill(new System.Collections.Generic.Stack<int>([1, 2, 3]), new System.Collections.Generic.Stack<int>([99]));
+        VerifyFill(new System.Collections.Generic.HashSet<int>([4, 5, 6]), new System.Collections.Generic.HashSet<int>([99]));
+        VerifyFill(new System.Collections.Generic.Queue<int>([7, 8, 9]), new System.Collections.Generic.Queue<int>([99]));
+        VerifyFill(
+            new System.Collections.Generic.Dictionary<int, string> { [1] = "a", [2] = "b" },
+            new System.Collections.Generic.Dictionary<int, string> { [9] = "z" });
+        VerifyFill(new System.Collections.Generic.List<string>(["x", "y"]), new System.Collections.Generic.List<string>(["old"]));
+        VerifyFill(new System.Collections.Generic.List<int?>([10, null, 20]), new System.Collections.Generic.List<int?>([99]));
+
+        // Truncated count guard across all collections
+        byte[] crafted = new byte[4 + 8];
+        global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(crafted, 100);
+        AssertTruncatedRejected<System.Collections.Generic.Stack<int>>(crafted);
+        AssertTruncatedRejected<System.Collections.Generic.HashSet<int>>(crafted);
+        AssertTruncatedRejected<System.Collections.Generic.Queue<int>>(crafted);
+        AssertTruncatedRejected<System.Collections.Generic.Dictionary<int, string>>(crafted);
+        AssertTruncatedRejected<System.Collections.Generic.List<string>>(crafted);
+        AssertTruncatedRejected<string[]>(crafted);
+        AssertTruncatedRejected<System.Collections.Generic.IReadOnlyList<int>>(crafted);
+        AssertTruncatedRejected<System.Collections.Immutable.ImmutableArray<int>>(crafted);
+        AssertTruncatedRejected<System.Collections.Generic.List<int?>>(crafted);
+        AssertTruncatedRejected<int?[]>(crafted);
+
+        // MaxDeserializationDepth rejection on every collection & fillable formatter
+        byte[] emptyPayload = [0, 0, 0, 0];
+        VerifyMaxDepthBlocked(emptyPayload, new System.Collections.Generic.Stack<int>());
+        VerifyMaxDepthBlocked(emptyPayload, new System.Collections.Generic.HashSet<int>());
+        VerifyMaxDepthBlocked(emptyPayload, new System.Collections.Generic.Queue<int>());
+        VerifyMaxDepthBlocked(emptyPayload, new System.Collections.Generic.Dictionary<int, string>());
+        VerifyMaxDepthBlocked(emptyPayload, new System.Collections.Generic.List<string>());
+        VerifyMaxDepthBlocked(emptyPayload, Array.Empty<string>());
+        VerifyMaxDepthBlocked<System.Collections.Generic.IReadOnlyList<int>>(emptyPayload, null);
+        VerifyMaxDepthBlocked<System.Collections.Immutable.ImmutableArray<int>>(emptyPayload, default);
+        VerifyMaxDepthBlocked<int?>([1, 0, 0, 0, 0], null);
+    }
+
+    private static void VerifyFill<T>(T source, T destination)
+    {
+        byte[] bytes = LiteSerializer.Serialize(in source);
+        var reader = new Nalix.Environment.Memory.DataReader(bytes);
+        var fillable = (Nalix.Codec.Serialization.IFillableFormatter<T>)Nalix.Codec.Serialization.FormatterProvider.Get<T>();
+        fillable.Fill(ref reader, destination);
+        Assert.False(reader.IsFailed);
+
+        // Also cover Fill with empty & null payloads
+        byte[] emptyBytes = LiteSerializer.Serialize(Activator.CreateInstance<T>());
+        var emptyReader = new Nalix.Environment.Memory.DataReader(emptyBytes);
+        fillable.Fill(ref emptyReader, destination);
+
+        T? nullSource = default;
+        byte[] nullBytes = LiteSerializer.Serialize(in nullSource);
+        var nullReader = new Nalix.Environment.Memory.DataReader(nullBytes);
+        fillable.Fill(ref nullReader, destination);
+    }
+
+    private static void AssertTruncatedRejected<T>(byte[] crafted)
+    {
+        _ = Assert.Throws<Nalix.Abstractions.Exceptions.SerializationFailureException>(
+            () => LiteSerializer.Deserialize<T>(crafted, out _));
+
+        if (Nalix.Codec.Serialization.FormatterProvider.Get<T>() is Nalix.Codec.Serialization.IFillableFormatter<T> fillable)
+        {
+            var r = new Nalix.Environment.Memory.DataReader(crafted);
+            fillable.Fill(ref r, Activator.CreateInstance<T>());
+            Assert.True(r.IsFailed);
+        }
+    }
+
+    private static void VerifyMaxDepthBlocked<T>(byte[] payload, T? existing)
+    {
+        var probe = new Nalix.Environment.Memory.DataReader(payload);
+        int entered = 0;
+        try
+        {
+            while (entered < 1024 && Nalix.Codec.Serialization.FormatterProvider.EnterReadDepth(ref probe))
+            {
+                entered++;
+            }
+
+            var reader = new Nalix.Environment.Memory.DataReader(payload);
+            _ = Nalix.Codec.Serialization.FormatterProvider.Get<T>().Deserialize(ref reader);
+            Assert.True(reader.IsFailed);
+
+            if (existing is not null &&
+                Nalix.Codec.Serialization.FormatterProvider.Get<T>() is Nalix.Codec.Serialization.IFillableFormatter<T> fillable)
+            {
+                var fillReader = new Nalix.Environment.Memory.DataReader(payload);
+                fillable.Fill(ref fillReader, existing);
+                Assert.True(fillReader.IsFailed);
+            }
+        }
+        finally
+        {
+            while (entered-- > 0)
+            {
+                Nalix.Codec.Serialization.FormatterProvider.ExitReadDepth();
+            }
+        }
+    }
+
     private static DepthNode BuildChain(int depth)
     {
         DepthNode current = new();
