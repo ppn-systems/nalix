@@ -43,4 +43,19 @@ public sealed class TransportReportTests
         Assert.Equal(JsonValueKind.Object, document.RootElement.ValueKind);
         Assert.Equal(0, document.RootElement.EnumerateObject().Count());
     }
+
+    [Fact]
+    public void GenerateReport_WhenListenerRegisteredForTcp_IncludesTcpSection()
+    {
+        ReportRegistry.Instance.Register<IListener>(NetworkTransport.TCP, new FakeListener());
+        try
+        {
+            string report = TransportReport<IListener>.Instance.GenerateReport();
+            Assert.Contains("=== TCP ===", report, StringComparison.Ordinal);
+        }
+        finally
+        {
+            _ = ReportRegistry.Instance.Unregister<IListener>(NetworkTransport.TCP);
+        }
+    }
 }

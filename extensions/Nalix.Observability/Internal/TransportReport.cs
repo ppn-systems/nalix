@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
@@ -20,7 +22,26 @@ internal sealed class TransportReport<T> : IReportable where T : class, IReporta
     {
     }
 
-    public string GenerateReport() => string.Empty;
+    public string GenerateReport()
+    {
+        StringBuilder sb = new(512);
+        APPEND(sb, NetworkTransport.TCP, "TCP");
+        APPEND(sb, NetworkTransport.DATAGRAM, "DATAGRAM");
+        APPEND(sb, NetworkTransport.WEBSOCKET, "WEBSOCKET");
+        return sb.ToString();
+    }
+
+    private static void APPEND(StringBuilder sb, NetworkTransport transport, string name)
+    {
+        T? component = ReportRegistry.Instance.Get<T>(transport);
+        if (component is null)
+        {
+            return;
+        }
+
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"=== {name} ===");
+        _ = sb.AppendLine(component.GenerateReport());
+    }
 
     public void WriteReportData(Utf8JsonWriter writer)
     {

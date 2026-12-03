@@ -43,9 +43,10 @@ public sealed partial class TaskManager
         _ = sb.AppendLine("---------------------------------------------------------------------");
         _ = sb.AppendLine();
 
+        double uptimeSec = 0;
         try
         {
-            Process proc = Process.GetCurrentProcess();
+            using Process proc = Process.GetCurrentProcess();
             proc.Refresh();
 
             long workingSetMB = proc.WorkingSet64 / (1024 * 1024);
@@ -59,24 +60,14 @@ public sealed partial class TaskManager
             _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Virtual Memory                    : {virtualMB,6:N0} MB");
             _ = sb.AppendLine("---------------------------------------------------------------------");
             _ = sb.AppendLine();
-        }
-        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-        {
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", "memory-diagnostics-failed", ex));
-            }
-        }
-
-        try
-        {
-            Process proc = Process.GetCurrentProcess();
-            proc.Refresh();
 
             ThreadPool.GetMaxThreads(out int maxWorkerThreads, out int _);
             ThreadPool.GetAvailableThreads(out int availableWorkerThreads, out int _);
 
             int activeWorkerThreads = maxWorkerThreads - availableWorkerThreads;
+            DateTime startUtc = proc.StartTime.ToUniversalTime();
+            TimeSpan uptime = DateTimeOffset.UtcNow - startUtc;
+            uptimeSec = uptime.TotalSeconds;
 
             _ = sb.AppendLine("Process Health:");
             _ = sb.AppendLine("---------------------------------------------------------------------");
@@ -85,7 +76,7 @@ public sealed partial class TaskManager
             _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Handles                           : {proc.HandleCount:N0}");
             _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Collections                    : Gen0={GC.CollectionCount(0):N0} | Gen1={GC.CollectionCount(1):N0} | Gen2={GC.CollectionCount(2):N0}");
             _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Managed Heap                      : {GC.GetTotalMemory(false) / 1048576:N0} MB");
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Uptime                            : {(DateTimeOffset.UtcNow - proc.StartTime.ToUniversalTime()).TotalDays:F1} days ({proc.StartTime:yyyy-MM-dd HH:mm:ss} UTC)");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Uptime                            : {uptime.TotalDays:F1} days ({proc.StartTime:yyyy-MM-dd HH:mm:ss} UTC)");
             _ = sb.AppendLine("---------------------------------------------------------------------");
             _ = sb.AppendLine();
         }
@@ -93,13 +84,12 @@ public sealed partial class TaskManager
         {
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
             {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", "process-health-diagnostics-failed", ex));
+                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", "process-diagnostics-failed", ex));
             }
         }
 
         _ = sb.AppendLine("---------------------------------------------------------------------");
         _ = sb.AppendLine("Monitoring Statistics:");
-        double uptimeSec = (DateTimeOffset.UtcNow - Process.GetCurrentProcess().StartTime.ToUniversalTime()).TotalSeconds;
         double workerTps = uptimeSec > 0 ? _workerCompletionCount / uptimeSec : 0;
         double recurringTps = uptimeSec > 0 ? _recurringExecutionCount / uptimeSec : 0;
 
@@ -268,7 +258,7 @@ public sealed partial class TaskManager
 
         try
         {
-            Process proc = Process.GetCurrentProcess();
+            using Process proc = Process.GetCurrentProcess();
             proc.Refresh();
 
             writer.WriteStartObject("Memory");

@@ -33,7 +33,13 @@ try
     dotnet restore $Solution
     if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed with exit code $LASTEXITCODE" }
 
-    dotnet pack $Solution --configuration $Configuration --output $OutDir
+    # Build first, then pack with --no-build (same as .github/workflows/nuget.yml). Nalix.SDK sets
+    # GeneratePackageOnBuild, which makes 'dotnet pack' skip its build and fail with NU5026 on a clean tree.
+    # NalixInternalsVisibleTo=false keeps the test/benchmark assembly names out of the packed assemblies.
+    dotnet build $Solution --configuration $Configuration --no-restore /p:NalixInternalsVisibleTo=false
+    if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+
+    dotnet pack $Solution --configuration $Configuration --no-build --output $OutDir
     if ($LASTEXITCODE -ne 0) { throw "dotnet pack failed with exit code $LASTEXITCODE" }
 
     Write-Host ""

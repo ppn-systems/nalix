@@ -46,53 +46,44 @@ public sealed partial class ConnectionGuard
     {
         ArgumentNullException.ThrowIfNull(writer);
 
-        List<KeyValuePair<INetworkEndpoint, ConnectionLimitInfo>> snapshot = this.COLLECT_SNAPSHOT();
-        try
-        {
-            SORT_SNAPSHOT_BY_LOAD(snapshot);
-            GlobalMetrics metrics = this.CALCULATE_GLOBAL_METRICS(snapshot);
+        this.COLLECT_GLOBAL_METRICS(out GlobalMetrics metrics);
 
-            int currentEndpoints = metrics.TotalEndpoints;
-            if (currentEndpoints > Volatile.Read(ref _peakTrackedEndpoints))
+        int currentEndpoints = metrics.TotalEndpoints;
+        if (currentEndpoints > Volatile.Read(ref _peakTrackedEndpoints))
+        {
+            int currentPeak;
+            while (currentEndpoints > (currentPeak = Volatile.Read(ref _peakTrackedEndpoints)))
             {
-                int currentPeak;
-                while (currentEndpoints > (currentPeak = Volatile.Read(ref _peakTrackedEndpoints)))
+                if (Interlocked.CompareExchange(ref _peakTrackedEndpoints, currentEndpoints, currentPeak) == currentPeak)
                 {
-                    if (Interlocked.CompareExchange(ref _peakTrackedEndpoints, currentEndpoints, currentPeak) == currentPeak)
-                    {
-                        break;
-                    }
+                    break;
                 }
             }
-
-            writer.WriteStartObject();
-            writer.WriteString("UtcNow", Clock.NowUtc());
-            writer.WriteNumber("MaxPerEndpoint", _maxPerEndpoint);
-            writer.WriteNumber("CleanupIntervalSeconds", _cleanupInterval.TotalSeconds);
-            writer.WriteNumber("InactivityThresholdSeconds", _inactivityThreshold.TotalSeconds);
-            writer.WriteNumber("TrackedEndpoints", currentEndpoints);
-            writer.WriteNumber("PeakTrackedEndpoints", Volatile.Read(ref _peakTrackedEndpoints));
-            writer.WriteNumber("TotalConcurrent", metrics.TotalConcurrent);
-            writer.WriteNumber("TotalAttempts", metrics.TotalAttempts);
-            writer.WriteNumber("TotalRejections", metrics.TotalRejections);
-            writer.WriteNumber("TotalCleaned", metrics.TotalCleaned);
-            writer.WriteNumber("RejectionRate", metrics.TotalAttempts > 0 ? (metrics.TotalRejections * 100.0 / metrics.TotalAttempts) : 0.0);
-
-            writer.WriteNumber("SubnetTrackedV4", _subnetMapV4.Count);
-            writer.WriteNumber("SubnetTrackedV6", _subnetMapV6.Count);
-            writer.WriteNumber("GlobalConnections", Volatile.Read(ref _globalConnections));
-            writer.WriteNumber("PeakGlobalConnections", Volatile.Read(ref _peakGlobalConnections));
-            writer.WriteNumber("MaxGlobalConnections", _maxGlobalConnections);
-            writer.WriteNumber(nameof(this.CurrentDifficulty), this.CurrentDifficulty);
-            writer.WriteNumber("EWMARate", _ewmaConnectionRate);
-            writer.WriteBoolean("AdaptiveActive", _config.EnableAdaptiveMode && Volatile.Read(ref _globalConnections) > _maxGlobalConnections * _config.AdaptiveLoadThreshold);
-
-            writer.WriteEndObject();
         }
-        finally
-        {
-            RETURN_SNAPSHOT_TO_POOL(snapshot);
-        }
+
+        writer.WriteStartObject();
+        writer.WriteString("UtcNow", Clock.NowUtc());
+        writer.WriteNumber("MaxPerEndpoint", _maxPerEndpoint);
+        writer.WriteNumber("CleanupIntervalSeconds", _cleanupInterval.TotalSeconds);
+        writer.WriteNumber("InactivityThresholdSeconds", _inactivityThreshold.TotalSeconds);
+        writer.WriteNumber("TrackedEndpoints", currentEndpoints);
+        writer.WriteNumber("PeakTrackedEndpoints", Volatile.Read(ref _peakTrackedEndpoints));
+        writer.WriteNumber("TotalConcurrent", metrics.TotalConcurrent);
+        writer.WriteNumber("TotalAttempts", metrics.TotalAttempts);
+        writer.WriteNumber("TotalRejections", metrics.TotalRejections);
+        writer.WriteNumber("TotalCleaned", metrics.TotalCleaned);
+        writer.WriteNumber("RejectionRate", metrics.TotalAttempts > 0 ? (metrics.TotalRejections * 100.0 / metrics.TotalAttempts) : 0.0);
+
+        writer.WriteNumber("SubnetTrackedV4", _subnetMapV4.Count);
+        writer.WriteNumber("SubnetTrackedV6", _subnetMapV6.Count);
+        writer.WriteNumber("GlobalConnections", Volatile.Read(ref _globalConnections));
+        writer.WriteNumber("PeakGlobalConnections", Volatile.Read(ref _peakGlobalConnections));
+        writer.WriteNumber("MaxGlobalConnections", _maxGlobalConnections);
+        writer.WriteNumber(nameof(this.CurrentDifficulty), this.CurrentDifficulty);
+        writer.WriteNumber("EWMARate", _ewmaConnectionRate);
+        writer.WriteBoolean("AdaptiveActive", _config.EnableAdaptiveMode && Volatile.Read(ref _globalConnections) > _maxGlobalConnections * _config.AdaptiveLoadThreshold);
+
+        writer.WriteEndObject();
     }
 
     #endregion APIs
@@ -172,6 +163,40 @@ public sealed partial class ConnectionGuard
         return new GlobalMetrics
         {
             TotalEndpoints = snapshot.Count,
+            TotalConcurrent = totalConcurrent,
+            TotalAttempts = Interlocked.Read(ref _totalConnectionAttempts),
+            TotalRejections = Interlocked.Read(ref _totalRejections),
+            TotalCleaned = Interlocked.Read(ref _totalCleanedEntries)
+        };
+    }
+
+    private void COLLECT_GLOBAL_METRICS(out GlobalMetrics metrics)
+    {
+        int totalEndpoints = 0;
+        int totalConcurrent = 0;
+
+        foreach (KeyValuePair<SocketEndpoint, ConnectionLimitEntry> kvp in _map)
+        {
+            totalEndpoints++;
+
+            bool lockTaken = false;
+            try
+            {
+                kvp.Value.SpinLock.Enter(ref lockTaken);
+                totalConcurrent += kvp.Value.Info.CurrentConnections;
+            }
+            finally
+            {
+                if (lockTaken)
+                {
+                    kvp.Value.SpinLock.Exit();
+                }
+            }
+        }
+
+        metrics = new GlobalMetrics
+        {
+            TotalEndpoints = totalEndpoints,
             TotalConcurrent = totalConcurrent,
             TotalAttempts = Interlocked.Read(ref _totalConnectionAttempts),
             TotalRejections = Interlocked.Read(ref _totalRejections),

@@ -467,6 +467,27 @@ public sealed class DatagramEngineTests
         Assert.Equal(20, net.ServerHandler.Messages.Count);
     }
 
+    [Fact]
+    public void WriteReportData_WhenEstablished_WritesEngineCounters()
+    {
+        using NetworkEmulator net = new(seed: 1);
+        Assert.True(net.RunUntil(() => net.Client.State == DatagramEngineState.Established && net.Server.State == DatagramEngineState.Established));
+
+        Assert.IsAssignableFrom<Nalix.Abstractions.IReportable>(net.Client);
+
+        using System.IO.MemoryStream ms = new();
+        using (System.Text.Json.Utf8JsonWriter writer = new(ms))
+        {
+            net.Client.WriteReportData(writer);
+        }
+
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(ms.ToArray());
+        Assert.Equal("Established", doc.RootElement.GetProperty("State").GetString());
+        Assert.True(doc.RootElement.GetProperty("Mtu").GetInt32() >= 1200);
+        Assert.True(doc.RootElement.GetProperty("DatagramsSent").GetInt64() > 0);
+        Assert.True(doc.RootElement.GetProperty("DatagramsReceived").GetInt64() > 0);
+    }
+
     private static byte[] Message(int index, int size)
     {
         byte[] message = new byte[Math.Max(size, 4)];

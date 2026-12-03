@@ -5,9 +5,12 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Concurrency;
@@ -55,6 +58,7 @@ public abstract partial class WebSocketListenerBase : TcpListenerBase
     // The upgraded connections of this listener, so shutdown can close each one with a close frame.
     private readonly ConcurrentDictionary<WebSocketConnection, byte> _liveConnections = new();
     private readonly EventHandler<IConnectionEventArgs> _onLiveConnectionClosed;
+    private int _pendingUpgradeCount;
 
     /// <summary>Upper bound for shutdown to wait on the closing handshakes of the live connections.</summary>
     private static readonly TimeSpan s_shutdownCloseTimeout = TimeSpan.FromSeconds(3);
@@ -148,6 +152,42 @@ public abstract partial class WebSocketListenerBase : TcpListenerBase
     public void MapPost(string path, HttpRouteHandler handler) => _httpRoutes.Register(HttpMethodType.Post, path, handler);
 
     #endregion Minimal HTTP Routing
+
+    #region IReportable
+
+    /// <inheritdoc/>
+    public override string GenerateReport()
+    {
+        StringBuilder sb = new(base.GenerateReport());
+        _ = sb.AppendLine("WebSocket:");
+        _ = sb.AppendLine("--------------------------------------------");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Path                : {_path}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Live Connections    : {_liveConnections.Count}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Pending Upgrades    : {Volatile.Read(ref _pendingUpgradeCount)}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Http Routes         : {_httpRoutes.Count}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"DevOps Endpoints    : {_wsconfig.EnableDevOpsEndpoints}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Shutting Down       : {Volatile.Read(ref _shuttingDown) != 0}");
+        _ = sb.AppendLine("--------------------------------------------");
+        return sb.ToString();
+    }
+
+    /// <inheritdoc/>
+    public override void WriteReportData(Utf8JsonWriter writer)
+    {
+        this.WriteReportDataCore(writer, w =>
+        {
+            w.WriteStartObject("WebSocket");
+            w.WriteString("Path", _path);
+            w.WriteNumber("LiveConnections", _liveConnections.Count);
+            w.WriteNumber("PendingUpgrades", Volatile.Read(ref _pendingUpgradeCount));
+            w.WriteNumber("HttpRoutes", _httpRoutes.Count);
+            w.WriteBoolean("DevOpsEndpoints", _wsconfig.EnableDevOpsEndpoints);
+            w.WriteBoolean("ShuttingDown", Volatile.Read(ref _shuttingDown) != 0);
+            w.WriteEndObject();
+        });
+    }
+
+    #endregion IReportable
 
     #region Lifecycle
 

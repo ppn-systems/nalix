@@ -543,9 +543,9 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                 PipelineStage.Inbound => _snapshot!.Inbound,
                 PipelineStage.OutboundAlways => _snapshot!.OutboundAlways,
                 PipelineStage.Outbound => _snapshot!.Outbound,
-                PipelineStage.None => throw new NotImplementedException(),
-                PipelineStage.Mid => throw new NotImplementedException(),
-                PipelineStage.Finished => throw new NotImplementedException(),
+                PipelineStage.None or
+                PipelineStage.Mid or
+                PipelineStage.Finished => throw new UnreachableException($"Unsupported pipeline stage: {stage}."),
                 _ => []
             };
 

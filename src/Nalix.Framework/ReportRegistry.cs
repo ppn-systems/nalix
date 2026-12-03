@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Nalix.Abstractions;
@@ -72,7 +73,7 @@ public sealed class ReportRegistry : SingletonBase<ReportRegistry>, IReportable
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        return _registry.TryGetValue((key, typeof(T)), out IReportable? val) ? (T)val : null;
+        return _registry.TryGetValue((key, typeof(T)), out IReportable? val) ? val as T : null;
     }
 
     /// <summary>
@@ -121,11 +122,23 @@ public sealed class ReportRegistry : SingletonBase<ReportRegistry>, IReportable
     {
         ArgumentNullException.ThrowIfNull(writer);
 
+        HashSet<SeenRegistration> seen = [];
         writer.WriteStartObject();
         writer.WriteStartArray("Registrations");
 
         foreach (KeyValuePair<(Enum Key, Type Type), IReportable> pair in _registry)
         {
+            Type concreteType = pair.Value.GetType();
+            if (pair.Key.Type != concreteType && _registry.ContainsKey((pair.Key.Key, concreteType)))
+            {
+                continue;
+            }
+
+            if (!seen.Add(new SeenRegistration(pair.Key.Key, pair.Value)))
+            {
+                continue;
+            }
+
             writer.WriteStartObject();
 
             Type keyType = pair.Key.Key.GetType();
@@ -182,12 +195,37 @@ public sealed class ReportRegistry : SingletonBase<ReportRegistry>, IReportable
     public string GenerateReport()
     {
         StringBuilder sb = new();
+        HashSet<SeenRegistration> seen = [];
         _ = sb.AppendLine("Report Registry Status:");
         _ = sb.AppendLine("-----------------------");
         foreach (KeyValuePair<(Enum Key, Type Type), IReportable> pair in _registry)
         {
-            _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"- Key: [{pair.Key.Key.GetType().Name}.{pair.Key.Key}] Type: {pair.Key.Type.Name} -> Instance: {pair.Value.GetType().Name}");
+            Type concreteType = pair.Value.GetType();
+            if (pair.Key.Type != concreteType && _registry.ContainsKey((pair.Key.Key, concreteType)))
+            {
+                continue;
+            }
+
+            if (!seen.Add(new SeenRegistration(pair.Key.Key, pair.Value)))
+            {
+                continue;
+            }
+
+            _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"- Key: [{pair.Key.Key.GetType().Name}.{pair.Key.Key}] Type: {pair.Key.Type.Name} -> Instance: {concreteType.Name}");
         }
         return sb.ToString();
+    }
+
+    private readonly struct SeenRegistration(Enum key, IReportable instance) : IEquatable<SeenRegistration>
+    {
+        private readonly Enum _key = key;
+        private readonly IReportable _instance = instance;
+
+        public bool Equals(SeenRegistration other)
+            => _key.Equals(other._key) && ReferenceEquals(_instance, other._instance);
+
+        public override bool Equals(object? obj) => obj is SeenRegistration other && this.Equals(other);
+
+        public override int GetHashCode() => HashCode.Combine(_key, RuntimeHelpers.GetHashCode(_instance));
     }
 }

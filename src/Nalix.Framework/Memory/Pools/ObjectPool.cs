@@ -621,6 +621,13 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             : CREATE_TYPE_INFO(type.Name, 0, _defaultMaxItemsPerType, false);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal (int AvailableCount, int MaxCapacity, bool IsActive) GetPoolStats(Type type)
+        => _typePools.TryGetValue(type, out TypePool? typePool)
+            ? (typePool.AvailableCount, typePool.MaxCapacity, true)
+            : (0, _defaultMaxItemsPerType, false);
+
     #endregion Public Methods
 
     [System.Runtime.CompilerServices.MethodImpl(

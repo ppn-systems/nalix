@@ -294,6 +294,19 @@ public sealed partial class DatagramListener
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Wheel Running       : {_timingWheel.IsRunning}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Deadlines Fired     : {_timingWheel.FiredCount}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Stale Entries       : {_timingWheel.StaleSkipCount}");
+        _ = sb.AppendLine();
+
+        EngineAggregate engineAgg = this.COLLECT_ENGINE_AGGREGATE();
+        _ = sb.AppendLine("Engines (Active Sessions):");
+        _ = sb.AppendLine("--------------------------------------------");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Sampled Sessions    : {engineAgg.SessionCount}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Avg Smoothed RTT    : {engineAgg.AverageRttUs} us");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Min MTU             : {engineAgg.MinMtu}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Bytes InFlight: {engineAgg.TotalBytesInFlight}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Datagrams Sent      : {engineAgg.TotalSent}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Datagrams Received  : {engineAgg.TotalReceived}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Datagrams Lost      : {engineAgg.TotalLost}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Datagrams Dropped   : {engineAgg.TotalDropped}");
         _ = sb.AppendLine("--------------------------------------------");
 
         return sb.ToString();
@@ -304,6 +317,8 @@ public sealed partial class DatagramListener
     {
         ArgumentNullException.ThrowIfNull(writer);
 
+        EngineAggregate engineAgg = this.COLLECT_ENGINE_AGGREGATE();
+
         writer.WriteStartObject();
         writer.WriteString("UtcNow", DateTime.UtcNow);
         writer.WriteNumber(nameof(this.Port), this.Port);
@@ -312,6 +327,16 @@ public sealed partial class DatagramListener
         writer.WriteNumber("Sessions", _sessions.Count);
         writer.WriteNumber("PendingTickets", _pending.Count);
 
+        writer.WriteStartObject("Configuration");
+        writer.WriteNumber("ReceiveWorkers", _options.ReceiveWorkers);
+        writer.WriteNumber("MaxSessions", _options.MaxSessions);
+        writer.WriteNumber("TicketLifetimeSeconds", _options.TicketLifetimeSeconds);
+        writer.WriteNumber("SocketReceiveBufferSize", _options.SocketReceiveBufferSize);
+        writer.WriteNumber("SocketSendBufferSize", _options.SocketSendBufferSize);
+        writer.WriteNumber("IdleTimeoutMs", _engineOptions.IdleTimeoutMs);
+        writer.WriteNumber("Channels", _engineOptions.ChannelCount);
+        writer.WriteEndObject();
+
         writer.WriteStartObject(nameof(this.Metrics));
         writer.WriteNumber(nameof(DMetrics.TicketsIssued), this.Metrics.TicketsIssued);
         writer.WriteNumber(nameof(DMetrics.TicketsExpired), this.Metrics.TicketsExpired);
@@ -319,6 +344,7 @@ public sealed partial class DatagramListener
         writer.WriteNumber(nameof(DMetrics.TotalGuardRejections), this.Metrics.TotalGuardRejections);
         writer.WriteNumber(nameof(DMetrics.DatagramsReceived), this.Metrics.DatagramsReceived);
         writer.WriteNumber(nameof(DMetrics.BytesReceived), this.Metrics.BytesReceived);
+        writer.WriteNumber(nameof(DMetrics.TotalDropped), this.Metrics.TotalDropped);
         writer.WriteNumber(nameof(DMetrics.DroppedMalformed), this.Metrics.DroppedMalformed);
         writer.WriteNumber(nameof(DMetrics.DroppedUnknown), this.Metrics.DroppedUnknown);
         writer.WriteNumber(nameof(DMetrics.DroppedUnauthenticated), this.Metrics.DroppedUnauthenticated);
@@ -331,8 +357,76 @@ public sealed partial class DatagramListener
         writer.WriteNumber("StaleSkips", _timingWheel.StaleSkipCount);
         writer.WriteEndObject();
 
+        writer.WriteStartObject("Engines");
+        writer.WriteNumber("SampledSessions", engineAgg.SessionCount);
+        writer.WriteNumber("AverageRttUs", engineAgg.AverageRttUs);
+        writer.WriteNumber("MinMtu", engineAgg.MinMtu);
+        writer.WriteNumber("TotalCongestionWindow", engineAgg.TotalCongestionWindow);
+        writer.WriteNumber("TotalBytesInFlight", engineAgg.TotalBytesInFlight);
+        writer.WriteNumber("DatagramsSent", engineAgg.TotalSent);
+        writer.WriteNumber("DatagramsReceived", engineAgg.TotalReceived);
+        writer.WriteNumber("DatagramsLost", engineAgg.TotalLost);
+        writer.WriteNumber("DatagramsDropped", engineAgg.TotalDropped);
+        writer.WriteEndObject();
+
         writer.WriteEndObject();
     }
+
+    private EngineAggregate COLLECT_ENGINE_AGGREGATE()
+    {
+        int count = 0;
+        long totalRtt = 0;
+        int minMtu = int.MaxValue;
+        long totalCwnd = 0;
+        long totalInFlight = 0;
+        long totalSent = 0;
+        long totalReceived = 0;
+        long totalLost = 0;
+        long totalDropped = 0;
+
+        foreach (DatagramConnection session in _sessions.Values)
+        {
+            if (!session.TryGetEngineSnapshot(out Internal.Datagram.DatagramSocketConnection.DatagramEngineSnapshot snap))
+            {
+                continue;
+            }
+
+            count++;
+            totalRtt += snap.SmoothedRttUs;
+            if (snap.Mtu < minMtu)
+            {
+                minMtu = snap.Mtu;
+            }
+            totalCwnd += snap.CongestionWindow;
+            totalInFlight += snap.BytesInFlight;
+            totalSent += snap.DatagramsSent;
+            totalReceived += snap.DatagramsReceived;
+            totalLost += snap.DatagramsLost;
+            totalDropped += snap.DatagramsDropped;
+        }
+
+        return new EngineAggregate(
+            count,
+            count > 0 ? totalRtt / count : 0,
+            count > 0 ? minMtu : 0,
+            totalCwnd,
+            totalInFlight,
+            totalSent,
+            totalReceived,
+            totalLost,
+            totalDropped);
+    }
+
+    private readonly record struct EngineAggregate(
+        int SessionCount,
+        long AverageRttUs,
+        int MinMtu,
+        long TotalCongestionWindow,
+        long TotalBytesInFlight,
+        long TotalSent,
+        long TotalReceived,
+        long TotalLost,
+        long TotalDropped);
 
     #endregion IReportable
 

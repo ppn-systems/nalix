@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Threading.Tasks;
 using System;
+using Nalix.Abstractions;
 using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Environment.Datagrams.Congestion;
 using Nalix.Environment.Datagrams.Paths;
@@ -31,7 +32,7 @@ namespace Nalix.Environment.Datagrams;
 /// </para>
 /// <para>Not thread-safe: the owner serializes all calls. The engine owns and disposes the protection.</para>
 /// </remarks>
-public sealed partial class DatagramEngine : IDisposable
+public sealed partial class DatagramEngine : IReportable, IDisposable
 {
     /// <summary>Smallest valid datagram: 13-byte header, one frame byte, 16-byte tag.</summary>
     public const int MinimumDatagramSize = DatagramHeader.Size + 1 + TagSizeBound;

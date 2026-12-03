@@ -59,6 +59,7 @@ static Nalix.Environment.Datagrams.DatagramPeerLimits.operator ==(Nalix.Environm
 ~override Nalix.Environment.Datagrams.DatagramPeerLimits.Equals(object obj) -> bool
 ~override Nalix.Environment.Datagrams.DatagramPeerLimits.ToString() -> string
 Nalix.Environment.Datagrams.DatagramEngine.GenerateReport() -> string!
+Nalix.Environment.Datagrams.DatagramEngine.WriteReportData(System.Text.Json.Utf8JsonWriter! writer) -> void
 const Nalix.Environment.Datagrams.DatagramEngine.MinimumDatagramSize = 30 -> int
 static Nalix.Environment.Datagrams.DatagramEngine.TryReadConnectionId(System.ReadOnlySpan<byte> datagram, out ulong connectionId) -> bool
 *REMOVED*Nalix.Environment.Memory.BufferLease.IsReliable.get -> bool

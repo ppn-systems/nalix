@@ -32,6 +32,9 @@ public sealed partial class DatagramConnection : IDatagramTransport
     /// <summary>Gets the session statistics of the protocol engine.</summary>
     public string EngineReport => _socket.Report;
 
+    internal bool TryGetEngineSnapshot(out DatagramSocketConnection.DatagramEngineSnapshot snapshot)
+        => _socket.TryGetSnapshot(out snapshot);
+
     internal bool IsEstablished => _socket.IsEstablished;
 
     private SequenceCounter SendSequenceCounter => Volatile.Read(ref _backing)?.SendSequence ?? s_detachedSequence;

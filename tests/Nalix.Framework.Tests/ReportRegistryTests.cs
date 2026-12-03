@@ -89,6 +89,9 @@ public sealed class ReportRegistryTests : IDisposable
         }
         string jsonReport = System.Text.Encoding.UTF8.GetString(ms.ToArray());
         Assert.Contains("TCP", jsonReport);
+
+        using JsonDocument doc = JsonDocument.Parse(jsonReport);
+        Assert.Equal(1, doc.RootElement.GetProperty("Registrations").GetArrayLength());
     }
 
     [Fact]
