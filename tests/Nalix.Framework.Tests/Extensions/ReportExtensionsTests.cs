@@ -72,6 +72,12 @@ public sealed class ReportExtensionsTests
         }
     }
 
+    [Fact]
+    public void FormatTypeName_WhenMaxLengthLessThan4_ThrowsArgumentOutOfRangeException()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => ReportExtensions.FormatTypeName("ExampleType", 3));
+    }
+
     private sealed class FakeReportable(string text) : IReportable
     {
         private readonly string _text = text;
