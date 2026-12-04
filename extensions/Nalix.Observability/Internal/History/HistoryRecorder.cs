@@ -32,9 +32,17 @@ internal sealed class HistoryRecorder : IDisposable
     private double _cores = double.NaN;
     private double _allocated = double.NaN;
     private double _collections;
+    private double _bufferRents = double.NaN;
+    private double _bufferBytesRented = double.NaN;
+    private double _dispatchExecutions = double.NaN;
+    private double _dispatchErrors = double.NaN;
     private double _prevCpuMs = double.NaN;
     private double _prevAllocated = double.NaN;
     private double _prevCollections = double.NaN;
+    private double _prevBufferRents = double.NaN;
+    private double _prevBufferBytesRented = double.NaN;
+    private double _prevDispatchExecutions = double.NaN;
+    private double _prevDispatchErrors = double.NaN;
     private long _prevTime;
 
     internal HistoryRecorder(ObservabilityOptions options)
@@ -94,6 +102,7 @@ internal sealed class HistoryRecorder : IDisposable
         using BufferLease payload = ObservationWriter.Write(_targets, out _);
         _writer.Begin(unixMs);
         _cpuMs = _cores = _allocated = double.NaN;
+        _bufferRents = _bufferBytesRented = _dispatchExecutions = _dispatchErrors = double.NaN;
         _collections = 0;
 
         FLATTEN(payload.Span);
@@ -215,6 +224,22 @@ internal sealed class HistoryRecorder : IDisposable
         {
             _collections += value;
         }
+        else if (path.SequenceEqual("Buffers.RentCount"))
+        {
+            _bufferRents = value;
+        }
+        else if (path.SequenceEqual("Buffers.TotalBytesRented"))
+        {
+            _bufferBytesRented = value;
+        }
+        else if (path.SequenceEqual("Dispatch.PipelineMetrics.TotalExecutions"))
+        {
+            _dispatchExecutions = value;
+        }
+        else if (path.SequenceEqual("Dispatch.PipelineMetrics.TotalErrors"))
+        {
+            _dispatchErrors = value;
+        }
     }
 
     // Rates derived from cumulative counters, so history charts show CPU % rather than CPU time.
@@ -238,9 +263,33 @@ internal sealed class HistoryRecorder : IDisposable
             _writer.Write("Process.GcPerSecond", (_collections - _prevCollections) * 1000 / elapsed);
         }
 
+        if (hasPrevious && !double.IsNaN(_bufferRents) && _bufferRents >= _prevBufferRents)
+        {
+            _writer.Write("Buffers.RentsPerSecond", (_bufferRents - _prevBufferRents) * 1000 / elapsed);
+        }
+
+        if (hasPrevious && !double.IsNaN(_bufferBytesRented) && _bufferBytesRented >= _prevBufferBytesRented)
+        {
+            _writer.Write("Buffers.BytesRentedPerSecond", (_bufferBytesRented - _prevBufferBytesRented) * 1000 / elapsed);
+        }
+
+        if (hasPrevious && !double.IsNaN(_dispatchExecutions) && _dispatchExecutions >= _prevDispatchExecutions)
+        {
+            _writer.Write("Dispatch.ExecutionsPerSecond", (_dispatchExecutions - _prevDispatchExecutions) * 1000 / elapsed);
+        }
+
+        if (hasPrevious && !double.IsNaN(_dispatchErrors) && _dispatchErrors >= _prevDispatchErrors)
+        {
+            _writer.Write("Dispatch.ErrorsPerSecond", (_dispatchErrors - _prevDispatchErrors) * 1000 / elapsed);
+        }
+
         _prevCpuMs = _cpuMs;
         _prevAllocated = _allocated;
         _prevCollections = _collections;
+        _prevBufferRents = _bufferRents;
+        _prevBufferBytesRented = _bufferBytesRented;
+        _prevDispatchExecutions = _dispatchExecutions;
+        _prevDispatchErrors = _dispatchErrors;
         _prevTime = unixMs;
     }
 

@@ -230,6 +230,23 @@ public sealed class DatagramListenerTests
     public void BatchSender_IsUsedOnlyOn64BitLinux()
         => Assert.Equal(OperatingSystem.IsLinux() && IntPtr.Size == 8, Nalix.Network.Internal.Datagram.DatagramBatchSender.IsSupported);
 
+    [Fact]
+    public void WriteReportData_WhenCalled_IncludesConfigurationAndEngines()
+    {
+        using DatagramListener listener = CreateListener(0);
+        using System.IO.MemoryStream ms = new();
+        using (System.Text.Json.Utf8JsonWriter writer = new(ms))
+        {
+            listener.WriteReportData(writer);
+        }
+
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(ms.ToArray());
+        Assert.True(doc.RootElement.TryGetProperty("Configuration", out _));
+        Assert.True(doc.RootElement.GetProperty("Metrics").TryGetProperty("TotalDropped", out _));
+        Assert.True(doc.RootElement.TryGetProperty("Engines", out System.Text.Json.JsonElement engines));
+        Assert.Equal(0, engines.GetProperty("SampledSessions").GetInt32());
+    }
+
     private static DatagramListener CreateListener(ushort port, DatagramOptions? options = null)
         => new(port, Substitute.For<IProtocol>(), Substitute.For<IConnectionHub>(), Substitute.For<IDatagramProtectionFactory>(), options: options);
 }

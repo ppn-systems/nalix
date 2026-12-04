@@ -112,6 +112,8 @@ public sealed class ListenerMetricsTests
 
         // Assert static field LimiterEnabled has been removed
         doc.RootElement.GetProperty("Connections").TryGetProperty("LimiterEnabled", out _).Should().BeFalse();
+        doc.RootElement.TryGetProperty("Protocol", out _).Should().BeTrue();
+        doc.RootElement.TryGetProperty("_protocol", out _).Should().BeFalse();
     }
 
     [Fact]
@@ -164,6 +166,9 @@ public sealed class ListenerMetricsTests
         report.Should().Contain("  - Limiter/Guard   : 1");
         report.Should().Contain("Total Errors        : 0");
         report.Should().Contain("Accept Queue Depth  : 0");
+        report.Should().Contain("WebSocket:");
+        report.Should().Contain("Path                : /ws");
+        report.Should().Contain("Live Connections    : 0");
     }
 
     [Fact]
@@ -193,5 +198,11 @@ public sealed class ListenerMetricsTests
         metricsElement.GetProperty("LimiterRejections").GetInt64().Should().Be(1);
         metricsElement.GetProperty("TotalErrors").GetInt64().Should().Be(0);
         metricsElement.GetProperty("AcceptQueueDepth").GetInt64().Should().Be(0);
+
+        var wsElement = doc.RootElement.GetProperty("WebSocket");
+        wsElement.GetProperty("Path").GetString().Should().Be("/ws");
+        wsElement.GetProperty("LiveConnections").GetInt32().Should().Be(0);
+        wsElement.GetProperty("PendingUpgrades").GetInt32().Should().Be(0);
+        wsElement.GetProperty("ShuttingDown").GetBoolean().Should().BeFalse();
     }
 }

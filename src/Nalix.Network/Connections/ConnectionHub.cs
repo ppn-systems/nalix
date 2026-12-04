@@ -365,16 +365,51 @@ public sealed partial class ConnectionHub : IConnectionHub
         ArgumentNullException.ThrowIfNull(writer);
 
         int total = _registry.Count;
+        long sumBytesSent = Volatile.Read(ref _totalBytesSent);
+        long sumBytesReceived = Volatile.Read(ref _totalBytesReceived);
+        long sumPacketsDropped = Volatile.Read(ref _totalPacketsDropped);
+        long sumUptime = 0;
+        long maxUptime = 0;
+        long minUptime = long.MaxValue;
+
+        foreach (ConcurrentDictionary<ulong, IConnection> shard in _registry.Shards)
+        {
+            foreach (IConnection conn in shard.Values)
+            {
+                if (conn is IConnectionTrafficMetrics metrics)
+                {
+                    sumBytesSent += metrics.BytesSent;
+                    sumBytesReceived += metrics.BytesReceived;
+                    sumPacketsDropped += metrics.PacketsDropped;
+                }
+
+                long up = conn.UpTime;
+                sumUptime += up;
+
+                if (up > maxUptime)
+                {
+                    maxUptime = up;
+                }
+
+                if (up < minUptime)
+                {
+                    minUptime = up;
+                }
+            }
+        }
 
         writer.WriteStartObject();
         writer.WriteString("UtcNow", DateTime.UtcNow);
         writer.WriteNumber("TotalConnections", total);
         writer.WriteNumber("ShardCount", _shardCount);
-        writer.WriteNumber("TotalBytesSent", Volatile.Read(ref _lastTotalBytesSentSnapshot));
-        writer.WriteNumber("TotalBytesReceived", Volatile.Read(ref _lastTotalBytesReceivedSnapshot));
-        writer.WriteNumber("TotalPacketsDropped", Volatile.Read(ref _lastTotalPacketsDroppedSnapshot));
+        writer.WriteNumber("TotalBytesSent", sumBytesSent);
+        writer.WriteNumber("TotalBytesReceived", sumBytesReceived);
+        writer.WriteNumber("TotalPacketsDropped", sumPacketsDropped);
         writer.WriteNumber("IngressBytesPerSecond", Volatile.Read(ref _ingressBytesPerSecond));
         writer.WriteNumber("EgressBytesPerSecond", Volatile.Read(ref _egressBytesPerSecond));
+        writer.WriteNumber("AverageUptimeSeconds", total > 0 ? sumUptime / total : 0);
+        writer.WriteNumber("MaxUptimeSeconds", maxUptime);
+        writer.WriteNumber("MinUptimeSeconds", minUptime == long.MaxValue ? 0 : minUptime);
 
         // Write AsyncCallback metrics
         AsyncCallbackMetrics callbackStats = Internal.Transport.AsyncCallback.GetStatistics();

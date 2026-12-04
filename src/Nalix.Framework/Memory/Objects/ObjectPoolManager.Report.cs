@@ -95,12 +95,9 @@ public sealed partial class ObjectPoolManager
         foreach (KeyValuePair<Type, ObjectPool> kvp in sortedPools)
         {
             Type type = kvp.Key;
-            Dictionary<string, object> typeInfo = kvp.Value.GetTypeInfoByType(kvp.Key);
+            (int available, int maxCap, bool _) = kvp.Value.GetPoolStats(type);
 
             string typeName = ReportExtensions.FormatTypeName(type.Name, 28);
-
-            int maxCap = Convert.ToInt32(typeInfo["MaxCapacity"], CultureInfo.InvariantCulture);
-            int available = Convert.ToInt32(typeInfo["AvailableCount"], CultureInfo.InvariantCulture);
 
             long gets = 0, returns = 0, peak = 0, active = 0, misses = 0, trimmed = 0;
             double hitPercent = 0.0;
@@ -213,13 +210,13 @@ public sealed partial class ObjectPoolManager
         writer.WriteStartArray("Pools");
         foreach (KeyValuePair<Type, ObjectPool> kvp in sortedPools)
         {
-            Dictionary<string, object> poolInfo = kvp.Value.GetTypeInfoByType(kvp.Key);
+            (int available, int maxCap, bool isActive) = kvp.Value.GetPoolStats(kvp.Key);
 
             writer.WriteStartObject();
             writer.WriteString("Type", kvp.Key.FullName ?? kvp.Key.Name);
-            writer.WriteNumber("Available", poolInfo.TryGetValue("AvailableCount", out object? available) ? Convert.ToInt32(available, CultureInfo.InvariantCulture) : 0);
-            writer.WriteNumber("MaxCapacity", poolInfo.TryGetValue("MaxCapacity", out object? maxcap) ? Convert.ToInt32(maxcap, CultureInfo.InvariantCulture) : _defaultMaxPoolSize);
-            writer.WriteBoolean("IsActive", !poolInfo.TryGetValue("IsActive", out object? active) || Convert.ToBoolean(active, CultureInfo.InvariantCulture));
+            writer.WriteNumber("Available", available);
+            writer.WriteNumber("MaxCapacity", maxCap);
+            writer.WriteBoolean("IsActive", isActive);
 
             if (_metricsDict.TryGetValue(kvp.Key, out PoolMetrics? metrics))
             {
@@ -241,6 +238,16 @@ public sealed partial class ObjectPoolManager
                 writer.WriteNumber("PeakOutstanding", metrics.PeakOutstanding);
                 writer.WriteNumber("ConsecutiveFailures", metrics.ConsecutiveFailures);
                 writer.WriteString("Status", this.GET_POOL_STATUS(kvp.Key, metrics));
+
+                if (_config.EnableDiagnostics && metrics.TotalReturns > 0)
+                {
+                    double avgMs = metrics.TotalLifetimeTicks / (double)metrics.TotalReturns / Stopwatch.Frequency * 1000.0;
+                    double maxMs = metrics.MaxLifetimeTicks / (double)Stopwatch.Frequency * 1000.0;
+                    double p95Ms = this.CALCULATE_P95(metrics);
+                    writer.WriteNumber("LifetimeAvgMs", avgMs);
+                    writer.WriteNumber("LifetimeP95Ms", p95Ms);
+                    writer.WriteNumber("LifetimeMaxMs", maxMs);
+                }
             }
             writer.WriteEndObject();
         }

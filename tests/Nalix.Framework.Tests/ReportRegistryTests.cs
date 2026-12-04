@@ -89,6 +89,9 @@ public sealed class ReportRegistryTests : IDisposable
         }
         string jsonReport = System.Text.Encoding.UTF8.GetString(ms.ToArray());
         Assert.Contains("TCP", jsonReport);
+
+        using JsonDocument doc = JsonDocument.Parse(jsonReport);
+        Assert.Equal(1, doc.RootElement.GetProperty("Registrations").GetArrayLength());
     }
 
     [Fact]
@@ -215,6 +218,28 @@ public sealed class ReportRegistryTests : IDisposable
 
         Assert.Contains("listener metrics", jsonReport);
         Assert.DoesNotContain("protocol metrics", jsonReport);
+    }
+
+    [Fact]
+    public void GenerateReport_WhenSubInterfaceRegistered_DeduplicatesEntries()
+    {
+        var listener = new FakeTestListener("dedup metrics");
+        _registry.Register<ITestListener>(NetworkTransport.TCP, listener);
+
+        string textReport = _registry.GenerateReport();
+        int matchingLines = textReport
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Count(line => line.Contains(nameof(FakeTestListener), StringComparison.Ordinal));
+        Assert.Equal(1, matchingLines);
+
+        using var ms = new System.IO.MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms))
+        {
+            _registry.WriteReportData(writer);
+        }
+
+        using JsonDocument doc = JsonDocument.Parse(ms.ToArray());
+        Assert.Equal(1, doc.RootElement.GetProperty("Registrations").GetArrayLength());
     }
 
     private interface ITestListener : IReportable {}

@@ -2,7 +2,9 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Nalix.Abstractions;
 
@@ -25,7 +27,28 @@ internal sealed class ProcessReport : IReportable
     {
     }
 
-    public string GenerateReport() => string.Empty;
+    public string GenerateReport()
+    {
+        GCMemoryInfo gc = GC.GetGCMemoryInfo();
+        long uptimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - s_startedAt;
+
+        StringBuilder sb = new(512);
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}] Process Status:");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Runtime             : {RuntimeInformation.FrameworkDescription}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"OS                  : {RuntimeInformation.OSDescription}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Processors          : {System.Environment.ProcessorCount}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Uptime (ms)         : {uptimeMs}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"CPU Time (ms)       : {(long)System.Environment.CpuUsage.TotalTime.TotalMilliseconds}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Working Set (bytes) : {System.Environment.WorkingSet:N0}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Managed Heap (bytes): {Math.Max(0L, GC.GetTotalMemory(forceFullCollection: false)):N0}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Heap Size (bytes): {gc.HeapSizeBytes:N0}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Pause (%)        : {gc.PauseTimePercentage:F2}%");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Collections      : Gen0={GC.CollectionCount(0)} | Gen1={GC.CollectionCount(1)} | Gen2={GC.CollectionCount(2)}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"ThreadPool Threads  : {ThreadPool.ThreadCount} (pending={ThreadPool.PendingWorkItemCount})");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Lock Contentions    : {Monitor.LockContentionCount}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Active Timers       : {Timer.ActiveCount}");
+        return sb.ToString();
+    }
 
     public void WriteReportData(Utf8JsonWriter writer)
     {
@@ -39,7 +62,7 @@ internal sealed class ProcessReport : IReportable
         writer.WriteNumber("UptimeMs", now - s_startedAt);
         writer.WriteNumber("CpuTimeMs", (long)System.Environment.CpuUsage.TotalTime.TotalMilliseconds);
         writer.WriteNumber("WorkingSetBytes", System.Environment.WorkingSet);
-        writer.WriteNumber("ManagedHeapBytes", GC.GetTotalMemory(forceFullCollection: false));
+        writer.WriteNumber("ManagedHeapBytes", Math.Max(0L, GC.GetTotalMemory(forceFullCollection: false)));
         writer.WriteNumber("HeapSizeBytes", gc.HeapSizeBytes);
         writer.WriteNumber("CommittedBytes", gc.TotalCommittedBytes);
         writer.WriteNumber("FragmentedBytes", gc.FragmentedBytes);

@@ -43,4 +43,14 @@ public sealed class ProcessReportTests
         Assert.Equal(JsonValueKind.String, document.RootElement.GetProperty("Os").ValueKind);
         Assert.False(string.IsNullOrEmpty(document.RootElement.GetProperty("Os").GetString()));
     }
+
+    [Fact]
+    public void GenerateReport_WhenInvoked_ReturnsFormattedSummary()
+    {
+        string report = ProcessReport.Instance.GenerateReport();
+
+        Assert.Contains("Process Status:", report, StringComparison.Ordinal);
+        Assert.Contains("CPU Time (ms)", report, StringComparison.Ordinal);
+        Assert.Contains("Working Set", report, StringComparison.Ordinal);
+    }
 }

@@ -589,6 +589,7 @@ public abstract partial class WebSocketListenerBase
 
         state.Next = null;
         state.Prev = null;
+        _ = System.Threading.Interlocked.Decrement(ref _pendingUpgradeCount);
         return true;
     }
 
@@ -607,6 +608,7 @@ public abstract partial class WebSocketListenerBase
         }
 
         _wsUpgradeTail = state;
+        _ = System.Threading.Interlocked.Increment(ref _pendingUpgradeCount);
     }
 
     private void ReleaseWsUpgradeContext(WebSocketUpgradeContext state, SocketAsyncEventArgs args, bool success)

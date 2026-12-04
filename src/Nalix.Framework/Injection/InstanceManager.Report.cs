@@ -101,10 +101,6 @@ public sealed partial class InstanceManager
             Type type = Type.GetTypeFromHandle(kvp.Key)!;
             object instance = kvp.Value;
             string typeName = type.FullName ?? type.Name;
-            if (typeName.Length > 32)
-            {
-                typeName = "..." + typeName[^29..];
-            }
 
             bool isDisposable = instance is IDisposable;
             string source = activatorTargets.Contains(type.TypeHandle) ? "ActivatorCache" : "ManualRegister";

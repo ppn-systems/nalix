@@ -1,5 +1,7 @@
 #nullable enable
 Nalix.Runtime.Handlers.DatagramTicketHandlers
+Nalix.Runtime.Groups.InMemoryGroupStore.GenerateReport() -> string!
+Nalix.Runtime.Groups.InMemoryGroupStore.WriteReportData(System.Text.Json.Utf8JsonWriter! writer) -> void
 static Nalix.Runtime.Handlers.DatagramTicketHandlers.HandleAsync(Nalix.Abstractions.Networking.Packets.IPacketContext<Nalix.Codec.ProtocolFrames.DatagramTicket!>! context) -> System.Threading.Tasks.ValueTask
 static Nalix.Runtime.Extensions.ConnectionExtensions.BroadcastAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.Packets.IPacket! packet, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Nalix.Runtime.Extensions.ConnectionExtensions.MulticastAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, Nalix.Abstractions.Networking.Packets.IPacket! packet, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!

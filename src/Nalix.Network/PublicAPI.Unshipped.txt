@@ -67,6 +67,8 @@ Nalix.Network.Options.DatagramOptions.TicketLifetimeSeconds.get -> int
 Nalix.Network.Options.DatagramOptions.TicketLifetimeSeconds.set -> void
 Nalix.Network.Options.DatagramOptions.Validate() -> void
 override Nalix.Network.Connections.DatagramConnection.ToString() -> string!
+override Nalix.Network.Listeners.Web.WebSocketListenerBase.GenerateReport() -> string!
+override Nalix.Network.Listeners.Web.WebSocketListenerBase.WriteReportData(System.Text.Json.Utf8JsonWriter! writer) -> void
 Nalix.Network.Connections.ConnectionHub.BroadcastAsync(System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.Network.Connections.ConnectionHub.BroadcastWhereAsync(System.ReadOnlyMemory<byte> message, System.Func<Nalix.Abstractions.Networking.IConnection!, bool>! predicate, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.Network.Connections.ConnectionHub.MulticastAsync(Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!

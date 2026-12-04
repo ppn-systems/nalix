@@ -70,6 +70,7 @@ public static class ReportExtensions
     public static string FormatTypeName(string name, int maxLength = 24)
     {
         ArgumentNullException.ThrowIfNull(name, nameof(name));
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxLength, 4, nameof(maxLength));
 
         if (name.Length <= maxLength)
         {
@@ -152,9 +153,17 @@ public static class ReportExtensions
         ArgumentNullException.ThrowIfNull(@this, nameof(@this));
         string safePrefix = SANITIZE_FILE_NAME_SEGMENT(prefix?.ToLowerInvariant() ?? "null");
         string report = @this.GenerateReport();
-        string filePath = Path.Combine(s_reportDir, $"{safePrefix}-report-{DateTime.UtcNow:yyyyMMdd-HHmm}.txt");
+        string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
 
         _ = Directory.CreateDirectory(s_reportDir);
+
+        string filePath = Path.Combine(s_reportDir, $"{safePrefix}-report-{stamp}.txt");
+        int suffix = 1;
+        while (File.Exists(filePath))
+        {
+            filePath = Path.Combine(s_reportDir, $"{safePrefix}-report-{stamp}-{suffix++}.txt");
+        }
+
         File.WriteAllText(filePath, report);
 
         return filePath;

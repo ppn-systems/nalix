@@ -94,6 +94,39 @@ internal sealed partial class DatagramSocketConnection : IDatagramEngineHandler,
         }
     }
 
+    internal bool TryGetSnapshot(out DatagramEngineSnapshot snapshot)
+    {
+        lock (_engineLock)
+        {
+            if (_disposed)
+            {
+                snapshot = default;
+                return false;
+            }
+
+            snapshot = new DatagramEngineSnapshot(
+                _engine.Mtu,
+                _engine.SmoothedRtt,
+                _engine.CongestionWindow,
+                _engine.BytesInFlight,
+                _engine.DatagramsSent,
+                _engine.DatagramsReceived,
+                _engine.DatagramsLost,
+                _engine.DatagramsDropped);
+            return true;
+        }
+    }
+
+    internal readonly record struct DatagramEngineSnapshot(
+        int Mtu,
+        long SmoothedRttUs,
+        long CongestionWindow,
+        long BytesInFlight,
+        long DatagramsSent,
+        long DatagramsReceived,
+        long DatagramsLost,
+        long DatagramsDropped);
+
     /// <inheritdoc/>
     long DatagramTimingWheel.ITarget.ScheduledTick => Volatile.Read(ref _scheduledTick);
 

@@ -66,6 +66,18 @@ public sealed class ObjectPoolManagerDiagnosticsTests
         Assert.Contains("Avg=", report);
         Assert.Contains("p95=", report);
         Assert.Contains("Max=", report);
+
+        using System.IO.MemoryStream ms = new();
+        using (System.Text.Json.Utf8JsonWriter writer = new(ms))
+        {
+            manager.WriteReportData(writer);
+        }
+
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(ms.ToArray());
+        System.Text.Json.JsonElement poolEntry = doc.RootElement.GetProperty("Pools")[0];
+        Assert.True(poolEntry.TryGetProperty("LifetimeAvgMs", out _));
+        Assert.True(poolEntry.TryGetProperty("LifetimeP95Ms", out _));
+        Assert.True(poolEntry.TryGetProperty("LifetimeMaxMs", out _));
     }
 
     [Fact]

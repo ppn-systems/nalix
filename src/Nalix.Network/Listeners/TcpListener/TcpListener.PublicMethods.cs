@@ -426,7 +426,7 @@ public abstract partial class TcpListenerBase
 
         _ = sb.AppendLine("Protocol:");
         _ = sb.AppendLine("--------------------------------------------");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"BoundProtocol       : {_protocol.ToString() ?? "-"}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"BoundProtocol       : {_protocol?.ToString() ?? "-"}");
         _ = sb.AppendLine();
 
         _ = sb.AppendLine("Connections:");
@@ -446,6 +446,9 @@ public abstract partial class TcpListenerBase
 
     /// <inheritdoc/>
     public virtual void WriteReportData(System.Text.Json.Utf8JsonWriter writer)
+        => this.WriteReportDataCore(writer);
+
+    internal void WriteReportDataCore(System.Text.Json.Utf8JsonWriter writer, Action<System.Text.Json.Utf8JsonWriter>? writeAdditional = null)
     {
         ArgumentNullException.ThrowIfNull(writer);
 
@@ -478,7 +481,7 @@ public abstract partial class TcpListenerBase
         writer.WriteNumber("AcceptQueueDepth", this.ProcessChannelCount);
         writer.WriteEndObject();
 
-        writer.WriteStartObject(nameof(_protocol));
+        writer.WriteStartObject("Protocol");
         writer.WriteString("BoundProtocol", _protocol?.ToString() ?? "-");
         writer.WriteEndObject();
 
@@ -490,6 +493,8 @@ public abstract partial class TcpListenerBase
         writer.WriteNumber("ThreadPoolMinWorker", minWorker);
         writer.WriteNumber("ThreadPoolMinIOCP", minIocp);
         writer.WriteEndObject();
+
+        writeAdditional?.Invoke(writer);
 
         writer.WriteEndObject();
     }

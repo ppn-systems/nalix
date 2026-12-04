@@ -67,6 +67,16 @@ public abstract partial class WebSocketListenerBase
         response.ContentType = "text/plain; version=0.0.4"u8;
         response.Write("# HELP nalix_active_connections Number of active connections\n# TYPE nalix_active_connections gauge\nnalix_active_connections "u8);
         response.WriteInt32(_hub.Count);
+        response.Write("\n# HELP nalix_websocket_live_connections Number of live WebSocket connections on this listener\n# TYPE nalix_websocket_live_connections gauge\nnalix_websocket_live_connections "u8);
+        response.WriteInt32(_liveConnections.Count);
+        response.Write("\n# HELP nalix_websocket_pending_upgrades Number of WebSocket upgrade handshakes in progress\n# TYPE nalix_websocket_pending_upgrades gauge\nnalix_websocket_pending_upgrades "u8);
+        response.WriteInt32(System.Threading.Volatile.Read(ref _pendingUpgradeCount));
+        response.Write("\n# HELP nalix_listener_accepted_total Total accepted connections\n# TYPE nalix_listener_accepted_total counter\nnalix_listener_accepted_total "u8);
+        response.WriteInt64(this.Metrics.TotalAccepted);
+        response.Write("\n# HELP nalix_listener_rejected_total Total rejected connections\n# TYPE nalix_listener_rejected_total counter\nnalix_listener_rejected_total "u8);
+        response.WriteInt64(this.Metrics.TotalRejected);
+        response.Write("\n# HELP nalix_listener_errors_total Total listener errors\n# TYPE nalix_listener_errors_total counter\nnalix_listener_errors_total "u8);
+        response.WriteInt64(this.Metrics.TotalErrors);
         response.Write("\n"u8);
     }
 

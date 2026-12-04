@@ -43,6 +43,41 @@ public sealed class ReportExtensionsTests
         }
     }
 
+    [Fact]
+    public void SaveReportToFile_WhenCalledTwiceRapidly_CreatesDistinctFiles()
+    {
+        FakeReportable first = new("first-report");
+        FakeReportable second = new("second-report");
+
+        string firstPath = first.SaveReportToFile("collision-check");
+        string secondPath = second.SaveReportToFile("collision-check");
+
+        try
+        {
+            Assert.NotEqual(firstPath, secondPath);
+            Assert.Equal("first-report", File.ReadAllText(firstPath));
+            Assert.Equal("second-report", File.ReadAllText(secondPath));
+        }
+        finally
+        {
+            if (File.Exists(firstPath))
+            {
+                File.Delete(firstPath);
+            }
+
+            if (File.Exists(secondPath))
+            {
+                File.Delete(secondPath);
+            }
+        }
+    }
+
+    [Fact]
+    public void FormatTypeName_WhenMaxLengthLessThan4_ThrowsArgumentOutOfRangeException()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => ReportExtensions.FormatTypeName("ExampleType", 3));
+    }
+
     private sealed class FakeReportable(string text) : IReportable
     {
         private readonly string _text = text;

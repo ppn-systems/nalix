@@ -257,4 +257,29 @@ public sealed class ConnectionHubTests
         {
         }
     }
+
+    [Fact]
+    public async Task WriteReportData_WithActiveTraffic_ReportsLiveByteAndPacketCounters()
+    {
+        using ConnectionHub hub = new();
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync();
+        using Connection connection = new(scope.ServerSocket, s_testOpCodeExtractor);
+
+        connection.IncrementBytesSent(512);
+        connection.IncrementBytesReceived(256);
+        connection.IncrementPacketsDropped();
+        hub.RegisterConnection(connection);
+
+        using System.IO.MemoryStream ms = new();
+        using (System.Text.Json.Utf8JsonWriter writer = new(ms))
+        {
+            hub.WriteReportData(writer);
+        }
+
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(ms.ToArray());
+        doc.RootElement.GetProperty("TotalConnections").GetInt32().Should().Be(1);
+        doc.RootElement.GetProperty("TotalBytesSent").GetInt64().Should().Be(512);
+        doc.RootElement.GetProperty("TotalBytesReceived").GetInt64().Should().Be(256);
+        doc.RootElement.GetProperty("TotalPacketsDropped").GetInt64().Should().Be(1);
+    }
 }

@@ -4,8 +4,12 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 
 namespace Nalix.Runtime.Groups;
@@ -13,7 +17,7 @@ namespace Nalix.Runtime.Groups;
 /// <summary>
 /// An in-memory implementation of <see cref="IConnectionGroupRegistry"/> that uses concurrent collections.
 /// </summary>
-public sealed class InMemoryGroupStore : IConnectionGroupRegistry
+public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
 {
     // groupName -> (connectionId -> connection)
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<ulong, IConnection>> _groups;
@@ -141,5 +145,47 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry
         }
 
         return Array.Empty<IConnection>();
+    }
+
+    /// <inheritdoc />
+    public string GenerateReport()
+    {
+        int groupCount = _groups.Count;
+        int trackedConnections = _connectionGroups.Count;
+        int totalMemberships = 0;
+
+        foreach (ConcurrentDictionary<ulong, IConnection> group in _groups.Values)
+        {
+            totalMemberships += group.Count;
+        }
+
+        StringBuilder sb = new(256);
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}] InMemoryGroupStore Status:");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Active Groups      : {groupCount}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Tracked Connections: {trackedConnections}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Memberships  : {totalMemberships}");
+        return sb.ToString();
+    }
+
+    /// <inheritdoc />
+    public void WriteReportData(Utf8JsonWriter writer)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+
+        int groupCount = _groups.Count;
+        int trackedConnections = _connectionGroups.Count;
+        int totalMemberships = 0;
+
+        foreach (ConcurrentDictionary<ulong, IConnection> group in _groups.Values)
+        {
+            totalMemberships += group.Count;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("Type", nameof(InMemoryGroupStore));
+        writer.WriteNumber("ActiveGroups", groupCount);
+        writer.WriteNumber("TrackedConnections", trackedConnections);
+        writer.WriteNumber("TotalMemberships", totalMemberships);
+        writer.WriteEndObject();
     }
 }

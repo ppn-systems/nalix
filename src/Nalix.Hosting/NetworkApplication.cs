@@ -43,6 +43,7 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 
     private readonly List<IListener> _listeners = [];
     private readonly List<IProtocol> _protocols = [];
+    private readonly List<(NetworkTransport Transport, IListener Listener, IProtocol? Protocol)> _registeredTransports = [];
 
     private bool _isStarted;
     private bool _isDisposed;
@@ -195,6 +196,8 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
                         {
                             ReportRegistry.Instance.Register<IProtocol>(transport, server.Protocol);
                         }
+
+                        _registeredTransports.Add((transport, server.Listener, server.Protocol));
                     }
 
                     server.Listener.Activate(cancellationToken);
@@ -216,6 +219,8 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 
     private void CleanupPartialActivation(CancellationToken cancellationToken)
     {
+        this.UnregisterTransportReports();
+
         for (int i = _listeners.Count - 1; i >= 0; i--)
         {
             try { _listeners[i].Deactivate(cancellationToken); }
@@ -247,6 +252,8 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
             {
                 return;
             }
+
+            this.UnregisterTransportReports();
 
             for (int i = _listeners.Count - 1; i >= 0; i--)
             {
@@ -374,6 +381,26 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
         }
 
         _gate.Dispose();
+    }
+
+    private void UnregisterTransportReports()
+    {
+        for (int i = 0; i < _registeredTransports.Count; i++)
+        {
+            (NetworkTransport transport, IListener listener, IProtocol? protocol) = _registeredTransports[i];
+
+            if (ReferenceEquals(ReportRegistry.Instance.Get<IListener>(transport), listener))
+            {
+                _ = ReportRegistry.Instance.Unregister<IListener>(transport);
+            }
+
+            if (protocol is not null && ReferenceEquals(ReportRegistry.Instance.Get<IProtocol>(transport), protocol))
+            {
+                _ = ReportRegistry.Instance.Unregister<IProtocol>(transport);
+            }
+        }
+
+        _registeredTransports.Clear();
     }
 
     #endregion APIs
