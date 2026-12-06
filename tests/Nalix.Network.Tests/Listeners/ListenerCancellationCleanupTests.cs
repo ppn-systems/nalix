@@ -127,8 +127,23 @@ public sealed class ListenerCancellationCleanupTests
 
         cts.Cancel();
 
-        bool stopped = SpinWait.SpinUntil(() => !listener.IsListening, 5_000);
-        stopped.Should().BeTrue("cancelling Activate(ct) must run DatagramListener.Deactivate cleanup");
+        bool stopped = SpinWait.SpinUntil(() =>
+        {
+            if (listener.IsListening)
+            {
+                return false;
+            }
+
+            if (GetDatagramStateName(listener) == "STOPPED")
+            {
+                return true;
+            }
+
+            Thread.Sleep(10);
+            return false;
+        }, 5_000);
+        stopped.Should().BeTrue("cancelling Activate(ct) must run DatagramListener.Deactivate cleanup to STOPPED");
+        listener.IsListening.Should().BeFalse();
 
         // Verify socket was released by binding a new listener on the same port.
         using DatagramListener replacement = new(
@@ -136,6 +151,18 @@ public sealed class ListenerCancellationCleanupTests
         replacement.Activate();
         replacement.IsListening.Should().BeTrue();
         replacement.Deactivate();
+    }
+
+    private static string GetDatagramStateName(DatagramListener listener)
+    {
+        using MemoryStream ms = new();
+        using (Utf8JsonWriter w = new(ms))
+        {
+            listener.WriteReportData(w);
+        }
+
+        using JsonDocument doc = JsonDocument.Parse(ms.ToArray());
+        return doc.RootElement.GetProperty("State").GetString() ?? string.Empty;
     }
 
     private static IProtocol CreateProtocol()
