@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -11,6 +12,7 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Concurrency;
 using Nalix.Abstractions.Identity;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Options;
@@ -128,6 +130,123 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
             hostingOpts.ShutdownTimeoutMs = origTimeout;
             releaseWorker.Cancel();
             stuckWorker?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ActivateAsync_WhenListenerThrows_DisposesPacketDispatchViaCleanupPartialActivation()
+    {
+        DisposablePacketDispatch dispatch = new();
+        IListener failingListener = Substitute.For<IListener>();
+        failingListener.When(x => x.Activate(Arg.Any<CancellationToken>()))
+            .Do(_ => throw new InvalidOperationException("listener activate failure"));
+
+        using NetworkApplication app = new(
+            NullLogger.Instance,
+            static () => { },
+            () => dispatch,
+            [_ => new ListenerBinding(failingListener, null, null, null)]);
+
+        Func<Task> act = () => app.ActivateAsync();
+        _ = await act.Should().ThrowAsync<InvalidOperationException>();
+
+        dispatch.DisposeCalls.Should().Be(1, "CleanupPartialActivation must dispose _packetDispatch");
+    }
+
+    [Fact]
+    public async Task DeactivateAsync_WithZeroShutdownTimeout_AndThrowingDisconnect_CompletesCleanly()
+    {
+        HostingOptions hostingOpts = ConfigurationManager.Instance.Get<HostingOptions>();
+        int origTimeout = hostingOpts.ShutdownTimeoutMs;
+        int origDrain = hostingOpts.GracefulDrainTimeoutMs;
+        hostingOpts.ShutdownTimeoutMs = 0;
+        hostingOpts.GracefulDrainTimeoutMs = 0;
+
+        try
+        {
+            ConnectionHub hub = new();
+            InstanceManager.Instance.Register<IConnectionHub>(hub);
+
+            IConnection conn = Substitute.For<IConnection>();
+            conn.ConnectionId.Returns(888UL);
+            conn.NetworkEndpoint.Returns(Substitute.For<INetworkEndpoint>());
+            conn.When(x => x.Disconnect(Arg.Any<string?>()))
+                .Do(_ => throw new InvalidOperationException("disconnect error"));
+            hub.RegisterConnection(conn);
+
+            using NetworkApplication app = new(
+                NullLogger.Instance,
+                static () => { },
+                () => new DisposablePacketDispatch(),
+                []);
+
+            await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+            await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+
+            conn.Received(1).Disconnect(Arg.Any<string?>());
+        }
+        finally
+        {
+            hostingOpts.ShutdownTimeoutMs = origTimeout;
+            hostingOpts.GracefulDrainTimeoutMs = origDrain;
+        }
+    }
+
+    [Fact]
+    public async Task DeactivateAsync_WhenRealConnectionHasPendingPackets_PollsUntilDrainedThenDisconnects()
+    {
+        HostingOptions hostingOpts = ConfigurationManager.Instance.Get<HostingOptions>();
+        int origDrain = hostingOpts.GracefulDrainTimeoutMs;
+        hostingOpts.GracefulDrainTimeoutMs = 2_000;
+
+        try
+        {
+            ConnectionHub hub = new();
+            InstanceManager.Instance.Register<IConnectionHub>(hub);
+
+            using Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            listener.Listen(1);
+            using Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            client.Connect((IPEndPoint)listener.LocalEndPoint!);
+            using Socket server = listener.Accept();
+
+            IOpCodeExtractor extractor = Substitute.For<IOpCodeExtractor>();
+            using Connection conn = new(server, extractor);
+            hub.RegisterConnection(conn);
+
+            ManualResetEventSlim entered = new(false);
+            ManualResetEventSlim release = new(false);
+            conn.MessageProcessing += (_, _) =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+            };
+            conn.Transport.UseFraming(TransportFraming.UInt16LengthPrefixed);
+            conn.Transport.BeginReceive();
+
+            await client.SendAsync(new byte[] { 10, 0, 1, 2, 3, 4, 5, 6, 7, 8 }, SocketFlags.None);
+            entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            conn.PendingPackets.Should().BeGreaterThan(0);
+
+            using NetworkApplication app = new(
+                NullLogger.Instance,
+                static () => { },
+                () => new DisposablePacketDispatch(),
+                []);
+            await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+
+            Task deactivateTask = app.DeactivateAsync();
+            await Task.Delay(60);
+            deactivateTask.IsCompleted.Should().BeFalse("DeactivateAsync must wait while PendingPackets > 0");
+
+            release.Set();
+            await deactivateTask.WaitAsync(TestUtils.Timeout);
+            conn.IsDisposed.Should().BeTrue();
+        }
+        finally
+        {
+            hostingOpts.GracefulDrainTimeoutMs = origDrain;
         }
     }
 

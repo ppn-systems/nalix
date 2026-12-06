@@ -158,6 +158,102 @@ public sealed class ConnectionSendIsolationAndBackpressureTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Send_SyncWhenPendingSendsExceedsMax_ThrowsNetworkException()
+    {
+        NetworkSocketOptions options = ConfigurationManager.Instance.Get<NetworkSocketOptions>();
+        int originalMax = options.MaxPendingSends;
+        int originalTimeout = options.SendTimeoutMs;
+        options.MaxPendingSends = 1;
+        options.SendTimeoutMs = 5_000;
+
+        try
+        {
+            (Connection connection, _) = CreateConnectionPair();
+            IAsyncDisposable lockScope = await connection.Transport.AcquireSendLockAsync();
+
+            byte[] payload = [17, 18, 19, 20];
+            Task firstPending = connection.Transport.SendAsync(payload).AsTask();
+            await Task.Delay(50);
+
+            Action syncSend = () => connection.Transport.Send(payload);
+            _ = syncSend.Should().Throw<NetworkException>(
+                "sync Send must enforce MaxPendingSends backpressure");
+
+            await lockScope.DisposeAsync();
+            await firstPending.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            options.MaxPendingSends = originalMax;
+            options.SendTimeoutMs = originalTimeout;
+        }
+    }
+
+    [Fact]
+    public async Task Send_AndSendAsync_WithZeroTimeoutAndCancelableToken_CoverFastContendedAndLinkedCtsPaths()
+    {
+        NetworkSocketOptions options = ConfigurationManager.Instance.Get<NetworkSocketOptions>();
+        int originalMax = options.MaxPendingSends;
+        int originalTimeout = options.SendTimeoutMs;
+
+        try
+        {
+            // 1. SendTimeoutMs = 0 (infinite wait path for sync Send, fast SendAsync, and contended SendAsync)
+            options.MaxPendingSends = 1024;
+            options.SendTimeoutMs = 0;
+
+            (Connection conn0, Socket client0) = CreateConnectionPair();
+            byte[] payload = [21, 22, 23, 24];
+
+            conn0.Transport.Send(payload);
+            await conn0.Transport.SendAsync(payload);
+
+            IAsyncDisposable scope0 = await conn0.Transport.AcquireSendLockAsync();
+            Task queued0 = conn0.Transport.SendAsync(payload).AsTask();
+            await Task.Delay(30);
+            await scope0.DisposeAsync();
+            await queued0.WaitAsync(TimeSpan.FromSeconds(5));
+
+            byte[] recv = new byte[64];
+            int totalRead = 0;
+            while (totalRead < 18)
+            {
+                totalRead += await client0.ReceiveAsync(recv.AsMemory(totalRead)).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            totalRead.Should().Be(18);
+
+            // 2. SendTimeoutMs > 0 with uncancelable (pooled TryReset reuse) & cancelable linked CTS
+            options.SendTimeoutMs = 5_000;
+            (Connection conn1, Socket client1) = CreateConnectionPair();
+
+            await conn1.Transport.SendAsync(payload);
+            await conn1.Transport.SendAsync(payload);
+
+            using CancellationTokenSource ctsOk = new();
+            await conn1.Transport.SendAsync(payload, ctsOk.Token);
+
+            IAsyncDisposable scope1 = await conn1.Transport.AcquireSendLockAsync();
+            try
+            {
+                using CancellationTokenSource ctsCancel = new(40);
+                Func<Task> canceled = () => conn1.Transport.SendAsync(payload, ctsCancel.Token).AsTask();
+                _ = await canceled.Should().ThrowAsync<OperationCanceledException>();
+            }
+            finally
+            {
+                await scope1.DisposeAsync();
+            }
+
+            client1.Available.Should().Be(18);
+        }
+        finally
+        {
+            options.MaxPendingSends = originalMax;
+            options.SendTimeoutMs = originalTimeout;
+        }
+    }
+
     private (Connection Connection, Socket Client) CreateConnectionPair()
     {
         Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);

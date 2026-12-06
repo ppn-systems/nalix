@@ -75,8 +75,41 @@ public sealed class HistoryRecorderTests : IDisposable
 
         await using (var app = builder.Build())
         {
+            var listenersField = typeof(Nalix.Hosting.NetworkApplication)
+                .GetField("_listeners", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var listeners = (System.Collections.Generic.List<Nalix.Abstractions.Networking.IListener>)listenersField.GetValue(app)!;
+
             await app.ActivateAsync();
             Assert.NotNull(HistoryRecorder.Current);
+
+            Nalix.Abstractions.Networking.IListener recorderListener = Assert.Single(listeners);
+            Assert.Contains("active", recorderListener.GenerateReport(), StringComparison.OrdinalIgnoreCase);
+
+            using (var ms = new MemoryStream())
+            {
+                using (var writer = new Utf8JsonWriter(ms))
+                {
+                    recorderListener.WriteReportData(writer);
+                }
+
+                using JsonDocument doc = JsonDocument.Parse(ms.ToArray());
+                Assert.True(doc.RootElement.GetProperty("active").GetBoolean());
+            }
+
+            recorderListener.Deactivate();
+            Assert.Null(HistoryRecorder.Current);
+            Assert.Contains("inactive", recorderListener.GenerateReport(), StringComparison.OrdinalIgnoreCase);
+
+            using (var ms = new MemoryStream())
+            {
+                using (var writer = new Utf8JsonWriter(ms))
+                {
+                    recorderListener.WriteReportData(writer);
+                }
+
+                using JsonDocument doc = JsonDocument.Parse(ms.ToArray());
+                Assert.False(doc.RootElement.GetProperty("active").GetBoolean());
+            }
         }
 
         // After app shutdown/dispose, recorder and recurring task must be stopped & file handles closed.

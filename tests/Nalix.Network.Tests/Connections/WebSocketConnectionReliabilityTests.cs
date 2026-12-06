@@ -138,6 +138,93 @@ public sealed class WebSocketConnectionReliabilityTests
             "non-fatal exceptions in RECEIVE_LOOP_ASYNC must emit diagnostics instead of being swallowed by if (false)");
     }
 
+    [Fact]
+    public async Task SendAsync_WithZeroTimeoutAndLinkedCts_CoversFastContendedTimeoutAndCancellationPaths()
+    {
+        EnsureRegistered();
+        NetworkWebSocketOptions options = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        int originalMax = options.MaxPendingSends;
+        int originalTimeout = options.SendTimeoutMs;
+
+        try
+        {
+            // 1. SendTimeoutMs = 0: sync completion, async completion, and contended lock acquisition
+            options.MaxPendingSends = 1024;
+            options.SendTimeoutMs = 0;
+
+            using ImmediateSendWebSocket fastWs = new();
+            using WebSocketConnection fastConn = new(fastWs, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
+            await fastConn.Transport.SendAsync(Payload);
+
+            using BlockedSendWebSocket asyncWs = new();
+            using WebSocketConnection asyncConn = new(asyncWs, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
+            Task asyncSend = asyncConn.Transport.SendAsync(Payload).AsTask();
+            await asyncWs.WaitForSendStartedAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            asyncWs.UnblockSend();
+            await asyncSend.WaitAsync(TimeSpan.FromSeconds(5));
+
+            IAsyncDisposable heldLock = await fastConn.Transport.AcquireSendLockAsync();
+            Task queued = fastConn.Transport.SendAsync(Payload).AsTask();
+            await Task.Delay(30);
+            await heldLock.DisposeAsync();
+            await queued.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // 2. SendTimeoutMs > 0 waiting on held SendLock -> TimeoutException
+            options.SendTimeoutMs = 80;
+            using ImmediateSendWebSocket lockTimeoutWs = new();
+            using WebSocketConnection lockTimeoutConn = new(lockTimeoutWs, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
+            IAsyncDisposable heldLock2 = await lockTimeoutConn.Transport.AcquireSendLockAsync();
+            try
+            {
+                Func<Task> lockWaitTimeout = () => lockTimeoutConn.Transport.SendAsync(Payload).AsTask();
+                var lockEx = await lockWaitTimeout.Should().ThrowAsync<TimeoutException>();
+                lockEx.Which.Message.Should().Contain("WebSocket send lock");
+            }
+            finally
+            {
+                await heldLock2.DisposeAsync();
+            }
+
+            // 3. SendTimeoutMs > 0 with uncancelable reuse & cancelable linked CTS
+            options.SendTimeoutMs = 5_000;
+            await lockTimeoutConn.Transport.SendAsync(Payload);
+            await lockTimeoutConn.Transport.SendAsync(Payload);
+
+            using CancellationTokenSource ctsOk = new();
+            await lockTimeoutConn.Transport.SendAsync(Payload, ctsOk.Token);
+
+            using BlockedSendWebSocket blockedWs = new();
+            using WebSocketConnection cancelConn = new(blockedWs, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
+            using CancellationTokenSource ctsCancel = new(40);
+            Func<Task> callerCanceled = () => cancelConn.Transport.SendAsync(Payload, ctsCancel.Token).AsTask();
+            _ = await callerCanceled.Should().ThrowAsync<OperationCanceledException>();
+        }
+        finally
+        {
+            options.MaxPendingSends = originalMax;
+            options.SendTimeoutMs = originalTimeout;
+        }
+    }
+
+    [Fact]
+    public async Task ReceiveLoop_WhenFragmentedTextMessageArrives_ClosesWithInvalidMessageType()
+    {
+        EnsureRegistered();
+
+        using FragmentedTextWebSocket socket = new();
+        using WebSocketConnection connection = new(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
+
+        TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.ConnectionClosed += (_, _) => _ = closed.TrySetResult();
+
+        connection.Transport.BeginReceive();
+
+        WebSocketCloseStatus? status = await socket.CloseStatusTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        status.Should().Be(WebSocketCloseStatus.InvalidMessageType);
+    }
+
     private static void EnsureRegistered()
     {
         InstanceManager.Instance.Register<ILogger>(NullLogger.Instance);
@@ -253,6 +340,68 @@ public sealed class WebSocketConnectionReliabilityTests
         public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
             => Task.FromException<WebSocketReceiveResult>(new InvalidOperationException("Simulated non-fatal receive fault"));
 
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+            => Task.CompletedTask;
+    }
+
+    private sealed class ImmediateSendWebSocket : WebSocket
+    {
+        private int _state = (int)WebSocketState.Open;
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override WebSocketState State => (WebSocketState)Volatile.Read(ref _state);
+        public override string? SubProtocol => null;
+        public override void Abort() => Volatile.Write(ref _state, (int)WebSocketState.Aborted);
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override void Dispose() { }
+        public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+            => new TaskCompletionSource<WebSocketReceiveResult>().Task.WaitAsync(cancellationToken);
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+            => Task.CompletedTask;
+        public override ValueTask SendAsync(ReadOnlyMemory<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+            => ValueTask.CompletedTask;
+    }
+
+    private sealed class FragmentedTextWebSocket : WebSocket
+    {
+        private readonly TaskCompletionSource<WebSocketCloseStatus?> _closeStatus = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _state = (int)WebSocketState.Open;
+        private int _calls;
+
+        public Task<WebSocketCloseStatus?> CloseStatusTask => _closeStatus.Task;
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override WebSocketState State => (WebSocketState)Volatile.Read(ref _state);
+        public override string? SubProtocol => null;
+        public override void Abort() { Volatile.Write(ref _state, (int)WebSocketState.Aborted); _ = _closeStatus.TrySetResult(null); }
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+            => this.CloseOutputAsync(closeStatus, statusDescription, cancellationToken);
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            Volatile.Write(ref _state, (int)WebSocketState.CloseSent);
+            _ = _closeStatus.TrySetResult(closeStatus);
+            return Task.CompletedTask;
+        }
+        public override void Dispose() { }
+        public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            int n = Interlocked.Increment(ref _calls);
+            if (n == 1)
+            {
+                // Non-empty non-final binary frame followed by a text continuation triggers HANDLE_LARGE_MESSAGE_ASYNC.
+                buffer.Array![buffer.Offset] = 0x01;
+                return Task.FromResult(new WebSocketReceiveResult(1, WebSocketMessageType.Binary, endOfMessage: false));
+            }
+            if (n == 2)
+            {
+                buffer.Array![buffer.Offset] = (byte)'a';
+                return Task.FromResult(new WebSocketReceiveResult(1, WebSocketMessageType.Text, endOfMessage: true));
+            }
+
+            Volatile.Write(ref _state, (int)WebSocketState.Closed);
+            return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, endOfMessage: true, WebSocketCloseStatus.NormalClosure, "done"));
+        }
         public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
             => Task.CompletedTask;
     }
