@@ -82,6 +82,6 @@ public static partial class DatagramTicketHandlers
             response.InitializeRefusal(refusal);
         }
 
-        await context.Sender.SendAsync(response).ConfigureAwait(false);
+        await context.Sender.SendAsync(response, forceEncrypt: refusal == ProtocolReason.NONE).ConfigureAwait(false);
     }
 }

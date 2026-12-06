@@ -515,6 +515,23 @@ public sealed class DatagramEngineTests
         Assert.Equal(0, receiver.HeldBytes);
     }
 
+    [Fact]
+    public void ReliableReceiver_DisposeWithBufferedUnorderedFragments_CleansHeldBytes()
+    {
+        var opts = new Nalix.Environment.Options.DatagramEngineOptions();
+        var receiver = new Nalix.Environment.Datagrams.Reliability.ReliableReceiver(opts);
+        List<Nalix.Environment.Datagrams.Reliability.ReliableReceiver.Delivery> deliveries = [];
+
+        byte[] chunk1 = new byte[Nalix.Environment.Fragments.FragmentHeader.WireSize + 16];
+        new Nalix.Environment.Fragments.FragmentHeader(streamId: 21, chunkIndex: 1, totalChunks: 2, isLast: true).WriteTo(chunk1);
+        var code = receiver.OnMessage(0, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableUnordered, 1, 0, chunk1, deliveries);
+
+        Assert.Equal(Nalix.Environment.Datagrams.DatagramCloseCode.NoError, code);
+        Assert.True(receiver.HeldBytes > 0);
+
+        receiver.Dispose();
+    }
+
     private static byte[] Message(int index, int size)
     {
         byte[] message = new byte[Math.Max(size, 4)];

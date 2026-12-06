@@ -62,4 +62,48 @@ public sealed class InMemorySessionStoreEvictionTests
 
         Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(500), $"Bulk EvictForCapacity took {sw.Elapsed.TotalMilliseconds:F1}ms (O(N^2) regression).");
     }
+
+    [Fact]
+    public async Task StoreAsync_SameReferenceAndUpdateAndExpiredEviction_BehavesSafely()
+    {
+        InMemorySessionStore store = new() { MaxSessions = 3 };
+        long now = Clock.UnixMillisecondsNow();
+
+        var entry1 = new SessionEntry(
+            new SessionSnapshot { SessionToken = 10, CreatedAtUnixMilliseconds = now, ExpiresAtUnixMilliseconds = now + 60_000 }, 10);
+
+        await store.StoreAsync(entry1);
+        // Storing the same reference again must be a clean no-op
+        await store.StoreAsync(entry1);
+
+        // Replacing an existing token swaps via TryUpdate and returns the old entry
+        var replacement = new SessionEntry(
+            new SessionSnapshot { SessionToken = 10, CreatedAtUnixMilliseconds = now, ExpiresAtUnixMilliseconds = now + 120_000 }, 10);
+        await store.StoreAsync(replacement);
+
+        using (SessionScope scope = await store.ConsumeAsync(10))
+        {
+            Assert.Same(replacement, scope.Value);
+        }
+
+        // Fill capacity with two expired entries and one valid entry, then insert one more so expired pass runs
+        await store.StoreAsync(new SessionEntry(
+            new SessionSnapshot { SessionToken = 20, CreatedAtUnixMilliseconds = now - 10_000, ExpiresAtUnixMilliseconds = now - 1_000 }, 20));
+        await store.StoreAsync(new SessionEntry(
+            new SessionSnapshot { SessionToken = 21, CreatedAtUnixMilliseconds = now - 10_000, ExpiresAtUnixMilliseconds = now - 1_000 }, 21));
+        await store.StoreAsync(new SessionEntry(
+            new SessionSnapshot { SessionToken = 22, CreatedAtUnixMilliseconds = now, ExpiresAtUnixMilliseconds = now + 60_000 }, 22));
+
+        await store.StoreAsync(new SessionEntry(
+            new SessionSnapshot { SessionToken = 23, CreatedAtUnixMilliseconds = now, ExpiresAtUnixMilliseconds = now + 60_000 }, 23));
+
+        using SessionScope activeScope = await store.ConsumeAsync(22);
+        Assert.NotNull(activeScope.Value);
+
+        // Consuming an expired token returns empty scope
+        await store.StoreAsync(new SessionEntry(
+            new SessionSnapshot { SessionToken = 24, CreatedAtUnixMilliseconds = now - 5_000, ExpiresAtUnixMilliseconds = now - 500 }, 24));
+        using SessionScope expiredScope = await store.ConsumeAsync(24);
+        Assert.Null(expiredScope.Value);
+    }
 }

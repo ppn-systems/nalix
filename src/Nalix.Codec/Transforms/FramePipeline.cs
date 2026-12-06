@@ -231,7 +231,9 @@ public static class FramePipeline
         IBufferLease original = current;
 
         int payloadSize = current.Length - FrameTransformer.Offset;
-        bool doCompress = enableCompress && payloadSize >= minSizeToCompress;
+        bool doCompress = enableCompress
+            && payloadSize >= minSizeToCompress
+            && payloadSize <= LZ4.LZ4CompressionConstants.MaxBlockSize;
         ushort opCode = 0;
         if (doCompress)
         {

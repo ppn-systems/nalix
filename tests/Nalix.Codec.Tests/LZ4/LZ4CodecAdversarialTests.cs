@@ -106,6 +106,68 @@ public sealed class LZ4CodecAdversarialTests
             () => Nalix.Codec.LZ4.Engine.LZ4Encoder.Encode(oversized, output));
     }
 
+    [Fact]
+    public void FramePipeline_PayloadExceedingMaxBlockSize_SkipsCompressionAndRoundTripsEncrypted()
+    {
+        int headerSize = Nalix.Codec.Transforms.FrameTransformer.Offset;
+        int payloadSize = LZ4CompressionConstants.MaxBlockSize + 65_536;
+        byte[] secret = new byte[32];
+        new System.Random(12345).NextBytes(secret);
+
+        using Nalix.Environment.Memory.BufferLease source = Nalix.Environment.Memory.BufferLease.Rent(headerSize + payloadSize);
+        Nalix.Abstractions.Primitives.PacketHeader header = new()
+        {
+            OpCode = 0x0100,
+            Flags = Nalix.Abstractions.Networking.Packets.PacketFlags.NONE,
+            Priority = default,
+            SequenceId = 7
+        };
+        System.Runtime.InteropServices.MemoryMarshal.Write(source.SpanFull, in header);
+        new System.Random(999).NextBytes(source.SpanFull.Slice(headerSize, payloadSize));
+        byte[] expectedPayload = source.SpanFull.Slice(headerSize, payloadSize).ToArray();
+        source.CommitLength(headerSize + payloadSize);
+
+        Nalix.Abstractions.IBufferLease current = source;
+        Nalix.Codec.Transforms.FramePipeline.ProcessOutbound(
+            ref current,
+            enableCompress: true,
+            minSizeToCompress: 64,
+            enableEncrypt: true,
+            secret,
+            seq: 1,
+            algorithm: Nalix.Abstractions.Security.CipherSuiteType.Chacha20Poly1305);
+
+        try
+        {
+            var outHeader = System.Runtime.InteropServices.MemoryMarshal.Read<Nalix.Abstractions.Primitives.PacketHeader>(current.Span);
+            Assert.False((outHeader.Flags & Nalix.Abstractions.Networking.Packets.PacketFlags.COMPRESSED) != 0);
+            Assert.True((outHeader.Flags & Nalix.Abstractions.Networking.Packets.PacketFlags.ENCRYPTED) != 0);
+
+            Nalix.Abstractions.IBufferLease inbound = current;
+            Assert.True(Nalix.Codec.Transforms.FramePipeline.TryProcessInbound(
+                ref inbound, secret, Nalix.Abstractions.Security.CipherSuiteType.Chacha20Poly1305, out uint? seq));
+            try
+            {
+                Assert.Equal((uint)1, seq);
+                Assert.True(inbound.Span[headerSize..].SequenceEqual(expectedPayload));
+            }
+            finally
+            {
+                if (!ReferenceEquals(inbound, current))
+                {
+                    inbound.Dispose();
+                }
+            }
+        }
+        finally
+        {
+            if (!ReferenceEquals(current, source))
+            {
+                current.Dispose();
+            }
+        }
+    }
+
     // ---- Malformed match offsets ----
 
     [Fact]

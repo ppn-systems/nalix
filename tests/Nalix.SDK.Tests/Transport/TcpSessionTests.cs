@@ -360,6 +360,40 @@ public sealed class TcpSessionTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task ConnectWithProxyAsync_SendsFullProxyProtocolV2HeaderBeforeSessionTraffic()
+    {
+        int port = TestEnvironment.GetFreePort();
+        TcpListener listener = new(IPAddress.Loopback, port);
+        listener.Start();
+
+        byte[] proxyHeader = [0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A, 0x20, 0x00, 0x00, 0x00];
+        using TcpSession session = new(new TransportOptions
+        {
+            Address = "127.0.0.1",
+            Port = (ushort)port,
+            AutoReconnectEnabled = false
+        });
+
+        try
+        {
+            Task<Socket> acceptTask = listener.AcceptSocketAsync();
+            await session.ConnectWithProxyAsync(proxyHeader, "127.0.0.1", (ushort)port, TestContext.Current.CancellationToken);
+            using Socket serverSide = await acceptTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            byte[] received = new byte[proxyHeader.Length];
+            await ReadExactAsync(serverSide, received);
+
+            Assert.Equal(proxyHeader, received);
+            Assert.True(session.IsConnected);
+            await session.DisconnectAsync();
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
     private sealed class AsyncCaptureDispatcher : Nalix.SDK.IThreadDispatcher
     {
         private int _postCount;
