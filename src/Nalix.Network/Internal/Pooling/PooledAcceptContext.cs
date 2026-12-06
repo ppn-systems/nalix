@@ -38,7 +38,10 @@ internal sealed class PooledAcceptContext : IPoolable
         }
 
         PooledAcceptContext? context = (e as PooledSocketAsyncEventArgs)?.Context;
-        _ = (context?._isAsyncPending = false);
+        if (context != null)
+        {
+            Volatile.Write(ref context._isAsyncPending, 0);
+        }
 
         bool wasResolved = e.SocketError == SocketError.Success
             ? e.AcceptSocket is Socket acceptedSocket
@@ -66,12 +69,12 @@ internal sealed class PooledAcceptContext : IPoolable
     };
 
     private SocketAsyncEventArgs? _args;
-    private volatile bool _isAsyncPending;
+    private int _isAsyncPending;
 
     /// <summary>
     /// Gets a value indicating whether an asynchronous accept operation is currently pending.
     /// </summary>
-    public bool IsAsyncPending => _isAsyncPending;
+    public bool IsAsyncPending => Volatile.Read(ref _isAsyncPending) != 0;
 
     /// <summary>The SAEA currently bound to this context.</summary>
     /// <exception cref="InvalidOperationException"></exception>
@@ -189,8 +192,29 @@ internal sealed class PooledAcceptContext : IPoolable
         args.UserToken = tcs;
         args.AcceptSocket = null;
 
-        if (!listener.AcceptAsync(args))
+        // Mark pending BEFORE AcceptAsync so an immediate IOCP completion on another thread
+        // clears it cleanly rather than racing and leaving _isAsyncPending stuck true.
+        Volatile.Write(ref _isAsyncPending, 1);
+
+        bool pending;
+        try
         {
+            pending = listener.AcceptAsync(args);
+        }
+        catch
+        {
+            Volatile.Write(ref _isAsyncPending, 0);
+#pragma warning disable CA1849 // Synchronous throw path inside ValueTask factory; no async context to await DisposeAsync.
+            reg.Dispose();
+#pragma warning restore CA1849
+            args.AcceptSocket = null;
+            throw;
+        }
+
+        if (!pending)
+        {
+            Volatile.Write(ref _isAsyncPending, 0);
+
             // Synchronous completion means the OS already produced a socket, so we
             // can resolve the TCS inline and dispose the cancellation registration now.
 #pragma warning disable CA1849 // BeginAcceptAsync is a ValueTask factory with synchronous SAEA completion; no async context exists to await DisposeAsync here.
@@ -221,7 +245,6 @@ internal sealed class PooledAcceptContext : IPoolable
             // Asynchronous completion keeps the cancellation registration alive
             // until the accept task settles, then disposes it on the continuation
             // so the cancellation callback cannot outlive the accept task.
-            _isAsyncPending = true;
             _ = tcs.Task.ContinueWith(
                 static (_, state) =>
                 {
@@ -246,8 +269,7 @@ internal sealed class PooledAcceptContext : IPoolable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ResetForPool()
     {
-        bool acceptInFlight = _isAsyncPending;
-        _isAsyncPending = false;
+        bool acceptInFlight = Interlocked.Exchange(ref _isAsyncPending, 0) != 0;
         if (_args != null)
         {
             _args.Completed -= AsyncAcceptCompleted;

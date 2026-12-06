@@ -136,6 +136,46 @@ public sealed class WebSocketSessionTests
         Assert.NotNull(reported);
     }
 
+    [Fact]
+    public async Task ConnectAsync_WithIPv6LoopbackLiteral_UsesBracketedHostInsteadOfUriFormatException()
+    {
+        using var listener = new TcpListener(IPAddress.IPv6Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
+
+        Task serverTask = Task.Run(async () =>
+        {
+            using TcpClient client = await listener.AcceptTcpClientAsync();
+            using NetworkStream stream = client.GetStream();
+            await CompleteHandshakeAsync(stream);
+            byte[] drain = new byte[64];
+            try
+            {
+                _ = await stream.ReadAsync(drain);
+            }
+            catch
+            {
+                // Ignore disconnect during cleanup
+            }
+        }, TestContext.Current.CancellationToken);
+
+        await using var session = new WebSocketSession(
+            new TransportOptions
+            {
+                Address = "::1",
+                Port = port,
+                AutoReconnectEnabled = false,
+                ConnectTimeoutMillis = 3000
+            },
+            new WebSocketTransportOptions { SubProtocol = string.Empty });
+
+        await session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+        Assert.True(session.IsConnected);
+
+        await session.DisconnectAsync();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
     private static byte[] BuildUnmaskedPayload(byte marker)
     {
         byte[] payload = new byte[16];
@@ -196,15 +236,30 @@ public sealed class WebSocketSessionTests
     private sealed class TestDispatcher : IThreadDispatcher
     {
         private int _postCount;
-        private readonly ConcurrentQueue<Task> _tasks = new();
+        private readonly Lock _queueLock = new();
+        private Task _tail = Task.CompletedTask;
         public int PostCount => Volatile.Read(ref _postCount);
 
         public void Post(Action action)
         {
             _ = Interlocked.Increment(ref _postCount);
-            _tasks.Enqueue(Task.Run(action));
+            lock (_queueLock)
+            {
+                _tail = _tail.ContinueWith(
+                    static (_, state) => ((Action)state!)(),
+                    action,
+                    CancellationToken.None,
+                    TaskContinuationOptions.None,
+                    TaskScheduler.Default);
+            }
         }
 
-        public Task DrainAsync() => Task.WhenAll([.. _tasks]);
+        public Task DrainAsync()
+        {
+            lock (_queueLock)
+            {
+                return _tail;
+            }
+        }
     }
 }

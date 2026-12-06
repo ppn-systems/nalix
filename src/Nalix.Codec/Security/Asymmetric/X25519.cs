@@ -43,9 +43,13 @@ public static class X25519
         /// value type, so an ephemeral private key otherwise stays readable in whatever frame — or,
         /// in an <c>async</c> method, whatever heap-allocated state machine — the local lived in.
         /// </remarks>
+        [System.Runtime.CompilerServices.MethodImpl(
+            System.Runtime.CompilerServices.MethodImplOptions.NoInlining |
+            System.Runtime.CompilerServices.MethodImplOptions.NoOptimization)]
         public void Wipe()
-            => System.Runtime.InteropServices.MemoryMarshal.AsBytes(
-                System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref this, 0x01)).Clear();
+            => MemorySecurity.ZeroMemory(
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(
+                    System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref this, 0x01)));
     }
 
     /// <summary>

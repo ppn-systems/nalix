@@ -140,4 +140,76 @@ public sealed class BufferLeaseTests
 
         BufferLease.ByteArrayPool.Return(buffer);
     }
+
+    [Fact]
+    public void ReleaseOwnership_FollowedByDispose_ReturnsShellAndClearsRentedState()
+    {
+        byte[] backing = BufferLease.ByteArrayPool.Rent(32);
+        BufferLease lease = BufferLease.TakeOwnership(backing, 0, 16);
+        lease.OnRent();
+
+        Assert.True(lease.ReleaseOwnership(out byte[]? detached, out int start, out int length));
+        Assert.Same(backing, detached);
+        Assert.Equal(0, start);
+        Assert.Equal(16, length);
+
+        lease.Dispose();
+
+        System.Reflection.FieldInfo? isRentedField = typeof(BufferLease).GetField(
+            "_isRented",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(isRentedField);
+        Assert.Equal(0, (int)isRentedField!.GetValue(lease)!);
+
+        BufferLease.ByteArrayPool.Return(backing);
+    }
+
+    [Fact]
+    public void ReleaseOwnership_ConcurrentWithRetain_NeverCorruptsActiveHolder()
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            byte[] backing = BufferLease.ByteArrayPool.Rent(32);
+            BufferLease lease = BufferLease.TakeOwnership(backing, 0, 16);
+
+            bool released = false;
+            bool retained = false;
+            using var startGate = new System.Threading.ManualResetEventSlim(false);
+
+            Task t1 = Task.Run(() =>
+            {
+                startGate.Wait();
+                released = lease.ReleaseOwnership(out _, out _, out _);
+            });
+            Task t2 = Task.Run(() =>
+            {
+                startGate.Wait();
+                try
+                {
+                    lease.Retain();
+                    retained = true;
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            });
+
+            startGate.Set();
+            Task.WaitAll(t1, t2);
+
+            Assert.False(released && retained, "ReleaseOwnership and Retain must not both succeed on the same lease.");
+
+            if (retained)
+            {
+                Assert.False(lease.Memory.IsEmpty);
+                lease.Dispose();
+            }
+
+            lease.Dispose();
+            if (released)
+            {
+                BufferLease.ByteArrayPool.Return(backing);
+            }
+        }
+    }
 }

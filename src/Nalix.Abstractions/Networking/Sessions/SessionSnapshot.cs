@@ -37,6 +37,11 @@ public sealed class SessionSnapshot
     public CipherSuiteType Algorithm { get; set; }
 
     /// <summary>
+    /// Gets or sets the authenticated user identifier restored on resume.
+    /// </summary>
+    public string? UserId { get; set; }
+
+    /// <summary>
     /// Gets or sets the permission level restored on resume.
     /// </summary>
     public PermissionLevel Level { get; set; }

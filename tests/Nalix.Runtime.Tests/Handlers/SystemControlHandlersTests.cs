@@ -164,4 +164,100 @@ public sealed class SystemControlHandlersTests
         connection.FakeTcp.SentMessages.Should().HaveCount(2,
             "first PUBLIC_KEY_REQUEST must succeed after POW_REQUEST, while rapid duplicate PUBLIC_KEY_REQUEST must be rate-limited");
     }
+
+    [Fact]
+    public async Task DatagramTicketHandlers_WhenRequestIsPlaintext_RefusesEvenWhenAuthenticated()
+    {
+        byte[] secretBytes = new byte[32];
+        secretBytes[0] = 0x99;
+        using FakeConnection connection = new()
+        {
+            Secret = new Nalix.Abstractions.Primitives.Bytes32(secretBytes),
+            Level = PermissionLevel.ESTABLISHED
+        };
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(connection, true);
+
+        NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
+        var issuer = NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
+        Nalix.Framework.Injection.InstanceManager.Instance.Register<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>(issuer);
+
+        try
+        {
+            DatagramTicket packet = new();
+            packet.InitializeRequest();
+
+            using PacketContext<DatagramTicket> context = PacketContextFactory.Create(packet, connection, encryptedOnWire: false);
+            await DatagramTicketHandlers.HandleAsync(context);
+
+            Assert.Single(connection.FakeTcp.SentMessages);
+            using DatagramTicket reply = DatagramTicket.Deserialize(connection.FakeTcp.SentMessages[0]);
+            Assert.Equal(DatagramTicketStage.RESPONSE, reply.Stage);
+            Assert.NotEqual(ProtocolReason.NONE, reply.Reason);
+        }
+        finally
+        {
+            _ = Nalix.Framework.Injection.InstanceManager.Instance.RemoveInstance(
+                typeof(Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer));
+        }
+    }
+
+    [Fact]
+    public async Task DatagramTicketHandlers_WhenEncryptedAndAuthenticated_IssuesEncryptedTicket()
+    {
+        byte[] secretBytes = new byte[32];
+        secretBytes[0] = 0x55;
+        using FakeConnection connection = new()
+        {
+            Secret = new Nalix.Abstractions.Primitives.Bytes32(secretBytes),
+            Algorithm = CipherSuiteType.Chacha20Poly1305,
+            Level = PermissionLevel.ESTABLISHED
+        };
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(connection, true);
+
+        var expectedTicket = new Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo
+        {
+            ConnectionId = 42,
+            Port = 5555,
+            ExpiresInSeconds = 30
+        };
+        var issuer = NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
+        _ = NSubstitute.SubstituteExtensions.Returns(
+            issuer.IssueTicket(connection, NSubstitute.Arg.Any<Action<Nalix.Abstractions.Networking.IConnection>>()),
+            expectedTicket);
+        Nalix.Framework.Injection.InstanceManager.Instance.Register<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>(issuer);
+
+        try
+        {
+            DatagramTicket packet = new();
+            packet.InitializeRequest();
+
+            using PacketContext<DatagramTicket> context = PacketContextFactory.Create(packet, connection, encryptedOnWire: true);
+            await DatagramTicketHandlers.HandleAsync(context);
+
+            Assert.Single(connection.FakeTcp.SentMessages);
+            using var lease = Nalix.Environment.Memory.BufferLease.CopyFrom(connection.FakeTcp.SentMessages[0]);
+            Nalix.Abstractions.IBufferLease current = lease;
+            Assert.True(Nalix.Codec.Transforms.FramePipeline.TryProcessInbound(
+                ref current, secretBytes, CipherSuiteType.Chacha20Poly1305, out _));
+            try
+            {
+                using DatagramTicket reply = DatagramTicket.Deserialize(current.Span);
+                Assert.Equal(DatagramTicketStage.RESPONSE, reply.Stage);
+                Assert.Equal(ProtocolReason.NONE, reply.Reason);
+                Assert.Equal((uint)42, reply.ToTicketInfo().ConnectionId);
+            }
+            finally
+            {
+                if (!ReferenceEquals(current, lease))
+                {
+                    current.Dispose();
+                }
+            }
+        }
+        finally
+        {
+            _ = Nalix.Framework.Injection.InstanceManager.Instance.RemoveInstance(
+                typeof(Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer));
+        }
+    }
 }

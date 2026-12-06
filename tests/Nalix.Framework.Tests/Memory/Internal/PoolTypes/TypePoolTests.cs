@@ -604,4 +604,52 @@ public sealed class TypePoolTests
         Assert.Equal(0, pool.AvailableCount);
         Assert.False(pool.TryPush(new TestPoolable()));
     }
+
+    [Fact]
+    public void GrowSlots_ConcurrentTryPopAndIncreaseCapacity_NeverDuplicatesObject()
+    {
+        for (int round = 0; round < 30; round++)
+        {
+            const int initialCap = 32;
+            TypePool pool = new(maxCapacity: initialCap);
+            var popped = new ConcurrentBag<IPoolable>();
+
+            for (int i = 0; i < initialCap; i++)
+            {
+                Assert.True(pool.TryPush(new TestPoolable { Value = i }));
+            }
+
+            using ManualResetEventSlim go = new(false);
+            Task[] poppers = new Task[4];
+            for (int t = 0; t < poppers.Length; t++)
+            {
+                poppers[t] = Task.Run(() =>
+                {
+                    go.Wait();
+                    while (pool.TryPop(out IPoolable? obj))
+                    {
+                        if (obj is not null)
+                        {
+                            popped.Add(obj);
+                        }
+                    }
+                });
+            }
+
+            Task grower = Task.Run(() =>
+            {
+                go.Wait();
+                pool.SetMaxCapacity(256);
+            });
+
+            go.Set();
+            Task.WaitAll([.. poppers, grower]);
+
+            var distinct = new HashSet<IPoolable>(ReferenceEqualityComparer.Instance);
+            foreach (IPoolable obj in popped)
+            {
+                Assert.True(distinct.Add(obj), $"TypePool.GrowSlots duplicated pooled instance in round {round}.");
+            }
+        }
+    }
 }

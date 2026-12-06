@@ -249,6 +249,52 @@ public sealed class InstanceManagerTests : IDisposable
         Assert.False(_manager.HasInstance<LockdownProbe>());
     }
 
+    [Fact]
+    public void Register_ConcurrentInterfaceLookup_NeverLeavesDisposedInSlotCache()
+    {
+        for (int i = 0; i < 150; i++)
+        {
+            ITestService? observedDisposed = null;
+            using ManualResetEventSlim go = new(false);
+            var latest = new TrackedTestService($"latest-{i}");
+
+            Task writer = Task.Run(() =>
+            {
+                go.Wait();
+                _manager.Register(latest);
+            });
+
+            Task reader = Task.Run(() =>
+            {
+                go.Wait();
+                for (int r = 0; r < 50; r++)
+                {
+                    _ = _manager.GetExistingInstance<ITestService>();
+                }
+            });
+
+            go.Set();
+            Task.WaitAll(writer, reader);
+
+            // Any thread calling GetExistingInstance<ITestService>() after Register finishes must never read a disposed object from L1 cache.
+            observedDisposed = _manager.GetExistingInstance<ITestService>();
+            Assert.Same(latest, observedDisposed);
+            if (observedDisposed is TrackedTestService t)
+            {
+                Assert.False(t.IsDisposed);
+            }
+        }
+    }
+
+    [Nalix.Abstractions.Injection.Injectable(typeof(ITestService))]
+    internal sealed class TrackedTestService(string name) : ITestService, IDisposable
+    {
+        private int _disposed;
+        public string Name { get; } = name;
+        public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+        public void Dispose() => _ = Interlocked.Increment(ref _disposed);
+    }
+
     private sealed class LockdownProbe
     {
     }

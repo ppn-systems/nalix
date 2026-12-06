@@ -33,7 +33,11 @@ public static class PingExtensions
     {
         ArgumentNullException.ThrowIfNull(session);
 
-        ushort seq = unchecked((ushort)Interlocked.Increment(ref s_pingSequence));
+        ushort seq;
+        do
+        {
+            seq = unchecked((ushort)Interlocked.Increment(ref s_pingSequence));
+        } while (seq == 0);
 
         // Use NewTimeSync fluent builder which also handles Timestamp/MonoTicks setup
         TimeSync ping = session.NewTimeSync(ControlType.PING).WithSeq(seq).Build();

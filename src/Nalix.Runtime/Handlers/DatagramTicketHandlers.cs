@@ -46,7 +46,7 @@ public static partial class DatagramTicketHandlers
         ProtocolReason refusal = ProtocolReason.NONE;
         DatagramTicketInfo ticket = default;
 
-        if (!connection.GetRuntimeState().HandshakeEstablished || connection.Secret.IsZero)
+        if (!context.EncryptedOnWire || !connection.GetRuntimeState().HandshakeEstablished || connection.Secret.IsZero)
         {
             refusal = ProtocolReason.UNAUTHENTICATED;
         }
@@ -82,6 +82,6 @@ public static partial class DatagramTicketHandlers
             response.InitializeRefusal(refusal);
         }
 
-        await context.Sender.SendAsync(response).ConfigureAwait(false);
+        await context.Sender.SendAsync(response, forceEncrypt: refusal == ProtocolReason.NONE).ConfigureAwait(false);
     }
 }

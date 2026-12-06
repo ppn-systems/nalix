@@ -69,56 +69,68 @@ internal sealed class NullableValueListFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public System.Collections.Generic.List<T?> Deserialize(ref DataReader reader)
     {
-        int length = reader.ReadInt32();
-
-        if (length == SerializerBounds.Null)
-        {
-            return null!;
-        }
-
-        if (length == 0)
-        {
-            return [];
-        }
-
-        if (!CollectionGuard.TryEnsureRead(ref reader, length, sizeof(byte)))
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return default!;
         }
 
-        System.Collections.Generic.List<T?> list = new(length);
-        CollectionsMarshal.SetCount(list, length);
-        System.Span<T?> span = CollectionsMarshal.AsSpan(list);
-
-        for (int i = 0; i < span.Length; i++)
+        try
         {
-            if (reader.IsFailed)
+            int length = reader.ReadInt32();
+
+            if (length == SerializerBounds.Null)
             {
                 return null!;
             }
 
-            byte flag = reader.ReadByte();
-            if (flag == 0)
+            if (length == 0)
             {
-                span[i] = null;
-            }
-            else if (flag == 1)
-            {
-                span[i] = GetElementFormatter().Deserialize(ref reader);
-            }
-            else
-            {
-                SerializationDiagnostics.Poison(ref reader, "Invalid nullable data!");
-                return null!;
+                return [];
             }
 
-            if (reader.IsFailed)
+            if (!CollectionGuard.TryEnsureRead(ref reader, length, sizeof(byte)))
             {
-                return null!;
+                return default!;
             }
+
+            System.Collections.Generic.List<T?> list = new(length);
+            CollectionsMarshal.SetCount(list, length);
+            System.Span<T?> span = CollectionsMarshal.AsSpan(list);
+
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    return null!;
+                }
+
+                byte flag = reader.ReadByte();
+                if (flag == 0)
+                {
+                    span[i] = null;
+                }
+                else if (flag == 1)
+                {
+                    span[i] = GetElementFormatter().Deserialize(ref reader);
+                }
+                else
+                {
+                    SerializationDiagnostics.Poison(ref reader, "Invalid nullable data!");
+                    return null!;
+                }
+
+                if (reader.IsFailed)
+                {
+                    return null!;
+                }
+            }
+
+            return list;
         }
-
-        return list;
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
     }
 
     /// <inheritdoc/>
@@ -126,50 +138,62 @@ internal sealed class NullableValueListFormatter<
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public void Fill(ref DataReader reader, System.Collections.Generic.List<T?> value)
     {
-        int length = reader.ReadInt32();
-
-        if (length == SerializerBounds.Null || length == 0)
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
+            return;
+        }
+
+        try
+        {
+            int length = reader.ReadInt32();
+
+            if (length == SerializerBounds.Null || length == 0)
+            {
+                value.Clear();
+                return;
+            }
+
+            if (!CollectionGuard.TryEnsureRead(ref reader, length, sizeof(byte)))
+            {
+                return;
+            }
+
             value.Clear();
-            return;
+            CollectionsMarshal.SetCount(value, length);
+
+            Span<T?> span = CollectionsMarshal.AsSpan(value);
+
+            for (int i = 0; i < length; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                byte flag = reader.ReadByte();
+                if (flag == 0)
+                {
+                    span[i] = null;
+                }
+                else if (flag == 1)
+                {
+                    span[i] = GetElementFormatter().Deserialize(ref reader);
+                }
+                else
+                {
+                    SerializationDiagnostics.Poison(ref reader, "Invalid nullable data!");
+                    break;
+                }
+
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+            }
         }
-
-        if (!CollectionGuard.TryEnsureRead(ref reader, length, sizeof(byte)))
+        finally
         {
-            return;
-        }
-
-        value.Clear();
-        CollectionsMarshal.SetCount(value, length);
-
-        Span<T?> span = CollectionsMarshal.AsSpan(value);
-
-        for (int i = 0; i < length; i++)
-        {
-            if (reader.IsFailed)
-            {
-                break;
-            }
-
-            byte flag = reader.ReadByte();
-            if (flag == 0)
-            {
-                span[i] = null;
-            }
-            else if (flag == 1)
-            {
-                span[i] = GetElementFormatter().Deserialize(ref reader);
-            }
-            else
-            {
-                SerializationDiagnostics.Poison(ref reader, "Invalid nullable data!");
-                break;
-            }
-
-            if (reader.IsFailed)
-            {
-                break;
-            }
+            FormatterProvider.ExitReadDepth();
         }
     }
 }

@@ -335,6 +335,13 @@ public sealed class SequenceCounterTests
         counter.Current().Should().Be(2u);
     }
 
+    [Fact]
+    public void IsValid_WhenFreshCounterAndSeqIsZero_ReturnsFalse()
+    {
+        SequenceCounter counter = new();
+        counter.IsValid(0u).Should().BeFalse("sequence 0 is reserved/invalid even when current == 0");
+    }
+
     #endregion
 
     #region SequenceOwner helper

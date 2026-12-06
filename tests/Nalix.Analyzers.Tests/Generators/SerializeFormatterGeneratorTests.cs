@@ -214,4 +214,92 @@ public sealed class SerializeFormatterGeneratorTests
         Assert.Contains("RegisterDictionary", combined, global::System.StringComparison.Ordinal);
         Assert.Contains("Box<", combined, global::System.StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Generate_FillNonFillableAndInitOnlyAndReadOnlyStructAndNestedStructAndDuplicateNames_Succeeds()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.Serialization;
+            using Nalix.Environment.Memory;
+
+            namespace GenHarness.Formatter.NsA
+            {
+                [GenerateFormatter]
+                public sealed partial class SharedDto
+                {
+                    [SerializeOrder(0)]
+                    public int Id { get; set; }
+                    public static SharedDto Create() => new();
+                }
+
+                [GenerateFormatter]
+                public readonly record struct PointDto(
+                    [property: SerializeOrder(0)] int X,
+                    [property: SerializeOrder(1)] int Y);
+
+                [GenerateFormatter]
+                public struct ReorderedUnmanaged
+                {
+                    [SerializeOrder(1)]
+                    public byte Tail;
+                    [SerializeOrder(0)]
+                    public int Head;
+                }
+
+                [GenerateFormatter]
+                public sealed partial class ContainerDto
+                {
+                    [SerializeOrder(0)]
+                    public IReadOnlyList<int> Items { get; set; } = Array.Empty<int>();
+
+                    [SerializeOrder(1)]
+                    public ReorderedUnmanaged Embedded { get; set; }
+
+                    public static ContainerDto Create() => new();
+                }
+            }
+
+            namespace GenHarness.Formatter.NsB
+            {
+                [GenerateFormatter]
+                public sealed partial class SharedDto
+                {
+                    [SerializeOrder(0)]
+                    public string Name { get; set; } = string.Empty;
+                    public static SharedDto Create() => new();
+                }
+
+                [GenerateFormatter]
+                public sealed partial class InitWithMutableDto
+                {
+                    [SerializeOrder(0)]
+                    public int FixedId { get; init; }
+
+                    [SerializeOrder(1)]
+                    public int MutableVal { get; set; }
+                }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string combined = string.Join("\n", result.GeneratedSources.Select(static s => s.Text));
+        // Must not unconditionally cast non-fillable IReadOnlyList<int> formatter in Fill().
+        Assert.DoesNotContain("((IFillableFormatter<global::System.Collections.Generic.IReadOnlyList<int>>)", combined);
+        // readonly record struct must deserialize X and Y via positional ctor, not leave default (0,0).
+        Assert.Contains("new global::GenHarness.Formatter.NsA.PointDto(", combined);
+        // Nested [GenerateFormatter] unmanaged struct with custom [SerializeOrder] must route through FormatterProvider, not ReadUnmanaged/WriteUnmanaged.
+        Assert.DoesNotContain("WriteUnmanaged(value.Embedded)", combined);
+        Assert.DoesNotContain("ReadUnmanaged<global::GenHarness.Formatter.NsA.ReorderedUnmanaged>()", combined);
+        // InitWithMutableDto must NOT expose Fill() that skips FixedId bytes on the wire.
+        (string _, string initText) = result.GeneratedSources.Single(static s => s.HintName.Contains("InitWithMutableDto"));
+        Assert.DoesNotContain("public void Fill(", initText);
+    }
 }

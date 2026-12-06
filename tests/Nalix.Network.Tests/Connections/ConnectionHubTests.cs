@@ -282,4 +282,28 @@ public sealed class ConnectionHubTests
         doc.RootElement.GetProperty("TotalBytesReceived").GetInt64().Should().Be(256);
         doc.RootElement.GetProperty("TotalPacketsDropped").GetInt64().Should().Be(1);
     }
+
+    [Fact]
+    public async Task BroadcastAsync_WhenOneConnectionDisposed_StillBroadcastsToHealthyConnections()
+    {
+        using ConnectionHub hub = new();
+        using ConnectedSocketScope scope1 = await ConnectedSocketScope.CreateAsync();
+        using ConnectedSocketScope scope2 = await ConnectedSocketScope.CreateAsync();
+        using Connection conn1 = new(scope1.ServerSocket, s_testOpCodeExtractor);
+        using Connection conn2 = new(scope2.ServerSocket, s_testOpCodeExtractor);
+
+        hub.RegisterConnection(conn1);
+        hub.RegisterConnection(conn2);
+
+        conn1.Dispose();
+
+        byte[] message = [1, 0, 2, 0, 3, 4, 5, 6];
+#pragma warning disable NALIX_NET001
+        await hub.BroadcastAsync(message);
+#pragma warning restore NALIX_NET001
+
+        byte[] buf = new byte[16];
+        int read = await scope2.ClientSocket.ReceiveAsync(buf).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(read > 0);
+    }
 }

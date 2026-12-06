@@ -137,4 +137,18 @@ public sealed class TimeSyncCalculatorTests
 
         Assert.InRange(Math.Abs(offset), 9000, 11000);
     }
+
+    [Fact]
+    public void CalculateOffsetMs_WhenRttIsNonZero_AddsHalfRttForwardCompensation()
+    {
+        long localNowMs = Nalix.Environment.Time.Clock.UnixMillisecondsNow();
+        long serverUnixMs = localNowMs + 1000;
+        const double rttMs = 200;
+
+        // Server timestamp represents server time when the packet left the server (~rtt/2 ago),
+        // so server time at client receipt is serverUnixMs + rtt/2 (~+1100ms ahead of localNow).
+        double offset = TimeSyncCalculator.CalculateOffsetMs(serverUnixMs, rttMs, 50000, 50000);
+
+        Assert.InRange(offset, 1050, 1150);
+    }
 }

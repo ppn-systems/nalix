@@ -51,6 +51,8 @@ internal static partial class TypeMetadata
     public static bool IsUnmanaged(Type type)
         => type is not null &&
            type.IsValueType &&
+           type != typeof(decimal) &&
+           type != typeof(DateTimeOffset) &&
            !IsReferenceOrContainsReferences(type);
 
     /// <summary>

@@ -3,6 +3,7 @@
 
 using System;
 using Nalix.Abstractions.Exceptions;
+using Nalix.Codec.Serialization.Internal;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Codec.Serialization.Formatters.Primitives;
@@ -95,7 +96,8 @@ internal sealed partial class UnmanagedFormatter<
             if (typeof(T) == typeof(decimal))
             {
                 decimal dec = System.Runtime.CompilerServices.Unsafe.As<T, decimal>(ref valueRef);
-                int[] parts = decimal.GetBits(dec); // length = 4
+                Span<int> parts = stackalloc int[4];
+                _ = decimal.GetBits(dec, parts);
 
                 Span<byte> dst = writer.FreeBuffer[..sizeof(decimal)];
                 System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(dst[..4], parts[0]);
@@ -106,15 +108,22 @@ internal sealed partial class UnmanagedFormatter<
                 return;
             }
 
-            // Fallback for other 16-byte types like Guid or DateTimeOffset
-            System.Runtime.CompilerServices.Unsafe.WriteUnaligned(
-                ref writer.GetFreeBufferReference(), value);
-            writer.Advance(sizeof(decimal));
-            return;
+            if (typeof(T) == typeof(DateTimeOffset))
+            {
+                DateTimeOffset dto = System.Runtime.CompilerServices.Unsafe.As<T, DateTimeOffset>(ref valueRef);
+                Span<byte> dst = writer.FreeBuffer[..16];
+                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(dst[..8], dto.UtcTicks);
+                System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(dst.Slice(8, 2), (short)dto.Offset.TotalMinutes);
+                dst.Slice(10, 6).Clear();
+                writer.Advance(16);
+                return;
+            }
         }
 
-        throw new SerializationFailureException(
-            $"UnmanagedFormatter<{typeof(T).Name}>: Unsupported size {size}.");
+        // General fallback for other unmanaged struct sizes (e.g. Guid, 12-byte, 32-byte).
+        System.Runtime.CompilerServices.Unsafe.WriteUnaligned(
+            ref writer.GetFreeBufferReference(), value);
+        writer.Advance(size);
     }
 
     /// <summary>
@@ -177,19 +186,50 @@ internal sealed partial class UnmanagedFormatter<
                 int hi = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(src16.Slice(8, 4));
                 int flags = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(src16.Slice(12, 4));
 
-                decimal dec = new([lo, mid, hi, flags]);
                 reader.Advance(sizeof(decimal));
+
+                if ((flags & ~unchecked((int)0x801F_0000)) != 0 || ((flags >> 16) & 0xFF) > 28)
+                {
+                    SerializationDiagnostics.Poison(ref reader, "Invalid decimal flags.");
+                    return default;
+                }
+
+                decimal dec = new([lo, mid, hi, flags]);
                 return System.Runtime.CompilerServices.Unsafe.As<decimal, T>(ref dec);
             }
 
-            // Fallback for other 16-byte types like Guid or DateTimeOffset
-            ref byte startBody = ref reader.GetSpanReference(sizeof(decimal));
-            T result = System.Runtime.CompilerServices.Unsafe.ReadUnaligned<T>(ref startBody);
-            reader.Advance(sizeof(decimal));
-            return result;
+            if (typeof(T) == typeof(DateTimeOffset))
+            {
+                ref byte start16 = ref reader.GetSpanReference(16);
+                Span<byte> src16 = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref start16, 16);
+
+                long utcTicks = System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(src16[..8]);
+                short offsetMinutes = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(src16.Slice(8, 2));
+                reader.Advance(16);
+
+                if (utcTicks < DateTime.MinValue.Ticks || utcTicks > DateTime.MaxValue.Ticks ||
+                    offsetMinutes < -840 || offsetMinutes > 840)
+                {
+                    SerializationDiagnostics.Poison(ref reader, "Invalid DateTimeOffset payload.");
+                    return default;
+                }
+
+                long localTicks = utcTicks + (offsetMinutes * TimeSpan.TicksPerMinute);
+                if (localTicks < DateTime.MinValue.Ticks || localTicks > DateTime.MaxValue.Ticks)
+                {
+                    SerializationDiagnostics.Poison(ref reader, "DateTimeOffset local ticks out of range.");
+                    return default;
+                }
+
+                DateTimeOffset dto = new(localTicks, TimeSpan.FromMinutes(offsetMinutes));
+                return System.Runtime.CompilerServices.Unsafe.As<DateTimeOffset, T>(ref dto);
+            }
         }
 
-        throw new SerializationFailureException(
-            $"UnmanagedFormatter<{typeof(T).Name}>: Unsupported size {size}.");
+        // General fallback for other unmanaged struct sizes (e.g. Guid, 12-byte, 32-byte).
+        ref byte startBody = ref reader.GetSpanReference(size);
+        T result = System.Runtime.CompilerServices.Unsafe.ReadUnaligned<T>(ref startBody);
+        reader.Advance(size);
+        return result;
     }
 }

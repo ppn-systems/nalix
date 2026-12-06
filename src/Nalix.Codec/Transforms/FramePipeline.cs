@@ -10,6 +10,7 @@ using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.Internal;
 using Nalix.Codec.Security;
+using Nalix.Codec.Security.Primitives;
 using Nalix.Environment.Extensions;
 using Nalix.Environment.Memory;
 
@@ -211,7 +212,7 @@ public static class FramePipeline
         finally
         {
             // [SECURITY] Clear intermediate decrypted data (plaintext) from the pool array
-            Array.Clear(tempArr, 0, decryptedSize);
+            MemorySecurity.ZeroMemory(tempArr.AsSpan(0, decryptedSize));
             BufferLease.ByteArrayPool.Return(tempArr);
         }
     }
@@ -230,7 +231,9 @@ public static class FramePipeline
         IBufferLease original = current;
 
         int payloadSize = current.Length - FrameTransformer.Offset;
-        bool doCompress = enableCompress && payloadSize >= minSizeToCompress;
+        bool doCompress = enableCompress
+            && payloadSize >= minSizeToCompress
+            && payloadSize <= LZ4.LZ4CompressionConstants.MaxBlockSize;
         ushort opCode = 0;
         if (doCompress)
         {
@@ -334,7 +337,7 @@ public static class FramePipeline
             EnvelopeCipher.Encrypt(secret, plaintext, finalRegion, aad, seq, algorithm, out int encLen);
 
             // [SECURITY] 5.5: Clear intermediate compressed data from the memory pool
-            tempRegion[..compLen].Clear();
+            MemorySecurity.ZeroMemory(tempRegion[..compLen]);
 
             // 7. Finalize length
             singleLease.CommitLength(FrameTransformer.Offset + encLen);
@@ -348,7 +351,7 @@ public static class FramePipeline
             // [SECURITY] The temp region may hold (partially) compressed plaintext and sits past the
             // committed length, so ZeroOnDispose would not reach it. Scrub the whole region before
             // the array goes back to the pool; this is the failure path, so the cost is irrelevant.
-            singleLease.SpanFull.Slice(FrameTransformer.Offset + maxFinalSize, maxCompSize).Clear();
+            MemorySecurity.ZeroMemory(singleLease.SpanFull.Slice(FrameTransformer.Offset + maxFinalSize, maxCompSize));
 
             singleLease.Dispose();
             throw;

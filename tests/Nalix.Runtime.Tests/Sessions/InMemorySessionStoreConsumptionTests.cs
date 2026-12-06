@@ -309,6 +309,57 @@ public sealed class InMemorySessionStoreConsumptionTests : IDisposable
         Assert.False(replay.IsValid);
     }
 
+    [Fact]
+    public async Task ConsumeAsync_WhenConcurrentStoreOverwritesDuringPredicate_NeverReadsReturnedSnapshot()
+    {
+        ulong token = 737_373UL;
+        byte[] secretBytes = new byte[Bytes32.Size];
+        secretBytes[0] = 0xAA;
+        Bytes32 initialSecret = new(secretBytes);
+
+        await _store.StoreAsync(new SessionEntry(new SessionSnapshot
+        {
+            SessionToken = token,
+            Secret = initialSecret,
+            ExpiresAtUnixMilliseconds = long.MaxValue
+        }, 1UL));
+
+        using ManualResetEventSlim entered = new(false);
+        using ManualResetEventSlim proceed = new(false);
+        bool sawZeroedSecret = false;
+
+        Task<SessionScope> consumer = Task.Run(async () =>
+            await _store.ConsumeAsync(token, entry =>
+            {
+                entered.Set();
+                proceed.Wait(TimeSpan.FromSeconds(5));
+                if (entry.Snapshot.Secret.IsZero)
+                {
+                    sawZeroedSecret = true;
+                }
+                return true;
+            }));
+
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Concurrent StoreAsync overwrites and calls Return() on the previous entry!
+        Task writer = _store.StoreAsync(new SessionEntry(new SessionSnapshot
+        {
+            SessionToken = token,
+            Secret = initialSecret,
+            ExpiresAtUnixMilliseconds = long.MaxValue
+        }, 2UL)).AsTask();
+
+        // Give writer a brief window to overwrite/return if unlocked, then resume predicate.
+        await Task.Delay(30);
+        proceed.Set();
+
+        await Task.WhenAll(consumer, writer);
+        (await consumer).Dispose();
+
+        Assert.False(sawZeroedSecret, "ConsumeAsync predicate read a SessionEntry whose Snapshot was returned/zeroed concurrently.");
+    }
+
     public void Dispose()
     {
     }

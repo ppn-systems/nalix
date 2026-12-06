@@ -145,8 +145,24 @@ internal class TypePool(int maxCapacity)
             }
 
             IPoolable?[] grown = new IPoolable?[newSize];
-            System.Array.Copy(current, grown, current.Length);
+            int kept = 0;
+            for (int i = 0; i < current.Length; i++)
+            {
+                IPoolable? obj = Interlocked.Exchange(ref current[i], null);
+                if (obj is not null)
+                {
+                    grown[kept++] = obj;
+                }
+            }
+
             Volatile.Write(ref _slots, grown);
+
+            for (int i = 0; i < _counts.Length; i++)
+            {
+                Volatile.Write(ref _counts[i].Value, 0);
+            }
+
+            _ = Interlocked.Add(ref this.CurrentCount, kept);
         }
     }
 

@@ -1,8 +1,10 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
+using Nalix.Codec.Security.Primitives;
 
 namespace Nalix.Codec.Security.Hashing;
 
@@ -113,9 +115,9 @@ internal static class Poly1305Core
         h[3] = (uint)a3;
         h[4] = (uint)a4;
 
-        r2.Clear();
-        r3.Clear();
-        r4.Clear();
+        MemorySecurity.ZeroMemory(MemoryMarshal.AsBytes(r2));
+        MemorySecurity.ZeroMemory(MemoryMarshal.AsBytes(r3));
+        MemorySecurity.ZeroMemory(MemoryMarshal.AsBytes(r4));
     }
 
     /// <summary>

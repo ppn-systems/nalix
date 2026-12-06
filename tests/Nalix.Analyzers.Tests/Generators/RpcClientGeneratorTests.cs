@@ -221,4 +221,60 @@ public sealed class RpcClientGeneratorTests
         Assert.Contains("return new RpcStream<GenHarness.Rpc.EchoChunk>(_session, request, options, filter, ct);", generated.Text);
         Assert.Contains("\"v1\"", generated.Text);
     }
+
+    [Fact]
+    public void Generate_CrossNamespaceInheritedAndDuplicateNameInterfaces_CompilesCleanly()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.SDK.Transport.Rpc;
+
+            namespace GenHarness.Rpc.Models
+            {
+                public sealed class RemoteReq : Nalix.Codec.DataFrames.PacketBase<RemoteReq>, IPacketStaticOpcode
+                {
+                    public static ushort StaticOpCode => 0x0201;
+                    public override int Length => PacketConstants.HeaderSize;
+                }
+
+                public sealed class RemoteResp : Nalix.Codec.DataFrames.PacketBase<RemoteResp>, IPacketStaticOpcode
+                {
+                    public static ushort StaticOpCode => 0x0202;
+                    public override int Length => PacketConstants.HeaderSize;
+                }
+            }
+
+            namespace GenHarness.Rpc.AreaA
+            {
+                public interface IBaseService
+                {
+                    ValueTask<GenHarness.Rpc.Models.RemoteResp> PingBaseAsync(GenHarness.Rpc.Models.RemoteReq req);
+                }
+
+                [RpcService]
+                public interface IDupService : IBaseService
+                {
+                    Task<GenHarness.Rpc.Models.RemoteResp> CallChildAsync(GenHarness.Rpc.Models.RemoteReq req);
+                }
+            }
+
+            namespace GenHarness.Rpc.AreaB
+            {
+                [RpcService]
+                public interface IDupService
+                {
+                    RpcCall<GenHarness.Rpc.Models.RemoteResp> CallOtherAsync(GenHarness.Rpc.Models.RemoteReq req);
+                }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        Assert.Equal(2, result.GeneratedSources.Length);
+    }
 }

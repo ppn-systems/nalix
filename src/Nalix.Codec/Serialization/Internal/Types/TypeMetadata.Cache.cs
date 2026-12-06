@@ -43,7 +43,9 @@ internal static partial class TypeMetadata
             {
                 IsReference = !type.IsValueType;
                 IsNullable = Nullable.GetUnderlyingType(type) != null;
-                IsUnmanaged = !RuntimeHelpers.IsReferenceOrContainsReferences<T>();
+                IsUnmanaged = !RuntimeHelpers.IsReferenceOrContainsReferences<T>()
+                    && type != typeof(decimal)
+                    && type != typeof(DateTimeOffset);
 
                 if (typeof(IFixedSizeSerializable).IsAssignableFrom(type))
                 {

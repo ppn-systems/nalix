@@ -189,14 +189,21 @@ public sealed class LiteSerializerGuardTests
 
     private static void AssertTruncatedRejected<T>(byte[] crafted)
     {
-        _ = Assert.Throws<Nalix.Abstractions.Exceptions.SerializationFailureException>(
+        _ = Assert.ThrowsAny<Nalix.Abstractions.Exceptions.SerializationFailureException>(
             () => LiteSerializer.Deserialize<T>(crafted, out _));
 
         if (Nalix.Codec.Serialization.FormatterProvider.Get<T>() is Nalix.Codec.Serialization.IFillableFormatter<T> fillable)
         {
             var r = new Nalix.Environment.Memory.DataReader(crafted);
-            fillable.Fill(ref r, Activator.CreateInstance<T>());
-            Assert.True(r.IsFailed);
+            try
+            {
+                fillable.Fill(ref r, Activator.CreateInstance<T>());
+                Assert.True(r.IsFailed);
+            }
+            catch (Nalix.Abstractions.Exceptions.SerializationFailureException)
+            {
+                // DataReader throws on premature EOF inside element/flag read.
+            }
         }
     }
 
@@ -292,6 +299,182 @@ public sealed class LiteSerializerGuardTests
                 Nalix.Codec.Serialization.FormatterProvider.ExitReadDepth();
             }
         }
+    }
+
+    private struct Vec3Struct
+    {
+        public float X;
+        public float Y;
+        public float Z;
+    }
+
+    [Fact]
+    public void Decimal_TopLevelSerialize_MatchesFormatterWireFormat_AndInvalidFlagsPoisonReader()
+    {
+        decimal sample = -123456.78901234m;
+        byte[] topLevelBytes = LiteSerializer.Serialize(in sample);
+
+        var writer = new Nalix.Environment.Memory.DataWriter(32);
+        Nalix.Codec.Serialization.FormatterProvider.Get<decimal>().Serialize(ref writer, in sample);
+        byte[] formatterBytes = writer.ToArray();
+
+        Assert.Equal(formatterBytes, topLevelBytes);
+        Assert.Equal(sample, LiteSerializer.Deserialize<decimal>(formatterBytes, out _));
+
+        byte[] invalidFlags = new byte[16];
+        global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(invalidFlags.AsSpan(12, 4), unchecked((int)0x7FFFFFFF));
+        _ = Assert.Throws<Nalix.Abstractions.Exceptions.SerializationFailureException>(
+            () => LiteSerializer.Deserialize<decimal>(invalidFlags, out _));
+    }
+
+    [Fact]
+    public void DateTimeOffset_Serialize_ZeroesPaddingAndRejectsCorruptOffset()
+    {
+        DateTimeOffset dto = new(2026, 6, 15, 10, 30, 45, TimeSpan.FromHours(7));
+        byte[] bytes1 = LiteSerializer.Serialize(in dto);
+        Assert.Equal(16, bytes1.Length);
+        // Bytes 10..15 must be deterministic zeros (no leaked CLR struct padding).
+        Assert.Equal([0, 0, 0, 0, 0, 0], bytes1[10..16]);
+        Assert.Equal(dto, LiteSerializer.Deserialize<DateTimeOffset>(bytes1, out _));
+
+        byte[] badOffset = new byte[16];
+        global::System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(badOffset.AsSpan(0, 8), dto.UtcTicks);
+        global::System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(badOffset.AsSpan(8, 2), 999);
+        _ = Assert.Throws<Nalix.Abstractions.Exceptions.SerializationFailureException>(
+            () => LiteSerializer.Deserialize<DateTimeOffset>(badOffset, out _));
+    }
+
+    [Fact]
+    public void UnmanagedFormatter_Custom12ByteAnd32ByteStructs_RoundTrip()
+    {
+        Nalix.Codec.Serialization.FormatterProvider.RegisterAllFormatters<Vec3Struct>();
+        Nalix.Codec.Serialization.FormatterProvider.RegisterAllFormatters<Nalix.Abstractions.Primitives.Bytes32>();
+
+        Vec3Struct vec = new() { X = 1.5f, Y = -2.25f, Z = 9.75f };
+        var w1 = new Nalix.Environment.Memory.DataWriter(16);
+        Nalix.Codec.Serialization.FormatterProvider.Get<Vec3Struct>().Serialize(ref w1, in vec);
+        Vec3Struct roundVec = LiteSerializer.Deserialize<Vec3Struct>(w1.ToArray(), out _);
+        Assert.Equal(vec.X, roundVec.X);
+        Assert.Equal(vec.Y, roundVec.Y);
+        Assert.Equal(vec.Z, roundVec.Z);
+
+        byte[] raw = new byte[32];
+        for (int i = 0; i < raw.Length; i++)
+        {
+            raw[i] = (byte)(i + 10);
+        }
+        Nalix.Abstractions.Primitives.Bytes32 key = new(raw);
+        var w2 = new Nalix.Environment.Memory.DataWriter(32);
+        Nalix.Codec.Serialization.FormatterProvider.Get<Nalix.Abstractions.Primitives.Bytes32>().Serialize(ref w2, in key);
+        Nalix.Abstractions.Primitives.Bytes32 roundKey = LiteSerializer.Deserialize<Nalix.Abstractions.Primitives.Bytes32>(w2.ToArray(), out _);
+        Assert.Equal(key, roundKey);
+    }
+
+    [Fact]
+    public void DictionaryFormatter_CraftedNullStringKey_ThrowsSerializationFailure()
+    {
+        // Encodes Dictionary<string, string> with count=1, key length = -1 (null), value length = 0.
+        byte[] crafted = new byte[12];
+        global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(crafted.AsSpan(0, 4), 1);
+        global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(crafted.AsSpan(4, 4), Nalix.Abstractions.Serialization.SerializerBounds.Null);
+        global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(crafted.AsSpan(8, 4), 0);
+
+        _ = Assert.Throws<Nalix.Abstractions.Exceptions.SerializationFailureException>(
+            () => LiteSerializer.Deserialize<System.Collections.Generic.Dictionary<string, string>>(crafted, out _));
+
+        var reader = new Nalix.Environment.Memory.DataReader(crafted);
+        var dict = new System.Collections.Generic.Dictionary<string, string>();
+        ((Nalix.Codec.Serialization.IFillableFormatter<System.Collections.Generic.Dictionary<string, string>>)
+            Nalix.Codec.Serialization.FormatterProvider.Get<System.Collections.Generic.Dictionary<string, string>>())
+            .Fill(ref reader, dict);
+        Assert.True(reader.IsFailed);
+    }
+
+    [Fact]
+    public void NullableListAndValueTuple_ExceedingMaxDepth_FailsReader()
+    {
+        byte[] listPayload = [0, 0, 0, 0];
+        byte[] tuplePayload2 = [1, 0, 0, 0, 2, 0, 0, 0];
+        byte[] tuplePayload3 = new byte[12];
+        byte[] tuplePayload4 = new byte[16];
+        byte[] tuplePayload5 = new byte[20];
+        VerifyMaxDepthBlocked(listPayload, new System.Collections.Generic.List<int?>());
+        VerifyMaxDepthBlocked<(int, int)>(tuplePayload2, (0, 0));
+        VerifyMaxDepthBlocked<(int, int, int)>(tuplePayload3, (0, 0, 0));
+        VerifyMaxDepthBlocked<(int, int, int, int)>(tuplePayload4, (0, 0, 0, 0));
+        VerifyMaxDepthBlocked<(int, int, int, int, int)>(tuplePayload5, (0, 0, 0, 0, 0));
+    }
+
+    [Fact]
+    public void ValueTupleFormatter_Arities2To5_RoundTripAndRejectEveryTruncationBoundary()
+    {
+        var t2 = (10, 20);
+        Assert.Equal(t2, LiteSerializer.Deserialize<(int, int)>(LiteSerializer.Serialize(in t2), out _));
+
+        var t3 = (10, 20, 30);
+        Assert.Equal(t3, LiteSerializer.Deserialize<(int, int, int)>(LiteSerializer.Serialize(in t3), out _));
+
+        var t4 = (10, 20, 30, 40);
+        Assert.Equal(t4, LiteSerializer.Deserialize<(int, int, int, int)>(LiteSerializer.Serialize(in t4), out _));
+
+        var t5 = (10, 20, 30, 40, 50);
+        Assert.Equal(t5, LiteSerializer.Deserialize<(int, int, int, int, int)>(LiteSerializer.Serialize(in t5), out _));
+
+        // Cover every intermediate element truncation boundary for arities 2..5
+        AssertTruncatedRejected<(int, int)>(new byte[2]);
+        AssertTruncatedRejected<(int, int)>(new byte[6]);
+
+        AssertTruncatedRejected<(int, int, int)>(new byte[2]);
+        AssertTruncatedRejected<(int, int, int)>(new byte[6]);
+        AssertTruncatedRejected<(int, int, int)>(new byte[10]);
+
+        AssertTruncatedRejected<(int, int, int, int)>(new byte[2]);
+        AssertTruncatedRejected<(int, int, int, int)>(new byte[6]);
+        AssertTruncatedRejected<(int, int, int, int)>(new byte[10]);
+        AssertTruncatedRejected<(int, int, int, int)>(new byte[14]);
+
+        AssertTruncatedRejected<(int, int, int, int, int)>(new byte[2]);
+        AssertTruncatedRejected<(int, int, int, int, int)>(new byte[6]);
+        AssertTruncatedRejected<(int, int, int, int, int)>(new byte[10]);
+        AssertTruncatedRejected<(int, int, int, int, int)>(new byte[14]);
+        AssertTruncatedRejected<(int, int, int, int, int)>(new byte[18]);
+    }
+
+    [Fact]
+    public void NullableValueListFormatter_RoundTripFillAndCorruptPayloads()
+    {
+        var mixed = new System.Collections.Generic.List<int?> { 11, null, 22 };
+        byte[] bytes = LiteSerializer.Serialize(in mixed);
+        Assert.Equal(mixed, LiteSerializer.Deserialize<System.Collections.Generic.List<int?>>(bytes, out _));
+
+        var dest = new System.Collections.Generic.List<int?> { 99 };
+        VerifyFill(mixed, dest);
+        Assert.Equal(mixed, LiteSerializer.Deserialize<System.Collections.Generic.List<int?>>(bytes, out _));
+
+        // Invalid nullable flag (2) must poison reader on both Deserialize and Fill
+        byte[] invalidFlag = [1, 0, 0, 0, 2];
+        AssertTruncatedRejected<System.Collections.Generic.List<int?>>(invalidFlag);
+
+        // Truncated element after flag=1 (missing 4-byte int)
+        byte[] truncatedElement = [1, 0, 0, 0, 1, 0xAA];
+        AssertTruncatedRejected<System.Collections.Generic.List<int?>>(truncatedElement);
+
+        // Insufficient bytes for length * sizeof(byte)
+        byte[] oversizedLength = [20, 0, 0, 0, 0];
+        AssertTruncatedRejected<System.Collections.Generic.List<int?>>(oversizedLength);
+    }
+
+    [Fact]
+    public void DictionaryFormatter_TruncatedKeyPayload_FailsDeserializeAndFill()
+    {
+        // Encodes Dictionary<int, int> with count = 1 (passes CollectionGuard: 1 * 8 <= 8),
+        // followed by corrupted payload or string key with truncated key bytes.
+        // For Dictionary<string, int>, count = 1, MinSerializedSize<string>()=4 + <int>()=4 => 8 bytes after count:
+        // count=1 (4B) + string length=20 (4B) + 4 garbage bytes -> fails reading key before value.
+        byte[] truncatedStringKey = new byte[12];
+        global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(truncatedStringKey.AsSpan(0, 4), 1);
+        global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(truncatedStringKey.AsSpan(4, 4), 20);
+        AssertTruncatedRejected<System.Collections.Generic.Dictionary<string, int>>(truncatedStringKey);
     }
 }
 

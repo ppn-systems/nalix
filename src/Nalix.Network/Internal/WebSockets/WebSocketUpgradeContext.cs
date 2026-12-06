@@ -19,6 +19,7 @@ internal sealed class WebSocketUpgradeContext : IPoolable
     public int BytesReceived;
     public bool RemovedFromList;
     public int LimiterSlotReleased;
+    public int BufferReturned;
     public long HandshakeStartTimeTicks;
     public EndPoint? RealEndPoint;
 
@@ -35,6 +36,7 @@ internal sealed class WebSocketUpgradeContext : IPoolable
         HandshakeStartTimeTicks = 0;
         RemovedFromList = false;
         LimiterSlotReleased = 0;
+        BufferReturned = 0;
         Next = null;
         Prev = null;
     }

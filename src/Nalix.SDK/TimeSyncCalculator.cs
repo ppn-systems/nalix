@@ -65,7 +65,7 @@ public static class TimeSyncCalculator
         }
 
         // -------- CORE --------
-        long correctedUnixMs = serverUnixMs - (long)(rttMs * 0.5);
+        long correctedUnixMs = serverUnixMs + (long)(rttMs * 0.5);
         long localNow = Clock.UnixMillisecondsNow();
 
         double offsetMs = correctedUnixMs - localNow;

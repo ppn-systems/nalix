@@ -32,4 +32,22 @@ public sealed class WsFrameSenderTests
         Assert.True(lease.ZeroOnDispose);
         lease.Dispose();
     }
+
+    [Fact]
+    public async System.Threading.Tasks.Task SendAsync_WhenCancelledBeforeAcquiringLock_DoesNotInvokeOnError()
+    {
+        TransportOptions options = new() { Algorithm = CipherSuiteType.None, CompressionEnabled = false };
+        bool errorInvoked = false;
+        using WsFrameSender sender = new(() => null!, options, new SessionState(), (_, _) => errorInvoked = true);
+
+        using System.Threading.CancellationTokenSource cts = new();
+        await cts.CancelAsync();
+
+        byte[] frame = new byte[64];
+        BufferLease lease = BufferLease.CopyFrom(frame);
+        bool sent = await sender.SendAsync(lease, encrypt: false, ct: cts.Token);
+
+        Assert.False(sent);
+        Assert.False(errorInvoked, "Pre-lock CancellationToken cancellation must not tear down a healthy WebSocket session.");
+    }
 }

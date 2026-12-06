@@ -44,7 +44,29 @@ internal sealed class ValueTupleFormatter<
     /// </summary>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public (T1, T2) Deserialize(ref DataReader reader) => (this.F1().Deserialize(ref reader), this.F2().Deserialize(ref reader));
+    public (T1, T2) Deserialize(ref DataReader reader)
+    {
+        if (!FormatterProvider.EnterReadDepth(ref reader))
+        {
+            return default;
+        }
+
+        try
+        {
+            T1 item1 = this.F1().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T2 item2 = this.F2().Deserialize(ref reader);
+            return reader.IsFailed ? default : (item1, item2);
+        }
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
+    }
 }
 
 // =========================================================================
@@ -94,7 +116,34 @@ internal sealed class ValueTupleFormatter<
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public (T1, T2, T3) Deserialize(ref DataReader reader)
-        => (this.F1().Deserialize(ref reader), this.F2().Deserialize(ref reader), this.F3().Deserialize(ref reader));
+    {
+        if (!FormatterProvider.EnterReadDepth(ref reader))
+        {
+            return default;
+        }
+
+        try
+        {
+            T1 item1 = this.F1().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T2 item2 = this.F2().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T3 item3 = this.F3().Deserialize(ref reader);
+            return reader.IsFailed ? default : (item1, item2, item3);
+        }
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
+    }
 }
 
 // =========================================================================
@@ -149,7 +198,40 @@ internal sealed class ValueTupleFormatter<
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public (T1, T2, T3, T4) Deserialize(ref DataReader reader)
-        => (this.F1().Deserialize(ref reader), this.F2().Deserialize(ref reader), this.F3().Deserialize(ref reader), this.F4().Deserialize(ref reader));
+    {
+        if (!FormatterProvider.EnterReadDepth(ref reader))
+        {
+            return default;
+        }
+
+        try
+        {
+            T1 item1 = this.F1().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T2 item2 = this.F2().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T3 item3 = this.F3().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T4 item4 = this.F4().Deserialize(ref reader);
+            return reader.IsFailed ? default : (item1, item2, item3, item4);
+        }
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
+    }
 }
 
 // =========================================================================
@@ -213,5 +295,44 @@ internal sealed class ValueTupleFormatter<
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public (T1, T2, T3, T4, T5) Deserialize(ref DataReader reader)
-        => (this.F1().Deserialize(ref reader), this.F2().Deserialize(ref reader), this.F3().Deserialize(ref reader), this.F4().Deserialize(ref reader), this.F5().Deserialize(ref reader));
+    {
+        if (!FormatterProvider.EnterReadDepth(ref reader))
+        {
+            return default;
+        }
+
+        try
+        {
+            T1 item1 = this.F1().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T2 item2 = this.F2().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T3 item3 = this.F3().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T4 item4 = this.F4().Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return default;
+            }
+
+            T5 item5 = this.F5().Deserialize(ref reader);
+            return reader.IsFailed ? default : (item1, item2, item3, item4, item5);
+        }
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
+    }
 }

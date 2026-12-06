@@ -52,4 +52,15 @@ public sealed class Bytes32WipeTests
         Assert.False(copy.IsZero);
         Assert.True(original.IsZero);
     }
+
+    [Fact]
+    public void Wipe_IsMarkedNoInliningToResistDeadStoreElimination()
+    {
+        System.Reflection.MethodInfo? wipe = typeof(Bytes32).GetMethod(
+            nameof(Bytes32.Wipe),
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+
+        Assert.NotNull(wipe);
+        Assert.True(wipe!.MethodImplementationFlags.HasFlag(System.Reflection.MethodImplAttributes.NoInlining));
+    }
 }

@@ -392,6 +392,29 @@ public sealed class SocketConnectionFramingAdversarialTests
         dispose.Should().NotThrow("a half-close mid-frame must be handled as a benign disconnect, not an unhandled exception");
     }
 
+    [Fact]
+    public async Task BeginReceive_VarIntFraming_AcceptsPayloadLargerThan32KbWithinVarIntLimit()
+    {
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync();
+        using Connection connection = new(scope.ServerSocket, s_testOpCodeExtractor);
+        ((Nalix.Abstractions.Networking.IConnection.ISocketTransport)connection.Transport).UseFraming(
+            Nalix.Abstractions.Networking.TransportFraming.VarIntLengthPrefixed);
+
+        byte[] payload = SequentialBytes(49_152, seed: 7); // 48 KB: > 32 KB s_maxReceiveBufferSize, < 128 KB MaxPayloadSize
+        TaskCompletionSource<int> receivedLen = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.MessageProcessing += (_, e) => _ = receivedLen.TrySetResult(e.Lease?.Length ?? 0);
+
+        connection.Transport.BeginReceive();
+
+        // Encode 49152 as unsigned VarInt (0x80, 0x80, 0x03) + payload.
+        byte[] varIntHeader = [0x80, 0x80, 0x03];
+        await scope.ClientSocket.SendAsync(varIntHeader);
+        await scope.ClientSocket.SendAsync(payload);
+
+        int len = await receivedLen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(payload.Length, len);
+    }
+
     private static byte[] SequentialBytes(int length, int seed)
     {
         byte[] data = new byte[length];

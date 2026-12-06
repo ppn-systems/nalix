@@ -37,6 +37,7 @@ internal static class LZ4Encoder
         }
 
         ArgumentOutOfRangeException.ThrowIfLessThan(output.Length, LZ4BlockHeader.Size, nameof(output));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(input.Length, LZ4CompressionConstants.MaxBlockSize, nameof(input));
 
 #if DEBUG
         if (output.Length < LZ4BlockEncoder.GetMaxLength(input.Length))

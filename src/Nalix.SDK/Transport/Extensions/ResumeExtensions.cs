@@ -84,11 +84,23 @@ public static class ResumeExtensions
 
             Span<byte> responseMessageBytes = stackalloc byte[16];
             BinaryPrimitives.WriteUInt64LittleEndian(responseMessageBytes, response.SessionToken);
-            BinaryPrimitives.WriteInt64LittleEndian(responseMessageBytes[8..], Clock.UnixSecondsNow() / 30);
             Span<byte> expectedResponseProofBytes = stackalloc byte[Bytes32.Size];
-            HmacKeccak256.Compute(session.State.Secret.AsSpan(), responseMessageBytes, expectedResponseProofBytes);
+            long currentWindow = Clock.UnixSecondsNow() / 30;
+            bool proofValid = false;
 
-            if (response.Proof != new Bytes32(expectedResponseProofBytes))
+            for (long w = currentWindow - 1; w <= currentWindow + 1; w++)
+            {
+                BinaryPrimitives.WriteInt64LittleEndian(responseMessageBytes[8..], w);
+                HmacKeccak256.Compute(session.State.Secret.AsSpan(), responseMessageBytes, expectedResponseProofBytes);
+
+                if (response.Proof == new Bytes32(expectedResponseProofBytes))
+                {
+                    proofValid = true;
+                    break;
+                }
+            }
+
+            if (!proofValid)
             {
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Resumption.ProofInvalid))
                 {

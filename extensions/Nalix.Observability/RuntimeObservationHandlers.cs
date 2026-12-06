@@ -63,22 +63,34 @@ public sealed class RuntimeObservationHandlers
         long sampledAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         List<(BufferLease Payload, RuntimeObservationTargets Written)> chunks = ObservationWriter.WriteChunks(targets, ObservabilityLimits.PayloadBudget);
 
-        for (int i = 0; i < chunks.Count; i++)
+        int consumedCount = 0;
+        try
         {
-            (BufferLease payload, RuntimeObservationTargets written) = chunks[i];
-            RuntimeObservation response = PacketFactory<RuntimeObservation>.Acquire().Value;
-            if (written == RuntimeObservationTargets.NONE)
+            for (int i = 0; i < chunks.Count; i++)
             {
-                payload.Dispose();
-                response.Initialize(RuntimeObservationStage.RESPONSE, targets, ProtocolReason.NOT_FOUND, sampledAt);
-            }
-            else
-            {
-                response.Initialize(RuntimeObservationStage.RESPONSE, written, ProtocolReason.NONE, sampledAt);
-                response.AssociateLease(payload);
-            }
+                (BufferLease payload, RuntimeObservationTargets written) = chunks[i];
+                RuntimeObservation response = PacketFactory<RuntimeObservation>.Acquire().Value;
+                if (written == RuntimeObservationTargets.NONE)
+                {
+                    payload.Dispose();
+                    response.Initialize(RuntimeObservationStage.RESPONSE, targets, ProtocolReason.NOT_FOUND, sampledAt);
+                }
+                else
+                {
+                    response.Initialize(RuntimeObservationStage.RESPONSE, written, ProtocolReason.NONE, sampledAt);
+                    response.AssociateLease(payload);
+                }
 
-            yield return STAMP(response, sequenceId);
+                consumedCount = i + 1;
+                yield return STAMP(response, sequenceId);
+            }
+        }
+        finally
+        {
+            for (int j = consumedCount; j < chunks.Count; j++)
+            {
+                chunks[j].Payload.Dispose();
+            }
         }
 
         await Task.CompletedTask.ConfigureAwait(false);
