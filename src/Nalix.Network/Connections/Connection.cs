@@ -40,7 +40,8 @@ public sealed partial class Connection :
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
     IPooledConnectContextPool,
-    TimingWheel.ITimeoutTrackedConnection
+    TimingWheel.ITimeoutTrackedConnection,
+    ICloseSignaledConnection
 {
     #region Fields
 
@@ -145,6 +146,8 @@ public sealed partial class Connection :
             return backing is null || Volatile.Read(ref backing.CloseSignaled) != 0;
         }
     }
+
+    bool ICloseSignaledConnection.IsCloseSignaled => this.IsCloseSignaled;
 
     /// <inheritdoc/>
     public bool ExcludeFromIdleTimeout { get; set; }
@@ -591,6 +594,8 @@ public sealed partial class Connection :
 
             try { backing.Socket?.Dispose(); }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { LOG_ERROR(ex, "socket"); }
+
+            Interlocked.Exchange(ref _sendTimeoutCts, null)?.Dispose();
 
             // DO NOT call backing.ArgsPool.Destroy() or backing.ContextPool.Destroy()
             // in order to safely pool the local pool for reuse.

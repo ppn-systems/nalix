@@ -74,6 +74,16 @@ internal sealed class FakeConnection : IConnection
         DisconnectReason = reason;
     }
 
+    public void RaiseConnectionClosed() => ConnectionClosed?.Invoke(this, new FakeConnectionEventArgs(this));
+
+    private sealed class FakeConnectionEventArgs(IConnection conn) : IConnectionEventArgs
+    {
+        public IConnection Connection => conn;
+        public IBufferLease? Lease => null;
+        public INetworkEndpoint? NetworkEndpoint => conn.NetworkEndpoint;
+        public void Dispose() { }
+    }
+
     public void Dispose()
     {
         if (!IsDisposed)

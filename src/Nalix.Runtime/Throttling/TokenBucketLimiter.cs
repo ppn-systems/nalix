@@ -319,96 +319,119 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
     private EndpointState? CREATE_NEW_ENDPOINT_STATE(INetworkEndpoint key, Shard shard, long now, out bool limitReached)
     {
         limitReached = false;
-        // Pre-check limit before allocation
-        if (this.IS_ENDPOINT_LIMIT_REACHED())
+        for (int attempt = 0; attempt < 8; attempt++)
         {
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
+            // Pre-check limit before allocation
+            if (this.IS_ENDPOINT_LIMIT_REACHED())
             {
-                DiagnosticsEvents.Write(
-                    DiagnosticsEvents.Internal.Warning,
-                    new DiagnosticLog(
-                        "RT.TokenBucketLimiter:Internal",
-                        $"endpoint-limit-reached-precheck count={_totalEndpointCount} limit={_options.MaxTrackedEndpoints}"));
+                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
+                {
+                    DiagnosticsEvents.Write(
+                        DiagnosticsEvents.Internal.Warning,
+                        new DiagnosticLog(
+                            "RT.TokenBucketLimiter:Internal",
+                            $"endpoint-limit-reached-precheck count={_totalEndpointCount} limit={_options.MaxTrackedEndpoints}"));
+                }
+
+                limitReached = true;
+                return null;
             }
 
-            limitReached = true;
-            return null;
+            EndpointState newState = this.CREATE_INITIAL_ENDPOINT_STATE(now);
+            int newCount = Interlocked.Increment(ref _totalEndpointCount);
+
+            if (!shard.Map.TryAdd(key, newState))
+            {
+                // Lost the race - return our un-published state and look up the winner cleanly.
+                _ = Interlocked.Decrement(ref _totalEndpointCount);
+                s_pool.Return(newState);
+
+                if (shard.Map.TryGetValue(key, out EndpointState? winner))
+                {
+                    return winner;
+                }
+
+                continue;
+            }
+
+            // Successfully added - double-check limit
+            if (this.SHOULD_REJECT_DUE_TO_LIMIT(newCount))
+            {
+                this.REMOVE_NEWLY_ADDED_ENDPOINT(key, shard);
+                limitReached = true;
+                return null;
+            }
+
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
+            {
+                DiagnosticsEvents.Write(
+                    DiagnosticsEvents.Internal.Debug,
+                    new DiagnosticLog(
+                        "RT.TokenBucketLimiter:Internal",
+                        $"new-endpoint total={_totalEndpointCount}"));
+            }
+
+            return newState;
         }
 
-        EndpointState newState = this.CREATE_INITIAL_ENDPOINT_STATE(now);
-        int newCount = Interlocked.Increment(ref _totalEndpointCount);
-
-        if (!shard.Map.TryAdd(key, newState))
-        {
-            // Lost the race - another thread added it first
-            _ = Interlocked.Decrement(ref _totalEndpointCount);
-
-            return shard.Map[key];
-        }
-
-        // Successfully added - double-check limit
-        if (this.SHOULD_REJECT_DUE_TO_LIMIT(newCount))
-        {
-            this.REMOVE_NEWLY_ADDED_ENDPOINT(key, shard);
-            limitReached = true;
-            return null;
-        }
-
-        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
-        {
-            DiagnosticsEvents.Write(
-                DiagnosticsEvents.Internal.Debug,
-                new DiagnosticLog(
-                    "RT.TokenBucketLimiter:Internal",
-                    $"new-endpoint total={_totalEndpointCount}"));
-        }
-
-        return newState;
+        return shard.Map.TryGetValue(key, out EndpointState? fallback) ? fallback : null;
     }
 
     private EndpointState? CREATE_NEW_ENDPOINT_STATE(INetworkEndpoint key, Shard shard, long now, out bool limitReached, in RateLimitPolicy policy)
     {
         limitReached = false;
-        if (this.IS_ENDPOINT_LIMIT_REACHED())
+        for (int attempt = 0; attempt < 8; attempt++)
         {
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
+            if (this.IS_ENDPOINT_LIMIT_REACHED())
+            {
+                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
+                {
+                    DiagnosticsEvents.Write(
+                        DiagnosticsEvents.Internal.Warning,
+                        new DiagnosticLog(
+                            "RT.TokenBucketLimiter:Internal",
+                            $"endpoint-limit-reached-precheck count={_totalEndpointCount} limit={_options.MaxTrackedEndpoints}"));
+                }
+                limitReached = true;
+                return null;
+            }
+
+            EndpointState newState = this.CREATE_INITIAL_ENDPOINT_STATE(now, in policy);
+            int newCount = Interlocked.Increment(ref _totalEndpointCount);
+
+            if (!shard.Map.TryAdd(key, newState))
+            {
+                _ = Interlocked.Decrement(ref _totalEndpointCount);
+                s_pool.Return(newState);
+
+                if (shard.Map.TryGetValue(key, out EndpointState? winner))
+                {
+                    return winner;
+                }
+
+                continue;
+            }
+
+            if (this.SHOULD_REJECT_DUE_TO_LIMIT(newCount))
+            {
+                this.REMOVE_NEWLY_ADDED_ENDPOINT(key, shard);
+                limitReached = true;
+                return null;
+            }
+
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
             {
                 DiagnosticsEvents.Write(
-                    DiagnosticsEvents.Internal.Warning,
+                    DiagnosticsEvents.Internal.Debug,
                     new DiagnosticLog(
                         "RT.TokenBucketLimiter:Internal",
-                        $"endpoint-limit-reached-precheck count={_totalEndpointCount} limit={_options.MaxTrackedEndpoints}"));
+                        $"new-endpoint total={_totalEndpointCount}"));
             }
-            limitReached = true;
-            return null;
+
+            return newState;
         }
 
-        EndpointState newState = this.CREATE_INITIAL_ENDPOINT_STATE(now, in policy);
-        int newCount = Interlocked.Increment(ref _totalEndpointCount);
-
-        if (!shard.Map.TryAdd(key, newState))
-        {
-            _ = Interlocked.Decrement(ref _totalEndpointCount);
-            return shard.Map[key];
-        }
-
-        if (this.SHOULD_REJECT_DUE_TO_LIMIT(newCount))
-        {
-            this.REMOVE_NEWLY_ADDED_ENDPOINT(key, shard);
-            limitReached = true;
-            return null;
-        }
-
-        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
-        {
-            DiagnosticsEvents.Write(
-                DiagnosticsEvents.Internal.Debug,
-                new DiagnosticLog(
-                    "RT.TokenBucketLimiter:Internal",
-                    $"new-endpoint total={_totalEndpointCount}"));
-        }
-
-        return newState;
+        return shard.Map.TryGetValue(key, out EndpointState? fallback) ? fallback : null;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -742,13 +765,19 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void REFILL_TOKENS(long now, EndpointState state)
+        => this.REFILL_TOKENS_CORE(now, state, _refillPerTick, _capacityMicro);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void REFILL_TOKENS(long now, EndpointState state, in RateLimitPolicy policy)
+        => this.REFILL_TOKENS_CORE(now, state, policy.RefillPerTick, policy.CapacityMicro);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void REFILL_TOKENS_CORE(long now, EndpointState state, double refillPerTick, long capacityMicro)
     {
         /*
          * [High-Precision Refill]
-         * We compute tokens to add based on nanoseconds elapsed (Stopwatch ticks).
-         * To avoid precision loss during integer division, we store the 
-         * 'remainder' nanoseconds in state.AccumulatedMicro and add them 
-         * to the next refill cycle.
+         * We compute fractional micro-tokens based on elapsed Stopwatch ticks and carry the
+         * sub-unit remainder in state.AccumulatedMicro so low-RPS policies never starve.
          */
         long dt = now - state.LastRefillSwTicks;
 
@@ -761,81 +790,38 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
         state.LastRefillSwTicks = now;
 
         double scale = this.GetAdaptiveScale();
+        double elapsedMicro = (dt * refillPerTick * scale) + state.AccumulatedMicro;
 
-        // Check for potential overflow before multiplication
-        if (dt * _refillPerTick * scale >= _capacityMicro)
+        if (elapsedMicro >= capacityMicro)
         {
-            // Extreme case: very long dt or high refill rate -> cap at full
-            state.AccumulatedMicro = 0;
-            state.MicroBalance = _capacityMicro;
+            state.AccumulatedMicro = 0.0;
+            state.MicroBalance = capacityMicro;
             return;
         }
 
-        // Early exit if already at capacity (optimization)
-        if (state.MicroBalance >= _capacityMicro)
+        if (state.MicroBalance >= capacityMicro)
         {
-            state.AccumulatedMicro = 0; // Reset accumulator when full
+            state.AccumulatedMicro = 0.0;
             return;
         }
 
-        // Formula: (dt * refillRate) + accumulated = whole_tokens * frequency + remainder
-        long microToAdd = (long)(dt * _refillPerTick * scale) + state.AccumulatedMicro;
+        long wholeMicro = (long)elapsedMicro;
+        state.AccumulatedMicro = elapsedMicro - wholeMicro;
 
-        if (microToAdd <= 0)
-        {
-            return;
-        }
-
-        // Store remainder for next refill (prevents precision loss)
-        long newBalance = state.MicroBalance + microToAdd;
-        state.MicroBalance = newBalance > _capacityMicro ? _capacityMicro : newBalance;
-
-        // Reset accumulator if capped (prevents unbounded growth)
-        if (microToAdd > _capacityMicro)
-        {
-            state.AccumulatedMicro = 0;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void REFILL_TOKENS(long now, EndpointState state, in RateLimitPolicy policy)
-    {
-        long dt = now - state.LastRefillSwTicks;
-        if (dt <= 0)
+        if (wholeMicro <= 0)
         {
             return;
         }
 
-        state.LastRefillSwTicks = now;
-
-        double scale = this.GetAdaptiveScale();
-
-        if (dt * policy.RefillPerTick * scale >= policy.CapacityMicro)
+        long newBalance = state.MicroBalance + wholeMicro;
+        if (newBalance >= capacityMicro)
         {
-            state.AccumulatedMicro = 0;
-            state.MicroBalance = policy.CapacityMicro;
-            return;
+            state.MicroBalance = capacityMicro;
+            state.AccumulatedMicro = 0.0;
         }
-
-        if (state.MicroBalance >= policy.CapacityMicro)
+        else
         {
-            state.AccumulatedMicro = 0;
-            return;
-        }
-
-        long microToAdd = (long)(dt * policy.RefillPerTick * scale) + state.AccumulatedMicro;
-
-        if (microToAdd <= 0)
-        {
-            return;
-        }
-
-        long newBalance = state.MicroBalance + microToAdd;
-        state.MicroBalance = newBalance > policy.CapacityMicro ? policy.CapacityMicro : newBalance;
-
-        if (microToAdd > policy.CapacityMicro)
-        {
-            state.AccumulatedMicro = 0;
+            state.MicroBalance = newBalance;
         }
     }
 

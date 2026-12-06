@@ -36,4 +36,30 @@ public sealed class DataWriterTests
         Assert.Equal(5, writtenCount);
         Assert.True(freeLengthAfterWrite >= 0);
     }
+
+    [Fact]
+    public void Expand_WhenDoubledExceedsLimitButNeededFits_ClampsToMaxWriterCapacity()
+    {
+        var opts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Environment.Options.MemoryOptions>();
+        int originalLimit = opts.MaxWriterCapacity;
+        opts.MaxWriterCapacity = 3000;
+        try
+        {
+            DataWriter writer = new(2048);
+            try
+            {
+                writer.Advance(2048);
+                writer.Expand(1); // needed = 2049 <= 3000, while doubled = 4096 > 3000
+                Assert.True(writer.FreeBuffer.Length >= 1);
+            }
+            finally
+            {
+                writer.Dispose();
+            }
+        }
+        finally
+        {
+            opts.MaxWriterCapacity = originalLimit;
+        }
+    }
 }

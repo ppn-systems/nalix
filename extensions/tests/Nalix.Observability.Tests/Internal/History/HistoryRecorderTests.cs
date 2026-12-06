@@ -52,4 +52,67 @@ public sealed class HistoryRecorderTests : IDisposable
         Assert.False(File.Exists(old));
         Assert.True(File.Exists(kept));
     }
+
+    [Fact]
+    public async Task UseObservability_DoesNotStartBeforeBuild_AndStopsWhenAppDisposes()
+    {
+        HistoryRecorder.Current?.Dispose();
+        _ = Directory.CreateDirectory(_directory.FullPath);
+        string keyPath = Path.Combine(_directory.FullPath, "obs-test.key");
+        File.WriteAllText(keyPath, new string('1', 64));
+
+        var builder = Nalix.Hosting.NetworkApplication.CreateBuilder()
+            .UseObservability(o =>
+            {
+                o.PrivateKeyPath = keyPath;
+                o.HistoryEnabled = true;
+                o.HistoryDirectory = _directory.FullPath;
+                o.HistoryInterval = TimeSpan.FromMilliseconds(200);
+            });
+
+        // Must NOT eagerly start recording before Build() / ActivateAsync().
+        Assert.Null(HistoryRecorder.Current);
+
+        await using (var app = builder.Build())
+        {
+            var listenersField = typeof(Nalix.Hosting.NetworkApplication)
+                .GetField("_listeners", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var listeners = (System.Collections.Generic.List<Nalix.Abstractions.Networking.IListener>)listenersField.GetValue(app)!;
+
+            await app.ActivateAsync();
+            Assert.NotNull(HistoryRecorder.Current);
+
+            Nalix.Abstractions.Networking.IListener recorderListener = Assert.Single(listeners);
+            Assert.Contains("active", recorderListener.GenerateReport(), StringComparison.OrdinalIgnoreCase);
+
+            using (var ms = new MemoryStream())
+            {
+                using (var writer = new Utf8JsonWriter(ms))
+                {
+                    recorderListener.WriteReportData(writer);
+                }
+
+                using JsonDocument doc = JsonDocument.Parse(ms.ToArray());
+                Assert.True(doc.RootElement.GetProperty("active").GetBoolean());
+            }
+
+            recorderListener.Deactivate();
+            Assert.Null(HistoryRecorder.Current);
+            Assert.Contains("inactive", recorderListener.GenerateReport(), StringComparison.OrdinalIgnoreCase);
+
+            using (var ms = new MemoryStream())
+            {
+                using (var writer = new Utf8JsonWriter(ms))
+                {
+                    recorderListener.WriteReportData(writer);
+                }
+
+                using JsonDocument doc = JsonDocument.Parse(ms.ToArray());
+                Assert.False(doc.RootElement.GetProperty("active").GetBoolean());
+            }
+        }
+
+        // After app shutdown/dispose, recorder and recurring task must be stopped & file handles closed.
+        Assert.Null(HistoryRecorder.Current);
+    }
 }

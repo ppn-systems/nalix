@@ -3,14 +3,17 @@
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Handlers;
 using Nalix.Runtime.Tests.TestSupport;
+using NSubstitute;
 using Xunit;
 
 namespace Nalix.Runtime.Tests.Handlers;
@@ -258,6 +261,201 @@ public sealed class SystemControlHandlersTests
         {
             _ = Nalix.Framework.Injection.InstanceManager.Instance.RemoveInstance(
                 typeof(Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer));
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_RekeyAndCipherUpdate_WaitsForSendLockBeforeMutatingState()
+    {
+        byte[] initialSecret = new byte[32];
+        initialSecret[0] = 0x11;
+        using FakeConnection connection = new()
+        {
+            Secret = new Nalix.Abstractions.Primitives.Bytes32(initialSecret),
+            Algorithm = CipherSuiteType.Chacha20Poly1305,
+            Level = PermissionLevel.ESTABLISHED
+        };
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(connection, true);
+        _ = connection.Transport.NextSendSequence();
+
+        IAsyncDisposable heldLock = await connection.Transport.AcquireSendLockAsync();
+        ValueTask rekeyTask;
+        try
+        {
+            Control rekey = new();
+            rekey.Initialize(ControlType.SESSION_REKEY, sequenceId: 7);
+            using PacketContext<Control> context = PacketContextFactory.Create(rekey, connection, encryptedOnWire: true);
+
+            rekeyTask = SystemControlHandlers.HandleAsync(context);
+            await Task.Delay(50);
+
+            // While another outbound send owns the send lock, Secret and SendSequence must NOT mutate yet.
+            Assert.Equal(initialSecret, connection.Secret.ToByteArray());
+            Assert.Equal((uint)1, connection.Transport.CurrentSendSequence);
+        }
+        finally
+        {
+            await heldLock.DisposeAsync();
+        }
+
+        await rekeyTask;
+        Assert.NotEqual(initialSecret, connection.Secret.ToByteArray());
+        Assert.Equal((uint)0, connection.Transport.CurrentSendSequence);
+        Assert.Single(connection.FakeTcp.SentMessages);
+
+        // Also cover CIPHER_UPDATE send-lock synchronization.
+        IAsyncDisposable lock2 = await connection.Transport.AcquireSendLockAsync();
+        ValueTask cipherTask;
+        try
+        {
+            Control update = new();
+            update.Initialize(ControlType.CIPHER_UPDATE, sequenceId: 8, reasonCode: (ProtocolReason)CipherSuiteType.Salsa20Poly1305);
+            using PacketContext<Control> updateCtx = PacketContextFactory.Create(update, connection, encryptedOnWire: true);
+
+            cipherTask = SystemControlHandlers.HandleAsync(updateCtx);
+            await Task.Delay(40);
+            Assert.Equal(CipherSuiteType.Chacha20Poly1305, connection.Algorithm);
+        }
+        finally
+        {
+            await lock2.DisposeAsync();
+        }
+
+        await cipherTask;
+        Assert.Equal(CipherSuiteType.Salsa20Poly1305, connection.Algorithm);
+        Assert.Equal(2, connection.FakeTcp.SentMessages.Count);
+    }
+
+    [Fact]
+    public async Task HandleAsync_RekeyAndCipherUpdate_CoversSyncFastPathAsyncSendAsyncDisposeAndExceptionPaths()
+    {
+        byte[] secretBytes = new byte[32];
+        secretBytes[0] = 0x22;
+
+        // 1. Completely synchronous fast path (lock + send + dispose all IsCompletedSuccessfully)
+        ConfigurableControlTransport syncTransport = new();
+        IConnection syncConn = CreateMockConnection(syncTransport, secretBytes);
+
+        Control cipherPkt = new();
+        cipherPkt.Initialize(ControlType.CIPHER_UPDATE, sequenceId: 10, reasonCode: (ProtocolReason)CipherSuiteType.Salsa20Poly1305);
+        using (PacketContext<Control> ctx = PacketContextFactory.Create(cipherPkt, syncConn, encryptedOnWire: true))
+        {
+            ValueTask vt = SystemControlHandlers.HandleAsync(ctx);
+            Assert.True(vt.IsCompletedSuccessfully);
+            await vt;
+        }
+        Assert.Equal(CipherSuiteType.Salsa20Poly1305, syncConn.Algorithm);
+        Assert.Equal(1, syncTransport.LockDisposeCalls);
+
+        // 2. Async pending SendAsyncCore path (AWAIT_SEND_AND_CLEANUP_ASYNC)
+        TaskCompletionSource pendingSend = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConfigurableControlTransport asyncSendTransport = new()
+        {
+            OnSendAsyncCore = () => new ValueTask(pendingSend.Task)
+        };
+        IConnection asyncSendConn = CreateMockConnection(asyncSendTransport, secretBytes);
+
+        Control rekeyPkt = new();
+        rekeyPkt.Initialize(ControlType.SESSION_REKEY, sequenceId: 11);
+        using (PacketContext<Control> ctx = PacketContextFactory.Create(rekeyPkt, asyncSendConn, encryptedOnWire: true))
+        {
+            ValueTask vt = SystemControlHandlers.HandleAsync(ctx);
+            Assert.False(vt.IsCompleted);
+            Assert.Equal(0, asyncSendTransport.LockDisposeCalls);
+            pendingSend.SetResult();
+            await vt;
+            Assert.Equal(1, asyncSendTransport.LockDisposeCalls);
+        }
+
+        // 3. Sync SendAsyncCore + async lock DisposeAsync path (AWAIT_DISPOSE_ASYNC)
+        TaskCompletionSource pendingDispose = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConfigurableControlTransport asyncDisposeTransport = new()
+        {
+            AsyncDisposeTask = pendingDispose.Task
+        };
+        IConnection asyncDisposeConn = CreateMockConnection(asyncDisposeTransport, secretBytes);
+        using (PacketContext<Control> ctx = PacketContextFactory.Create(cipherPkt, asyncDisposeConn, encryptedOnWire: true))
+        {
+            ValueTask vt = SystemControlHandlers.HandleAsync(ctx);
+            Assert.False(vt.IsCompleted);
+            pendingDispose.SetResult();
+            await vt;
+            Assert.Equal(1, asyncDisposeTransport.LockDisposeCalls);
+        }
+
+        // 4a. Sync throwing SendAsyncCore + sync DisposeAsync (rethrows directly, disposes lock)
+        ConfigurableControlTransport throwSyncTransport = new()
+        {
+            OnSendAsyncCore = () => throw new InvalidOperationException("sync send boom")
+        };
+        IConnection throwSyncConn = CreateMockConnection(throwSyncTransport, secretBytes);
+        using (PacketContext<Control> ctx = PacketContextFactory.Create(rekeyPkt, throwSyncConn, encryptedOnWire: true))
+        {
+            _ = await Assert.ThrowsAsync<InvalidOperationException>(async () => await SystemControlHandlers.HandleAsync(ctx));
+            Assert.Equal(1, throwSyncTransport.LockDisposeCalls);
+        }
+
+        // 4b. Sync throwing SendAsyncCore + async DisposeAsync (AWAIT_DISPOSE_AND_RETHROW_ASYNC)
+        TaskCompletionSource pendingErrDispose = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConfigurableControlTransport throwAsyncDisposeTransport = new()
+        {
+            OnSendAsyncCore = () => throw new InvalidOperationException("async dispose boom"),
+            AsyncDisposeTask = pendingErrDispose.Task
+        };
+        IConnection throwAsyncDisposeConn = CreateMockConnection(throwAsyncDisposeTransport, secretBytes);
+        using (PacketContext<Control> ctx = PacketContextFactory.Create(rekeyPkt, throwAsyncDisposeConn, encryptedOnWire: true))
+        {
+            ValueTask vt = SystemControlHandlers.HandleAsync(ctx);
+            pendingErrDispose.SetResult();
+            _ = await Assert.ThrowsAsync<InvalidOperationException>(async () => await vt);
+            Assert.Equal(1, throwAsyncDisposeTransport.LockDisposeCalls);
+        }
+    }
+
+    private static IConnection CreateMockConnection(IConnection.ITransport transport, byte[] secretBytes)
+    {
+        IConnection conn = NSubstitute.Substitute.For<IConnection>();
+        conn.ConnectionId.Returns(9001UL);
+        conn.Transport.Returns(transport);
+        conn.Secret = new Nalix.Abstractions.Primitives.Bytes32(secretBytes);
+        conn.Algorithm = CipherSuiteType.Chacha20Poly1305;
+        conn.Level = PermissionLevel.ESTABLISHED;
+        conn.Attributes.Returns(Nalix.Framework.Memory.Objects.ObjectMap<Nalix.Abstractions.AttributeKey, object>.Rent());
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(conn, true);
+        return conn;
+    }
+
+    private sealed class ConfigurableControlTransport : IConnection.ITransport
+    {
+        public Func<ValueTask>? OnSendAsyncCore;
+        public Task? AsyncDisposeTask;
+        public int LockDisposeCalls;
+
+        public TransportFraming Framing => TransportFraming.UInt16LengthPrefixed;
+        public ISequenceCounter SendSequence { get; } = new FakeSequenceCounter();
+        public ISequenceCounter ReceiveSequence { get; } = new FakeSequenceCounter();
+        public uint NextSendSequence() => this.SendSequence.Next();
+        public uint NextReceiveSequence() => this.ReceiveSequence.Next();
+        public uint CurrentSendSequence => this.SendSequence.Current();
+        public uint CurrentReceiveSequence => this.ReceiveSequence.Current();
+        public void Send(ReadOnlySpan<byte> message) { }
+        public ValueTask SendAsync(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public ValueTask SendAsyncCore(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default)
+            => this.OnSendAsyncCore is not null ? this.OnSendAsyncCore() : ValueTask.CompletedTask;
+        public ValueTask<IAsyncDisposable> AcquireSendLockAsync(CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<IAsyncDisposable>(new CustomLockScope(this));
+        public void BeginReceive(CancellationToken cancellationToken = default) { }
+        public void UseFraming(TransportFraming framing) { }
+
+        private sealed class CustomLockScope(ConfigurableControlTransport owner) : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync()
+            {
+                _ = Interlocked.Increment(ref owner.LockDisposeCalls);
+                return owner.AsyncDisposeTask is not null
+                    ? new ValueTask(owner.AsyncDisposeTask)
+                    : ValueTask.CompletedTask;
+            }
         }
     }
 }

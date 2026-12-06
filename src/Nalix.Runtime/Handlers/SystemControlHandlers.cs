@@ -4,9 +4,12 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Diagnostics;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Injection;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Datagrams;
@@ -18,8 +21,10 @@ using Nalix.Codec.Extensions;
 using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Security;
+using Nalix.Environment.Memory;
 using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Internal;
+using Nalix.Runtime.Internal.Pipelines;
 using Nalix.Runtime.Internal.RateLimiting;
 
 namespace Nalix.Runtime.Handlers;
@@ -184,21 +189,13 @@ public static partial class SystemControlHandlers
             return default;
         }
 
-        connection.Algorithm = requestedCipher;
-
-        PacketScope<Control> lease = PacketFactory<Control>.Acquire();
-        try
-        {
-            Control ack = lease.Value;
-            ack.Initialize(ControlType.CIPHER_UPDATE_ACK, packet.SequenceId, packet.Flags, ProtocolReason.NONE);
-
-            return context.Sender.SendAsync(ack).DisposeOnCompletionAsync(lease);
-        }
-        catch
-        {
-            lease.Dispose();
-            throw;
-        }
+        return MUTATE_AND_SEND_ACK(
+            connection,
+            packet,
+            context.CancellationToken,
+            ControlType.CIPHER_UPDATE_ACK,
+            requestedCipher,
+            isRekey: false);
     }
 
     private static ValueTask HandleSessionRekey(IPacketContext<Control> context, Control packet)
@@ -217,25 +214,138 @@ public static partial class SystemControlHandlers
             return default;
         }
 
-        // Apply the new secret using HKDF Ratcheting
-        connection.Secret = HandshakeX25519.DeriveRekeySecret(connection.Secret);
+        return MUTATE_AND_SEND_ACK(
+            connection,
+            packet,
+            context.CancellationToken,
+            ControlType.SESSION_REKEY_ACK,
+            requestedCipher: default,
+            isRekey: true);
+    }
 
-        // Reset the sequence counters to prevent overflow
-        connection.Transport.SendSequence.Reset();
-        connection.Transport.ReceiveSequence.Reset();
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ValueTask MUTATE_AND_SEND_ACK(
+        IConnection connection,
+        Control packet,
+        CancellationToken ct,
+        ControlType ackType,
+        CipherSuiteType requestedCipher,
+        bool isRekey)
+    {
+        ValueTask<IAsyncDisposable> lockVt = connection.Transport.AcquireSendLockAsync(ct);
+        if (lockVt.IsCompletedSuccessfully)
+        {
+            return EXECUTE_WITH_LOCK(connection, packet, ct, lockVt.Result, ackType, requestedCipher, isRekey);
+        }
 
-        PacketScope<Control> lease = PacketFactory<Control>.Acquire();
+        return AWAIT_LOCK_AND_EXECUTE_ASYNC(lockVt, connection, packet, ct, ackType, requestedCipher, isRekey);
+    }
+
+    private static ValueTask EXECUTE_WITH_LOCK(
+        IConnection connection,
+        Control packet,
+        CancellationToken ct,
+        IAsyncDisposable sendLock,
+        ControlType ackType,
+        CipherSuiteType requestedCipher,
+        bool isRekey)
+    {
         try
         {
-            Control ack = lease.Value;
-            ack.Initialize(ControlType.SESSION_REKEY_ACK, packet.SequenceId, packet.Flags, ProtocolReason.NONE);
+            if (isRekey)
+            {
+                // Apply the new secret using HKDF Ratcheting
+                connection.Secret = HandshakeX25519.DeriveRekeySecret(connection.Secret);
 
-            return context.Sender.SendAsync(ack).DisposeOnCompletionAsync(lease);
+                // Reset the sequence counters to prevent overflow
+                connection.Transport.SendSequence.Reset();
+                connection.Transport.ReceiveSequence.Reset();
+            }
+            else
+            {
+                connection.Algorithm = requestedCipher;
+            }
+
+            BufferLease rawLease;
+            using (PacketScope<Control> lease = PacketFactory<Control>.Acquire())
+            {
+                Control ack = lease.Value;
+                ack.Initialize(ackType, packet.SequenceId, packet.Flags, ProtocolReason.NONE);
+                rawLease = PacketPipeline.Serialize(ack, zeroOnDispose: false);
+            }
+
+            ValueTask sendVt;
+            try
+            {
+                sendVt = connection.Transport.SendAsyncCore(rawLease.Memory, ct);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                rawLease.Dispose();
+                throw;
+            }
+
+            if (sendVt.IsCompletedSuccessfully)
+            {
+                rawLease.Dispose();
+
+                ValueTask disposeVt = sendLock.DisposeAsync();
+                return disposeVt.IsCompletedSuccessfully ? default : AWAIT_DISPOSE_ASYNC(disposeVt);
+            }
+
+            return AWAIT_SEND_AND_CLEANUP_ASYNC(sendVt, rawLease, sendLock);
         }
-        catch
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            lease.Dispose();
-            throw;
+            ValueTask disposeVt = sendLock.DisposeAsync();
+            if (disposeVt.IsCompletedSuccessfully)
+            {
+                throw;
+            }
+
+            return AWAIT_DISPOSE_AND_RETHROW_ASYNC(disposeVt, ExceptionDispatchInfo.Capture(ex));
+        }
+
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+        static async ValueTask AWAIT_DISPOSE_ASYNC(ValueTask disposeVt)
+            => await disposeVt.ConfigureAwait(false);
+
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+        static async ValueTask AWAIT_DISPOSE_AND_RETHROW_ASYNC(ValueTask disposeVt, ExceptionDispatchInfo edi)
+        {
+            await disposeVt.ConfigureAwait(false);
+            edi.Throw();
+        }
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private static async ValueTask AWAIT_LOCK_AND_EXECUTE_ASYNC(
+        ValueTask<IAsyncDisposable> lockVt,
+        IConnection connection,
+        Control packet,
+        CancellationToken ct,
+        ControlType ackType,
+        CipherSuiteType requestedCipher,
+        bool isRekey)
+    {
+        IAsyncDisposable sendLock = await lockVt.ConfigureAwait(false);
+        await EXECUTE_WITH_LOCK(connection, packet, ct, sendLock, ackType, requestedCipher, isRekey).ConfigureAwait(false);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private static async ValueTask AWAIT_SEND_AND_CLEANUP_ASYNC(
+        ValueTask sendVt,
+        BufferLease rawLease,
+        IAsyncDisposable sendLock)
+    {
+        try
+        {
+            await sendVt.ConfigureAwait(false);
+        }
+        finally
+        {
+            rawLease.Dispose();
+            await sendLock.DisposeAsync().ConfigureAwait(false);
         }
     }
 

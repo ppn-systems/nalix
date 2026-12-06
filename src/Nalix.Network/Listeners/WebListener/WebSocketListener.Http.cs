@@ -147,7 +147,7 @@ public abstract partial class WebSocketListenerBase
             {
                 // Same 1s bound as the handshake response: a peer that stopped reading must not pin this thread.
                 socket.SendTimeout = 1000;
-                _ = socket.Send(response, SocketFlags.None);
+                _ = SendAll(socket, response);
             }
         }
         catch { }
@@ -267,7 +267,7 @@ public abstract partial class WebSocketListenerBase
                     Span<byte> fullBuffer = stackalloc byte[1024];
                     headerSpan.CopyTo(fullBuffer);
                     bodySpan.CopyTo(fullBuffer[headerSpan.Length..]);
-                    _ = state.Socket.Send(fullBuffer[..totalLen], SocketFlags.None);
+                    _ = SendAll(state.Socket, fullBuffer[..totalLen]);
                 }
                 else
                 {
@@ -276,7 +276,7 @@ public abstract partial class WebSocketListenerBase
                     {
                         headerSpan.CopyTo(rented);
                         bodySpan.CopyTo(rented.AsSpan(headerSpan.Length));
-                        _ = state.Socket.Send(new ReadOnlySpan<byte>(rented, 0, totalLen), SocketFlags.None);
+                        _ = SendAll(state.Socket, new ReadOnlySpan<byte>(rented, 0, totalLen));
                     }
                     finally
                     {
@@ -301,6 +301,23 @@ public abstract partial class WebSocketListenerBase
         }
 
         this.ReleaseWsUpgradeContext(state, args, success: true);
+    }
+
+    internal static bool SendAll(Socket socket, ReadOnlySpan<byte> data)
+    {
+        int offset = 0;
+        while (offset < data.Length)
+        {
+            int sent = socket.Send(data[offset..], SocketFlags.None);
+            if (sent <= 0)
+            {
+                return false;
+            }
+
+            offset += sent;
+        }
+
+        return true;
     }
 
     internal static int FormatHttpResponseHeader(int statusCode, ReadOnlySpan<byte> contentType, int contentLength, Span<byte> destination, bool allowAnyOrigin)

@@ -40,4 +40,7 @@ public abstract partial class WebSocketListenerBase
 
     private static ReadOnlySpan<byte> InternalServerErrorResponse =>
         "HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: 21\r\nConnection: close\r\n\r\nInternal Server Error"u8;
+
+    private static ReadOnlySpan<byte> ServiceUnavailableResponse =>
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 19\r\nConnection: close\r\n\r\nService Unavailable"u8;
 }

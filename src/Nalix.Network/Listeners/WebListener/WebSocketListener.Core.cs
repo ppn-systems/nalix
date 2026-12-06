@@ -235,10 +235,10 @@ public abstract partial class WebSocketListenerBase : TcpListenerBase
 
         // Disposing the handle only cancels it; CancelRecurring also frees the name so the listener can be
         // activated again (or another listener can take the same port) without a duplicate-name error.
-        if (_recurringHandle != null)
+        IRecurringHandle? recurringHandle = Interlocked.Exchange(ref _recurringHandle, null);
+        if (recurringHandle != null)
         {
-            InstanceManager.Instance.GetOrCreateInstance<TaskManager>().CancelRecurring(_recurringHandle.Name);
-            _recurringHandle = null;
+            InstanceManager.Instance.GetOrCreateInstance<TaskManager>().CancelRecurring(recurringHandle.Name);
         }
 
         this.CLEANUP_WS_UPGRADES();

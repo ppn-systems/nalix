@@ -82,7 +82,7 @@ internal sealed partial class DatagramSocketConnection
     }
 
     /// <summary>Sends everything the engine produces now and re-arms the deadline.</summary>
-    private void Flush()
+    internal void Flush()
     {
         _ = Interlocked.Exchange(ref _flushRequested, 1);
 

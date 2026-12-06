@@ -87,20 +87,25 @@ public abstract partial class TcpListenerBase
 
             // Create a linked CTS so cancellation from the caller propagates to
             // every worker, timeout job, and background accept loop.
-            // Disposing the previous CTS first avoids leaking registrations when
+            // Disposing the previous CTS/registration first avoids leaking registrations when
             // Activate/Deactivate cycles happen repeatedly.
+            _cancelReg.Dispose();
+            _cancelReg = default;
             _cts?.Dispose();
             _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _cancellationToken = _cts.Token;
 
             linkedToken = _cts.Token;
-            _cancelReg = linkedToken.Register(static s =>
+            if (cancellationToken.CanBeCanceled)
             {
-                if (s is TcpListenerBase listener)
+                _cancelReg = cancellationToken.Register(static s =>
                 {
-                    listener.SCHEDULE_STOP();
-                }
-            }, this);
+                    if (s is TcpListenerBase listener)
+                    {
+                        listener.SCHEDULE_STOP();
+                    }
+                }, this);
+            }
 
             bool needInit;
             try

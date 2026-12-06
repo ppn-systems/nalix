@@ -7,6 +7,7 @@
 
 using System;
 using System.Buffers;
+using System.Runtime.InteropServices;
 using Nalix.Codec.Security.Hashing;
 using Nalix.Codec.Security.Primitives;
 
@@ -204,6 +205,11 @@ internal sealed class PBKDF2 : System.IDisposable
         System.Span<byte> u = stackalloc byte[hLen];
         System.Span<byte> t = stackalloc byte[hLen];
 
+        // Pre-absorb ipad and opad once per block derivation to avoid recomputing 2 permutations per iteration.
+        Keccak256.Sponge innerBase = default;
+        Keccak256.Sponge outerBase = default;
+        PrepareHmacBases(password, blockSize, ref innerBase, ref outerBase);
+
         // salt || INT(i)
         int siLen = salt.Length + 4;
         byte[]? rentedSi = salt.Length > 256 ? ArrayPool<byte>.Shared.Rent(siLen) : null;
@@ -214,13 +220,13 @@ internal sealed class PBKDF2 : System.IDisposable
             WriteInt32BE(blockIndex, si.Slice(salt.Length, 4));
 
             // U1
-            HmacSha3_256(password, si, u, blockSize);
+            HmacSha3_256_WithBases(in innerBase, in outerBase, si, u);
             u.CopyTo(t);
 
             // U2..Uc
             for (int c = 2; c <= iterations; c++)
             {
-                HmacSha3_256(password, u, u, blockSize);
+                HmacSha3_256_WithBases(in innerBase, in outerBase, u, u);
                 for (int i = 0; i < t.Length; i++)
                 {
                     t[i] ^= u[i];
@@ -231,6 +237,8 @@ internal sealed class PBKDF2 : System.IDisposable
         }
         finally
         {
+            MemorySecurity.ZeroMemory(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref innerBase, 1)));
+            MemorySecurity.ZeroMemory(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref outerBase, 1)));
             MemorySecurity.ZeroMemory(u);
             MemorySecurity.ZeroMemory(t);
             MemorySecurity.ZeroMemory(si);
@@ -243,58 +251,77 @@ internal sealed class PBKDF2 : System.IDisposable
 
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private static void HmacSha3_256(
+    private static void PrepareHmacBases(
         System.ReadOnlySpan<byte> key,
-        System.ReadOnlySpan<byte> data,
-        System.Span<byte> output, int blockSize)
+        int blockSize,
+        ref Keccak256.Sponge innerBase,
+        ref Keccak256.Sponge outerBase)
     {
-        // Prepare key block
         System.Span<byte> k0 = stackalloc byte[blockSize];
-        if (key.Length > blockSize)
-        {
-            System.Span<byte> kh = stackalloc byte[32];
-            Keccak256.HashData(key, kh);
-            kh.CopyTo(k0);
-            kh.Clear();
-        }
-        else
-        {
-            key.CopyTo(k0);
-            if (key.Length < blockSize)
-            {
-                k0[key.Length..].Clear();
-            }
-        }
-
-        // ipad/opad
         System.Span<byte> ipad = stackalloc byte[blockSize];
         System.Span<byte> opad = stackalloc byte[blockSize];
-        for (int i = 0; i < blockSize; i++)
+        try
         {
-            byte b = k0[i];
-            ipad[i] = (byte)(b ^ 0x36);
-            opad[i] = (byte)(b ^ 0x5c);
-        }
+            if (key.Length > blockSize)
+            {
+                System.Span<byte> kh = stackalloc byte[32];
+                Keccak256.HashData(key, kh);
+                kh.CopyTo(k0);
+                MemorySecurity.ZeroMemory(kh);
+            }
+            else
+            {
+                key.CopyTo(k0);
+                if (key.Length < blockSize)
+                {
+                    k0[key.Length..].Clear();
+                }
+            }
 
-        // inner = H(ipad || data)
-        System.Span<byte> inner = stackalloc byte[32];
+            for (int i = 0; i < blockSize; i++)
+            {
+                byte b = k0[i];
+                ipad[i] = (byte)(b ^ 0x36);
+                opad[i] = (byte)(b ^ 0x5c);
+            }
+
+            innerBase.Absorb(ipad);
+            outerBase.Absorb(opad);
+        }
+        finally
         {
-            Keccak256.Sponge hInner = new();
-            hInner.Absorb(ipad);
+            MemorySecurity.ZeroMemory(k0);
+            MemorySecurity.ZeroMemory(ipad);
+            MemorySecurity.ZeroMemory(opad);
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining |
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private static void HmacSha3_256_WithBases(
+        ref readonly Keccak256.Sponge innerBase,
+        ref readonly Keccak256.Sponge outerBase,
+        System.ReadOnlySpan<byte> data,
+        System.Span<byte> output)
+    {
+        System.Span<byte> innerDigest = stackalloc byte[32];
+        Keccak256.Sponge hInner = innerBase;
+        Keccak256.Sponge hOuter = outerBase;
+        try
+        {
             hInner.Absorb(data);
-            hInner.PadAndSqueeze(inner);
+            hInner.PadAndSqueeze(innerDigest);
+
+            hOuter.Absorb(innerDigest);
+            hOuter.PadAndSqueeze(output);
         }
-
-        // outer = H(opad || inner)
-        Keccak256.Sponge hOuter = new();
-        hOuter.Absorb(opad);
-        hOuter.Absorb(inner);
-        hOuter.PadAndSqueeze(output);
-
-        MemorySecurity.ZeroMemory(k0);
-        MemorySecurity.ZeroMemory(ipad);
-        MemorySecurity.ZeroMemory(opad);
-        MemorySecurity.ZeroMemory(inner);
+        finally
+        {
+            MemorySecurity.ZeroMemory(innerDigest);
+            MemorySecurity.ZeroMemory(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref hInner, 1)));
+            MemorySecurity.ZeroMemory(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref hOuter, 1)));
+        }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(

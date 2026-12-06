@@ -7,13 +7,16 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Security;
+using Nalix.Environment.Configuration;
 using Nalix.Environment.Memory;
 using Nalix.Environment.Sequencing;
 using Nalix.Network.Internal;
 using Nalix.Network.Internal.Connections;
 using Nalix.Network.Internal.Transport;
+using Nalix.Network.Options;
 
 namespace Nalix.Network.Connections;
 
@@ -30,6 +33,8 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
     /// <summary>Replaces the counters of a closed connection so stale callers never touch the next owner's counters.</summary>
     private static readonly SequenceCounter s_detachedSequence = new();
 
+    private readonly NetworkSocketOptions _socketOptions = ConfigurationManager.Instance.Get<NetworkSocketOptions>();
+
     private SemaphoreSlim SendLock => _sendLockScope.Lock;
 
     // The scope handed out by AcquireSendLockAsync. A separate object, not the connection itself: if the connection
@@ -39,6 +44,8 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
     private readonly SendLockScope _sendLockScope = new();
 #pragma warning restore CA2213
     private TransportFraming _tcpFraming = TransportFraming.None;
+    private int _pendingSends;
+    private CancellationTokenSource? _sendTimeoutCts;
 
     #endregion Transport Fields
 
@@ -158,16 +165,54 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
 
         ObjectDisposedException.ThrowIf(!this.TryCaptureSendTarget(out SocketConnection socket, out int generation), typeof(Connection));
 
-        SocketConnection.SendResult result = socket.Send(message, generation);
-
-        if (result is SocketConnection.SendResult.PeerClosed or SocketConnection.SendResult.Aborted)
+        int maxPending = _socketOptions.MaxPendingSends;
+        if (!this.TryEnterPendingSend(maxPending))
         {
-            // Connection is already closed/closing. Swallow the error to prevent throw overhead.
-            return;
+            throw new NetworkException($"TCP send queue limit ({maxPending}) exceeded.");
         }
-        else if (result != SocketConnection.SendResult.Success)
+
+        int timeoutMs = _socketOptions.SendTimeoutMs;
+        bool lockTaken = false;
+        try
         {
-            throw SEND_FAILURE(result);
+            if (timeoutMs > 0)
+            {
+                if (!this.SendLock.Wait(timeoutMs))
+                {
+                    throw new TimeoutException("Timed out waiting for TCP send lock.");
+                }
+            }
+            else
+            {
+                this.SendLock.Wait();
+            }
+
+            lockTaken = true;
+
+            SocketConnection.SendResult result = socket.Send(message, generation, timeoutMs);
+
+            if (result is SocketConnection.SendResult.PeerClosed or SocketConnection.SendResult.Aborted)
+            {
+                // Connection is already closed/closing. Swallow the error to prevent throw overhead.
+                return;
+            }
+            else if (result == SocketConnection.SendResult.TimedOut)
+            {
+                throw new TimeoutException("TCP send timed out.");
+            }
+            else if (result != SocketConnection.SendResult.Success)
+            {
+                throw SEND_FAILURE(result);
+            }
+        }
+        finally
+        {
+            if (lockTaken)
+            {
+                _ = this.SendLock.Release();
+            }
+
+            _ = Interlocked.Decrement(ref _pendingSends);
         }
     }
 
@@ -184,6 +229,12 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
         if (!this.TryCaptureSendTarget(out SocketConnection socket, out int generation))
         {
             return ValueTask.FromException(new ObjectDisposedException(nameof(Connection)));
+        }
+
+        int maxPending = _socketOptions.MaxPendingSends;
+        if (!this.TryEnterPendingSend(maxPending))
+        {
+            return ValueTask.FromException(new NetworkException($"TCP send queue limit ({maxPending}) exceeded."));
         }
 
         return this.SEND_ASYNC(socket, generation, message, cancellationToken, acquireLock: true);
@@ -385,36 +436,112 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
     private static Exception SEND_FAILURE(SocketConnection.SendResult result)
         => result == SocketConnection.SendResult.SessionClosed
             ? new ObjectDisposedException(nameof(Connection))
-            : Throw.GetSendFailed();
+            : result == SocketConnection.SendResult.TimedOut
+                ? new TimeoutException("TCP send timed out.")
+                : Throw.GetSendFailed();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryEnterPendingSend(int maxPending)
+    {
+        int pending = Interlocked.Increment(ref _pendingSends);
+        if (maxPending > 0 && pending > maxPending)
+        {
+            _ = Interlocked.Decrement(ref _pendingSends);
+            return false;
+        }
+
+        return true;
+    }
+
+    private CancellationTokenSource? AcquireTimeoutCts(int timeoutMs, CancellationToken callerToken, out bool pooled)
+    {
+        if (timeoutMs <= 0)
+        {
+            pooled = false;
+            return null;
+        }
+
+        if (!callerToken.CanBeCanceled)
+        {
+            CancellationTokenSource? cts = Interlocked.Exchange(ref _sendTimeoutCts, null);
+            if (cts is null || !cts.TryReset())
+            {
+                cts?.Dispose();
+                cts = new CancellationTokenSource();
+            }
+
+            cts.CancelAfter(timeoutMs);
+            pooled = true;
+            return cts;
+        }
+
+        CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
+        linked.CancelAfter(timeoutMs);
+        pooled = false;
+        return linked;
+    }
+
+    private void ReleaseTimeoutCts(CancellationTokenSource? cts, bool pooled)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        if (pooled)
+        {
+            try
+            {
+                cts.CancelAfter(Timeout.Infinite);
+                if (!this.IsDisposed && Interlocked.CompareExchange(ref _sendTimeoutCts, cts, null) is null)
+                {
+                    return;
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        cts.Dispose();
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ValueTask SEND_WITH_LOCK_ASYNC(SocketConnection socket, int generation, ReadOnlyMemory<byte> message, CancellationToken cancellationToken)
     {
+        int timeoutMs = _socketOptions.SendTimeoutMs;
         if (!cancellationToken.IsCancellationRequested && this.SendLock.Wait(0, cancellationToken))
         {
-            ValueTask vt;
-            try
+            if (timeoutMs <= 0)
             {
-                vt = this.SEND_ASYNC(socket, generation, message, cancellationToken, acquireLock: false);
-            }
-            catch
-            {
-                _ = this.SendLock.Release();
-                throw;
+                ValueTask vt;
+                try
+                {
+                    vt = this.SEND_ASYNC(socket, generation, message, cancellationToken, acquireLock: false);
+                }
+                catch
+                {
+                    _ = this.SendLock.Release();
+                    _ = Interlocked.Decrement(ref _pendingSends);
+                    throw;
+                }
+
+                if (vt.IsCompletedSuccessfully)
+                {
+                    _ = this.SendLock.Release();
+                    _ = Interlocked.Decrement(ref _pendingSends);
+                    return default;
+                }
+
+                return AWAIT_WITH_RELEASE_ASYNC(this, vt);
             }
 
-            if (vt.IsCompletedSuccessfully)
-            {
-                _ = this.SendLock.Release();
-                return default;
-            }
-
-            return AWAIT_WITH_RELEASE_ASYNC(this.SendLock, vt);
+            return AWAIT_HOLDING_LOCK_WITH_TIMEOUT_ASYNC(this, socket, generation, message, timeoutMs, cancellationToken);
         }
 
-        return AWAIT_ACQUIRE_AND_SEND_ASYNC(this, socket, generation, message, cancellationToken);
+        return AWAIT_ACQUIRE_AND_SEND_ASYNC(this, socket, generation, message, timeoutMs, cancellationToken);
 
-        static async ValueTask AWAIT_WITH_RELEASE_ASYNC(SemaphoreSlim sendLock, ValueTask vt)
+        static async ValueTask AWAIT_WITH_RELEASE_ASYNC(Connection connection, ValueTask vt)
         {
             try
             {
@@ -422,20 +549,81 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
             }
             finally
             {
-                _ = sendLock.Release();
+                _ = connection.SendLock.Release();
+                _ = Interlocked.Decrement(ref connection._pendingSends);
             }
         }
 
-        static async ValueTask AWAIT_ACQUIRE_AND_SEND_ASYNC(Connection connection, SocketConnection socket, int generation, ReadOnlyMemory<byte> msg, CancellationToken ct)
+        static async ValueTask AWAIT_HOLDING_LOCK_WITH_TIMEOUT_ASYNC(Connection connection, SocketConnection socket, int generation, ReadOnlyMemory<byte> msg, int timeoutMs, CancellationToken ct)
         {
-            await connection.SendLock.WaitAsync(ct).ConfigureAwait(false);
+            CancellationTokenSource? timeoutCts = connection.AcquireTimeoutCts(timeoutMs, ct, out bool pooled);
+            CancellationToken effectiveToken = timeoutCts?.Token ?? ct;
             try
             {
-                await connection.SEND_ASYNC(socket, generation, msg, ct, acquireLock: false).ConfigureAwait(false);
+                await connection.SEND_ASYNC(socket, generation, msg, effectiveToken, acquireLock: false).ConfigureAwait(false);
+                if (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
+                {
+                    throw new TimeoutException("TCP send timed out.");
+                }
+            }
+            catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
+            {
+                throw new TimeoutException("TCP send timed out.");
             }
             finally
             {
+                connection.ReleaseTimeoutCts(timeoutCts, pooled);
                 _ = connection.SendLock.Release();
+                _ = Interlocked.Decrement(ref connection._pendingSends);
+            }
+        }
+
+        static async ValueTask AWAIT_ACQUIRE_AND_SEND_ASYNC(Connection connection, SocketConnection socket, int generation, ReadOnlyMemory<byte> msg, int timeoutMs, CancellationToken ct)
+        {
+            bool lockTaken = false;
+            try
+            {
+                if (timeoutMs > 0)
+                {
+                    if (!await connection.SendLock.WaitAsync(timeoutMs, ct).ConfigureAwait(false))
+                    {
+                        throw new TimeoutException("Timed out waiting for TCP send lock.");
+                    }
+                }
+                else
+                {
+                    await connection.SendLock.WaitAsync(ct).ConfigureAwait(false);
+                }
+
+                lockTaken = true;
+
+                CancellationTokenSource? timeoutCts = connection.AcquireTimeoutCts(timeoutMs, ct, out bool pooled);
+                CancellationToken effectiveToken = timeoutCts?.Token ?? ct;
+                try
+                {
+                    await connection.SEND_ASYNC(socket, generation, msg, effectiveToken, acquireLock: false).ConfigureAwait(false);
+                    if (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
+                    {
+                        throw new TimeoutException("TCP send timed out.");
+                    }
+                }
+                catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
+                {
+                    throw new TimeoutException("TCP send timed out.");
+                }
+                finally
+                {
+                    connection.ReleaseTimeoutCts(timeoutCts, pooled);
+                }
+            }
+            finally
+            {
+                if (lockTaken)
+                {
+                    _ = connection.SendLock.Release();
+                }
+
+                _ = Interlocked.Decrement(ref connection._pendingSends);
             }
         }
     }

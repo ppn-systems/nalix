@@ -48,6 +48,8 @@ public readonly partial struct Snowflake : ISnowflake
     /// </summary>
     public const int Size = 8;
 
+    private const uint MaxClockRollbackSeconds = 300;
+
     [SerializeOrder(1)]
     private readonly ulong _combined;
 
@@ -210,9 +212,11 @@ public readonly partial struct Snowflake : ISnowflake
     /// Creates a new <see cref="Snowflake"/> with the specified type and machine identifier.
     /// </summary>
     /// <param name="type">The identifier type.</param>
-    /// <param name="machineId">The machine identifier, in the range 0-1023. Defaults to 1 if not specified.</param>
+    /// <param name="machineId">The machine identifier, in the range 1-1023. Defaults to 1 if not specified.</param>
     /// <returns>A new <see cref="Snowflake"/> instance with a timestamp-based value.</returns>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="machineId"/> is greater than 1023.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="machineId"/> is 0 or greater than 1023.</exception>
+    /// <exception cref="OverflowException">Thrown when the 32-bit timestamp overflows <see cref="uint.MaxValue"/>.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the system clock moves backward beyond the allowed drift limit.</exception>
     /// <remarks>
     /// This method generates a unique identifier by combining the current Unix timestamp (in seconds)
     /// with the provided type and machine ID. The timestamp ensures temporal uniqueness.
@@ -227,15 +231,24 @@ public readonly partial struct Snowflake : ISnowflake
     [Pure]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Snowflake NewId(SnowflakeType type, ushort machineId = 1)
+        => NewIdForTimestamp(type, machineId, Clock.UnixSecondsNowUInt32());
+
+    internal static Snowflake NewIdForTimestamp(SnowflakeType type, ushort machineId, uint now)
     {
-        // The machine ID occupies 10 bits; reject out-of-range values instead of silently masking them.
+        // The machine ID is 1..1023 (matching SnowflakeOptions); 0 is reserved for Snowflake.Empty.
+        ArgumentOutOfRangeException.ThrowIfZero(machineId);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(machineId, (ushort)0x3FF);
 
         lock (s_genLock)
         {
-            uint now = Clock.UnixSecondsNowUInt32();
             if (now < s_lastTimestamp)
             {
+                if (s_lastTimestamp - now > MaxClockRollbackSeconds)
+                {
+                    throw new InvalidOperationException(
+                        $"Snowflake generator rejected a backward clock drift of {s_lastTimestamp - now} seconds (max {MaxClockRollbackSeconds}s).");
+                }
+
                 now = s_lastTimestamp;
             }
 
@@ -245,6 +258,11 @@ public readonly partial struct Snowflake : ISnowflake
 
                 if (s_sequence > 0x3FFF)
                 {
+                    if (s_lastTimestamp == uint.MaxValue)
+                    {
+                        throw new OverflowException("Snowflake Unix timestamp exceeded UInt32.MaxValue.");
+                    }
+
                     now = s_lastTimestamp + 1;
                     s_lastTimestamp = now;
                     s_sequence = 0;

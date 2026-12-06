@@ -88,6 +88,10 @@ public sealed partial class DatagramListener
                 do
                 {
                     count = batch.Receive(socket);
+                    if (count > 0)
+                    {
+                        ctx.Beat();
+                    }
                     for (int i = 0; i < count; i++)
                     {
                         this.ProcessReceived(batch.Datagram(i), batch.Address(i));
@@ -164,13 +168,14 @@ public sealed partial class DatagramListener
         }
 
         DatagramConnection connection = ticket.GetOrCreateConnection(this, connectionId, _protectionFactory, _engineOptions, _protocol.OpCodeExtractor);
-        if (!connection.OnDatagram(datagram, from) || !connection.IsEstablished)
+        if (!connection.OnDatagram(datagram, from, deferFlush: true) || !connection.IsEstablished)
         {
             return false;
         }
 
         if (!_pending.TryRemove(new KeyValuePair<ulong, PendingTicket>(connectionId, ticket)))
         {
+            connection.FlushPending();
             return true; // Another worker promoted it concurrently.
         }
 
@@ -206,6 +211,7 @@ public sealed partial class DatagramListener
 
         _ = _sessions.TryAdd(connectionId, connection);
         this.Accept(connection, ticket.OnAccepted);
+        connection.FlushPending();
         return true;
     }
 

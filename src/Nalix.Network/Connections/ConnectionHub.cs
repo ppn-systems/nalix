@@ -316,10 +316,10 @@ public sealed partial class ConnectionHub : IConnectionHub
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Ingress Bps          : {Volatile.Read(ref _ingressBytesPerSecond):N0} B/s");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Egress Bps           : {Volatile.Read(ref _egressBytesPerSecond):N0} B/s");
         _ = sb.AppendLine(CultureInfo.InvariantCulture,
-            $"Average Uptime     : {(total > 0 ? sumUptime / total : 0)}s");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Max Connection Time: {maxUptime}s");
+            $"Average Uptime     : {(total > 0 ? sumUptime / total / 1000 : 0)}s");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Max Connection Time: {maxUptime / 1000}s");
         _ = sb.AppendLine(CultureInfo.InvariantCulture,
-            $"Min Connection Time: {(minUptime == long.MaxValue ? 0 : minUptime)}s");
+            $"Min Connection Time: {(minUptime == long.MaxValue ? 0 : minUptime / 1000)}s");
 
         _ = sb.AppendLine();
         _ = sb.AppendLine("Connection Status Summary:");
@@ -407,9 +407,9 @@ public sealed partial class ConnectionHub : IConnectionHub
         writer.WriteNumber("TotalPacketsDropped", sumPacketsDropped);
         writer.WriteNumber("IngressBytesPerSecond", Volatile.Read(ref _ingressBytesPerSecond));
         writer.WriteNumber("EgressBytesPerSecond", Volatile.Read(ref _egressBytesPerSecond));
-        writer.WriteNumber("AverageUptimeSeconds", total > 0 ? sumUptime / total : 0);
-        writer.WriteNumber("MaxUptimeSeconds", maxUptime);
-        writer.WriteNumber("MinUptimeSeconds", minUptime == long.MaxValue ? 0 : minUptime);
+        writer.WriteNumber("AverageUptimeSeconds", total > 0 ? sumUptime / total / 1000 : 0);
+        writer.WriteNumber("MaxUptimeSeconds", maxUptime / 1000);
+        writer.WriteNumber("MinUptimeSeconds", minUptime == long.MaxValue ? 0 : minUptime / 1000);
 
         // Write AsyncCallback metrics
         AsyncCallbackMetrics callbackStats = Internal.Transport.AsyncCallback.GetStatistics();
@@ -452,6 +452,11 @@ public sealed partial class ConnectionHub : IConnectionHub
             return RegisterResult.Disposed;
         }
 
+        if (connection.IsDisposed || (connection is Internal.Connections.ICloseSignaledConnection preClose && preClose.IsCloseSignaled))
+        {
+            return RegisterResult.Success;
+        }
+
         bool measureLatency = _options.IsEnableLatency && DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Information);
         TimingScope scope = measureLatency ? TimingScope.Start() : default;
 
@@ -488,7 +493,7 @@ public sealed partial class ConnectionHub : IConnectionHub
             // is snapshotted at signal time), in which case nothing would ever unregister this connection.
             // The handler is added before TryAdd and the flag is read after it, so a close signaled later
             // is guaranteed to reach OnClientDisconnected.
-            if (connection is Connection concrete && concrete.IsCloseSignaled)
+            if (connection.IsDisposed || (connection is Internal.Connections.ICloseSignaledConnection closeSignaled && closeSignaled.IsCloseSignaled))
             {
                 _ = this.TryUnregisterCore(connection);
             }

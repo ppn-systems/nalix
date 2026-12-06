@@ -152,169 +152,28 @@ public abstract partial class TcpListenerBase : IListener
             return;
         }
 
-        static async Task cb(object? state)
-        {
-            if (state is not TcpListenerBase self)
+        _ = Task.Factory.StartNew(
+            static state =>
             {
-                return;
-            }
-
-            bool lockTaken = false;
-            try
-            {
-                // Acquire lock asynchronously to avoid blocking callback threads.
-                await self._lock.WaitAsync().ConfigureAwait(false);
-                lockTaken = true;
-
-                if (Volatile.Read(ref self._isDisposed) != 0)
-                {
-                    return;
-                }
-
-                // Cancel first -> signal all async loops to stop.
-                try
-                {
-                    await (self._cts?.CancelAsync() ?? Task.CompletedTask).ConfigureAwait(false);
-                }
-                catch (ObjectDisposedException ex)
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug, new DiagnosticLog("NW.using:cb", $"cts-cancel-ignored port={self._port} exception-type={ex.GetType().Name}", ex));
-                    }
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.using:cb", $"cts-cancel-failed port={self._port}", ex));
-                    }
-                }
-
-                // Close socket server -> AcceptAsync will throw SocketException -> loop exits.
-                try
-                {
-                    self._listener?.Close();
-                }
-                catch (ObjectDisposedException ex)
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug, new DiagnosticLog("NW.using:cb", $"listener-close-ignored port={self._port} exception-type={ex.GetType().Name}", ex));
-                    }
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.using:cb", $"listener-close-failed port={self._port}", ex));
-                    }
-                }
-                self._listener = null;
-
-                try
-                {
-                    IWorkerHandle[]? acceptWorkers = Interlocked.Exchange(ref self._acceptWorkers, null);
-                    if (acceptWorkers != null)
-                    {
-                        foreach (IWorkerHandle? worker in acceptWorkers)
-                        {
-                            worker?.Dispose();
-                        }
-                    }
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.using:cb", $"cancel-group-failed port={self._port}", ex));
-                    }
-                }
-
-                _ = Interlocked.Exchange(ref self._state, (int)ListenerState.STOPPED);
-
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Listeners.Stopped))
-                {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Listeners.Stopped, new DiagnosticLog("NW.using:cb", $" port={self._port}"));
-                }
-            }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-            {
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
-                {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Internal.LoopFaulted, new DiagnosticLog("NW.using:cb", $"stop-error port={self._port}", ex));
-                }
-            }
-            finally
-            {
-                try
-                {
-                    self._cts?.Dispose();
-                }
-                catch (ObjectDisposedException ex)
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug, new DiagnosticLog("NW.using:cb", $"cts-dispose-ignored port={self._port} exception-type={ex.GetType().Name}", ex));
-                    }
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.using:cb", $"cts-dispose-failed port={self._port}", ex));
-                    }
-                }
-                self._cts = null;
-
-                _ = Interlocked.Exchange(ref self._stopInitiated, 0);
-
-                if (lockTaken)
+                if (state is TcpListenerBase self && Volatile.Read(ref self._isDisposed) == 0)
                 {
                     try
                     {
-                        _ = self._lock.Release();
-                    }
-                    catch (SemaphoreFullException ex)
-                    {
-                        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.using:cb", $"lock-release-ignored port={self._port} reason={"SemaphoreFullException"}", ex));
-                            }
-                            ;
-                        }
-                    }
-                    catch (ObjectDisposedException ex)
-                    {
-                        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.using:cb", $"lock-release-ignored port={self._port} reason={"ObjectDisposedException"}", ex));
-                            }
-                            ;
-                        }
+                        self.Deactivate(CancellationToken.None);
                     }
                     catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                     {
                         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
                         {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.LoopFaulted, new DiagnosticLog("NW.using:cb", $"lock-release-error port={self._port}", ex));
-                            }
-                            ;
+                            DiagnosticsEvents.Write(DiagnosticsEvents.Internal.LoopFaulted, new DiagnosticLog("NW.using:cb", $"stop-error port={self._port}", ex));
                         }
                     }
                 }
-            }
-        }
-
-        // Use Task.Run to properly handle async state machines and exceptions,
-        // avoiding ThreadPool starvation or unobserved exception crashes caused by async void.
-        _ = Task.Run(() => cb(this));
+            },
+            this,
+            CancellationToken.None,
+            TaskCreationOptions.DenyChildAttach,
+            TaskScheduler.Default);
     }
 
     #endregion Private Methods

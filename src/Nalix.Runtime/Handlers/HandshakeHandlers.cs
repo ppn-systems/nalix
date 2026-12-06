@@ -124,7 +124,7 @@ public static partial class HandshakeHandlers
 
             try
             {
-                sharedSecretSE = X25519.Agreement(s_certificate, packet.PublicKey);
+                sharedSecretSE = X25519.Agreement(Volatile.Read(ref s_identity).Certificate, packet.PublicKey);
             }
             catch (InvalidOperationException)
             {
@@ -154,8 +154,10 @@ public static partial class HandshakeHandlers
             state.TranscriptHash = transcriptHash;
             state.SessionKey = HandshakeX25519.DeriveSessionKey(masterSecret, packet.Nonce, serverNonce, transcriptHash);
 
+            connection.ConnectionClosed += s_onConnectionClosed;
             if (!TryPublishHandshakeState(connection, state))
             {
+                connection.ConnectionClosed -= s_onConnectionClosed;
                 s_pool.Return(state);
                 return RejectHandshakeAsync(connection, context.Sender, ProtocolReason.STATE_VIOLATION);
             }
@@ -172,6 +174,7 @@ public static partial class HandshakeHandlers
             }
             catch
             {
+                ReclaimHandshakeState(connection);
                 lease.Dispose();
                 throw;
             }
@@ -359,16 +362,22 @@ public static partial class HandshakeHandlers
 
     #region Fields
 
+    private sealed class ServerIdentity(Bytes32 certificate, Bytes32 publicKey)
+    {
+        public Bytes32 Certificate { get; } = certificate;
+        public Bytes32 PublicKey { get; } = publicKey;
+    }
+
     private static int s_isInitialized;
     private static readonly Lock s_initLock = new();
-    private static Bytes32 s_certificate = Bytes32.Zero;
-    private static Bytes32 s_serverPublicKey = Bytes32.Zero;
+    private static ServerIdentity s_identity = new(Bytes32.Zero, Bytes32.Zero);
     private static readonly object s_handshakeClaimToken = new();
+    private static readonly EventHandler<IConnectionEventArgs> s_onConnectionClosed = OnConnectionClosed;
 
     /// <summary>
     /// Gets the server's public key (derived from the certificate).
     /// </summary>
-    public static Bytes32 ServerPublicKey => s_serverPublicKey;
+    public static Bytes32 ServerPublicKey => Volatile.Read(ref s_identity).PublicKey;
 
     [Inject]
     private static ObjectPoolManager s_pool = ObjectPoolManager.Shared;
@@ -410,8 +419,9 @@ public static partial class HandshakeHandlers
         ICertificateStore store = GetCertificateStore();
         try
         {
-            s_certificate = store.Load(certPath);
-            s_serverPublicKey = X25519.GenerateKeyFromPrivateKey(s_certificate).PublicKey;
+            Bytes32 cert = store.Load(certPath);
+            Bytes32 pub = X25519.GenerateKeyFromPrivateKey(cert).PublicKey;
+            Volatile.Write(ref s_identity, new ServerIdentity(cert, pub));
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex) && ex is not InternalErrorException)
         {
@@ -421,12 +431,7 @@ public static partial class HandshakeHandlers
 
     private static ValueTask RejectHandshakeAsync(IConnection connection, IPacketSender sender, ProtocolReason reason)
     {
-        RuntimeConnectionState runtimeState = connection.GetRuntimeState();
-
-        if (Interlocked.Exchange(ref runtimeState.HandshakeState, null) is HandshakeContext contextState)
-        {
-            s_pool.Return(contextState);
-        }
+        ReclaimHandshakeState(connection);
 
         Control error = new();
         error.Initialize(ControlType.ERROR, reasonCode: reason, flags: PacketFlags.SYSTEM);
@@ -458,8 +463,22 @@ public static partial class HandshakeHandlers
         }
     }
 
+    private static void OnConnectionClosed(object? sender, IConnectionEventArgs e)
+        => ReclaimHandshakeState(e.Connection);
+
+    private static void ReclaimHandshakeState(IConnection connection)
+    {
+        connection.ConnectionClosed -= s_onConnectionClosed;
+        RuntimeConnectionState runtimeState = connection.GetRuntimeState();
+        if (Interlocked.Exchange(ref runtimeState.HandshakeState, null) is HandshakeContext contextState)
+        {
+            s_pool.Return(contextState);
+        }
+    }
+
     private static bool TryGetState(IConnection connection, [NotNullWhen(true)] out HandshakeContext? state)
     {
+        connection.ConnectionClosed -= s_onConnectionClosed;
         RuntimeConnectionState runtimeState = connection.GetRuntimeState();
 
         while (true)

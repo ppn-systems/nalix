@@ -15,7 +15,7 @@ namespace Nalix.Network.Internal.Transport;
 
 internal sealed partial class SocketConnection
 {
-    private SendResult SEND_VARINT(ReadOnlySpan<byte> data, int generation)
+    private SendResult SEND_VARINT(ReadOnlySpan<byte> data, int generation, int sendTimeoutMs)
     {
         int varIntSize = Leb128.GetByteCount(data.Length);
         long totalLengthLong = (long)data.Length + varIntSize;
@@ -48,6 +48,7 @@ internal sealed partial class SocketConnection
 
                 try
                 {
+                    this.APPLY_SEND_TIMEOUT_LOCKED(sendTimeoutMs);
                     while (sent < frameS.Length)
                     {
                         int n = _socket.Send(frameS[sent..]);
@@ -59,6 +60,10 @@ internal sealed partial class SocketConnection
                         sent += n;
                         _ = Interlocked.Add(ref _bytesSent, n);
                     }
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+                {
+                    result = SendResult.TimedOut;
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode is
                        SocketError.ConnectionReset or
@@ -103,6 +108,7 @@ internal sealed partial class SocketConnection
 
                 try
                 {
+                    this.APPLY_SEND_TIMEOUT_LOCKED(sendTimeoutMs);
                     while (sent < totalLength)
                     {
                         int n = _socket.Send(heapBuf, sent, totalLength - sent, SocketFlags.None);
@@ -114,6 +120,10 @@ internal sealed partial class SocketConnection
                         sent += n;
                         _ = Interlocked.Add(ref _bytesSent, n);
                     }
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+                {
+                    result = SendResult.TimedOut;
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode is
                        SocketError.ConnectionReset or

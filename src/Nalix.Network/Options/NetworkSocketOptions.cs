@@ -140,6 +140,20 @@ public sealed partial class NetworkSocketOptions : ConfigurationLoader, IValidat
     [IniComment("Enable TCP Fast Open to reduce latency for subsequent connections (default: true)")]
     public bool TcpFastOpen { get; set; } = true;
 
+    /// <summary>
+    /// Gets or sets the maximum number of pending concurrent sends per TCP connection (<c>0</c> = unlimited, default <c>1024</c>).
+    /// </summary>
+    [IniComment("Maximum number of pending concurrent sends per TCP connection (0 = unlimited, default 1024)")]
+    [ValueRange(0, int.MaxValue)]
+    public int MaxPendingSends { get; set; } = 1024;
+
+    /// <summary>
+    /// Gets or sets the maximum time in milliseconds to wait for a TCP send to acquire the lock and complete (<c>0</c> = infinite, default <c>30000</c>).
+    /// </summary>
+    [IniComment("Maximum time in milliseconds to wait for a TCP send to acquire the lock and complete (0 = infinite, default 30000)")]
+    [ValueRange(0, 300_000)]
+    public int SendTimeoutMs { get; set; } = 30_000;
+
     #endregion Properties
 
     /// <summary>

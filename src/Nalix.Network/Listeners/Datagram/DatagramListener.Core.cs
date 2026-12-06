@@ -70,6 +70,7 @@ public sealed partial class DatagramListener : IListener, IDatagramTicketIssuer
 
     private Socket? _socket;
     private CancellationTokenSource? _cts;
+    private CancellationTokenRegistration _cancelReg;
     private IWorkerHandle[]? _receiveWorkers;
     private IRecurringHandle? _sweepJob;
     private int _state;

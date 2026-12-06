@@ -24,6 +24,13 @@ internal static class ConnectionRuntimeStateAccessor
         field.SetValue(state, handshakeState);
     }
 
+    public static object? GetHandshakeState(IConnection connection)
+    {
+        object state = GetRuntimeStateObject(connection);
+        FieldInfo field = state.GetType().GetField("HandshakeState", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
+        return field.GetValue(state);
+    }
+
     private static object GetRuntimeStateObject(IConnection connection)
     {
         MethodInfo getRuntimeState = typeof(ConnectionExtensions).GetMethod(

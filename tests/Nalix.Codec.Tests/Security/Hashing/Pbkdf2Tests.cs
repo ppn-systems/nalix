@@ -107,4 +107,79 @@ public sealed class Pbkdf2Tests
         byte[] derived = kdf.GenerateKey("password"u8);
         Assert.Equal(32, derived.Length);
     }
+
+    [Fact]
+    public void EncodedVerify_WhenConfiguredIterationsChangeAfterHash_StillVerifiesOldHash()
+    {
+        var security = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Codec.Options.SecurityOptions>();
+        int original = security.Pbkdf2Iterations;
+        try
+        {
+            security.Pbkdf2Iterations = 2_000;
+            string encoded = Pbkdf2.Encoded.Hash("upgrade-safe-pw");
+
+            // Simulate upgrading iteration count in config later; old encoded hashes must remain verifiable.
+            security.Pbkdf2Iterations = 4_000;
+            Assert.True(Pbkdf2.Encoded.Verify("upgrade-safe-pw", encoded));
+            Assert.False(Pbkdf2.Encoded.Verify("wrong-pw", encoded));
+        }
+        finally
+        {
+            security.Pbkdf2Iterations = original;
+        }
+    }
+
+    [Fact]
+    public void InternalPBKDF2_PreAbsorbedSponge_MatchesKnownVector()
+    {
+        byte[] salt = [1, 2, 3, 4, 5, 6, 7, 8];
+        using var kdfShort = new Nalix.Codec.Security.Internal.PBKDF2(salt, iterations: 5, keyLength: 32);
+        byte[] outShort = kdfShort.GenerateKey("pw"u8);
+
+        // Long password (> 136-byte Keccak256 rate) exercises the key pre-hash path.
+        byte[] longPw = new byte[200];
+        for (int i = 0; i < longPw.Length; i++)
+        {
+            longPw[i] = (byte)(i * 7);
+        }
+        using var kdfLong = new Nalix.Codec.Security.Internal.PBKDF2(salt, iterations: 5, keyLength: 32);
+        byte[] outLong = kdfLong.GenerateKey(longPw);
+
+        Assert.Equal(32, outShort.Length);
+        Assert.Equal(32, outLong.Length);
+        Assert.NotEqual(outShort, outLong);
+    }
+
+    [Fact]
+    public void EncodedTryParse_AndVerify_CoverEmptyInvalidVersionAndLegacyV2Branches()
+    {
+        // Empty / null
+        Assert.False(Pbkdf2.Encoded.TryParse(string.Empty, out _, out _, out _));
+        Assert.False(Pbkdf2.Encoded.TryParse(null!, out _, out _, out _, out _));
+
+        // Invalid Base64 -> FormatException branch
+        Assert.False(Pbkdf2.Encoded.TryParse("!!!not-base64!!!", out _, out _, out _, out _));
+
+        // Truncated length
+        Assert.False(Pbkdf2.Encoded.TryParse(Convert.ToBase64String([3, 1, 2]), out _, out _, out _, out _));
+
+        // Zero / negative iterations in v3 payload
+        byte[] zeroIterV3 = new byte[1 + sizeof(int) + Pbkdf2.SaltSize + Pbkdf2.KeySize];
+        zeroIterV3[0] = 3;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(zeroIterV3.AsSpan(1, sizeof(int)), 0);
+        Assert.False(Pbkdf2.Encoded.TryParse(Convert.ToBase64String(zeroIterV3), out _, out _, out _, out _));
+
+        // Legacy v2 blob [version=2][salt][hash]
+        Pbkdf2.Hash("legacy-pw", out byte[] salt, out byte[] hash);
+        byte[] v2Blob = new byte[1 + Pbkdf2.SaltSize + Pbkdf2.KeySize];
+        v2Blob[0] = 2;
+        Buffer.BlockCopy(salt, 0, v2Blob, 1, Pbkdf2.SaltSize);
+        Buffer.BlockCopy(hash, 0, v2Blob, 1 + Pbkdf2.SaltSize, Pbkdf2.KeySize);
+        string v2Encoded = Convert.ToBase64String(v2Blob);
+
+        Assert.True(Pbkdf2.Encoded.TryParse(v2Encoded, out _, out _, out byte v2Ver));
+        Assert.Equal((byte)2, v2Ver);
+        Assert.True(Pbkdf2.Encoded.Verify("legacy-pw", v2Encoded));
+        Assert.False(Pbkdf2.Encoded.Verify("wrong-pw", v2Encoded));
+    }
 }

@@ -106,6 +106,27 @@ public sealed partial class NetworkWebSocketOptions : ConfigurationLoader, IVali
     [IniComment("Allow handshakes with no Origin header (native clients) when an allowlist is set (default true)")]
     public bool AllowMissingOrigin { get; set; } = true;
 
+    /// <summary>
+    /// Gets or sets the maximum number of concurrent pending HTTP upgrade handshakes (<c>0</c> = unlimited, default <c>1024</c>).
+    /// </summary>
+    [IniComment("Maximum number of concurrent pending HTTP upgrade handshakes (0 = unlimited, default 1024)")]
+    [ValueRange(0, int.MaxValue)]
+    public int MaxPendingUpgrades { get; set; } = 1024;
+
+    /// <summary>
+    /// Gets or sets the maximum number of pending concurrent sends per WebSocket connection (<c>0</c> = unlimited, default <c>1024</c>).
+    /// </summary>
+    [IniComment("Maximum number of pending concurrent sends per WebSocket connection (0 = unlimited, default 1024)")]
+    [ValueRange(0, int.MaxValue)]
+    public int MaxPendingSends { get; set; } = 1024;
+
+    /// <summary>
+    /// Gets or sets the maximum time in milliseconds to wait for a WebSocket send to acquire the lock and complete (<c>0</c> = infinite, default <c>30000</c>).
+    /// </summary>
+    [IniComment("Maximum time in milliseconds to wait for a WebSocket send to acquire the lock and complete (0 = infinite, default 30000)")]
+    [ValueRange(0, 300_000)]
+    public int SendTimeoutMs { get; set; } = 30_000;
+
     // ponytail: cache is rebuilt when the source string reference changes; races between accept
     // workers are benign (idempotent rebuild). Upgrade to a lock only if origins become mutable at runtime.
     private string? _originsSource;

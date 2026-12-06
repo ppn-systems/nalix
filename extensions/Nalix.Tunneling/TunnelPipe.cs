@@ -74,7 +74,7 @@ public static class TunnelPipe
                 }
 
                 int received = await source.ReceiveAsync(
-                    buffer.AsMemory(),
+                    buffer.AsMemory(0, bufferSize),
                     SocketFlags.None,
                     cancellationToken).ConfigureAwait(false);
 

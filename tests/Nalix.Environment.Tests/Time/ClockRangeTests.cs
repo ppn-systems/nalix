@@ -55,4 +55,17 @@ public sealed class ClockRangeTests
 
         Assert.InRange(result, y2020Us, y2030Us);
     }
+
+    [Fact]
+    public void ScaleTimestampHelpers_AtLargeUptimeAndOddFrequency_MaintainExactIntegerPrecision()
+    {
+        // Beyond 2^53 ticks (104.25 days @ 1 GHz) and odd 24 MHz crystal frequency:
+        // Int128 integer scaling preserves exact remainder without IEEE-754 double rounding drift.
+        long ticks1Ghz = (1L << 53) + 100;
+        Assert.Equal(ticks1Ghz / 100, Clock.ScaleStopwatchTicksToDateTimeTicks(ticks1Ghz, 1_000_000_000L));
+        Assert.Equal(ticks1Ghz / 1_000, Nalix.Environment.Datagrams.DatagramEngine.ScaleTimestampToMicros(ticks1Ghz, 1_000_000_000L));
+
+        long oddTicks = (24_000_000L * 10_000_000L) + 12L;
+        Assert.Equal(100_000_000_000_005L, Clock.ScaleStopwatchTicksToDateTimeTicks(oddTicks, 24_000_000L));
+    }
 }

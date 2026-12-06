@@ -52,6 +52,20 @@ public sealed partial class HostingOptions : ConfigurationLoader, IValidatableCo
     public bool EnableHighPrecisionTimer { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets the maximum time in milliseconds to drain in-flight packets on active connections during shutdown (<c>0</c> = skip drain, default <c>2000</c>).
+    /// </summary>
+    [IniComment("Maximum time in milliseconds to drain in-flight packets on active connections during shutdown (0 = skip drain, default 2000)")]
+    [ValueRange(0, 300_000)]
+    public int GracefulDrainTimeoutMs { get; set; } = 2000;
+
+    /// <summary>
+    /// Gets or sets the maximum time in milliseconds to wait for background worker groups to stop during shutdown (<c>0</c> = infinite, default <c>10000</c>).
+    /// </summary>
+    [IniComment("Maximum time in milliseconds to wait for background worker groups to stop during shutdown (0 = infinite, default 10000)")]
+    [ValueRange(0, 300_000)]
+    public int ShutdownTimeoutMs { get; set; } = 10_000;
+
+    /// <summary>
     /// Validates the configuration options.
     /// </summary>
     public void Validate() => this.ValidateDataAnnotations();

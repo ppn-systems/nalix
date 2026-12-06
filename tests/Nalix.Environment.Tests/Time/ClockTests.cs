@@ -105,4 +105,23 @@ public sealed class ClockTests
 
         Assert.Equal(TimeSpan.Zero, Clock.SynchronizationOffset);
     }
+
+    [Fact]
+    public void ApplyOffset_WhenOutOfDateTimeRange_ThrowsAndDoesNotPoisonNowUtc()
+    {
+        try
+        {
+            Clock.ResetSynchronization();
+
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => Clock.ApplyOffset(TimeSpan.MaxValue));
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => Clock.NudgeOffset(TimeSpan.MaxValue));
+
+            DateTime now = Clock.NowUtc();
+            Assert.True(now > DateTime.UnixEpoch);
+        }
+        finally
+        {
+            Clock.ResetSynchronization();
+        }
+    }
 }
