@@ -32,6 +32,11 @@ public sealed partial class TaskManager
             _workerDispatcherCts.Cancel();
             _ = _pendingWorkersSignal.Release();
 
+            if (!_workerDispatcherTask.IsCompleted)
+            {
+                _ = _workerDispatcherTask.Wait(TimeSpan.FromSeconds(1));
+            }
+
             if (_workerDispatcherTask.IsCompleted)
             {
                 if (_workerDispatcherTask.Exception?.GetBaseException() is Exception ex)
@@ -183,7 +188,7 @@ public sealed partial class TaskManager
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
             }
-            else
+            else if (_workerDispatcherTask.IsCompleted)
             {
                 try
                 {
@@ -201,22 +206,25 @@ public sealed partial class TaskManager
 
         _recurring.Clear(); _workers.Clear();
 
-        foreach (KeyValuePair<string, Gate> g in _groupGates)
+        lock (_groupGatesLock)
         {
-            try
+            foreach (KeyValuePair<string, Gate> g in _groupGates)
             {
-                g.Value.SemaphoreSlim.Dispose();
-            }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-            {
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
+                try
                 {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"gate-dispose-error group={g.Key}", ex));
+                    g.Value.SemaphoreSlim.Dispose();
+                }
+                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                {
+                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
+                    {
+                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"gate-dispose-error group={g.Key}", ex));
+                    }
                 }
             }
-        }
 
-        _groupGates.Clear();
+            _groupGates.Clear();
+        }
 
         try
         {

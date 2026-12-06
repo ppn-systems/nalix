@@ -267,6 +267,53 @@ public sealed class SnowflakeTests
         }
     }
 
+    [Fact]
+    public void NewId_WhenTimestampAtUIntMaxAndSequenceOverflows_ThrowsOverflowException()
+    {
+        (FieldInfo lastTimestampField, FieldInfo sequenceField) = GetSnowflakeGeneratorFields();
+        uint oldLastTimestamp = (uint)lastTimestampField.GetValue(null)!;
+        int oldSequence = (int)sequenceField.GetValue(null)!;
+
+        try
+        {
+            lastTimestampField.SetValue(null, uint.MaxValue);
+            sequenceField.SetValue(null, 0x3FFF);
+
+            _ = Assert.Throws<OverflowException>(() => Snowflake.NewIdForTimestamp(SnowflakeType.System, machineId: 1, now: uint.MaxValue));
+        }
+        finally
+        {
+            lastTimestampField.SetValue(null, oldLastTimestamp);
+            sequenceField.SetValue(null, oldSequence);
+        }
+    }
+
+    [Fact]
+    public void NewId_WhenClockRollsBackBeyondMaxDrift_ThrowsInvalidOperationException()
+    {
+        (FieldInfo lastTimestampField, FieldInfo sequenceField) = GetSnowflakeGeneratorFields();
+        uint oldLastTimestamp = (uint)lastTimestampField.GetValue(null)!;
+        int oldSequence = (int)sequenceField.GetValue(null)!;
+        uint extremeFutureTimestamp = Clock.UnixSecondsNowUInt32() + 3600;
+
+        try
+        {
+            lastTimestampField.SetValue(null, extremeFutureTimestamp);
+            sequenceField.SetValue(null, 0);
+
+            _ = Assert.Throws<InvalidOperationException>(() => Snowflake.NewId(SnowflakeType.System, machineId: 1));
+        }
+        finally
+        {
+            lastTimestampField.SetValue(null, oldLastTimestamp);
+            sequenceField.SetValue(null, oldSequence);
+        }
+    }
+
+    [Fact]
+    public void NewId_WhenMachineIdIsZero_ThrowsArgumentOutOfRangeException()
+        => Assert.Throws<ArgumentOutOfRangeException>(() => Snowflake.NewId(SnowflakeType.System, machineId: 0));
+
     private static (FieldInfo LastTimestamp, FieldInfo Sequence) GetSnowflakeGeneratorFields()
     {
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;

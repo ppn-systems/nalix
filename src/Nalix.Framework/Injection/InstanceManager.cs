@@ -133,7 +133,9 @@ public sealed partial class InstanceManager : SingletonBase<InstanceManager>, IR
     /// <param name="instance">The instance to register.</param>
     /// <exception cref="ObjectDisposedException">Thrown when the manager has already been disposed.</exception>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public void Register<T>(T instance) where T : class
+    public void Register<T>(T instance) where T : class => this.REGISTER_CORE(instance, includeInterfaces: true);
+
+    private void REGISTER_CORE<T>(T instance, bool includeInterfaces) where T : class
     {
         this.THROW_IF_LOCKED();
 
@@ -153,7 +155,7 @@ public sealed partial class InstanceManager : SingletonBase<InstanceManager>, IR
 
             // Interface registration is fully explicit. We check compile-time service mappings
             // populated by the generated code for any attributes mapped on this type.
-            if (s_preRegisteredServiceMappings.TryGetValue(typeof(T), out System.Collections.Generic.List<Type>? serviceTypes))
+            if (includeInterfaces && s_preRegisteredServiceMappings.TryGetValue(typeof(T), out System.Collections.Generic.List<Type>? serviceTypes))
             {
                 lock (serviceTypes)
                 {
@@ -272,7 +274,7 @@ public sealed partial class InstanceManager : SingletonBase<InstanceManager>, IR
     /// <typeparam name="T">The type of the instance to register.</typeparam>
     /// <param name="instance">The instance to register.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public void RegisterForClassOnly<T>(T instance) where T : class => this.Register(instance);
+    public void RegisterForClassOnly<T>(T instance) where T : class => this.REGISTER_CORE(instance, includeInterfaces: false);
 
     /// <summary>
     /// Gets or creates an instance of the specified type with high performance.
@@ -331,11 +333,6 @@ public sealed partial class InstanceManager : SingletonBase<InstanceManager>, IR
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public object GetOrCreateInstance(Type type, [MaybeNull] params object?[] args)
     {
-        if (Interlocked.CompareExchange(ref _isLocked, 0, 0) != 0)
-        {
-            throw new InvalidOperationException("InstanceManager is locked. Dynamic instance creation is not permitted.");
-        }
-
         ObjectDisposedException.ThrowIf(Interlocked.CompareExchange(ref _isDisposed, 0, 0) != 0, nameof(InstanceManager));
 
         ArgumentNullException.ThrowIfNull(type, nameof(type));
@@ -351,6 +348,11 @@ public sealed partial class InstanceManager : SingletonBase<InstanceManager>, IR
                 return existing;
             }
 
+            if (Interlocked.CompareExchange(ref _isLocked, 0, 0) != 0)
+            {
+                throw new InvalidOperationException("InstanceManager is locked. Dynamic instance creation is not permitted.");
+            }
+
             return this.GET_OR_CREATE_INSTANCE_SLOW(type, args);
         }
 
@@ -360,6 +362,11 @@ public sealed partial class InstanceManager : SingletonBase<InstanceManager>, IR
         if (_signatureInstanceCache.TryGetValue(sigKey, out object? sigExisting))
         {
             return sigExisting;
+        }
+
+        if (Interlocked.CompareExchange(ref _isLocked, 0, 0) != 0)
+        {
+            throw new InvalidOperationException("InstanceManager is locked. Dynamic instance creation is not permitted.");
         }
 
         this.THROW_IF_CACHE_LIMIT_REACHED(

@@ -40,6 +40,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     private readonly CancellationTokenSource _cleanupCts;
 
     private readonly Lock _pendingWorkersLock;
+    private readonly Lock _groupGatesLock;
     private readonly Task _workerDispatcherTask;
     private readonly TaskManagerOptions _options;
     private readonly SemaphoreSlim _pendingWorkersSignal;
@@ -177,6 +178,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
         _startBatches = new();
         _cleanupCts = new();
         _groupGates = new(StringComparer.Ordinal);
+        _groupGatesLock = new();
         _pendingWorkers = new();
         _pendingWorkersLock = new();
         _pendingWorkersSignal = new SemaphoreSlim(0, int.MaxValue);
@@ -501,10 +503,16 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
         int n = 0;
         foreach (KeyValuePair<ISnowflake, WorkerState> kv in _workers)
         {
-            if (!kv.Value.Cts.IsCancellationRequested)
+            WorkerState st = kv.Value;
+            try
             {
-                kv.Value.Cancel(); n++;
+                if (st.Task?.IsCompleted != true && !st.Cts.IsCancellationRequested)
+                {
+                    st.Cancel();
+                    n++;
+                }
             }
+            catch (ObjectDisposedException) { }
         }
         if (n > 0)
         {
@@ -562,11 +570,15 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
         foreach (KeyValuePair<ISnowflake, WorkerState> kv in _workers)
         {
             WorkerState st = kv.Value;
-            if (string.Equals(st.Group, group, StringComparison.Ordinal) && !st.Cts.IsCancellationRequested)
+            try
             {
-                st.Cancel();
-                n++;
+                if (string.Equals(st.Group, group, StringComparison.Ordinal) && st.Task?.IsCompleted != true && !st.Cts.IsCancellationRequested)
+                {
+                    st.Cancel();
+                    n++;
+                }
             }
+            catch (ObjectDisposedException) { }
         }
         if (n > 0)
         {

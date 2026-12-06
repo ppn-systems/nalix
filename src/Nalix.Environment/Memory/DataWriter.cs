@@ -201,14 +201,16 @@ public ref struct DataWriter
             checked
             {
                 needed = this.WrittenCount + minimumSize;
-                newSize = current <= 0 ? needed : Math.Max(current * 2, needed);
             }
 
-            if (newSize > limit)
+            if (needed > limit)
             {
                 throw new Abstractions.Exceptions.SerializationFailureException(
-                    $"DataWriter expansion failed: requested capacity {newSize} bytes exceeds the allowed limit of {limit} bytes. (Config: Memory.MaxWriterCapacity)");
+                    $"DataWriter expansion failed: requested capacity {needed} bytes exceeds the allowed limit of {limit} bytes. (Config: Memory.MaxWriterCapacity)");
             }
+
+            long doubled = (long)current * 2;
+            newSize = current <= 0 ? needed : (int)Math.Min(Math.Max(doubled, needed), limit);
         }
         catch (OverflowException)
         {

@@ -22,7 +22,6 @@ public static partial class Clock
     private static readonly DateTime s_utcBase;
     private static readonly long s_utcBaseTicks;
     private static readonly Stopwatch s_utcStopwatch;
-    private static readonly double s_swToDateTimeTicks;
     private static long s_offsetTicks;
 
     #endregion Constants and Fields
@@ -61,7 +60,6 @@ public static partial class Clock
         s_utcStopwatch = Stopwatch.StartNew();
         s_utcBase = DateTime.UtcNow;
         s_utcBaseTicks = s_utcBase.Ticks;
-        s_swToDateTimeTicks = (double)TimeSpan.TicksPerSecond / Stopwatch.Frequency;
     }
 
     #endregion Constructors
@@ -79,7 +77,9 @@ public static partial class Clock
             : authoritativeUtc.ToUniversalTime();
 
         long rawTicks = GetUnsynchronizedUtcTicks();
-        _ = Interlocked.Exchange(ref s_offsetTicks, utc.Ticks - rawTicks);
+        long newOffset = utc.Ticks - rawTicks;
+        ValidateOffsetInRange(rawTicks, newOffset, nameof(authoritativeUtc));
+        _ = Interlocked.Exchange(ref s_offsetTicks, newOffset);
     }
 
     /// <summary>
@@ -87,14 +87,39 @@ public static partial class Clock
     /// </summary>
     /// <param name="offset">The offset to apply relative to the local baseline.</param>
     public static void ApplyOffset(TimeSpan offset)
-        => _ = Interlocked.Exchange(ref s_offsetTicks, offset.Ticks);
+    {
+        long rawTicks = GetUnsynchronizedUtcTicks();
+        ValidateOffsetInRange(rawTicks, offset.Ticks, nameof(offset));
+        _ = Interlocked.Exchange(ref s_offsetTicks, offset.Ticks);
+    }
 
     /// <summary>
     /// Adjusts the current synchronization offset incrementally by <paramref name="delta"/>.
     /// </summary>
     /// <param name="delta">The incremental adjustment to apply.</param>
     public static void NudgeOffset(TimeSpan delta)
-        => _ = Interlocked.Add(ref s_offsetTicks, delta.Ticks);
+    {
+        long rawTicks = GetUnsynchronizedUtcTicks();
+        while (true)
+        {
+            long current = Volatile.Read(ref s_offsetTicks);
+            long updated;
+            try
+            {
+                updated = checked(current + delta.Ticks);
+            }
+            catch (OverflowException)
+            {
+                throw new ArgumentOutOfRangeException(nameof(delta), delta, "Adjusted clock offset overflows Int64 ticks.");
+            }
+
+            ValidateOffsetInRange(rawTicks, updated, nameof(delta));
+            if (Interlocked.CompareExchange(ref s_offsetTicks, updated, current) == current)
+            {
+                return;
+            }
+        }
+    }
 
     /// <summary>
     /// Clears any applied synchronization offset and restores the local baseline.
@@ -102,8 +127,20 @@ public static partial class Clock
     public static void ResetSynchronization()
         => _ = Interlocked.Exchange(ref s_offsetTicks, 0L);
 
+    private static void ValidateOffsetInRange(long rawTicks, long offsetTicks, string paramName)
+    {
+        if (offsetTicks > DateTime.MaxValue.Ticks - rawTicks ||
+            offsetTicks < DateTime.MinValue.Ticks - rawTicks)
+        {
+            throw new ArgumentOutOfRangeException(paramName, "Resulting UTC timestamp falls outside the valid DateTime range.");
+        }
+    }
+
+    internal static long ScaleStopwatchTicksToDateTimeTicks(long elapsedTicks, long frequency)
+        => (long)((Int128)elapsedTicks * TimeSpan.TicksPerSecond / frequency);
+
     private static long GetUnsynchronizedUtcTicks()
-        => s_utcBaseTicks + (long)(s_utcStopwatch.ElapsedTicks * s_swToDateTimeTicks);
+        => s_utcBaseTicks + ScaleStopwatchTicksToDateTimeTicks(s_utcStopwatch.ElapsedTicks, Stopwatch.Frequency);
 
     #endregion Synchronization
 

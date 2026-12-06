@@ -250,6 +250,31 @@ public sealed class InstanceManagerTests : IDisposable
     }
 
     [Fact]
+    public void RegisterForClassOnly_WithInjectableInterfaces_DoesNotRegisterInterfaces()
+    {
+        _manager.Clear(dispose: true);
+        TestService service = new("class-only");
+
+        _manager.RegisterForClassOnly(service);
+
+        Assert.Same(service, _manager.GetExistingInstance<TestService>());
+        Assert.Null(_manager.GetExistingInstance<ITestService>());
+    }
+
+    [Fact]
+    public void GetOrCreateInstance_NonGenericAfterLockdown_ReturnsAlreadyCachedInstance()
+    {
+        _manager.Clear(dispose: true);
+        TestService service = new("cached-before-lockdown");
+        _manager.Register(service);
+
+        _manager.Lockdown();
+
+        Assert.Same(service, _manager.GetOrCreateInstance(typeof(TestService)));
+        Assert.NotSame(service, _manager.CreateInstance(typeof(TestService)));
+    }
+
+    [Fact]
     public void Register_ConcurrentInterfaceLookup_NeverLeavesDisposedInSlotCache()
     {
         for (int i = 0; i < 150; i++)

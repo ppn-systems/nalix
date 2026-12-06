@@ -457,4 +457,21 @@ public sealed partial class TaskManagerTests
         _ = await secondRun.Task.WaitAsync(TimeSpan.FromMilliseconds(400));
         manager.CancelRecurring(handle.Name);
     }
+
+    [Fact]
+    public async Task ScheduleRecurring_WhenDelegateThrows_IncrementsRecurringErrorCount()
+    {
+        using TaskManager manager = this.CreateManager();
+
+        IRecurringHandle handle = manager.ScheduleRecurring(
+            "recurring.throw.count",
+            TimeSpan.FromMilliseconds(20),
+            _ => ValueTask.FromException(new InvalidOperationException("boom")),
+            new RecurringOptions { Jitter = TimeSpan.Zero, NonReentrant = false, FailuresBeforeBackoff = 10 });
+
+        await TaskManagerTestHost.WaitUntilAsync(() => handle.ConsecutiveFailures >= 2, TimeSpan.FromSeconds(10));
+        manager.CancelRecurring(handle.Name);
+
+        Assert.True(manager.RecurringErrorCount >= 2, $"Expected RecurringErrorCount >= 2, got {manager.RecurringErrorCount}");
+    }
 }

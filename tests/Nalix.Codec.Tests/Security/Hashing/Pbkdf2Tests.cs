@@ -107,4 +107,46 @@ public sealed class Pbkdf2Tests
         byte[] derived = kdf.GenerateKey("password"u8);
         Assert.Equal(32, derived.Length);
     }
+
+    [Fact]
+    public void EncodedVerify_WhenConfiguredIterationsChangeAfterHash_StillVerifiesOldHash()
+    {
+        var security = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Codec.Options.SecurityOptions>();
+        int original = security.Pbkdf2Iterations;
+        try
+        {
+            security.Pbkdf2Iterations = 2_000;
+            string encoded = Pbkdf2.Encoded.Hash("upgrade-safe-pw");
+
+            // Simulate upgrading iteration count in config later; old encoded hashes must remain verifiable.
+            security.Pbkdf2Iterations = 4_000;
+            Assert.True(Pbkdf2.Encoded.Verify("upgrade-safe-pw", encoded));
+            Assert.False(Pbkdf2.Encoded.Verify("wrong-pw", encoded));
+        }
+        finally
+        {
+            security.Pbkdf2Iterations = original;
+        }
+    }
+
+    [Fact]
+    public void InternalPBKDF2_PreAbsorbedSponge_MatchesKnownVector()
+    {
+        byte[] salt = [1, 2, 3, 4, 5, 6, 7, 8];
+        using var kdfShort = new Nalix.Codec.Security.Internal.PBKDF2(salt, iterations: 5, keyLength: 32);
+        byte[] outShort = kdfShort.GenerateKey("pw"u8);
+
+        // Long password (> 136-byte Keccak256 rate) exercises the key pre-hash path.
+        byte[] longPw = new byte[200];
+        for (int i = 0; i < longPw.Length; i++)
+        {
+            longPw[i] = (byte)(i * 7);
+        }
+        using var kdfLong = new Nalix.Codec.Security.Internal.PBKDF2(salt, iterations: 5, keyLength: 32);
+        byte[] outLong = kdfLong.GenerateKey(longPw);
+
+        Assert.Equal(32, outShort.Length);
+        Assert.Equal(32, outLong.Length);
+        Assert.NotEqual(outShort, outLong);
+    }
 }

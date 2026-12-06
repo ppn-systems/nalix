@@ -77,6 +77,22 @@ public partial class TaskManager
                 }
             }
         }
+
+        internal void Release()
+        {
+            int def = Volatile.Read(ref _deficiency);
+            while (def > 0)
+            {
+                if (Interlocked.CompareExchange(ref _deficiency, def - 1, def) == def)
+                {
+                    return;
+                }
+
+                def = Volatile.Read(ref _deficiency);
+            }
+
+            _ = this.SemaphoreSlim.Release();
+        }
     }
 
     /// <summary>
@@ -354,13 +370,16 @@ public partial class TaskManager
             return;
         }
 
-        if (_groupGates.TryGetValue(group, out Gate? gate))
+        lock (_groupGatesLock)
         {
-            gate.Adjust(newLimit);
-        }
-        else
-        {
-            _ = _groupGates.TryAdd(group, new Gate(newLimit));
+            if (_groupGates.TryGetValue(group, out Gate? gate))
+            {
+                gate.Adjust(newLimit);
+            }
+            else
+            {
+                _ = _groupGates.TryAdd(group, new Gate(newLimit));
+            }
         }
 
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
@@ -381,11 +400,14 @@ public partial class TaskManager
         Gate? gate = null;
         if (options.GroupConcurrencyLimit is int cap && cap > 0)
         {
-            gate = _groupGates.GetOrAdd(group, static (_, capacity) => new Gate(capacity), cap);
-            if (gate.Capacity != cap)
+            lock (_groupGatesLock)
             {
-                throw new InvalidOperationException(
-                    $"Worker group '{group}' already uses concurrency limit {gate.Capacity}, which conflicts with requested limit {cap}.");
+                gate = _groupGates.GetOrAdd(group, static (_, capacity) => new Gate(capacity), cap);
+                if (gate.Capacity != cap)
+                {
+                    throw new InvalidOperationException(
+                        $"Worker group '{group}' already uses concurrency limit {gate.Capacity}, which conflicts with requested limit {cap}.");
+                }
             }
         }
 
@@ -612,7 +634,7 @@ public partial class TaskManager
             {
                 try
                 {
-                    _ = gate.SemaphoreSlim.Release();
+                    gate.Release();
                 }
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                 {
@@ -776,6 +798,7 @@ public partial class TaskManager
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (OperationCanceledException oce)
                 {
+                    _ = Interlocked.Increment(ref _recurringErrorCount);
                     s.MarkFailure();
                     if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
                     {
@@ -786,6 +809,7 @@ public partial class TaskManager
                 }
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                 {
+                    _ = Interlocked.Increment(ref _recurringErrorCount);
                     s.MarkFailure();
                     if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
                     {
@@ -823,6 +847,7 @@ public partial class TaskManager
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
+                _ = Interlocked.Increment(ref _recurringErrorCount);
                 s.MarkFailure();
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
                 {
@@ -930,19 +955,25 @@ public partial class TaskManager
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private void TRY_DISPOSE_GROUP_GATE_IF_UNUSED(string group)
     {
-        foreach (WorkerState other in _workers.Values)
+        Gate? removedGate;
+        lock (_groupGatesLock)
         {
-            if (string.Equals(other.Group, group, StringComparison.Ordinal))
+            foreach (WorkerState other in _workers.Values)
             {
-                return;
+                if (string.Equals(other.Group, group, StringComparison.Ordinal))
+                {
+                    return;
+                }
             }
+
+            _ = _groupGates.TryRemove(group, out removedGate);
         }
 
-        if (_groupGates.TryRemove(group, out Gate? gate))
+        if (removedGate is not null)
         {
             try
             {
-                gate.SemaphoreSlim.Dispose();
+                removedGate.SemaphoreSlim.Dispose();
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
                 {
                     DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Dispatcher, new DiagnosticLog("FW.TaskManager:Internal", $"group-gate-dispose-ok group={group}"));
@@ -962,13 +993,10 @@ public partial class TaskManager
     {
         TaskManagerOptions options = _options;
 
-        // Số lần liên tiếp vượt ngưỡng trước khi hành động (hysteresis)
+        // ThresholdHighCpu and ThresholdLowCpu are already expressed on the normalized [0, 100]% host scale.
         int streakRequired = options.AdjustmentStreakRequired;
-
-        // Normalize threshold: config là % trên 1 core -> scale lên toàn bộ core
-        double coreCount = System.Environment.ProcessorCount;
-        double threshHigh = options.ThresholdHighCpu * coreCount;
-        double threshLow = options.ThresholdLowCpu * coreCount;
+        double threshHigh = options.ThresholdHighCpu;
+        double threshLow = options.ThresholdLowCpu;
 
         // Khởi tạo baseline CPU trước khi vòng lặp bắt đầu
         this.INITIALIZE_CPU_MEASUREMENT();
@@ -1093,10 +1121,10 @@ public partial class TaskManager
 
         double processorCount = System.Environment.ProcessorCount;
 
-        // cpuDelta / wallDelta = tỷ lệ sử dụng trên 1 core -> nhân processorCount -> % trên toàn bộ core
+        // cpuDelta / wallDelta / processorCount produces a normalized [0, 100]% value across all cores.
         double cpuUsagePercent = cpuDelta / (double)wallDelta / processorCount * 100.0;
 
-        return Math.Min(cpuUsagePercent, processorCount * 100.0);
+        return Math.Min(cpuUsagePercent, 100.0);
     }
 
     [StackTraceHidden]

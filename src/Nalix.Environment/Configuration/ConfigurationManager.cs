@@ -414,7 +414,7 @@ public sealed class ConfigurationManager : IDisposable
             return;
         }
 
-        if (!_reloadGate.Wait(0))
+        if (!_reloadGate.Wait(TimeSpan.FromSeconds(5)))
         {
             throw new TimeoutException("Another configuration reload/path-change operation is already in progress.");
         }
@@ -473,7 +473,14 @@ public sealed class ConfigurationManager : IDisposable
         {
             if (!_isDisposed)
             {
-                _ = _reloadGate.Release();
+                try
+                {
+                    _ = _reloadGate.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Dispose raced between _isDisposed check and Release().
+                }
             }
         }
     }
@@ -629,8 +636,12 @@ public sealed class ConfigurationManager : IDisposable
         _debounceTimer?.Dispose();
         _debounceTimer = null;
 
-        _configFileWatcher?.Dispose();
-        _configFileWatcher = null;
+        if (_configFileWatcher is not null)
+        {
+            _configFileWatcher.EnableRaisingEvents = false;
+            _configFileWatcher.Dispose();
+            _configFileWatcher = null;
+        }
 
         bool gateTaken = false;
         try
@@ -680,8 +691,12 @@ public sealed class ConfigurationManager : IDisposable
         _debounceTimer?.Dispose();
         _debounceTimer = null;
 
-        _configFileWatcher?.Dispose();
-        _configFileWatcher = null;
+        if (_configFileWatcher is not null)
+        {
+            _configFileWatcher.EnableRaisingEvents = false;
+            _configFileWatcher.Dispose();
+            _configFileWatcher = null;
+        }
 
         string currentPath;
         _configLock.EnterReadLock();
@@ -696,9 +711,9 @@ public sealed class ConfigurationManager : IDisposable
             return;
         }
 
-        _configFileWatcher = new FileSystemWatcher(directory, file)
+        _configFileWatcher = new FileSystemWatcher(directory, "*")
         {
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size
+            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
         };
 
         if (Listener.IsEnabled(DiagnosticsEvents.Configuration.Directory))
@@ -708,15 +723,20 @@ public sealed class ConfigurationManager : IDisposable
 
         // Capture path at setup time — lambda must not close over _configFilePath directly.
         string watchedPath = currentPath;
+        StringComparison pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
 
-        _configFileWatcher.Changed += (_, e) =>
+        void ON_WATCHER_EVENT(object _, FileSystemEventArgs e)
         {
             if (_isDisposed)
             {
                 return;
             }
 
-            if (!e.FullPath.Equals(watchedPath, StringComparison.OrdinalIgnoreCase))
+            bool isTargetFile = e.FullPath.Equals(watchedPath, pathComparison);
+            bool isK8sDataSymlink = e.Name is not null && e.Name.Equals("..data", StringComparison.Ordinal);
+            if (!isTargetFile && !isK8sDataSymlink)
             {
                 return;
             }
@@ -749,7 +769,11 @@ public sealed class ConfigurationManager : IDisposable
                     dueTime: s_debounceDelay,
                     period: Timeout.InfiniteTimeSpan);
             }
-        };
+        }
+
+        _configFileWatcher.Changed += ON_WATCHER_EVENT;
+        _configFileWatcher.Created += ON_WATCHER_EVENT;
+        _configFileWatcher.Renamed += (_, e) => ON_WATCHER_EVENT(this, e);
 
         _configFileWatcher.EnableRaisingEvents = true;
     }

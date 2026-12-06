@@ -583,5 +583,196 @@ public sealed partial class TaskManagerTests : IDisposable
         Assert.Contains(completedWorker, allInGroupA);
     }
 
+    [Fact]
+    public async Task SetGroupConcurrencyLimit_WhenShrinkingWhileWorkersActive_ConsumesDeficiencyOnRelease()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromMinutes(1),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 8
+        });
+
+        int entered = 0;
+        TaskCompletionSource allEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseInitial = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        IWorkerHandle[] initial = new IWorkerHandle[3];
+        for (int i = 0; i < 3; i++)
+        {
+            initial[i] = manager.ScheduleWorker(
+                $"shrink.init.{i}",
+                "group-shrink",
+                async (ctx, ct) =>
+                {
+                    if (Interlocked.Increment(ref entered) == 3)
+                    {
+                        _ = allEntered.TrySetResult();
+                    }
+                    await releaseInitial.Task.WaitAsync(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+                },
+                new WorkerOptions { GroupConcurrencyLimit = 3, RetainFor = TimeSpan.FromMinutes(1) });
+        }
+
+        await allEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Shrink group limit from 3 -> 1 while all 3 slots are held.
+        manager.SetGroupConcurrencyLimit("group-shrink", 1);
+
+        _ = releaseInitial.TrySetResult();
+        await TaskManagerTestHost.WaitUntilAsync(() => !initial[0].IsRunning && !initial[1].IsRunning && !initial[2].IsRunning, TimeSpan.FromSeconds(10));
+
+        // Now verify Gate.SemaphoreSlim count is bounded <= 1 and a second worker cannot run concurrently.
+        System.Reflection.FieldInfo gatesField = typeof(TaskManager).GetField(
+            "_groupGates",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var gates = (System.Collections.IDictionary)gatesField.GetValue(manager)!;
+        object? gateObj = gates["group-shrink"];
+        Assert.NotNull(gateObj);
+        SemaphoreSlim gateSem = (SemaphoreSlim)gateObj!.GetType().GetProperty("SemaphoreSlim")!.GetValue(gateObj)!;
+        Assert.Equal(1, gateSem.CurrentCount);
+
+        int concurrent = 0;
+        int maxConcurrent = 0;
+        TaskCompletionSource releaseFollowUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        for (int i = 0; i < 2; i++)
+        {
+            _ = manager.ScheduleWorker(
+                $"shrink.after.{i}",
+                "group-shrink",
+                async (ctx, ct) =>
+                {
+                    int cur = Interlocked.Increment(ref concurrent);
+                    int prevMax;
+                    do
+                    {
+                        prevMax = Volatile.Read(ref maxConcurrent);
+                    }
+                    while (cur > prevMax && Interlocked.CompareExchange(ref maxConcurrent, cur, prevMax) != prevMax);
+
+                    if (cur >= 2)
+                    {
+                        _ = secondEntered.TrySetResult();
+                    }
+                    _ = firstEntered.TrySetResult();
+                    await releaseFollowUp.Task.WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                    _ = Interlocked.Decrement(ref concurrent);
+                },
+                new WorkerOptions { GroupConcurrencyLimit = 1, RetainFor = TimeSpan.Zero });
+        }
+
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _ = await Task.WhenAny(secondEntered.Task, Task.Delay(150));
+        _ = releaseFollowUp.TrySetResult();
+        await TaskManagerTestHost.WaitUntilAsync(() => manager.GetWorkers(runningOnly: true, group: "group-shrink").Count == 0, TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, Volatile.Read(ref maxConcurrent));
+    }
+
+    [Fact]
+    public async Task MonitorConcurrency_WhenCpuHighOnMultiCore_ScalesDownConcurrency()
+    {
+        if (System.Environment.ProcessorCount < 2)
+        {
+            return;
+        }
+
+        // 55% * ProcessorCount >= 110% > 100% max total CPU when multiplied erroneously by ProcessorCount.
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            DynamicAdjustmentEnabled = true,
+            CpuWarmupDuration = TimeSpan.Zero,
+            ObservingInterval = TimeSpan.FromMilliseconds(40),
+            AdjustmentStreakRequired = 1,
+            ThresholdHighCpu = 55.0,
+            ThresholdLowCpu = 10.0,
+            MaxWorkers = 4
+        });
+
+        using CancellationTokenSource stopBurn = new(TimeSpan.FromMilliseconds(900));
+        Task burn = Task.Run(() =>
+        {
+            Parallel.For(0, System.Environment.ProcessorCount, _ =>
+            {
+                while (!stopBurn.IsCancellationRequested && manager.ConcurrencyLimitRatio >= 1.0)
+                {
+                    Thread.SpinWait(5_000);
+                }
+            });
+        });
+
+        await TaskManagerTestHost.WaitUntilAsync(() => manager.ConcurrencyLimitRatio < 1.0, TimeSpan.FromSeconds(5));
+        await stopBurn.CancelAsync();
+        await burn;
+
+        Assert.True(manager.ConcurrencyLimitRatio < 1.0);
+    }
+
+    [Fact]
+    public async Task CancelAllWorkers_ConcurrentWithGroupSchedule_NeverEmitsGateObjectDisposedError()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(1),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 8
+        });
+
+        System.Collections.Concurrent.ConcurrentQueue<Exception> gateDisposedErrors = new();
+        using var sub = DiagnosticsEvents.Source.Subscribe(new KeyValueObserver(e =>
+        {
+            if (e.Key == DiagnosticsEvents.Tasks.Failed && e.Value is DiagnosticLog log && log.Exception is ObjectDisposedException)
+            {
+                gateDisposedErrors.Enqueue(log.Exception);
+            }
+        }));
+
+        using CancellationTokenSource stop = new(TimeSpan.FromMilliseconds(400));
+        Task scheduler = Task.Run(() =>
+        {
+            int idx = 0;
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    _ = manager.ScheduleWorker(
+                        $"race.{idx++}",
+                        "group-race",
+                        (_, _) => ValueTask.CompletedTask,
+                        new WorkerOptions { GroupConcurrencyLimit = 2, RetainFor = TimeSpan.Zero });
+                }
+                catch (ObjectDisposedException ex)
+                {
+                    gateDisposedErrors.Enqueue(ex);
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+        });
+
+        Task canceller = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                _ = manager.CancelAllWorkers();
+            }
+        });
+
+        await Task.WhenAll(scheduler, canceller);
+        Assert.Empty(gateDisposedErrors);
+    }
+
+    private sealed class KeyValueObserver(Action<KeyValuePair<string, object?>> onNext)
+        : IObserver<KeyValuePair<string, object?>>
+    {
+        public void OnCompleted() { }
+        public void OnError(Exception error) { }
+        public void OnNext(KeyValuePair<string, object?> value) => onNext(value);
+    }
+
     private TaskManager CreateManager(TaskManagerOptions? options = null) => _host.CreateManager(options);
 }

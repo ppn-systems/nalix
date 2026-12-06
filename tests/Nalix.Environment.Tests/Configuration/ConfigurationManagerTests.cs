@@ -177,6 +177,74 @@ public sealed partial class ConfigurationManagerTests : IDisposable
         Assert.Equal("overload", configuration.Message);
     }
 
+    [Fact]
+    public void ReloadAll_WhenReloadGateHeldBriefly_WaitsInsteadOfThrowingTimeoutImmediately()
+    {
+        string filePath = this.WriteConfigFile(
+            "reload-wait.ini",
+            """
+            [Sample]
+            Number = 10
+            Message = initial
+            """);
+
+        using ConfigurationManager manager = this.CreateManager(filePath);
+        _ = manager.Get<SampleConfig>();
+
+        global::System.Reflection.FieldInfo gateField = typeof(ConfigurationManager).GetField(
+            "_reloadGate",
+            global::System.Reflection.BindingFlags.NonPublic | global::System.Reflection.BindingFlags.Instance)!;
+        global::System.Threading.SemaphoreSlim gate = (global::System.Threading.SemaphoreSlim)gateField.GetValue(manager)!;
+        gate.Wait();
+
+        global::System.Threading.Tasks.Task releaser = global::System.Threading.Tasks.Task.Run(async () =>
+        {
+            await global::System.Threading.Tasks.Task.Delay(120);
+            _ = gate.Release();
+        });
+
+        Exception? ex = Record.Exception(() => manager.ReloadAll());
+        releaser.GetAwaiter().GetResult();
+
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public async global::System.Threading.Tasks.Task FileWatcher_WhenConfigAtomicallyReplacedViaMove_ReloadsConfiguration()
+    {
+        string filePath = this.WriteConfigFile(
+            "atomic-watch.ini",
+            """
+            [Sample]
+            Number = 1
+            Message = v1
+            """);
+
+        using ConfigurationManager manager = this.CreateManager(filePath);
+        SampleConfig cfg = manager.Get<SampleConfig>();
+        Assert.Equal(1, cfg.Number);
+
+        string tempPath = Path.Combine(_testDirectory, "atomic-watch.ini.tmp");
+        File.WriteAllText(
+            tempPath,
+            """
+            [Sample]
+            Number = 42
+            Message = v2
+            """.ReplaceLineEndings(System.Environment.NewLine));
+
+        File.Move(tempPath, filePath, overwrite: true);
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (cfg.Number != 42 && DateTime.UtcNow < deadline)
+        {
+            await global::System.Threading.Tasks.Task.Delay(50);
+        }
+
+        Assert.Equal(42, cfg.Number);
+        Assert.Equal("v2", cfg.Message);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

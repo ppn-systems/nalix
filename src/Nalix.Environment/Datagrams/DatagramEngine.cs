@@ -164,7 +164,10 @@ public sealed partial class DatagramEngine : IReportable, IDisposable
     /// <summary>
     /// Gets a monotonic time in microseconds for the <c>now</c> arguments.
     /// </summary>
-    public static long NowMicros() => (long)(Stopwatch.GetTimestamp() * (1_000_000.0 / Stopwatch.Frequency));
+    public static long NowMicros() => ScaleTimestampToMicros(Stopwatch.GetTimestamp(), Stopwatch.Frequency);
+
+    internal static long ScaleTimestampToMicros(long timestamp, long frequency)
+        => (long)((Int128)timestamp * 1_000_000 / frequency);
 
     #region Sending API
 
