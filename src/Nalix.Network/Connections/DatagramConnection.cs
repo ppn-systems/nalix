@@ -47,7 +47,8 @@ public sealed partial class DatagramConnection :
     IConnection,
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
-    IPooledConnectContextPool
+    IPooledConnectContextPool,
+    ICloseSignaledConnection
 {
     #region Fields
 
@@ -93,6 +94,20 @@ public sealed partial class DatagramConnection :
 
     /// <inheritdoc/>
     public bool IsDisposed => _disposed || Volatile.Read(ref _backing) is null;
+
+    /// <summary>
+    /// Gets a value indicating whether close signaling has begun or the connection backing has already been released.
+    /// </summary>
+    internal bool IsCloseSignaled
+    {
+        get
+        {
+            ConnectionBacking? backing = Volatile.Read(ref _backing);
+            return backing is null || Volatile.Read(ref backing.CloseSignaled) != 0;
+        }
+    }
+
+    bool ICloseSignaledConnection.IsCloseSignaled => this.IsCloseSignaled;
 
     /// <inheritdoc/>
     public bool ExcludeFromIdleTimeout { get; set; }

@@ -10,11 +10,14 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Concurrency;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
+using Nalix.Environment.Configuration;
 using Nalix.Framework;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Tasks;
 using Nalix.Hosting.Internal;
+using Nalix.Hosting.Options;
 using Nalix.Hosting.Protocols;
+using Nalix.Network.Connections;
 using Nalix.Runtime.Dispatching;
 
 #pragma warning disable NALIX040 // NetworkApplicationBuilder should configure BufferPoolManager
@@ -159,6 +162,8 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
             {
                 try { _packetDispatch.Deactivate(cancellationToken); }
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { }
+                try { (_packetDispatch as IDisposable)?.Dispose(); }
+                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { }
                 _packetDispatch = null;
             }
 
@@ -239,6 +244,8 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 
         try { _packetDispatch?.Deactivate(cancellationToken); }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { }
+        try { (_packetDispatch as IDisposable)?.Dispose(); }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { }
         _packetDispatch = null;
     }
 
@@ -252,6 +259,8 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
             {
                 return;
             }
+
+            HostingOptions hostingOptions = ConfigurationManager.Instance.Get<HostingOptions>();
 
             this.UnregisterTransportReports();
 
@@ -269,6 +278,8 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 
             _listeners.Clear();
 
+            await this.DrainAndCloseConnectionsAsync(hostingOptions.GracefulDrainTimeoutMs, cancellationToken).ConfigureAwait(false);
+
             for (int i = _protocols.Count - 1; i >= 0; i--)
             {
                 try
@@ -285,11 +296,13 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
             try
             {
                 _packetDispatch?.Deactivate(cancellationToken);
+                (_packetDispatch as IDisposable)?.Dispose();
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
                 if (_logger.IsEnabled(LogLevel.Error))
                 {
+                    _logger.LogError(ex, "Failed to deactivate or dispose packet dispatch.");
                 }
             }
 
@@ -303,12 +316,19 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 
             if (taskManager is not null)
             {
+                using CancellationTokenSource? timeoutCts = hostingOptions.ShutdownTimeoutMs > 0
+                    ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                    : null;
+                timeoutCts?.CancelAfter(hostingOptions.ShutdownTimeoutMs);
+                CancellationToken waitToken = timeoutCts?.Token ?? cancellationToken;
+
                 // Wait for all network and time-related workers (listeners, dispatchers, timing wheels, etc.)
-                // These groups usually start with 'net/' or 'time/'
                 try
                 {
-                    await InstanceManager.Instance.GetOrCreateInstance<TaskManager>().WaitGroupAsync("net/*", cancellationToken).ConfigureAwait(false);
-                    await InstanceManager.Instance.GetOrCreateInstance<TaskManager>().WaitGroupAsync("time/*", cancellationToken).ConfigureAwait(false);
+                    TaskManager tm = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
+                    await tm.WaitGroupAsync("net/*", waitToken).ConfigureAwait(false);
+                    await tm.WaitGroupAsync(TaskNaming.Tags.Time, waitToken).ConfigureAwait(false);
+                    await tm.WaitGroupAsync("time/*", waitToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                 {
@@ -319,6 +339,50 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
         finally
         {
             _ = _gate.Release();
+        }
+    }
+
+    private async Task DrainAndCloseConnectionsAsync(int drainTimeoutMs, CancellationToken cancellationToken)
+    {
+        IConnectionHub? hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>();
+        if (hub is null || hub.Count == 0)
+        {
+            return;
+        }
+
+        if (drainTimeoutMs > 0)
+        {
+            long deadlineMs = System.Environment.TickCount64 + drainTimeoutMs;
+            while (System.Environment.TickCount64 < deadlineMs && !cancellationToken.IsCancellationRequested)
+            {
+                bool hasPending = false;
+                foreach (IConnection conn in hub.ListConnections())
+                {
+                    if (conn is Connection { PendingPackets: > 0 } or WebSocketConnection { PendingPackets: > 0 } or DatagramConnection { PendingPackets: > 0 })
+                    {
+                        hasPending = true;
+                        break;
+                    }
+                }
+
+                if (!hasPending)
+                {
+                    break;
+                }
+
+                await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        foreach (IConnection conn in hub.ListConnections())
+        {
+            try
+            {
+                conn.Disconnect("Server is shutting down.");
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+            }
         }
     }
 

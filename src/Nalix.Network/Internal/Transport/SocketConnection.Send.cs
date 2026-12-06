@@ -25,9 +25,10 @@ internal sealed partial class SocketConnection
     /// </summary>
     /// <param name="data"></param>
     /// <param name="generation">The connection generation the caller captured; the send is rejected once the pooled instance has been reused for another connection.</param>
+    /// <param name="sendTimeoutMs">Optional socket send timeout in milliseconds (<c>0</c> leaves socket default unchanged).</param>
     /// <exception cref="ArgumentOutOfRangeException"></exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public SendResult Send(ReadOnlySpan<byte> data, int generation)
+    public SendResult Send(ReadOnlySpan<byte> data, int generation, int sendTimeoutMs = 0)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, nameof(SocketConnection));
 
@@ -38,12 +39,12 @@ internal sealed partial class SocketConnection
 
         if (_framing == TransportFraming.VarIntLengthPrefixed)
         {
-            return this.SEND_VARINT(data, generation);
+            return this.SEND_VARINT(data, generation, sendTimeoutMs);
         }
 
         if (data.Length >= s_fragmentOptions.MaxChunkSize)
         {
-            return this.SEND_FRAGMENTED(data, generation);
+            return this.SEND_FRAGMENTED(data, generation, sendTimeoutMs);
         }
 
         long totalLengthLong = (long)data.Length + HeaderSize;
@@ -58,11 +59,20 @@ internal sealed partial class SocketConnection
 
         int totalLength = (int)totalLengthLong;
 
-        return this.SEND_SAFE(data, totalLength, generation);
+        return this.SEND_SAFE(data, totalLength, generation, sendTimeoutMs);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void APPLY_SEND_TIMEOUT_LOCKED(int sendTimeoutMs)
+    {
+        if (sendTimeoutMs > 0 && _socket.SendTimeout != sendTimeoutMs)
+        {
+            _socket.SendTimeout = sendTimeoutMs;
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private SendResult SEND_SAFE(ReadOnlySpan<byte> data, int totalLength, int generation)
+    private SendResult SEND_SAFE(ReadOnlySpan<byte> data, int totalLength, int generation, int sendTimeoutMs)
     {
         /*
          * [Fast Path: Stack Allocation]
@@ -88,6 +98,7 @@ internal sealed partial class SocketConnection
 
                 try
                 {
+                    this.APPLY_SEND_TIMEOUT_LOCKED(sendTimeoutMs);
                     while (sent < frameS.Length)
                     {
                         int n = _socket.Send(frameS[sent..]);
@@ -100,6 +111,10 @@ internal sealed partial class SocketConnection
                         sent += n;
                         _ = Interlocked.Add(ref _bytesSent, n);
                     }
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+                {
+                    result = SendResult.TimedOut;
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode is
                        SocketError.ConnectionReset or
@@ -151,6 +166,7 @@ internal sealed partial class SocketConnection
 
                 try
                 {
+                    this.APPLY_SEND_TIMEOUT_LOCKED(sendTimeoutMs);
                     while (sent < totalLength)
                     {
                         int n = _socket.Send(heapBuf, sent, totalLength - sent, SocketFlags.None);
@@ -163,6 +179,10 @@ internal sealed partial class SocketConnection
                         sent += n;
                         _ = Interlocked.Add(ref _bytesSent, n);
                     }
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+                {
+                    result = SendResult.TimedOut;
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode is
                        SocketError.ConnectionReset or
@@ -401,6 +421,11 @@ internal sealed partial class SocketConnection
             RETURN_IF_POOLED(heapBuf, pooled);
             return ValueTask.FromResult(SendResult.Aborted);
         }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+        {
+            RETURN_IF_POOLED(heapBuf, pooled);
+            return ValueTask.FromResult(SendResult.TimedOut);
+        }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
             RETURN_IF_POOLED(heapBuf, pooled);
@@ -489,7 +514,7 @@ internal sealed partial class SocketConnection
     /// fragment in order.
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2014:Do not use stackalloc in loops", Justification = "<Pending>")]
-    private SendResult SEND_FRAGMENTED(ReadOnlySpan<byte> payload, int generation)
+    private SendResult SEND_FRAGMENTED(ReadOnlySpan<byte> payload, int generation, int sendTimeoutMs)
     {
         if (payload.Length > s_fragmentOptions.MaxPayloadSize)
         {
@@ -559,7 +584,7 @@ internal sealed partial class SocketConnection
                 headerBuffer.CopyTo(frame[HeaderSize..]);
                 payload.Slice(offset, thisChunkSize).CopyTo(frame[(HeaderSize + FragmentHeader.WireSize)..]);
 
-                SendResult res = SEND_RAW_FRAME(frame, generation);
+                SendResult res = SEND_RAW_FRAME(frame, generation, sendTimeoutMs);
                 if (res != SendResult.Success)
                 {
                     return res;
@@ -578,7 +603,7 @@ internal sealed partial class SocketConnection
                     headerBuffer.CopyTo(MemoryExtensions.AsSpan(rented, HeaderSize));
                     payload.Slice(offset, thisChunkSize).CopyTo(MemoryExtensions.AsSpan(rented, HeaderSize + FragmentHeader.WireSize));
 
-                    SendResult res = SEND_RAW_FRAME(rented.AsSpan(0, totalFrameSize), generation);
+                    SendResult res = SEND_RAW_FRAME(rented.AsSpan(0, totalFrameSize), generation, sendTimeoutMs);
                     if (res != SendResult.Success)
                     {
                         return res;
@@ -595,7 +620,7 @@ internal sealed partial class SocketConnection
         return SendResult.Success;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        SendResult SEND_RAW_FRAME(ReadOnlySpan<byte> frame, int generation)
+        SendResult SEND_RAW_FRAME(ReadOnlySpan<byte> frame, int generation, int timeoutMs)
         {
             int sent = 0;
             SendResult result = SendResult.Success;
@@ -610,6 +635,7 @@ internal sealed partial class SocketConnection
 
                 try
                 {
+                    this.APPLY_SEND_TIMEOUT_LOCKED(timeoutMs);
                     while (sent < frame.Length)
                     {
                         int n = _socket.Send(frame[sent..]);
@@ -622,6 +648,10 @@ internal sealed partial class SocketConnection
                         sent += n;
                         _ = Interlocked.Add(ref _bytesSent, n);
                     }
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+                {
+                    result = SendResult.TimedOut;
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode is
                        SocketError.ConnectionReset or

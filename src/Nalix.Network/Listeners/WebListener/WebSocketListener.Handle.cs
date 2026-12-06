@@ -53,9 +53,9 @@ public abstract partial class WebSocketListenerBase
         // Return context to pool since we don't need it for WS handshake
         ObjectPoolManager.Shared.Return(context);
 
-        this.BeginWebSocketHandshake(socket, null, null, 0, 0);
-
-        return new AcceptResult(AcceptConnectionResult.Pending, null);
+        return this.BeginWebSocketHandshake(socket, null, null, 0, 0)
+            ? new AcceptResult(AcceptConnectionResult.Pending, null)
+            : new AcceptResult(AcceptConnectionResult.RejectedByLimiter, null);
     }
 
     [DebuggerStepThrough]
@@ -80,13 +80,40 @@ public abstract partial class WebSocketListenerBase
             ? bytesReceived - headerBytesConsumed
             : 0;
 
-        this.BeginWebSocketHandshake(socket, realEndPoint, receiveBuffer, headerBytesConsumed, extraBytes);
-
-        return new AcceptResult(AcceptConnectionResult.Pending, null);
+        return this.BeginWebSocketHandshake(socket, realEndPoint, receiveBuffer, headerBytesConsumed, extraBytes)
+            ? new AcceptResult(AcceptConnectionResult.Pending, null)
+            : new AcceptResult(AcceptConnectionResult.RejectedByLimiter, null);
     }
 
-    private void BeginWebSocketHandshake(Socket socket, EndPoint? realEndPoint, byte[]? proxyBuffer, int proxyOffset, int proxyBytesReceived)
+    private bool BeginWebSocketHandshake(Socket socket, EndPoint? realEndPoint, byte[]? proxyBuffer, int proxyOffset, int proxyBytesReceived)
     {
+        int maxPendingUpgrades = _wsconfig.MaxPendingUpgrades;
+        lock (_wsUpgradeLock)
+        {
+            if (maxPendingUpgrades > 0 && _pendingUpgradeCount >= maxPendingUpgrades)
+            {
+                this.Metrics.RECORD_LIMITER_REJECTION();
+                try
+                {
+                    if ((realEndPoint ?? socket.RemoteEndPoint) is IPEndPoint ip)
+                    {
+                        _limiter.Release(ip);
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    socket.SendTimeout = 1000;
+                    _ = SendAll(socket, ServiceUnavailableResponse);
+                }
+                catch { }
+
+                SafeCloseSocket(socket);
+                return false;
+            }
+        }
+
         WebSocketUpgradeContext state = ObjectPoolManager.Shared.Get<WebSocketUpgradeContext>();
         state.Socket = socket;
         state.RealEndPoint = realEndPoint;
@@ -116,13 +143,27 @@ public abstract partial class WebSocketListenerBase
 
         lock (_wsUpgradeLock)
         {
+            if (maxPendingUpgrades > 0 && _pendingUpgradeCount >= maxPendingUpgrades)
+            {
+                this.Metrics.RECORD_LIMITER_REJECTION();
+                try
+                {
+                    socket.SendTimeout = 1000;
+                    _ = SendAll(socket, ServiceUnavailableResponse);
+                }
+                catch { }
+
+                this.ReleaseWsUpgradeContext(state, args, success: false);
+                return false;
+            }
+
             this.EnqueueWsUpgradeContext(state);
         }
 
         if (state.BytesReceived > 0)
         {
             this.ProcessWebSocketUpgradeBuffer(socket, state, args);
-            return;
+            return true;
         }
 
         args.SetBuffer(state.Buffer, 0, state.Buffer.Length);
@@ -136,17 +177,19 @@ public abstract partial class WebSocketListenerBase
         {
             if (!this.TryDetachOwnedWsUpgradeContext(state, args))
             {
-                return;
+                return true;
             }
             this.Metrics.RECORD_ERROR();
             this.ReleaseWsUpgradeContext(state, args, success: false);
-            return;
+            return true;
         }
 
         if (!pending)
         {
             this.OnWebSocketReadCompleted(socket, args);
         }
+
+        return true;
     }
 
     internal void OnWebSocketReadCompleted(object? sender, SocketAsyncEventArgs args)
@@ -379,9 +422,7 @@ public abstract partial class WebSocketListenerBase
             // ponytail: fixed 1s timeout guards against a slow/stalled peer blocking this
             // IOCP completion thread indefinitely; make configurable if load demands it.
             socket.SendTimeout = 1000;
-            int sent = socket.Send(responseBuffer[..responseLength], SocketFlags.None);
-
-            if (sent != responseLength)
+            if (!SendAll(socket, responseBuffer[..responseLength]))
             {
                 this.Metrics.RECORD_ERROR();
                 this.ReleaseWsUpgradeContext(state, args, success: false);

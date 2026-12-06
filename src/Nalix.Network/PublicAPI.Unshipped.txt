@@ -209,4 +209,14 @@ Nalix.Network.Listeners.Datagram.DatagramListener.PendingTicketCount.get -> int
 Nalix.Network.Options.DatagramOptions.ReceiveWorkers.get -> int
 Nalix.Network.Options.DatagramOptions.ReceiveWorkers.set -> void
 Nalix.Network.Connections.DatagramConnection.StreamConnectionId.get -> ulong
+Nalix.Network.Options.NetworkSocketOptions.MaxPendingSends.get -> int
+Nalix.Network.Options.NetworkSocketOptions.MaxPendingSends.set -> void
+Nalix.Network.Options.NetworkSocketOptions.SendTimeoutMs.get -> int
+Nalix.Network.Options.NetworkSocketOptions.SendTimeoutMs.set -> void
+Nalix.Network.Options.NetworkWebSocketOptions.MaxPendingSends.get -> int
+Nalix.Network.Options.NetworkWebSocketOptions.MaxPendingSends.set -> void
+Nalix.Network.Options.NetworkWebSocketOptions.MaxPendingUpgrades.get -> int
+Nalix.Network.Options.NetworkWebSocketOptions.MaxPendingUpgrades.set -> void
+Nalix.Network.Options.NetworkWebSocketOptions.SendTimeoutMs.get -> int
+Nalix.Network.Options.NetworkWebSocketOptions.SendTimeoutMs.set -> void
 virtual Nalix.Network.Protocols.Protocol.SupportsInlinePostProcessing.get -> bool

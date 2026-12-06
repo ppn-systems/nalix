@@ -100,6 +100,7 @@ internal sealed class TimingWheel : IActivatable
     /// Uses lock striping to minimize contention.
     /// </summary>
     private readonly Lock[] _connectionLocks;
+    private readonly Lock _lifecycleLock = new();
 
     private int _activeListeners;
     private long _tick;
@@ -290,33 +291,35 @@ internal sealed class TimingWheel : IActivatable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, nameof(TimingWheel));
 
-        if (Interlocked.Increment(ref _activeListeners) > 1)
+        lock (_lifecycleLock)
         {
-            return;
-        }
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, nameof(TimingWheel));
 
-        CancellationTokenSource linkedCts = cancellationToken.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-            : new CancellationTokenSource();
-
-        _cts = linkedCts;
-
-        _worker = InstanceManager.Instance.GetOrCreateInstance<TaskManager>().ScheduleWorker(
-            name: $"{TaskNaming.Tags.Time}.{TaskNaming.Tags.Wheel}",
-            group: TaskNaming.Tags.Time,
-            work: async (ctx, ct) => await this.RUN_LOOP(ctx, ct).ConfigureAwait(false),
-            options: new WorkerOptions
+            if (Interlocked.Increment(ref _activeListeners) > 1)
             {
-                Tag = TaskNaming.Tags.Wheel,
-                IdType = SnowflakeType.System,
-                CancellationToken = linkedCts.Token,
-                RetainFor = TimeSpan.Zero
+                return;
             }
-        );
 
-        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Information))
-        {
-            DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Information, new DiagnosticLog("NW.TimingWheelBucket:Activate", $"activated active-listeners={_activeListeners.ToString(CultureInfo.InvariantCulture)} wheel-size={_wheelSize.ToString(CultureInfo.InvariantCulture)} tick-ms={_tickMs.ToString(CultureInfo.InvariantCulture)} idle-timeout-ms={_idleTimeoutMs.ToString(CultureInfo.InvariantCulture)} use-mask={_useMask.ToString().ToLowerInvariant()}"));
+            CancellationTokenSource wheelCts = new();
+            _cts = wheelCts;
+
+            _worker = InstanceManager.Instance.GetOrCreateInstance<TaskManager>().ScheduleWorker(
+                name: $"{TaskNaming.Tags.Time}.{TaskNaming.Tags.Wheel}",
+                group: TaskNaming.Tags.Time,
+                work: async (ctx, ct) => await this.RUN_LOOP(ctx, ct).ConfigureAwait(false),
+                options: new WorkerOptions
+                {
+                    Tag = TaskNaming.Tags.Wheel,
+                    IdType = SnowflakeType.System,
+                    CancellationToken = wheelCts.Token,
+                    RetainFor = TimeSpan.Zero
+                }
+            );
+
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Information))
+            {
+                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Information, new DiagnosticLog("NW.TimingWheelBucket:Activate", $"activated active-listeners={_activeListeners.ToString(CultureInfo.InvariantCulture)} wheel-size={_wheelSize.ToString(CultureInfo.InvariantCulture)} tick-ms={_tickMs.ToString(CultureInfo.InvariantCulture)} idle-timeout-ms={_idleTimeoutMs.ToString(CultureInfo.InvariantCulture)} use-mask={_useMask.ToString().ToLowerInvariant()}"));
+            }
         }
     }
 
@@ -327,26 +330,32 @@ internal sealed class TimingWheel : IActivatable
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void Deactivate(CancellationToken cancellationToken = default)
     {
-        int count = Interlocked.Decrement(ref _activeListeners);
-        if (count > 0)
+        CancellationTokenSource? cts;
+        IWorkerHandle? worker;
+        lock (_lifecycleLock)
         {
-            return;
+            int count = Interlocked.Decrement(ref _activeListeners);
+            if (count > 0)
+            {
+                return;
+            }
+
+            // Clip to zero in case of mismatched Deactivate calls
+            if (count < 0)
+            {
+                _ = Interlocked.Exchange(ref _activeListeners, 0);
+                return;
+            }
+
+            cts = Interlocked.Exchange(ref _cts, null);
+            if (cts is null)
+            {
+                return;
+            }
+
+            worker = Interlocked.Exchange(ref _worker, null);
         }
 
-        // Clip to zero in case of mismatched Deactivate calls
-        if (count < 0)
-        {
-            _ = Interlocked.Exchange(ref _activeListeners, 0);
-            return;
-        }
-
-        CancellationTokenSource? cts = Interlocked.Exchange(ref _cts, null);
-        if (cts is null)
-        {
-            return;
-        }
-
-        IWorkerHandle? worker = Interlocked.Exchange(ref _worker, null);
         bool loopStopped = true;
         if (worker != null)
         {

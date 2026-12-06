@@ -60,8 +60,20 @@ public sealed partial class DatagramListener
 
             _socket = this.CreateSocket();
             Socket socket = _socket;
+            _cancelReg.Dispose();
+            _cancelReg = default;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             CancellationToken token = _cts.Token;
+            if (cancellationToken.CanBeCanceled)
+            {
+                _cancelReg = cancellationToken.Register(static s =>
+                {
+                    if (s is DatagramListener self)
+                    {
+                        _ = ThreadPool.UnsafeQueueUserWorkItem(static state => ((DatagramListener)state!).Deactivate(CancellationToken.None), self);
+                    }
+                }, this);
+            }
 
             TaskManager tasks = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
             IWorkerHandle[] workers = new IWorkerHandle[_options.ReceiveWorkers];
@@ -435,6 +447,8 @@ public sealed partial class DatagramListener
     /// <summary>Stops the workers and the sweep, cancels and closes the socket.</summary>
     private void ReleaseResources()
     {
+        _cancelReg.Dispose();
+        _cancelReg = default;
         Interlocked.Exchange(ref _sweepJob, null)?.Dispose();
         _timingWheel.Deactivate();
 

@@ -61,7 +61,9 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
 
     private int _transportDisposed;
     private int _receiveStarted;
+    private int _pendingSends;
     private Task? _receiveLoopTask;
+    private CancellationTokenSource? _sendTimeoutCts;
 
     // The close status sent when the connection closes; 0 until a caller picks one (NormalClosure is the default).
     private int _closeStatus;
@@ -136,32 +138,47 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
             return default;
         }
 
+        int maxPending = _wsOptions.MaxPendingSends;
+        if (!this.TryEnterPendingSend(maxPending))
+        {
+            return ValueTask.FromException(new NetworkException($"WebSocket send queue limit ({maxPending}) exceeded."));
+        }
+
+        int timeoutMs = _wsOptions.SendTimeoutMs;
+
         // WebSockets handle framing natively, so we just send the message as binary.
         // A SemaphoreSlim is used because WebSocket.SendAsync doesn't support concurrent calls.
         if (!cancellationToken.IsCancellationRequested && this.SendLock.Wait(0, cancellationToken))
         {
-            ValueTask vt;
-            try
+            if (timeoutMs <= 0)
             {
-                vt = this.SEND_CORE_ASYNC(message, cancellationToken);
-            }
-            catch
-            {
-                _ = this.SendLock.Release();
-                throw;
+                ValueTask vt;
+                try
+                {
+                    vt = this.SEND_CORE_ASYNC(message, cancellationToken);
+                }
+                catch
+                {
+                    _ = this.SendLock.Release();
+                    _ = Interlocked.Decrement(ref _pendingSends);
+                    throw;
+                }
+
+                if (vt.IsCompletedSuccessfully)
+                {
+                    _ = this.SendLock.Release();
+                    _ = Interlocked.Decrement(ref _pendingSends);
+                    this.TriggerPostProcessEvent();
+                    return default;
+                }
+
+                return AWAIT_WITH_RELEASE_ASYNC(this, vt);
             }
 
-            if (vt.IsCompletedSuccessfully)
-            {
-                _ = this.SendLock.Release();
-                this.TriggerPostProcessEvent();
-                return default;
-            }
-
-            return AWAIT_WITH_RELEASE_ASYNC(this, vt);
+            return AWAIT_HOLDING_LOCK_WITH_TIMEOUT_ASYNC(this, message, timeoutMs, cancellationToken);
         }
 
-        return AWAIT_ACQUIRE_AND_SEND_ASYNC(this, message, cancellationToken);
+        return AWAIT_ACQUIRE_AND_SEND_ASYNC(this, message, timeoutMs, cancellationToken);
 
         // The post-send event runs after the lock is released, so a handler never runs under the write lock.
         static async ValueTask AWAIT_WITH_RELEASE_ASYNC(WebSocketConnection connection, ValueTask vt)
@@ -173,25 +190,146 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
             finally
             {
                 _ = connection.SendLock.Release();
+                _ = Interlocked.Decrement(ref connection._pendingSends);
             }
 
             connection.TriggerPostProcessEvent();
         }
 
-        static async ValueTask AWAIT_ACQUIRE_AND_SEND_ASYNC(WebSocketConnection connection, ReadOnlyMemory<byte> msg, CancellationToken ct)
+        static async ValueTask AWAIT_HOLDING_LOCK_WITH_TIMEOUT_ASYNC(WebSocketConnection connection, ReadOnlyMemory<byte> msg, int timeoutMs, CancellationToken ct)
         {
-            await connection.SendLock.WaitAsync(ct).ConfigureAwait(false);
+            CancellationTokenSource? timeoutCts = connection.AcquireTimeoutCts(timeoutMs, ct, out bool pooled);
+            CancellationToken effectiveToken = timeoutCts?.Token ?? ct;
             try
             {
-                await connection.SEND_CORE_ASYNC(msg, ct).ConfigureAwait(false);
+                await connection.SEND_CORE_ASYNC(msg, effectiveToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
+            {
+                throw new TimeoutException("WebSocket send timed out.");
             }
             finally
             {
+                connection.ReleaseTimeoutCts(timeoutCts, pooled);
                 _ = connection.SendLock.Release();
+                _ = Interlocked.Decrement(ref connection._pendingSends);
             }
 
             connection.TriggerPostProcessEvent();
         }
+
+        static async ValueTask AWAIT_ACQUIRE_AND_SEND_ASYNC(WebSocketConnection connection, ReadOnlyMemory<byte> msg, int timeoutMs, CancellationToken ct)
+        {
+            bool lockTaken = false;
+            try
+            {
+                if (timeoutMs > 0)
+                {
+                    if (!await connection.SendLock.WaitAsync(timeoutMs, ct).ConfigureAwait(false))
+                    {
+                        throw new TimeoutException("Timed out waiting for WebSocket send lock.");
+                    }
+                }
+                else
+                {
+                    await connection.SendLock.WaitAsync(ct).ConfigureAwait(false);
+                }
+
+                lockTaken = true;
+
+                CancellationTokenSource? timeoutCts = connection.AcquireTimeoutCts(timeoutMs, ct, out bool pooled);
+                CancellationToken effectiveToken = timeoutCts?.Token ?? ct;
+                try
+                {
+                    await connection.SEND_CORE_ASYNC(msg, effectiveToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
+                {
+                    throw new TimeoutException("WebSocket send timed out.");
+                }
+                finally
+                {
+                    connection.ReleaseTimeoutCts(timeoutCts, pooled);
+                }
+            }
+            finally
+            {
+                if (lockTaken)
+                {
+                    _ = connection.SendLock.Release();
+                }
+
+                _ = Interlocked.Decrement(ref connection._pendingSends);
+            }
+
+            connection.TriggerPostProcessEvent();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryEnterPendingSend(int maxPending)
+    {
+        int pending = Interlocked.Increment(ref _pendingSends);
+        if (maxPending > 0 && pending > maxPending)
+        {
+            _ = Interlocked.Decrement(ref _pendingSends);
+            return false;
+        }
+
+        return true;
+    }
+
+    private CancellationTokenSource? AcquireTimeoutCts(int timeoutMs, CancellationToken callerToken, out bool pooled)
+    {
+        if (timeoutMs <= 0)
+        {
+            pooled = false;
+            return null;
+        }
+
+        if (!callerToken.CanBeCanceled)
+        {
+            CancellationTokenSource? cts = Interlocked.Exchange(ref _sendTimeoutCts, null);
+            if (cts is null || !cts.TryReset())
+            {
+                cts?.Dispose();
+                cts = new CancellationTokenSource();
+            }
+
+            cts.CancelAfter(timeoutMs);
+            pooled = true;
+            return cts;
+        }
+
+        CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
+        linked.CancelAfter(timeoutMs);
+        pooled = false;
+        return linked;
+    }
+
+    private void ReleaseTimeoutCts(CancellationTokenSource? cts, bool pooled)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        if (pooled)
+        {
+            try
+            {
+                cts.CancelAfter(Timeout.Infinite);
+                if (!this.IsDisposed && Interlocked.CompareExchange(ref _sendTimeoutCts, cts, null) is null)
+                {
+                    return;
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        cts.Dispose();
     }
 
     /// <inheritdoc/>
@@ -396,6 +534,12 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
                     break;
                 }
 
+                if (result.MessageType == WebSocketMessageType.Text)
+                {
+                    violation = WebSocketCloseStatus.InvalidMessageType;
+                    break;
+                }
+
                 owner.AddBytesReceived(result.Count);
                 owner.UpdateLastPingTime();
 
@@ -444,9 +588,11 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            if (false)
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
             {
-                // ex, "[NW.WebSocketConnection] Receive loop error");
+                DiagnosticsEvents.Write(
+                    DiagnosticsEvents.Internal.Warning,
+                    new DiagnosticLog("NW.WebSocketConnection:ReceiveLoop", $"receive-loop-error connection-id={owner.ConnectionId:X16}", ex));
             }
         }
         finally
@@ -493,6 +639,11 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
                     return null;
+                }
+
+                if (result.MessageType == WebSocketMessageType.Text)
+                {
+                    return WebSocketCloseStatus.InvalidMessageType;
                 }
 
                 int nextWritten = checked(written + result.Count);
@@ -555,7 +706,9 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
     /// </summary>
     private async Task CLOSE_FOR_VIOLATION_ASYNC(WebSocket webSocket, WebSocketCloseStatus status, byte[] buffer, int length)
     {
-        const string reason = CloseReasonMessageTooBig;
+        string reason = status == WebSocketCloseStatus.InvalidMessageType
+            ? "Text frames are not supported."
+            : CloseReasonMessageTooBig;
         this.SetCloseStatus(status, reason);
 
         using CancellationTokenSource cts = new(s_closeHandshakeTimeout);
@@ -675,6 +828,8 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
         {
             return;
         }
+
+        Interlocked.Exchange(ref _sendTimeoutCts, null)?.Dispose();
 
         Task? receiveLoopTask = Interlocked.Exchange(ref _receiveLoopTask, null);
         if (receiveLoopTask is not null)

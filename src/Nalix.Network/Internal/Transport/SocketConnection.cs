@@ -128,6 +128,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         Success,
         PeerClosed,
         Aborted,
+        TimedOut,
         Failed,
 
         /// <summary>The session that admitted the send has ended, so nothing was written.</summary>

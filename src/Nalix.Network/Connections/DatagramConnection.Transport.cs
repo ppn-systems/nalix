@@ -142,9 +142,9 @@ public sealed partial class DatagramConnection : IDatagramTransport
 
     /// <summary>Processes a datagram routed to this session by the listener.</summary>
     /// <returns><see langword="true"/> when it authenticated.</returns>
-    internal bool OnDatagram(ReadOnlySpan<byte> datagram, SocketAddress from)
+    internal bool OnDatagram(ReadOnlySpan<byte> datagram, SocketAddress from, bool deferFlush = false)
     {
-        if (!_socket.Receive(datagram, from, out IPEndPoint? newPath))
+        if (!_socket.Receive(datagram, from, out IPEndPoint? newPath, deferFlush))
         {
             return false;
         }
@@ -160,6 +160,9 @@ public sealed partial class DatagramConnection : IDatagramTransport
         this.IncrementBytesReceived(datagram.Length);
         return true;
     }
+
+    /// <summary>Flushes any pending datagrams produced while flush was deferred during promotion.</summary>
+    internal void FlushPending() => _socket.Flush();
 
     /// <summary>
     /// Hands the session the connection guard slot taken for <paramref name="endPoint"/>; the listener releases it

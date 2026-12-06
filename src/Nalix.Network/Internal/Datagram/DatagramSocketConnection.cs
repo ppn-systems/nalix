@@ -172,8 +172,9 @@ internal sealed partial class DatagramSocketConnection : IDatagramEngineHandler,
     /// The session's path when this datagram changed it: the first path when the datagram established the session,
     /// or the new address once a migration (NAT rebinding, a handover) was validated; otherwise <see langword="null"/>.
     /// </param>
+    /// <param name="deferFlush">When <see langword="true"/>, skips flushing produced datagrams until the caller flushes explicitly.</param>
     /// <returns><see langword="true"/> when the datagram authenticated.</returns>
-    public bool Receive(ReadOnlySpan<byte> datagram, SocketAddress from, out IPEndPoint? newPath)
+    public bool Receive(ReadOnlySpan<byte> datagram, SocketAddress from, out IPEndPoint? newPath, bool deferFlush = false)
     {
         bool accepted;
         newPath = null;
@@ -195,7 +196,11 @@ internal sealed partial class DatagramSocketConnection : IDatagramEngineHandler,
             }
         }
 
-        this.Flush();
+        if (!deferFlush)
+        {
+            this.Flush();
+        }
+
         return accepted;
     }
 

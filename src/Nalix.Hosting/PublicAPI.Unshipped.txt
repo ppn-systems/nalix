@@ -10,4 +10,8 @@ Nalix.Hosting.NetworkApplicationBuilder.MapDatagram<TProtocol>() -> Nalix.Hostin
 *REMOVED*Nalix.Hosting.NetworkApplicationBuilder.ListenUdp<TProtocol>() -> Nalix.Hosting.IProtocolBindingBuilder!
 *REMOVED*Nalix.Hosting.NetworkApplicationBuilder.MapUdp<TProtocol>() -> Nalix.Hosting.IProtocolBindingBuilder!
 Nalix.Hosting.Protocols.DefaultFrameProcessor.OnFrameRejected(Nalix.Abstractions.Networking.IConnection! connection, System.ReadOnlySpan<byte> frame) -> void
+Nalix.Hosting.Options.HostingOptions.GracefulDrainTimeoutMs.get -> int
+Nalix.Hosting.Options.HostingOptions.GracefulDrainTimeoutMs.set -> void
+Nalix.Hosting.Options.HostingOptions.ShutdownTimeoutMs.get -> int
+Nalix.Hosting.Options.HostingOptions.ShutdownTimeoutMs.set -> void
 override Nalix.Hosting.Protocols.DefaultProtocol.SupportsInlinePostProcessing.get -> bool
