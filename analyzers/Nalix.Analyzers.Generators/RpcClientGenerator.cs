@@ -152,35 +152,45 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         string interfaceName = symbol.Name;
 
         ImmutableArray<RpcMethodModel>.Builder methods = ImmutableArray.CreateBuilder<RpcMethodModel>();
+        HashSet<string> seenSignatures = new(StringComparer.Ordinal);
 
-        foreach (ISymbol member in symbol.GetMembers())
+        foreach (INamedTypeSymbol iface in new[] { symbol }.Concat(symbol.AllInterfaces))
         {
-            if (member is not IMethodSymbol method || method.MethodKind != MethodKind.Ordinary)
+            foreach (ISymbol member in iface.GetMembers())
             {
-                continue;
-            }
+                if (member is not IMethodSymbol method || method.MethodKind != MethodKind.Ordinary)
+                {
+                    continue;
+                }
 
-            string returnType = method.ReturnType.ToDisplayString();
-            string genericArgument = "";
-            if (method.ReturnType is INamedTypeSymbol namedReturn && namedReturn.TypeArguments.Length > 0)
-            {
-                genericArgument = namedReturn.TypeArguments[0].ToDisplayString();
-            }
+                string sig = $"{method.Name}({string.Join(",", method.Parameters.Select(static p => p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))})";
+                if (!seenSignatures.Add(sig))
+                {
+                    continue;
+                }
 
-            ImmutableArray<RpcParameterModel>.Builder parameters = ImmutableArray.CreateBuilder<RpcParameterModel>();
-            for (int i = 0; i < method.Parameters.Length; i++)
-            {
-                IParameterSymbol param = method.Parameters[i];
-                string paramType = param.Type.ToDisplayString(s_fullyQualifiedNullableFormat);
-                string paramName = param.Name;
-                string defaultVal = param.HasExplicitDefaultValue
-                    ? FormatDefaultValue(param)
-                    : "";
-                RpcParameterKind kind = i == 0 ? RpcParameterKind.Packet : ClassifyParameter(param.Type);
-                parameters.Add(new RpcParameterModel(paramType, paramName, defaultVal, kind));
-            }
+                string returnType = method.ReturnType.ToDisplayString(s_fullyQualifiedNullableFormat);
+                string genericArgument = "";
+                if (method.ReturnType is INamedTypeSymbol namedReturn && namedReturn.TypeArguments.Length > 0)
+                {
+                    genericArgument = StripGlobalPrefix(namedReturn.TypeArguments[0].ToDisplayString(s_fullyQualifiedNullableFormat));
+                }
 
-            methods.Add(new RpcMethodModel(method.Name, returnType, genericArgument, parameters.ToImmutable()));
+                ImmutableArray<RpcParameterModel>.Builder parameters = ImmutableArray.CreateBuilder<RpcParameterModel>();
+                for (int i = 0; i < method.Parameters.Length; i++)
+                {
+                    IParameterSymbol param = method.Parameters[i];
+                    string paramType = param.Type.ToDisplayString(s_fullyQualifiedNullableFormat);
+                    string paramName = param.Name;
+                    string defaultVal = param.HasExplicitDefaultValue
+                        ? FormatDefaultValue(param)
+                        : "";
+                    RpcParameterKind kind = i == 0 ? RpcParameterKind.Packet : ClassifyParameter(param.Type);
+                    parameters.Add(new RpcParameterModel(paramType, paramName, defaultVal, kind));
+                }
+
+                methods.Add(new RpcMethodModel(method.Name, returnType, genericArgument, parameters.ToImmutable()));
+            }
         }
 
         return new RpcServiceModel(interfaceName, interfaceNamespace, methods.ToImmutable());
@@ -251,7 +261,10 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
             _ = sb.AppendLine("}");
         }
 
-        context.AddSource($"{className}.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
+        string nsPrefix = string.IsNullOrEmpty(model.NamespaceName)
+            ? ""
+            : model.NamespaceName.Replace('.', '_') + "_";
+        context.AddSource($"{nsPrefix}{className}.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
 
     private static string StripGlobalPrefix(string typeName)

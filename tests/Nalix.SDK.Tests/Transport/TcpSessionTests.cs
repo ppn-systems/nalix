@@ -316,6 +316,50 @@ public sealed class TcpSessionTests : IDisposable
         _ = await errorTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task ConnectAsync_WhenFirstCallerCancelsCoalescedWait_SecondCallerStillConnects()
+    {
+        int port = TestEnvironment.GetFreePort();
+        TcpListener listener = new(IPAddress.Loopback, port);
+        listener.Start();
+
+        using TcpSession session = new(new TransportOptions
+        {
+            Address = "127.0.0.1",
+            Port = (ushort)port,
+            AutoReconnectEnabled = false,
+            ConnectTimeoutMillis = 5000
+        });
+
+        try
+        {
+            // Hold _connectionLock briefly so Caller A and Caller B coalesce onto the same _connectingTask.
+            SemaphoreSlim connLock = (SemaphoreSlim)typeof(TcpSession).GetField(
+                "_connectionLock",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(session)!;
+            await connLock.WaitAsync(TestContext.Current.CancellationToken);
+
+            using CancellationTokenSource ctsA = new();
+            Task callerA = session.ConnectAsync("127.0.0.1", (ushort)port, ctsA.Token);
+            Task callerB = session.ConnectAsync("127.0.0.1", (ushort)port, TestContext.Current.CancellationToken);
+
+            // Caller A gives up while Caller B still wants the shared connection.
+            await ctsA.CancelAsync();
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => callerA);
+
+            Task<Socket> acceptTask = listener.AcceptSocketAsync();
+            _ = connLock.Release();
+
+            await callerB.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            using Socket serverSide = await acceptTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.True(session.IsConnected);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
     private sealed class AsyncCaptureDispatcher : Nalix.SDK.IThreadDispatcher
     {
         private int _postCount;

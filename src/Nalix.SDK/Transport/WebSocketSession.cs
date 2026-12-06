@@ -137,7 +137,7 @@ public class WebSocketSession : TransportSession
             }
             else
             {
-                connectTask = this.ConnectCoreAsync(effectiveHost, effectivePort, raiseConnected: true, ct);
+                connectTask = this.ConnectCoreAsync(effectiveHost, effectivePort, raiseConnected: true, CancellationToken.None);
                 if (!connectTask.IsCompleted)
                 {
                     _connectingHost = effectiveHost;
@@ -198,7 +198,10 @@ public class WebSocketSession : TransportSession
 
             string scheme = this.WebSocketOptions.UseTls ? "wss" : "ws";
             string path = NormalizeWebSocketPath(this.WebSocketOptions.Path);
-            Uri uri = new($"{scheme}://{effectiveHost}:{effectivePort}{path}");
+            string uriHost = effectiveHost.Contains(':', StringComparison.Ordinal) && !effectiveHost.StartsWith('[')
+                ? $"[{effectiveHost}]"
+                : effectiveHost;
+            Uri uri = new($"{scheme}://{uriHost}:{effectivePort}{path}");
 
             using CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (this.Options.ConnectTimeoutMillis > 0)
@@ -364,10 +367,10 @@ public class WebSocketSession : TransportSession
         {
             try
             {
-                if (socket.State == WebSocketState.Open || socket.State == WebSocketState.CloseReceived || socket.State == WebSocketState.CloseSent)
+                if (socket.State == WebSocketState.Open || socket.State == WebSocketState.CloseReceived)
                 {
                     using CancellationTokenSource cts = new(TimeSpan.FromSeconds(2));
-                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Client disconnected", cts.Token).ConfigureAwait(false);
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Client disconnected", cts.Token).ConfigureAwait(false);
                 }
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))

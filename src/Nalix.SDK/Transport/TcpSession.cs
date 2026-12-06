@@ -125,7 +125,7 @@ public class TcpSession : TransportSession
             }
             else
             {
-                connectTask = this.ConnectCoreAsync(effectiveHost, effectivePort, raiseConnected: true, ct);
+                connectTask = this.ConnectCoreAsync(effectiveHost, effectivePort, raiseConnected: true, CancellationToken.None);
                 if (!connectTask.IsCompleted)
                 {
                     _connectingHost = effectiveHost;
@@ -281,7 +281,17 @@ public class TcpSession : TransportSession
             }
 
             // Inject Proxy Protocol V2 header if configured before triggering connected events
-            _ = await _socket.SendAsync(proxyProtocolV2, SocketFlags.None, connectCts.Token).ConfigureAwait(false);
+            int proxySent = 0;
+            while (proxySent < proxyProtocolV2.Length)
+            {
+                int sentBytes = await _socket.SendAsync(proxyProtocolV2.AsMemory(proxySent), SocketFlags.None, connectCts.Token).ConfigureAwait(false);
+                if (sentBytes == 0)
+                {
+                    throw new System.IO.IOException("Proxy Protocol V2 header transfer closed unexpectedly.");
+                }
+
+                proxySent += sentBytes;
+            }
 
             connected = true;
             this.DispatchEvent(this.OnConnected);

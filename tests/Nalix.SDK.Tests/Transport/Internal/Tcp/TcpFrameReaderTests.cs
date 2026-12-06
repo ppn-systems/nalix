@@ -89,4 +89,81 @@ public sealed class TcpFrameReaderTests
             seqOpts.TcpWindow = prevTcpWindow;
         }
     }
+
+    [Fact]
+    public async Task ReceiveLoopAsync_AfterCompletedLoop_CanStillReassembleFragments()
+    {
+        TransportOptions options = new();
+        using TcpSession session = new(options);
+        int delivered = 0;
+        Exception? fatalError = null;
+        TaskCompletionSource<bool> deliveredTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.OnMessageReceived += (_, _) => _ = Interlocked.Increment(ref delivered);
+
+        using TcpListener listener1 = new(IPAddress.Loopback, 0);
+        listener1.Start();
+        int port1 = ((IPEndPoint)listener1.LocalEndpoint).Port;
+
+        using Socket client1 = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Task<Socket> accept1 = listener1.AcceptSocketAsync();
+        await client1.ConnectAsync(IPAddress.Loopback, port1, TestContext.Current.CancellationToken);
+        using Socket server1 = await accept1.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        server1.Shutdown(SocketShutdown.Both);
+
+        Socket currentSocket = client1;
+        using TcpFrameReader reader = new(
+            () => currentSocket,
+            options,
+            session.State,
+            lease =>
+            {
+                try
+                {
+                    _ = Interlocked.Increment(ref delivered);
+                    _ = deliveredTcs.TrySetResult(true);
+                }
+                finally
+                {
+                    lease.Dispose();
+                }
+            },
+            (ex, _) => fatalError = ex);
+
+        await reader.ReceiveLoopAsync(TestContext.Current.CancellationToken);
+        fatalError = null;
+
+        // Second loop reusing the same TcpFrameReader instance with a fragmented payload.
+        using TcpListener listener2 = new(IPAddress.Loopback, 0);
+        listener2.Start();
+        int port2 = ((IPEndPoint)listener2.LocalEndpoint).Port;
+
+        using Socket client2 = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Task<Socket> accept2 = listener2.AcceptSocketAsync();
+        await client2.ConnectAsync(IPAddress.Loopback, port2, TestContext.Current.CancellationToken);
+        using Socket server2 = await accept2.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        currentSocket = client2;
+
+        byte[] chunkBody = new byte[12];
+        chunkBody.AsSpan().Fill(0x42);
+        chunkBody.AsSpan(0, PacketConstants.HeaderSize).Clear();
+        byte[] fragPayload = new byte[Nalix.Environment.Fragments.FragmentHeader.WireSize + chunkBody.Length];
+        new Nalix.Environment.Fragments.FragmentHeader(streamId: 77, chunkIndex: 0, totalChunks: 1, isLast: true).WriteTo(fragPayload);
+        chunkBody.CopyTo(fragPayload.AsSpan(Nalix.Environment.Fragments.FragmentHeader.WireSize));
+
+        byte[] framed = new byte[TcpSession.HeaderSize + fragPayload.Length];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(framed, (ushort)framed.Length);
+        fragPayload.CopyTo(framed.AsSpan(TcpSession.HeaderSize));
+
+        using CancellationTokenSource cts2 = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        Task loop2 = reader.ReceiveLoopAsync(cts2.Token);
+
+        _ = await server2.SendAsync(framed, SocketFlags.None, TestContext.Current.CancellationToken);
+        _ = await deliveredTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await cts2.CancelAsync();
+        await loop2.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Null(fatalError);
+        Assert.Equal(1, Volatile.Read(ref delivered));
+    }
 }

@@ -83,12 +83,7 @@ internal sealed class TcpFrameSender : IDisposable
     {
         IBufferLease current = lease;
 
-        // Captured once, before anything below can throw. A framing/encryption failure below has
-        // nothing to do with which physical socket is live by the time the catch runs — re-reading
-        // _getSocket() there would report whatever the field points to NOW, which a fast reconnect
-        // racing this call can have already moved to a newer connection's socket. Reporting the
-        // socket THIS call actually started with keeps HandleError's identity check meaningful.
-        Socket originatingSocket = _getSocket();
+        Socket? originatingSocket = null;
 
         // [SECURITY] The caller's lease is the plaintext of an encrypted frame. The pool does not
         // clear arrays on return, so mark it for scrubbing before anything can throw.
@@ -98,6 +93,7 @@ internal sealed class TcpFrameSender : IDisposable
         }
 
         bool lockTaken = false;
+        bool writeStarted = false;
         try
         {
             // The send lock covers encryption as well as the write: frames reach the wire in the order of their
@@ -117,6 +113,10 @@ internal sealed class TcpFrameSender : IDisposable
 
             lockTaken = true;
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+            // Captured after acquiring the send lock so a fast reconnect racing this waiter cannot
+            // cause an error handler or failure path to report or close a stale socket.
+            originatingSocket = _getSocket();
 
             if (encrypt && _sequence.IsApproachingOverflow())
             {
@@ -138,6 +138,7 @@ internal sealed class TcpFrameSender : IDisposable
                 DiagnosticsEvents.Write(DiagnosticsEvents.Frames.Sent, new DiagnosticLog("SDK.TcpFrameSender:Send", $"sent transport=tcp opcode=0x{System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(current.Span):X4} length={current.Length} encrypted={encrypt}"));
             }
 
+            writeStarted = true;
             bool sent = current.Length >= _fragmentOptions.MaxChunkSize
                 ? await this.SEND_FRAGMENTED_ASYNC(current.Memory, sync, ct).ConfigureAwait(false)
                 : await this.SEND_SINGLE_FRAME_ASYNC(current.Memory, sync, ct).ConfigureAwait(false);
@@ -148,6 +149,10 @@ internal sealed class TcpFrameSender : IDisposable
             }
 
             return sent;
+        }
+        catch (OperationCanceledException) when (!lockTaken || !writeStarted)
+        {
+            return false;
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {

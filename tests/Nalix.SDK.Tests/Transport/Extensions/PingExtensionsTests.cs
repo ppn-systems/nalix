@@ -60,5 +60,45 @@ public sealed class PingExtensionsTests : IDisposable
             await app.DeactivateAsync();
         }
     }
+
+    [Fact]
+    public async Task PingAsync_WhenSequenceWrapsThroughUShortMax_SkipsZeroAndSucceeds()
+    {
+        int port = TestEnvironment.GetFreePort();
+        var builder = NetworkApplication.CreateBuilder();
+        builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
+        builder.UseSecureConnections();
+        builder.UseSystemControl();
+        builder.UseTimeSync();
+
+        using NetworkApplication app = builder.Build();
+        await app.ActivateAsync();
+
+        try
+        {
+            using var session = new TcpSession(new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = (ushort)port
+            });
+
+            await session.ConnectAsync();
+#pragma warning disable CS0612
+            await session.HandshakeAsync();
+#pragma warning restore CS0612
+
+            System.Reflection.FieldInfo seqField = typeof(PingExtensions).GetField(
+                "s_pingSequence",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+            seqField.SetValue(null, (int)ushort.MaxValue);
+
+            double rtt = await session.PingAsync(timeoutMs: 1500);
+            Assert.True(rtt >= 0);
+        }
+        finally
+        {
+            await app.DeactivateAsync();
+        }
+    }
     public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
 }

@@ -248,4 +248,47 @@ public sealed class PendingRequestTests
 
         Assert.Equal(0, bogus);
     }
+
+    [Fact]
+    public async Task OnMessageReceived_WhenConcurrentReturnNullsPredicate_DoesNotThrowNullReferenceException()
+    {
+        using RaisableFakeSession session = new();
+        session.EnsureRegistry();
+
+        using BufferLease lease = BufferLease.CopyFrom(new Control().Serialize());
+
+        for (int i = 0; i < 200; i++)
+        {
+            PendingRequest<Control> req = PendingRequest<Control>.Rent(session, _ => false);
+            req.Subscribe();
+            ValueTask<Control> waitTask = req.WaitAsync(0, CancellationToken.None);
+
+            using ManualResetEventSlim go = new(false);
+            Exception? observed = null;
+
+            Task tDeliver = Task.Run(() =>
+            {
+                go.Wait();
+                try
+                {
+                    req.OnMessageReceived(lease);
+                }
+                catch (Exception ex)
+                {
+                    observed = ex;
+                }
+            });
+
+            Task tReturn = Task.Run(() =>
+            {
+                go.Wait();
+                req.Return(wasAwaited: false);
+            });
+
+            go.Set();
+            await Task.WhenAll(tDeliver, tReturn);
+            Assert.Null(observed);
+            _ = waitTask;
+        }
+    }
 }

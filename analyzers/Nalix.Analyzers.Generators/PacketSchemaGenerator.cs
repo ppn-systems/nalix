@@ -477,10 +477,16 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
                 ITypeSymbol[] args = [.. named.TypeArguments];
                 string def = named.OriginalDefinition.ToDisplayString();
 
-                // List<T> / HashSet<T> / Queue<T> / Stack<T>
-                if (def is "System.Collections.Generic.List<T>" or "System.Collections.Generic.HashSet<T>" or "System.Collections.Generic.Queue<T>" or "System.Collections.Generic.Stack<T>")
+                // List<T> / HashSet<T> / Queue<T> / Stack<T> / IReadOnlyList<T>
+                if (def is "System.Collections.Generic.List<T>" or "System.Collections.Generic.HashSet<T>" or "System.Collections.Generic.Queue<T>" or "System.Collections.Generic.Stack<T>" or "System.Collections.Generic.IReadOnlyList<T>")
                 {
                     return BUILD_SEQUENCE_SIZE_EXPRESSION(args[0], accessor, countProperty: "Count");
+                }
+
+                // ImmutableArray<T>
+                if (def == "System.Collections.Immutable.ImmutableArray<T>")
+                {
+                    return BUILD_IMMUTABLE_ARRAY_SIZE_EXPRESSION(args[0], accessor);
                 }
 
                 // Dictionary<TKey, TValue>
@@ -686,6 +692,35 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
 
         // Dynamic elements — recursive
         return $"({nullCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {BUILD_SIZE_EXPRESSION(elemType, "item")}; return _s; }}))())";
+    }
+
+    private static string BUILD_IMMUTABLE_ARRAY_SIZE_EXPRESSION(ITypeSymbol elemType, string accessor)
+    {
+        string defaultCheck = $"{accessor}.IsDefault";
+        int elemFixed = GET_FIXED_SIZE(elemType);
+
+        if (elemFixed > 0)
+        {
+            return $"({defaultCheck} ? 4 : 4 + ({accessor}.Length * {elemFixed}))";
+        }
+
+        if (elemType.SpecialType == SpecialType.System_String)
+        {
+            return $"({defaultCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var _str in {accessor}) _s += _str is null ? 4 : 4 + global::System.Text.Encoding.UTF8.GetByteCount(_str); return _s; }}))())";
+        }
+
+        if (elemType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableElem)
+        {
+            ITypeSymbol inner = nullableElem.TypeArguments[0];
+            int innerFixed = GET_FIXED_SIZE(inner);
+            string perItemExpr = innerFixed > 0
+                ? $"(item.HasValue ? 1 + {innerFixed} : 1)"
+                : $"(item.HasValue ? 1 + {BUILD_SIZE_EXPRESSION(inner, "item.Value")} : 1)";
+
+            return $"({defaultCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {perItemExpr}; return _s; }}))())";
+        }
+
+        return $"({defaultCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {BUILD_SIZE_EXPRESSION(elemType, "item")}; return _s; }}))())";
     }
 
     private static string BUILD_DICTIONARY_SIZE_EXPRESSION(ITypeSymbol keyType, ITypeSymbol valueType, string accessor)

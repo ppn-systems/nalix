@@ -113,4 +113,41 @@ public sealed class PacketSchemaGeneratorTests
         Assert.Contains("this._transientCounter = default;", packetSource.Text);
         Assert.DoesNotContain("this.PreservedSlot =", packetSource.Text);
     }
+
+    [Fact]
+    public void Generate_ReadOnlyListAndImmutableArrayMembers_EmitsDynamicLengthExpression()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using System.Collections.Immutable;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+            using Nalix.Codec.Serialization;
+
+            namespace GenHarness.Schema;
+
+            [Packet]
+            [SerializePackable(SerializeLayout.Explicit)]
+            public sealed partial class CollectionLengthsPacket : PacketBase<CollectionLengthsPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6004;
+
+                [SerializeOrder(0)]
+                public IReadOnlyList<int> Ids { get; set; } = [];
+
+                [SerializeOrder(1)]
+                public ImmutableArray<byte> Payload { get; set; } = ImmutableArray<byte>.Empty;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("CollectionLengthsPacket"));
+        Assert.Contains(".Ids.Count * 4", text);
+        Assert.Contains(".Payload.Length", text);
+    }
 }

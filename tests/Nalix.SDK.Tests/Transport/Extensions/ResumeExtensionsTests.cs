@@ -314,6 +314,67 @@ TestEnvironment.SetupCertificate();
             await app.DeactivateAsync();
         }
     }
+
+    [Fact]
+    public async Task ResumeSessionAsync_WhenResponseProofUsesAdjacentTimeWindow_AcceptsResponse()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
+
+        ulong token = Snowflake.NewId(SnowflakeType.Session).ToUInt64();
+        byte[] secretBytes = new byte[32];
+        secretBytes[0] = 0x55;
+        Bytes32 secret = new(secretBytes);
+
+        Task serverTask = Task.Run(async () =>
+        {
+            using System.Net.Sockets.TcpClient client = await listener.AcceptTcpClientAsync();
+            using System.Net.Sockets.NetworkStream stream = client.GetStream();
+
+            byte[] lenBuf = new byte[2];
+            await stream.ReadExactlyAsync(lenBuf);
+            int reqLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(lenBuf);
+            byte[] reqBytes = new byte[reqLen - 2];
+            await stream.ReadExactlyAsync(reqBytes);
+
+            ulong newToken = token + 1;
+            long prevWindow = (Nalix.Environment.Time.Clock.UnixSecondsNow() / 30) - 1;
+            byte[] msg = new byte[16];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(msg, newToken);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(msg.AsSpan(8), prevWindow);
+            byte[] proof = new byte[32];
+            Nalix.Codec.Security.Hashing.HmacKeccak256.Compute(secret.AsSpan(), msg, proof);
+
+            using SessionResume ack = new();
+            ack.Initialize(SessionResumeStage.RESPONSE, newToken, ProtocolReason.NONE, new Bytes32(proof));
+            byte[] body = ack.Serialize();
+            byte[] framed = new byte[2 + body.Length];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(framed, (ushort)framed.Length);
+            body.CopyTo(framed, 2);
+            await stream.WriteAsync(framed);
+            await stream.FlushAsync();
+        }, TestContext.Current.CancellationToken);
+
+        using TcpSession session = new(new TransportOptions
+        {
+            Address = "127.0.0.1",
+            Port = port,
+            AutoReconnectEnabled = false,
+            ResumeTimeoutMillis = 5000
+        });
+        session.State.Secret = secret;
+        session.State.SessionToken = token;
+        session.State.EncryptionEnabled = false;
+
+        await session.ConnectAsync("127.0.0.1", port, TestContext.Current.CancellationToken);
+#pragma warning disable CS0612
+        ProtocolReason reason = await session.ResumeSessionAsync(TestContext.Current.CancellationToken);
+#pragma warning restore CS0612
+
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(ProtocolReason.NONE, reason);
+    }
     public class RobustIntegrationTestProtocol : IntegrationTestProtocol
     {
         private readonly IConnectionHub _hub;

@@ -171,7 +171,7 @@ internal sealed class TcpFrameReader : IDisposable
         }
         finally
         {
-            _fragmentAssembler.Dispose();
+            _fragmentAssembler.Clear();
         }
     }
 

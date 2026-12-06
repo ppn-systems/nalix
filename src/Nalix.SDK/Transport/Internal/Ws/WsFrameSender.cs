@@ -69,12 +69,7 @@ internal sealed class WsFrameSender : IDisposable
     {
         IBufferLease current = lease;
 
-        // Captured once, before anything below can throw. A framing/encryption failure below has
-        // nothing to do with which physical socket is live by the time the catch runs — re-reading
-        // _getSocket() there would report whatever the field points to NOW, which a fast reconnect
-        // racing this call can have already moved to a newer connection's socket. Reporting the
-        // socket THIS call actually started with keeps HandleError's identity check meaningful.
-        ClientWebSocket originatingSocket = _getSocket();
+        ClientWebSocket? originatingSocket = null;
 
         // [SECURITY] The caller's lease is the plaintext of an encrypted frame. The pool does not
         // clear arrays on return, so mark it for scrubbing before anything can throw.
@@ -84,6 +79,7 @@ internal sealed class WsFrameSender : IDisposable
         }
 
         bool lockTaken = false;
+        bool writeStarted = false;
         try
         {
             // The send lock covers encryption as well as the write: frames reach the wire in the order of their
@@ -101,6 +97,10 @@ internal sealed class WsFrameSender : IDisposable
             }
 
             lockTaken = true;
+
+            // Captured after acquiring the send lock so a fast reconnect racing this waiter cannot
+            // cause us to send on or report a stale ClientWebSocket.
+            originatingSocket = _getSocket();
 
             if (encrypt && _sequence.IsApproachingOverflow())
             {
@@ -124,6 +124,7 @@ internal sealed class WsFrameSender : IDisposable
                 DiagnosticsEvents.Write(DiagnosticsEvents.Frames.Sent, new DiagnosticLog("SDK.WsFrameSender:Send", $"sent transport=websocket opcode=0x{System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(current.Span):X4} length={current.Length} encrypted={encrypt}"));
             }
 
+            writeStarted = true;
             bool sent = sync
                 ? this.SEND_RAW(current.Memory, originatingSocket)
                 : await this.SEND_RAW_ASYNC(current.Memory, originatingSocket, ct).ConfigureAwait(false);
@@ -134,6 +135,10 @@ internal sealed class WsFrameSender : IDisposable
             }
 
             return sent;
+        }
+        catch (OperationCanceledException) when (!lockTaken || !writeStarted)
+        {
+            return false;
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {

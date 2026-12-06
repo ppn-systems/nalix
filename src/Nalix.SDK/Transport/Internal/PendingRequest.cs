@@ -306,6 +306,11 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         // The session invokes observers outside its lock, so this request may be returned and re-rented while
         // the predicate runs. Remember which use of the instance this frame was dispatched to.
         int use = this.CurrentUse;
+        Func<TPkt, bool>? predicate = Volatile.Read(ref _predicate);
+        if (predicate is null)
+        {
+            return;
+        }
 
         ref readonly PacketHeader header = ref buffer.Span.AsHeaderRef();
         if (header.OpCode != _opcode)
@@ -336,7 +341,7 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
 
                 try
                 {
-                    matches = _predicate!(typed);
+                    matches = predicate(typed);
                 }
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                 {
