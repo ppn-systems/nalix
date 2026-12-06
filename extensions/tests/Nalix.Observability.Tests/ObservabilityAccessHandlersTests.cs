@@ -87,6 +87,43 @@ public sealed class ObservabilityAccessHandlersTests : IDisposable
         Assert.Equal(PermissionLevel.OBSERVER, connection.Level);
     }
 
+    [Fact]
+    public async Task HandleAsync_WhenConnectionAlreadyHigherPrivilege_DoesNotDowngradeToObserver()
+    {
+        Bytes32 key = _scope.WriteAndLoadRandomKey();
+        using ObservabilityAccess request = PacketBase<ObservabilityAccess>.Create();
+        request.Initialize(ObservabilityAccessStage.REQUEST, accessKey: key);
+        IConnection connection = Substitute.For<IConnection>();
+        connection.Level = PermissionLevel.SUPERVISOR;
+
+        using ObservabilityAccess response = await ObservabilityAccessHandlers.HandleAsync(CreateContext(request, connection));
+
+        Assert.Equal(ProtocolReason.NONE, response.Reason);
+        Assert.Equal(PermissionLevel.SUPERVISOR, connection.Level);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenRepeatedWrongKeyAttempts_ThrottlesSubsequentAttempts()
+    {
+        _ = _scope.WriteAndLoadRandomKey();
+        Bytes32 wrongKey = new(RandomNumberGenerator.GetBytes(Bytes32.Size));
+        IConnection connection = Substitute.For<IConnection>();
+        connection.Attributes.Returns(new Nalix.Framework.Memory.Objects.ObjectMap<Nalix.Abstractions.AttributeKey, object>());
+
+        for (int i = 0; i < 5; i++)
+        {
+            using ObservabilityAccess bad = PacketBase<ObservabilityAccess>.Create();
+            bad.Initialize(ObservabilityAccessStage.REQUEST, accessKey: wrongKey);
+            using ObservabilityAccess resp = await ObservabilityAccessHandlers.HandleAsync(CreateContext(bad, connection));
+            Assert.Equal(ProtocolReason.UNAUTHORIZED, resp.Reason);
+        }
+
+        using ObservabilityAccess blockedReq = PacketBase<ObservabilityAccess>.Create();
+        blockedReq.Initialize(ObservabilityAccessStage.REQUEST, accessKey: wrongKey);
+        using ObservabilityAccess blockedResp = await ObservabilityAccessHandlers.HandleAsync(CreateContext(blockedReq, connection));
+        Assert.Equal(ProtocolReason.RATE_LIMITED, blockedResp.Reason);
+    }
+
     private static IPacketContext<ObservabilityAccess> CreateContext(ObservabilityAccess packet, IConnection connection)
     {
         IPacketContext<ObservabilityAccess> context = Substitute.For<IPacketContext<ObservabilityAccess>>();

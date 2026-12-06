@@ -179,6 +179,7 @@ public static partial class SessionHandlers
         SessionSnapshot snapshot = session.Snapshot;
 
         connection.Level = snapshot.Level;
+        connection.UserId = snapshot.UserId;
         connection.Secret = snapshot.Secret;
         connection.Algorithm = snapshot.Algorithm;
 

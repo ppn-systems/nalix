@@ -43,6 +43,18 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
     // is only ever a hint, the real expiry is re-checked against _store before anything is removed.
     private readonly ConcurrentDictionary<long, ConcurrentDictionary<ulong, byte>> _expiryBuckets = new();
 
+    private readonly Lock[] _tokenLocks = CreateTokenLocks();
+
+    private static Lock[] CreateTokenLocks()
+    {
+        Lock[] locks = new Lock[64];
+        for (int i = 0; i < locks.Length; i++)
+        {
+            locks[i] = new Lock();
+        }
+        return locks;
+    }
+
     private int _maxSessions = DefaultMaxSessions;
     private long _totalStored;
     private long _totalConsumed;
@@ -112,10 +124,19 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
                         {
                             self.IndexExpiry(token, entry.Snapshot.ExpiresAtUnixMilliseconds);
                         }
-                        else if (((ICollection<KeyValuePair<ulong, SessionEntry>>)self._store).Remove(new KeyValuePair<ulong, SessionEntry>(token, entry)))
+                        else
                         {
-                            _ = Interlocked.Increment(ref self._totalExpired);
-                            entry.Return();
+                            lock (self._tokenLocks[token & 63])
+                            {
+                                if (self._store.TryGetValue(token, out SessionEntry? current) &&
+                                    ReferenceEquals(current, entry) &&
+                                    current.Snapshot.ExpiresAtUnixMilliseconds <= now &&
+                                    ((ICollection<KeyValuePair<ulong, SessionEntry>>)self._store).Remove(new KeyValuePair<ulong, SessionEntry>(token, current)))
+                                {
+                                    _ = Interlocked.Increment(ref self._totalExpired);
+                                    current.Return();
+                                }
+                            }
                         }
                     }
 
@@ -137,16 +158,14 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
 
         ulong token = entry.Snapshot.SessionToken;
 
-        while (true)
+        int maxSessions = this.MaxSessions;
+        if (_store.Count >= maxSessions && !_store.ContainsKey(token))
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            this.EvictForCapacity(maxSessions);
+        }
 
-            int maxSessions = this.MaxSessions;
-            if (_store.Count >= maxSessions && !_store.ContainsKey(token))
-            {
-                this.EvictForCapacity(maxSessions);
-            }
-
+        lock (_tokenLocks[token & 63])
+        {
             if (_store.TryAdd(token, entry))
             {
                 _ = Interlocked.Increment(ref _totalStored);
@@ -154,25 +173,31 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
                 return ValueTask.CompletedTask;
             }
 
-            if (!_store.TryGetValue(token, out SessionEntry? current))
+            if (_store.TryGetValue(token, out SessionEntry? current))
             {
-                continue;
-            }
+                // Already stored this exact reference for the token.
+                if (ReferenceEquals(current, entry))
+                {
+                    return ValueTask.CompletedTask;
+                }
 
-            // Already stored this exact reference for the token.
-            if (ReferenceEquals(current, entry))
-            {
-                return ValueTask.CompletedTask;
+                if (_store.TryUpdate(token, entry, current))
+                {
+                    _ = Interlocked.Increment(ref _totalStored);
+                    this.IndexExpiry(token, entry.Snapshot.ExpiresAtUnixMilliseconds);
+                    current.Return();
+                    return ValueTask.CompletedTask;
+                }
             }
-
-            if (_store.TryUpdate(token, entry, current))
+            else if (_store.TryAdd(token, entry))
             {
                 _ = Interlocked.Increment(ref _totalStored);
                 this.IndexExpiry(token, entry.Snapshot.ExpiresAtUnixMilliseconds);
-                current.Return();
                 return ValueTask.CompletedTask;
             }
         }
+
+        return ValueTask.CompletedTask;
     }
 
     private void EvictForCapacity(int maxSessions)
@@ -181,11 +206,20 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
 
         foreach (KeyValuePair<ulong, SessionEntry> kvp in _store)
         {
-            if (kvp.Value.Snapshot.ExpiresAtUnixMilliseconds <= now &&
-                ((ICollection<KeyValuePair<ulong, SessionEntry>>)_store).Remove(kvp))
+            if (kvp.Value.Snapshot.ExpiresAtUnixMilliseconds <= now)
             {
-                _ = Interlocked.Increment(ref _totalExpired);
-                kvp.Value.Return();
+                lock (_tokenLocks[kvp.Key & 63])
+                {
+                    if (_store.TryGetValue(kvp.Key, out SessionEntry? live) &&
+                        ReferenceEquals(live, kvp.Value) &&
+                        live.Snapshot.ExpiresAtUnixMilliseconds <= now &&
+                        ((ICollection<KeyValuePair<ulong, SessionEntry>>)_store).Remove(new KeyValuePair<ulong, SessionEntry>(kvp.Key, live)))
+                    {
+                        _ = Interlocked.Increment(ref _totalExpired);
+                        live.Return();
+                    }
+                }
+
                 if (_store.Count < maxSessions)
                 {
                     return;
@@ -193,9 +227,16 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
             }
         }
 
+        int currentCount = _store.Count;
+        if (currentCount < maxSessions)
+        {
+            return;
+        }
+
         // Nothing has expired yet: drop the sessions closest to expiring (the oldest ones), never an
         // arbitrary entry, so a flood of new sessions cannot push out long-lived valid ones first.
-        while (_store.Count >= maxSessions)
+        int excess = currentCount - maxSessions + 1;
+        if (excess == 1)
         {
             KeyValuePair<ulong, SessionEntry> oldest = default;
             bool found = false;
@@ -209,15 +250,44 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
                 }
             }
 
-            if (!found)
+            if (found)
             {
-                return;
+                lock (_tokenLocks[oldest.Key & 63])
+                {
+                    if (_store.TryGetValue(oldest.Key, out SessionEntry? live) &&
+                        ReferenceEquals(live, oldest.Value) &&
+                        ((ICollection<KeyValuePair<ulong, SessionEntry>>)_store).Remove(new KeyValuePair<ulong, SessionEntry>(oldest.Key, live)))
+                    {
+                        _ = Interlocked.Increment(ref _totalExpired);
+                        live.Return();
+                    }
+                }
             }
 
-            if (((ICollection<KeyValuePair<ulong, SessionEntry>>)_store).Remove(oldest))
+            return;
+        }
+
+        // Bulk capacity drop: single O(N log N) snapshot & sort instead of O(N^2) repeated scans.
+        List<(ulong Token, long ExpiresAt, SessionEntry Entry)> ordered = new(currentCount);
+        foreach (KeyValuePair<ulong, SessionEntry> kvp in _store)
+        {
+            ordered.Add((kvp.Key, kvp.Value.Snapshot.ExpiresAtUnixMilliseconds, kvp.Value));
+        }
+
+        ordered.Sort(static (a, b) => a.ExpiresAt.CompareTo(b.ExpiresAt));
+
+        for (int i = 0; i < ordered.Count && _store.Count >= maxSessions; i++)
+        {
+            (ulong evictToken, _, SessionEntry evictEntry) = ordered[i];
+            lock (_tokenLocks[evictToken & 63])
             {
-                _ = Interlocked.Increment(ref _totalExpired);
-                oldest.Value.Return();
+                if (_store.TryGetValue(evictToken, out SessionEntry? live) &&
+                    ReferenceEquals(live, evictEntry) &&
+                    ((ICollection<KeyValuePair<ulong, SessionEntry>>)_store).Remove(new KeyValuePair<ulong, SessionEntry>(evictToken, live)))
+                {
+                    _ = Interlocked.Increment(ref _totalExpired);
+                    live.Return();
+                }
             }
         }
     }
@@ -230,10 +300,10 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ValueTask<SessionScope> ConsumeAsync(ulong sessionToken, Func<SessionEntry, bool>? predicate = null, CancellationToken cancellationToken = default)
     {
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
+        lock (_tokenLocks[sessionToken & 63])
+        {
             if (!_store.TryGetValue(sessionToken, out SessionEntry? entry))
             {
                 return ValueTask.FromResult(new SessionScope(null));
@@ -245,10 +315,9 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
                 {
                     _ = Interlocked.Increment(ref _totalExpired);
                     entry.Return();
-                    return ValueTask.FromResult(new SessionScope(null));
                 }
 
-                continue;
+                return ValueTask.FromResult(new SessionScope(null));
             }
 
             if (predicate is not null && !predicate(entry))
@@ -261,6 +330,8 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
                 _ = Interlocked.Increment(ref _totalConsumed);
                 return ValueTask.FromResult(new SessionScope(entry));
             }
+
+            return ValueTask.FromResult(new SessionScope(null));
         }
     }
 

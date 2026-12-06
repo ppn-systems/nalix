@@ -550,6 +550,13 @@ public abstract partial class WebSocketListenerBase
             }
         }
 
+        if (System.Threading.Interlocked.Exchange(ref state.BufferReturned, 1) == 0 && state.Buffer is { Length: > 0 } buf)
+        {
+            state.Buffer = [];
+            BufferLease.ByteArrayPool.Return(buf);
+        }
+
+        args.SetBuffer(null, 0, 0);
         args.UserToken = null;
         _wsReceiveArgsPool.Push(args);
         return false;
@@ -618,12 +625,13 @@ public abstract partial class WebSocketListenerBase
             this.RELEASE_LIMITER_SLOT(state);
         }
 
-        if (state.Buffer is { Length: > 0 } buf)
+        if (System.Threading.Interlocked.Exchange(ref state.BufferReturned, 1) == 0 && state.Buffer is { Length: > 0 } buf)
         {
             BufferLease.ByteArrayPool.Return(buf);
             state.Buffer = [];
         }
 
+        args.SetBuffer(null, 0, 0);
         args.UserToken = null;
         _wsReceiveArgsPool.Push(args);
 

@@ -94,26 +94,33 @@ public sealed class TunnelSession : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => this.CleanupAsync(waitForPipe: true);
+
+    private async ValueTask CleanupAsync(bool waitForPipe)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        bool firstDispose = Interlocked.Exchange(ref _disposed, 1) == 0;
+
+        if (firstDispose)
         {
-            return;
+            try
+            {
+                await _cts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { }
         }
 
-        try
-        {
-            await _cts.CancelAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { }
-
-        if (_pipeTask is not null)
+        if (waitForPipe && _pipeTask is not null)
         {
             try
             {
                 await _pipeTask.ConfigureAwait(false);
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { }
+        }
+
+        if (!firstDispose)
+        {
+            return;
         }
 
         if (_registry is not null)
@@ -145,7 +152,7 @@ public sealed class TunnelSession : IAsyncDisposable
         }
         finally
         {
-            await this.DisposeAsync().ConfigureAwait(false);
+            await this.CleanupAsync(waitForPipe: false).ConfigureAwait(false);
         }
     }
 }

@@ -106,7 +106,7 @@ public abstract partial class WebSocketListenerBase : TcpListenerBase
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="protocol"/> is <c>null</c>.</exception>
     [DebuggerStepThrough]
     protected WebSocketListenerBase(IProtocol protocol, IConnectionHub hub, IConnectionGuard guard)
-        : base(protocol, hub, guard)
+        : base(ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Port, protocol, hub, guard)
     {
         _wsconfig = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         _forwardedConfig = ConfigurationManager.Instance.Get<ForwardedHeadersOptions>();

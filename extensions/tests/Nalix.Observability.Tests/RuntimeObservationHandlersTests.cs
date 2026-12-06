@@ -271,6 +271,76 @@ public sealed class RuntimeObservationHandlersTests
         }
     }
 
+    [Fact]
+    public async Task HandleAsync_WhenConsumerStopsAfterFirstChunk_DisposesRemainingUnconsumedChunkLeases()
+    {
+        int originalBudget = ObservabilityLimits.PayloadBudget;
+        ReportRegistry.Instance.Register<IReportable>(CoreTelemetryTarget.ConcurrencyGate, new ArrayReportable(items: 40, itemChars: 100));
+        ReportRegistry.Instance.Register<IReportable>(CoreTelemetryTarget.TokenBucketLimiter, new ArrayReportable(items: 40, itemChars: 100));
+
+        var tracker = new TrackingBufferPoolManager();
+        var prevPoolField = typeof(Nalix.Environment.Memory.BufferLease.ByteArrayPool).GetField("s_rentFunc", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        var prevRetField = typeof(Nalix.Environment.Memory.BufferLease.ByteArrayPool).GetField("s_returnFunc", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        var origRent = (Func<int, byte[]>)prevPoolField.GetValue(null)!;
+        var origReturn = (Action<byte[], bool>)prevRetField.GetValue(null)!;
+
+        try
+        {
+            ObservabilityLimits.PayloadBudget = ObservabilityLimits.MinPayloadBytes;
+            Nalix.Environment.Memory.BufferLease.ByteArrayPool.Configure(tracker);
+
+            using RuntimeObservation request = PacketBase<RuntimeObservation>.Create();
+            request.Initialize(RuntimeObservationStage.REQUEST, RuntimeObservationTargets.CONCURRENCY_GATE | RuntimeObservationTargets.TOKEN_BUCKET_LIMITER);
+
+            await using IAsyncEnumerator<RuntimeObservation> enumerator =
+                RuntimeObservationHandlers.HandleAsync(CreateContext(request)).GetAsyncEnumerator();
+
+            Assert.True(await enumerator.MoveNextAsync());
+            using RuntimeObservation first = enumerator.Current;
+            first.ResetForPool();
+            first.Dispose();
+
+            // Cancel/abandon stream early; remaining un-yielded chunks must still be disposed.
+            await enumerator.DisposeAsync();
+            Assert.Equal(0, tracker.ActiveRentCount);
+        }
+        finally
+        {
+            prevPoolField.SetValue(null, origRent);
+            prevRetField.SetValue(null, origReturn);
+            ObservabilityLimits.PayloadBudget = originalBudget;
+            _ = ReportRegistry.Instance.Unregister<IReportable>(CoreTelemetryTarget.ConcurrencyGate);
+            _ = ReportRegistry.Instance.Unregister<IReportable>(CoreTelemetryTarget.TokenBucketLimiter);
+        }
+    }
+
+    private sealed class TrackingBufferPoolManager : Nalix.Abstractions.IBufferPoolManager
+    {
+        private int _active;
+        public int ActiveRentCount => Volatile.Read(ref _active);
+
+        public byte[] Rent(int minimumLength)
+        {
+            _ = Interlocked.Increment(ref _active);
+            return System.Buffers.ArrayPool<byte>.Shared.Rent(minimumLength);
+        }
+
+        public void Return(byte[]? buffer, bool clearArray = false)
+        {
+            if (buffer is not null)
+            {
+                _ = Interlocked.Decrement(ref _active);
+                System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray);
+            }
+        }
+
+        public string GenerateReport() => string.Empty;
+
+        public void WriteReportData(Utf8JsonWriter writer)
+        {
+        }
+    }
+
     private static IPacketContext<RuntimeObservation> CreateContext(RuntimeObservation packet)
     {
         IConnection connection = Substitute.For<IConnection>();

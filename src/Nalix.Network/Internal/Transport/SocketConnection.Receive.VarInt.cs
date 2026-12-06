@@ -113,7 +113,7 @@ internal sealed partial class SocketConnection
                 {
                     int requiredSize = pendingFrameSize.Value;
 
-                    if (requiredSize > s_maxReceiveBufferSize)
+                    if (requiredSize > _maxVarIntPayloadSize + 5)
                     {
                         throw Throw.GetMessageSize();
                     }

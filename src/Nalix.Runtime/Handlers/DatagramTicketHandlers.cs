@@ -46,7 +46,7 @@ public static partial class DatagramTicketHandlers
         ProtocolReason refusal = ProtocolReason.NONE;
         DatagramTicketInfo ticket = default;
 
-        if (!connection.GetRuntimeState().HandshakeEstablished || connection.Secret.IsZero)
+        if (!context.EncryptedOnWire || !connection.GetRuntimeState().HandshakeEstablished || connection.Secret.IsZero)
         {
             refusal = ProtocolReason.UNAUTHENTICATED;
         }

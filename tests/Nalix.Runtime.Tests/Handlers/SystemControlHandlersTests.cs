@@ -164,4 +164,40 @@ public sealed class SystemControlHandlersTests
         connection.FakeTcp.SentMessages.Should().HaveCount(2,
             "first PUBLIC_KEY_REQUEST must succeed after POW_REQUEST, while rapid duplicate PUBLIC_KEY_REQUEST must be rate-limited");
     }
+
+    [Fact]
+    public async Task DatagramTicketHandlers_WhenRequestIsPlaintext_RefusesEvenWhenAuthenticated()
+    {
+        byte[] secretBytes = new byte[32];
+        secretBytes[0] = 0x99;
+        using FakeConnection connection = new()
+        {
+            Secret = new Nalix.Abstractions.Primitives.Bytes32(secretBytes),
+            Level = PermissionLevel.ESTABLISHED
+        };
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(connection, true);
+
+        NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
+        var issuer = NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
+        Nalix.Framework.Injection.InstanceManager.Instance.Register<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>(issuer);
+
+        try
+        {
+            DatagramTicket packet = new();
+            packet.InitializeRequest();
+
+            using PacketContext<DatagramTicket> context = PacketContextFactory.Create(packet, connection, encryptedOnWire: false);
+            await DatagramTicketHandlers.HandleAsync(context);
+
+            Assert.Single(connection.FakeTcp.SentMessages);
+            using DatagramTicket reply = DatagramTicket.Deserialize(connection.FakeTcp.SentMessages[0]);
+            Assert.Equal(DatagramTicketStage.RESPONSE, reply.Stage);
+            Assert.NotEqual(ProtocolReason.NONE, reply.Reason);
+        }
+        finally
+        {
+            _ = Nalix.Framework.Injection.InstanceManager.Instance.RemoveInstance(
+                typeof(Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer));
+        }
+    }
 }

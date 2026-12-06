@@ -146,6 +146,68 @@ public sealed class WebSocketListenerUpgradeOwnershipTests
         guard.Received(1).Release(endpoint);
     }
 
+    [Fact]
+    public void CloseChainOutsideLock_TimedOutContexts_ReturnsRentedBuffer()
+    {
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        using StubWebSocketListener listener = new(Substitute.For<IProtocol>(), Substitute.For<IConnectionHub>(), guard);
+
+        IPEndPoint endpoint = new(IPAddress.Parse("10.0.0.9"), 1009);
+        using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        byte[] rented = Nalix.Environment.Memory.BufferLease.ByteArrayPool.Rent(1024);
+        WebSocketUpgradeContext state = new()
+        {
+            Socket = socket,
+            RealEndPoint = endpoint,
+            Buffer = rented,
+            HandshakeStartTimeTicks = 0,
+        };
+
+        listener.EnqueueWsUpgradeContext(state);
+        WebSocketUpgradeContext? chain = listener.DETACH_TIMED_OUT_WS_UPGRADES(long.MaxValue);
+        listener.CloseChainOutsideLock(chain);
+
+        using SocketAsyncEventArgs args = new() { UserToken = state, SocketError = SocketError.OperationAborted };
+        listener.OnWebSocketReadCompleted(socket, args);
+
+        Assert.Empty(state.Buffer);
+    }
+
+    private sealed class DefaultPortWebSocketListener(IProtocol protocol, IConnectionHub hub, IConnectionGuard guard)
+        : WebSocketListenerBase(protocol, hub, guard)
+    {
+    }
+
+    [Fact]
+    public void Constructor_WithoutExplicitPort_UsesWebSocketOptionsPortInsteadOfTcpPort()
+    {
+        var tcpOpts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Network.Options.NetworkSocketOptions>();
+        var wsOpts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Network.Options.NetworkWebSocketOptions>();
+        ushort prevTcpPort = tcpOpts.Port;
+        ushort prevWsPort = wsOpts.Port;
+
+        try
+        {
+            tcpOpts.Port = 51001;
+            wsOpts.Port = 52002;
+            using DefaultPortWebSocketListener listener = new(
+                Substitute.For<IProtocol>(),
+                Substitute.For<IConnectionHub>(),
+                Substitute.For<IConnectionGuard>());
+
+            ushort boundPort = (ushort)typeof(Nalix.Network.Listeners.Tcp.TcpListenerBase)
+                .GetField("_port", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(listener)!;
+
+            Assert.Equal((ushort)52002, boundPort);
+        }
+        finally
+        {
+            tcpOpts.Port = prevTcpPort;
+            wsOpts.Port = prevWsPort;
+        }
+    }
+
     private static WebSocketUpgradeContext NewContext(Socket socket, IPEndPoint endpoint) => new()
     {
         Socket = socket,

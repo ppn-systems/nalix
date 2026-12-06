@@ -42,7 +42,6 @@ public static partial class Bootstrap
     static Bootstrap()
     {
         s_lock = new();
-        Console.CancelKeyPress += OnProcessExit;
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
         s_serverGC = System.Runtime.GCSettings.IsServerGC ? "Server GC" : "Workstation GC";
     }
@@ -51,7 +50,6 @@ public static partial class Bootstrap
     {
         lock (s_lock)
         {
-            Console.CancelKeyPress -= OnProcessExit;
             AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
 
 

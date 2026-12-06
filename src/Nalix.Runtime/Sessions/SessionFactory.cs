@@ -66,6 +66,7 @@ public sealed class SessionFactory : ISessionFactory
             ExpiresAtUnixMilliseconds = now + (long)_options.SessionTtl.TotalMilliseconds,
             Secret = connection.Secret,
             Algorithm = connection.Algorithm,
+            UserId = connection.UserId,
             Level = connection.Level,
             Attributes = attributes
         };

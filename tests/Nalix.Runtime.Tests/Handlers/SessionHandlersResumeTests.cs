@@ -84,6 +84,25 @@ public sealed class SessionHandlersResumeTests : IDisposable
         Assert.Equal(SavedSendSequence + 1, connection.Transport.SendSequence.Next());
     }
 
+    [Fact]
+    public async Task HandleAsync_WhenUserIdSetOnConnection_PreservesUserIdAcrossSessionSnapshotAndResume()
+    {
+        Bytes32 secret = NewSecret(0x7B);
+        FakeConnection original = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()))
+        {
+            Secret = secret,
+            UserId = "user-42"
+        };
+        SessionFactory factory = new();
+        SessionEntry saved = factory.CreateSession(original);
+        await _store.StoreAsync(saved);
+
+        FakeConnection resumed = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()));
+        await ResumeAsync(resumed, secret, saved.Snapshot.SessionToken);
+
+        Assert.Equal("user-42", resumed.UserId);
+    }
+
     private static Bytes32 NewSecret(byte first)
     {
         byte[] bytes = new byte[Bytes32.Size];
@@ -113,14 +132,15 @@ public sealed class SessionHandlersResumeTests : IDisposable
         await _store.StoreAsync(entry);
     }
 
-    private async Task ResumeAsync(FakeConnection connection, Bytes32 secret)
+    private async Task ResumeAsync(FakeConnection connection, Bytes32 secret, ulong? sessionToken = null)
     {
+        ulong token = sessionToken ?? _sessionToken;
         using SessionResume request = new();
-        request.Initialize(SessionResumeStage.REQUEST, _sessionToken);
+        request.Initialize(SessionResumeStage.REQUEST, token);
 
         Span<byte> messageBytes = stackalloc byte[16];
         Span<byte> proofBytes = stackalloc byte[32];
-        BinaryPrimitives.WriteUInt64LittleEndian(messageBytes, _sessionToken);
+        BinaryPrimitives.WriteUInt64LittleEndian(messageBytes, token);
         BinaryPrimitives.WriteInt64LittleEndian(messageBytes[8..], Clock.UnixSecondsNow() / 30);
         HmacKeccak256.Compute(secret.AsSpan(), messageBytes, proofBytes);
         request.Proof = new Bytes32(proofBytes);

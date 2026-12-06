@@ -58,4 +58,23 @@ public sealed class TcpListenerAcceptContextOwnershipTests
             pool.Return(context);
         }
     }
+
+    [Fact]
+    public async Task BeginAcceptAsync_WhenClientConnectsBeforeAccept_ClearsIsAsyncPendingBeforeReturn()
+    {
+        using Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        listener.Listen(8);
+        int port = ((System.Net.IPEndPoint)listener.LocalEndPoint!).Port;
+
+        using Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await client.ConnectAsync(System.Net.IPAddress.Loopback, port);
+
+        PooledAcceptContext context = new();
+        using Socket accepted = await context.BeginAcceptAsync(listener);
+        accepted.Dispose();
+
+        context.IsAsyncPending.Should().BeFalse();
+        context.ResetForPool();
+    }
 }

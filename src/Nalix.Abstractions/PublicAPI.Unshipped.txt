@@ -100,3 +100,5 @@ Nalix.Abstractions.LeaseRef.Span.get -> System.ReadOnlySpan<byte>
 Nalix.Abstractions.BufferLeaseExtensions
 Nalix.Abstractions.IBufferLease.Generation.get -> int
 static Nalix.Abstractions.BufferLeaseExtensions.AsRef(this Nalix.Abstractions.IBufferLease! lease) -> Nalix.Abstractions.LeaseRef
+Nalix.Abstractions.Networking.Sessions.SessionSnapshot.UserId.get -> string?
+Nalix.Abstractions.Networking.Sessions.SessionSnapshot.UserId.set -> void
