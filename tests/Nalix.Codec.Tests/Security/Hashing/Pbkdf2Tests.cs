@@ -92,4 +92,19 @@ public sealed class Pbkdf2Tests
 
         Assert.NotEqual(hash1, hash2);
     }
+
+    [Fact]
+    public void InternalPBKDF2_WithLargeSalt_AndStackAllocLimit_DoesNotOverflow()
+    {
+        byte[] largeSalt = new byte[4096];
+        for (int i = 0; i < largeSalt.Length; i++)
+        {
+            largeSalt[i] = (byte)(i & 0xFF);
+        }
+
+        // Salt > 256 bytes should be pooled rather than stack-allocated (preventing StackOverflowException on huge salts).
+        using var kdf = new Nalix.Codec.Security.Internal.PBKDF2(largeSalt, iterations: 2, keyLength: 32);
+        byte[] derived = kdf.GenerateKey("password"u8);
+        Assert.Equal(32, derived.Length);
+    }
 }

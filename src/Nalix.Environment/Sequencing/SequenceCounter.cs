@@ -105,14 +105,14 @@ public sealed class SequenceCounter : ISequenceCounter
         uint current = (uint)(state >> 32);
         uint bitmap = (uint)state;
 
-        if (current == 0)
-        {
-            return true;
-        }
-
         if (seq == 0)
         {
             return false;
+        }
+
+        if (current == 0)
+        {
+            return true;
         }
 
         if (seq > current)

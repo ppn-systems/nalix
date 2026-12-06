@@ -5,7 +5,10 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
+using System.Buffers;
 using Nalix.Codec.Security.Hashing;
+using Nalix.Codec.Security.Primitives;
 
 namespace Nalix.Codec.Security.Internal;
 
@@ -202,28 +205,40 @@ internal sealed class PBKDF2 : System.IDisposable
         System.Span<byte> t = stackalloc byte[hLen];
 
         // salt || INT(i)
-        System.Span<byte> si = stackalloc byte[salt.Length + 4];
-        salt.CopyTo(si);
-        WriteInt32BE(blockIndex, si.Slice(salt.Length, 4));
-
-        // U1
-        HmacSha3_256(password, si, u, blockSize);
-        u.CopyTo(t);
-
-        // U2..Uc
-        for (int c = 2; c <= iterations; c++)
+        int siLen = salt.Length + 4;
+        byte[]? rentedSi = salt.Length > 256 ? ArrayPool<byte>.Shared.Rent(siLen) : null;
+        System.Span<byte> si = rentedSi is null ? stackalloc byte[siLen] : rentedSi.AsSpan(0, siLen);
+        try
         {
-            HmacSha3_256(password, u, u, blockSize);
-            for (int i = 0; i < t.Length; i++)
+            salt.CopyTo(si);
+            WriteInt32BE(blockIndex, si.Slice(salt.Length, 4));
+
+            // U1
+            HmacSha3_256(password, si, u, blockSize);
+            u.CopyTo(t);
+
+            // U2..Uc
+            for (int c = 2; c <= iterations; c++)
             {
-                t[i] ^= u[i];
+                HmacSha3_256(password, u, u, blockSize);
+                for (int i = 0; i < t.Length; i++)
+                {
+                    t[i] ^= u[i];
+                }
+            }
+
+            t.CopyTo(output);
+        }
+        finally
+        {
+            MemorySecurity.ZeroMemory(u);
+            MemorySecurity.ZeroMemory(t);
+            MemorySecurity.ZeroMemory(si);
+            if (rentedSi is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rentedSi);
             }
         }
-
-        t.CopyTo(output);
-        u.Clear();
-        t.Clear();
-        si.Clear();
     }
 
     [System.Runtime.CompilerServices.MethodImpl(
@@ -276,10 +291,10 @@ internal sealed class PBKDF2 : System.IDisposable
         hOuter.Absorb(inner);
         hOuter.PadAndSqueeze(output);
 
-        k0.Clear();
-        ipad.Clear();
-        opad.Clear();
-        inner.Clear();
+        MemorySecurity.ZeroMemory(k0);
+        MemorySecurity.ZeroMemory(ipad);
+        MemorySecurity.ZeroMemory(opad);
+        MemorySecurity.ZeroMemory(inner);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(
@@ -308,7 +323,7 @@ internal sealed class PBKDF2 : System.IDisposable
         }
 
         _disposed = true;
-        System.Array.Clear(_salt, 0, _salt.Length);
+        MemorySecurity.ZeroMemory(_salt);
     }
 
     #endregion IDisposable

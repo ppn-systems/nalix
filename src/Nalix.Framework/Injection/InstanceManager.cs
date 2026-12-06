@@ -151,9 +151,6 @@ public sealed partial class InstanceManager : SingletonBase<InstanceManager>, IR
             // Atomic add/replace for concrete type.
             TRY_ADD_OR_REPLACE_ATOMIC_COLLECT(key, instance, typeof(T).Name, prevsToDispose);
 
-            // Invalidate L1 cache (increment monotonic version counter)
-            _ = Interlocked.Increment(ref s_slotsInvalidated);
-
             // Interface registration is fully explicit. We check compile-time service mappings
             // populated by the generated code for any attributes mapped on this type.
             if (s_preRegisteredServiceMappings.TryGetValue(typeof(T), out System.Collections.Generic.List<Type>? serviceTypes))
@@ -168,6 +165,10 @@ public sealed partial class InstanceManager : SingletonBase<InstanceManager>, IR
                     }
                 }
             }
+
+            // Invalidate L1 cache AFTER concrete + interface slots are all updated so concurrent readers
+            // never cache the old (soon-to-be-disposed) interface instance during registration.
+            _ = Interlocked.Increment(ref s_slotsInvalidated);
 
             // Track disposable AFTER instance successfully stored, BEFORE disposing previous,
             // so a previous instance re-stored under another handle is still tracked.

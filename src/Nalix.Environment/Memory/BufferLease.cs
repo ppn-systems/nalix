@@ -417,6 +417,10 @@ public sealed class BufferLease : IBufferLease, IPoolable, IPoolRentable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void OnRent() => Volatile.Write(ref _isRented, 1);
 
+    [StackTraceHidden]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
+    private static void ZERO_MEMORY(Span<byte> buffer) => buffer.Clear();
+
     /// <summary>
     /// Increases the reference count so multiple consumers can hold this lease safely.
     /// </summary>
@@ -434,12 +438,16 @@ public sealed class BufferLease : IBufferLease, IPoolable, IPoolRentable
          */
         while (true)
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _buffer) is null, nameof(BufferLease));
+            ObjectDisposedException.ThrowIf(
+                Volatile.Read(ref _buffer) is null || Volatile.Read(ref _detached) != 0,
+                nameof(BufferLease));
 
             int current = Volatile.Read(ref _refCount);
             if (current <= 0)
             {
-                ObjectDisposedException.ThrowIf(Volatile.Read(ref _buffer) is null, nameof(BufferLease));
+                ObjectDisposedException.ThrowIf(
+                    Volatile.Read(ref _buffer) is null || Volatile.Read(ref _detached) != 0 || current == -1,
+                    nameof(BufferLease));
                 THROW_RETAIN_ERROR(current);
             }
 
@@ -501,7 +509,7 @@ public sealed class BufferLease : IBufferLease, IPoolable, IPoolRentable
         while (true)
         {
             current = Volatile.Read(ref _refCount);
-            if (current <= 0)
+            if (current == 0)
             {
 #if DEBUG
                 Debug.Fail($"BufferLease double dispose detected. RefCount was {current}");
@@ -509,7 +517,8 @@ public sealed class BufferLease : IBufferLease, IPoolable, IPoolRentable
                 return;
             }
 
-            newValue = current - 1;
+            // Detached leases transition from -1 to 0 on final Dispose.
+            newValue = current < 0 ? 0 : current - 1;
             if (Interlocked.CompareExchange(ref _refCount, newValue, current) == current)
             {
                 break;
@@ -530,34 +539,36 @@ public sealed class BufferLease : IBufferLease, IPoolable, IPoolRentable
         {
             _buffer = null;
             _start = 0;
+            _headroom = 0;
             this.Length = 0;
-            return;
         }
-
-        byte[]? buf = Interlocked.Exchange(ref _buffer, null);
-        int start = _start;
-        int len = this.Length;
-
-        if (buf is not null)
+        else
         {
-            if (this.ZeroOnDispose)
+            byte[]? buf = Interlocked.Exchange(ref _buffer, null);
+            int start = _start;
+            int len = this.Length;
+
+            if (buf is not null)
             {
-                // [SECURITY] Secret material can sit outside the committed slice: callers write
-                // headers into the headroom below _start, and SpanFull lets them write past
-                // Length before committing it (or without committing it at all, when a transform
-                // fails). Scrubbing only [start, start + Length) would leave those bytes in the
-                // pool, so the whole rented array is cleared instead.
-                buf.AsSpan().Clear();
-            }
+                if (this.ZeroOnDispose)
+                {
+                    // [SECURITY] Secret material can sit outside the committed slice: callers write
+                    // headers into the headroom below _start, and SpanFull lets them write past
+                    // Length before committing it (or without committing it at all, when a transform
+                    // fails). Scrubbing only [start, start + Length) would leave those bytes in the
+                    // pool, so the whole rented array is cleared instead.
+                    ZERO_MEMORY(buf);
+                }
 
 #if DEBUG
-            if (EnablePoisonOnDispose && len > 0)
-            {
-                new Span<byte>(buf, start, len).Fill(PoisonByte);
-            }
+                if (EnablePoisonOnDispose && len > 0)
+                {
+                    new Span<byte>(buf, start, len).Fill(PoisonByte);
+                }
 #endif
 
-            ByteArrayPool.Return(buf);
+                ByteArrayPool.Return(buf);
+            }
         }
 
         // Return the BufferLease shell to the free-list for reuse.
@@ -620,18 +631,14 @@ public sealed class BufferLease : IBufferLease, IPoolable, IPoolRentable
          * The lease marks itself as 'detached' and will no longer return the 
          * buffer to the pool when disposed.
          */
-        // Ensure single-owner detach (avoid breaking other holders)
-        if (Volatile.Read(ref _refCount) != 1)
+        // Atomically claim sole ownership (_refCount 1 -> -1) so Retain() and concurrent ReleaseOwnership() cannot race.
+        if (Interlocked.CompareExchange(ref _refCount, -1, 1) != 1)
         {
             buffer = null; start = 0; length = 0;
             return false;
         }
 
-        if (Interlocked.Exchange(ref _detached, 1) == 1)
-        {
-            buffer = null; start = 0; length = 0;
-            return false; // Already detached
-        }
+        Volatile.Write(ref _detached, 1);
 
         buffer = Interlocked.Exchange(ref _buffer, null);
         start = _start;

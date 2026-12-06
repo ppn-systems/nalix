@@ -189,7 +189,8 @@ internal sealed class ReliableReceiver : IDisposable
         {
             foreach (byte[] held in state.Held.Values)
             {
-                BufferLease.ByteArrayPool.Return(held);
+                int length = BitConverter.ToInt32(held);
+                ClearAndReturn(held, Math.Clamp(length + sizeof(int), 0, held.Length));
             }
 
             state.Held.Clear();
@@ -199,8 +200,11 @@ internal sealed class ReliableReceiver : IDisposable
         {
             foreach (byte[] chunk in fragments.Chunks.Values)
             {
-                BufferLease.ByteArrayPool.Return(chunk);
+                int length = BitConverter.ToInt32(chunk);
+                ClearAndReturn(chunk, Math.Clamp(length + sizeof(int), 0, chunk.Length));
             }
+
+            fragments.Chunks.Clear();
         }
 
         _unorderedFragments.Clear();
@@ -297,7 +301,17 @@ internal sealed class ReliableReceiver : IDisposable
 
         if (fragments.Next >= header.TotalChunks || result != DatagramCloseCode.NoError)
         {
-            _ = _unorderedFragments.Remove(header.StreamId);
+            if (_unorderedFragments.Remove(header.StreamId, out UnorderedFragments? removed))
+            {
+                foreach (byte[] chunk in removed.Chunks.Values)
+                {
+                    int length = BitConverter.ToInt32(chunk);
+                    this.Release(removed.Channel, length + PerMessageOverhead);
+                    ClearAndReturn(chunk, Math.Clamp(length + sizeof(int), 0, chunk.Length));
+                }
+
+                removed.Chunks.Clear();
+            }
         }
 
         return result;
@@ -386,6 +400,9 @@ internal sealed class ReliableReceiver : IDisposable
         }
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.NoInlining |
+        System.Runtime.CompilerServices.MethodImplOptions.NoOptimization)]
     private static void ClearAndReturn(byte[] buffer, int used)
     {
         buffer.AsSpan(0, used).Clear();

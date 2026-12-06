@@ -296,10 +296,11 @@ public readonly struct Bytes32 : IEquatable<Bytes32>, IFixedSizeSerializable
     /// dump or stack scan cannot recover it.
     /// </para>
     /// <para>
-    /// The write is not elided: the span alias defeats the JIT's dead-store analysis, the same way
-    /// <c>MemorySecurity.ZeroMemory</c> does for byte buffers.
+    /// The write is not elided: <see cref="MethodImplOptions.NoInlining"/> and
+    /// <see cref="MethodImplOptions.NoOptimization"/> plus the span alias defeat JIT dead-store elimination.
     /// </para>
     /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
     public static void Wipe(ref Bytes32 value)
         => MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref value, 0x01)).Clear();
 

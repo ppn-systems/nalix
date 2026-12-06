@@ -96,6 +96,16 @@ public sealed class LZ4CodecAdversarialTests
         Assert.False(LZ4Codec.TryDecode(input, output, out _));
     }
 
+    [Fact]
+    public void Encode_InputExceedingMaxBlockSize_ThrowsArgumentOutOfRangeException()
+    {
+        byte[] oversized = new byte[LZ4CompressionConstants.MaxBlockSize + 1];
+        byte[] output = new byte[LZ4CompressionConstants.MaxBlockSize + 4096];
+
+        _ = Assert.Throws<ArgumentOutOfRangeException>(
+            () => Nalix.Codec.LZ4.Engine.LZ4Encoder.Encode(oversized, output));
+    }
+
     // ---- Malformed match offsets ----
 
     [Fact]

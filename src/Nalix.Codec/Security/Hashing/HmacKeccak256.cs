@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using Nalix.Codec.Security.Primitives;
 
 namespace Nalix.Codec.Security.Hashing;
 
@@ -65,9 +66,9 @@ public static class HmacKeccak256
         hOuter.PadAndSqueeze(output[..HashSize]);
 
         // Clean up sensitive data on stack
-        k0.Clear();
-        ipad.Clear();
-        opad.Clear();
-        inner.Clear();
+        MemorySecurity.ZeroMemory(k0);
+        MemorySecurity.ZeroMemory(ipad);
+        MemorySecurity.ZeroMemory(opad);
+        MemorySecurity.ZeroMemory(inner);
     }
 }

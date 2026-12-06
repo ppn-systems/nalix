@@ -215,6 +215,17 @@ internal sealed class DictionaryFormatter<
                 }
 
                 TKey key = kf.Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    return null;
+                }
+
+                if (key is null)
+                {
+                    SerializationDiagnostics.Poison(ref reader, "Dictionary key cannot be null.");
+                    return null;
+                }
+
                 TValue val = vf.Deserialize(ref reader);
                 if (reader.IsFailed)
                 {
@@ -273,6 +284,17 @@ internal sealed class DictionaryFormatter<
                 }
 
                 TKey key = kf.Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    break;
+                }
+
+                if (key is null)
+                {
+                    SerializationDiagnostics.Poison(ref reader, "Dictionary key cannot be null.");
+                    break;
+                }
+
                 TValue val = vf.Deserialize(ref reader);
                 if (reader.IsFailed)
                 {

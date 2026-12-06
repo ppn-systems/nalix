@@ -488,6 +488,33 @@ public sealed class DatagramEngineTests
         Assert.True(doc.RootElement.GetProperty("DatagramsReceived").GetInt64() > 0);
     }
 
+    [Fact]
+    public void ReliableReceiver_UnorderedFragmentError_ReleasesHeldBytesAndChunks()
+    {
+        var opts = new Nalix.Environment.Options.DatagramEngineOptions();
+        using var receiver = new Nalix.Environment.Datagrams.Reliability.ReliableReceiver(opts);
+        List<Nalix.Environment.Datagrams.Reliability.ReliableReceiver.Delivery> deliveries = [];
+
+        // Hold chunk 1 with inconsistent totalChunks=2 and chunk 2 for streamId=12.
+        // When chunk 0 arrives (totalChunks=3), chunk 1 fails Assemble() (ProtocolViolation) leaving chunk 2 held unless cleaned up.
+        byte[] chunk1Bad = new byte[Nalix.Environment.Fragments.FragmentHeader.WireSize + 8];
+        new Nalix.Environment.Fragments.FragmentHeader(streamId: 12, chunkIndex: 1, totalChunks: 2, isLast: true).WriteTo(chunk1Bad);
+        _ = receiver.OnMessage(0, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableUnordered, 1, 0, chunk1Bad, deliveries);
+
+        byte[] chunk2Held = new byte[Nalix.Environment.Fragments.FragmentHeader.WireSize + 8];
+        new Nalix.Environment.Fragments.FragmentHeader(streamId: 12, chunkIndex: 2, totalChunks: 3, isLast: true).WriteTo(chunk2Held);
+        _ = receiver.OnMessage(0, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableUnordered, 2, 0, chunk2Held, deliveries);
+        Assert.True(receiver.HeldBytes > 0);
+
+        byte[] chunk0Good = new byte[Nalix.Environment.Fragments.FragmentHeader.WireSize + 8];
+        new Nalix.Environment.Fragments.FragmentHeader(streamId: 12, chunkIndex: 0, totalChunks: 3, isLast: false).WriteTo(chunk0Good);
+        var err = receiver.OnMessage(
+            0, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableUnordered, 0, 0, chunk0Good, deliveries);
+
+        Assert.Equal("ProtocolViolation", err.ToString());
+        Assert.Equal(0, receiver.HeldBytes);
+    }
+
     private static byte[] Message(int index, int size)
     {
         byte[] message = new byte[Math.Max(size, 4)];
