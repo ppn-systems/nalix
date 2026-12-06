@@ -122,4 +122,104 @@ public sealed class HandshakeHandlersTests
             }
         }
     }
+
+    [Fact]
+    public async Task HandleSessionInitAsync_WhenClientDisconnectsBeforeProof_ReclaimsHandshakeContextAndZeroesSecrets()
+    {
+        string certPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nalix-hs-{System.Guid.NewGuid():N}.private");
+        System.IO.File.WriteAllText(certPath, "0000000000000000000000000000000000000000000000000000000000000001");
+        try
+        {
+            HandshakeHandlers.SetCertificatePath(certPath);
+
+            using FakeConnection connection = new();
+            byte[] clientKey = new byte[32];
+            clientKey[0] = 0x2A;
+            clientKey[31] = 0x42;
+            Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair pair = Nalix.Codec.Security.Asymmetric.X25519.GenerateKeyPair();
+            try
+            {
+                SessionInit init = new();
+                init.Initialize(pair.PublicKey, new Bytes32(clientKey));
+
+                using PacketContext<SessionInit> ctx = PacketContextFactory.Create(init, connection, encryptedOnWire: false);
+                await HandshakeHandlers.HandleSessionInitAsync(ctx);
+            }
+            finally
+            {
+                pair.Wipe();
+            }
+
+            object? published = ConnectionRuntimeStateAccessor.GetHandshakeState(connection);
+            published.Should().NotBeNull();
+
+            // Simulate client dropping connection mid-handshake without sending SESSION_PROOF.
+            connection.RaiseConnectionClosed();
+
+            ConnectionRuntimeStateAccessor.GetHandshakeState(connection).Should().BeNull();
+            System.Type hsType = published!.GetType();
+            var sessionKey = (Bytes32)hsType.GetField("SessionKey")!.GetValue(published)!;
+            var sharedSecret = (Bytes32)hsType.GetField("SharedSecret")!.GetValue(published)!;
+            var transcript = (Bytes32)hsType.GetField("TranscriptHash")!.GetValue(published)!;
+            Assert.True(sessionKey.IsZero);
+            Assert.True(sharedSecret.IsZero);
+            Assert.True(transcript.IsZero);
+        }
+        finally
+        {
+            System.IO.File.Delete(certPath);
+        }
+    }
+
+    [Fact]
+    public async Task SetCertificatePath_ConcurrentWithServerPublicKeyReads_NeverObservesTornIdentity()
+    {
+        string pathA = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nalix-hsA-{System.Guid.NewGuid():N}.private");
+        string pathB = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nalix-hsB-{System.Guid.NewGuid():N}.private");
+        System.IO.File.WriteAllText(pathA, new string('1', 64));
+        System.IO.File.WriteAllText(pathB, new string('2', 64));
+
+        try
+        {
+            HandshakeHandlers.SetCertificatePath(pathA);
+            Bytes32 pubA = HandshakeHandlers.ServerPublicKey;
+            HandshakeHandlers.SetCertificatePath(pathB);
+            Bytes32 pubB = HandshakeHandlers.ServerPublicKey;
+            Assert.NotEqual(pubA, pubB);
+
+            using System.Threading.CancellationTokenSource cts = new(System.TimeSpan.FromMilliseconds(350));
+            System.Exception? mismatch = null;
+
+            Task writer = Task.Run(() =>
+            {
+                bool flip = false;
+                while (!cts.IsCancellationRequested)
+                {
+                    HandshakeHandlers.SetCertificatePath(flip ? pathA : pathB);
+                    flip = !flip;
+                }
+            });
+
+            Task reader = Task.Run(() =>
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    Bytes32 observed = HandshakeHandlers.ServerPublicKey;
+                    if (observed != pubA && observed != pubB)
+                    {
+                        mismatch = new System.InvalidOperationException($"Observed torn public key: {observed}");
+                        break;
+                    }
+                }
+            });
+
+            await Task.WhenAll(writer, reader);
+            Assert.Null(mismatch);
+        }
+        finally
+        {
+            System.IO.File.Delete(pathA);
+            System.IO.File.Delete(pathB);
+        }
+    }
 }

@@ -302,6 +302,128 @@ public sealed class TokenBucketLimiterTests
         }
     }
 
+    [Fact]
+    public void Evaluate_ConcurrentFirstAccess_ReturnsLosingStateToPoolAndNeverThrowsKeyNotFound()
+    {
+        var options = CreateOptions();
+        options.MaxTrackedEndpoints = 64;
+        options.CapacityTokens = 10;
+        options.InitialTokens = 10;
+        options.RefillTokensPerSecond = 1.0;
+
+        using var limiter = new TokenBucketLimiter(options);
+        var stateType = typeof(TokenBucketLimiter).GetNestedType("EndpointState", System.Reflection.BindingFlags.NonPublic)!;
+        var getTypeInfo = typeof(Nalix.Framework.Memory.Objects.ObjectPoolManager)
+            .GetMethod(nameof(Nalix.Framework.Memory.Objects.ObjectPoolManager.GetTypeInfo), System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)!
+            .MakeGenericMethod(stateType);
+
+        var before = (System.Collections.Generic.Dictionary<string, object>)getTypeInfo.Invoke(Nalix.Framework.Memory.Objects.ObjectPoolManager.Shared, null)!;
+        long beforeOutstanding = (long)before["TotalGets"] - (long)before["TotalReturns"];
+
+        const int rounds = 20;
+        for (int round = 0; round < rounds; round++)
+        {
+            var ep = new TestEndpoint($"race-{round}");
+            using Barrier barrier = new(4);
+            Exception? error = null;
+
+            Task[] tasks = new Task[4];
+            for (int t = 0; t < 4; t++)
+            {
+                tasks[t] = Task.Run(() =>
+                {
+                    barrier.SignalAndWait();
+                    try
+                    {
+                        _ = limiter.Evaluate(ep);
+                    }
+                    catch (Exception ex)
+                    {
+                        _ = Interlocked.CompareExchange(ref error, ex, null);
+                    }
+                });
+            }
+
+            Task.WaitAll(tasks);
+            Assert.Null(error);
+        }
+
+        var after = (System.Collections.Generic.Dictionary<string, object>)getTypeInfo.Invoke(Nalix.Framework.Memory.Objects.ObjectPoolManager.Shared, null)!;
+        long afterOutstanding = (long)after["TotalGets"] - (long)after["TotalReturns"];
+        long netLeased = afterOutstanding - beforeOutstanding;
+
+        Assert.Equal(rounds, netLeased);
+    }
+
+    [Fact]
+    public async Task Evaluate_LowRpsWithRapidSubUnitRefills_PreservesFractionalMicroTokens()
+    {
+        // With TokenScale = 1 and RefillTokensPerSecond = 2.0, each micro-token takes 500 ms.
+        // Polling every 10 ms (~15.6 ms timer tick) for 1.5 s must accumulate fractional refill and allow after ~500 ms.
+        var options = CreateOptions();
+        options.CapacityTokens = 1;
+        options.InitialTokens = 0;
+        options.RefillTokensPerSecond = 2.0;
+        options.TokenScale = 1;
+        options.MaxSoftViolations = 10_000;
+        options.AdaptiveThrottlingEnabled = false;
+
+        using var limiter = new TokenBucketLimiter(options);
+        var ep = new TestEndpoint("low-rps-starve");
+
+        Assert.False(limiter.Evaluate(ep).Allowed);
+
+        bool allowed = false;
+        DateTime deadline = DateTime.UtcNow.AddSeconds(1.5);
+        while (DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+            if (limiter.Evaluate(ep).Allowed)
+            {
+                allowed = true;
+                break;
+            }
+        }
+
+        Assert.True(allowed, "Low-RPS bucket starved while receiving requests faster than 1 micro-token interval.");
+    }
+
+    [Fact]
+    public async Task Evaluate_WithPolicyOverload_PreservesFractionalMicroTokensAndReturnsLostAdd()
+    {
+        var options = CreateOptions();
+        options.MaxTrackedEndpoints = 64;
+        options.AdaptiveThrottlingEnabled = false;
+        using var limiter = new TokenBucketLimiter(options);
+
+        var policy = new TokenBucketLimiter.RateLimitPolicy(
+            rps: 2,
+            burst: 1.0,
+            tokenScale: 1,
+            swFreq: System.Diagnostics.Stopwatch.Frequency,
+            hardLockoutSec: 5,
+            maxSoftViolations: 10_000);
+
+        var ep = new TestEndpoint("policy-low-rps");
+        // Policy starts full with 1 token; consume it then wait for sub-unit refills to accumulate to 1.
+        Assert.True(limiter.Evaluate(ep, in policy).Allowed);
+        Assert.False(limiter.Evaluate(ep, in policy).Allowed);
+
+        bool allowed = false;
+        DateTime deadline = DateTime.UtcNow.AddSeconds(1.5);
+        while (DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+            if (limiter.Evaluate(ep, in policy).Allowed)
+            {
+                allowed = true;
+                break;
+            }
+        }
+
+        Assert.True(allowed, "Policy-overload bucket starved while receiving requests faster than 1 micro-token interval.");
+    }
+
     private sealed class StubTaskManager : Nalix.Abstractions.Concurrency.ITaskManager
     {
         public double ConcurrencyLimitRatio { get; set; } = 1.0;

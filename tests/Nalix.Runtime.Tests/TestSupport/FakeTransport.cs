@@ -15,6 +15,8 @@ internal sealed class FakeTransport : IConnection.ITransport
 {
     public List<byte[]> SentMessages { get; } = [];
 
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+
     public TransportFraming Framing => TransportFraming.UInt16LengthPrefixed;
 
     public ISequenceCounter SendSequence { get; }
@@ -42,10 +44,40 @@ internal sealed class FakeTransport : IConnection.ITransport
 
     public void Send(ReadOnlySpan<byte> message) => SentMessages.Add(message.ToArray());
 
-    public ValueTask SendAsync(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default)
+    public async ValueTask SendAsync(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default)
+    {
+        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            SentMessages.Add(message.ToArray());
+        }
+        finally
+        {
+            _ = _sendLock.Release();
+        }
+    }
+
+    public ValueTask SendAsyncCore(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default)
     {
         SentMessages.Add(message.ToArray());
         return ValueTask.CompletedTask;
+    }
+
+    public async ValueTask<IAsyncDisposable> AcquireSendLockAsync(CancellationToken cancellationToken = default)
+    {
+        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return new LockScope(_sendLock);
+    }
+
+    private sealed class LockScope(SemaphoreSlim semaphore) : IAsyncDisposable
+    {
+        private SemaphoreSlim? _sem = semaphore;
+
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Exchange(ref _sem, null)?.Release();
+            return ValueTask.CompletedTask;
+        }
     }
 
     public void BeginReceive(CancellationToken cancellationToken = default) { }

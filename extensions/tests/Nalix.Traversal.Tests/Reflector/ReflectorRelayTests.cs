@@ -82,6 +82,39 @@ public sealed class ReflectorRelayTests
         Assert.False(relay.TryRelay(new byte[7], sender, out _));
     }
 
+    [Fact]
+    public async Task Relay_WhenTransientSocketExceptionOccurs_SurvivesAndContinuesRelaying()
+    {
+        ReflectorManager manager = new();
+        ulong token = manager.CreateSession(10UL, 20UL, Substitute.For<IConnection>());
+
+        using ReflectorRelay relay = new(manager, port: 0);
+        int callCount = 0;
+        relay.ReceiveFromOverride = (socket, buf, addr, ct) =>
+        {
+            if (Interlocked.Increment(ref callCount) == 1)
+            {
+                throw new SocketException((int)SocketError.NetworkReset);
+            }
+
+            return socket.ReceiveFromAsync(buf, SocketFlags.None, addr, ct);
+        };
+
+        relay.Activate();
+        IPEndPoint relayEndPoint = new(IPAddress.Loopback, ((IPEndPoint)relay.LocalEndPoint!).Port);
+
+        using UdpClient peerA = new(new IPEndPoint(IPAddress.Loopback, 0));
+        using UdpClient peerB = new(new IPEndPoint(IPAddress.Loopback, 0));
+
+        _ = await peerA.SendAsync(Datagram(token, 0xC1), relayEndPoint);
+        await WaitUntilAsync(() => manager.TryGetSession(token, out ReflectorSession? s) && s.PeerAEndPoint is not null);
+
+        byte[] fromB = Datagram(token, 0xD2);
+        _ = await peerB.SendAsync(fromB, relayEndPoint);
+        UdpReceiveResult atA = await peerA.ReceiveAsync().WaitAsync(s_timeout);
+        Assert.Equal(fromB, atA.Buffer);
+    }
+
     private static byte[] Datagram(ulong token, byte marker)
     {
         byte[] datagram = new byte[16];

@@ -260,4 +260,66 @@ public sealed class SystemControlHandlersTests
                 typeof(Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer));
         }
     }
+
+    [Fact]
+    public async Task HandleAsync_RekeyAndCipherUpdate_WaitsForSendLockBeforeMutatingState()
+    {
+        byte[] initialSecret = new byte[32];
+        initialSecret[0] = 0x11;
+        using FakeConnection connection = new()
+        {
+            Secret = new Nalix.Abstractions.Primitives.Bytes32(initialSecret),
+            Algorithm = CipherSuiteType.Chacha20Poly1305,
+            Level = PermissionLevel.ESTABLISHED
+        };
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(connection, true);
+        _ = connection.Transport.NextSendSequence();
+
+        IAsyncDisposable heldLock = await connection.Transport.AcquireSendLockAsync();
+        ValueTask rekeyTask;
+        try
+        {
+            Control rekey = new();
+            rekey.Initialize(ControlType.SESSION_REKEY, sequenceId: 7);
+            using PacketContext<Control> context = PacketContextFactory.Create(rekey, connection, encryptedOnWire: true);
+
+            rekeyTask = SystemControlHandlers.HandleAsync(context);
+            await Task.Delay(50);
+
+            // While another outbound send owns the send lock, Secret and SendSequence must NOT mutate yet.
+            Assert.Equal(initialSecret, connection.Secret.ToByteArray());
+            Assert.Equal((uint)1, connection.Transport.CurrentSendSequence);
+        }
+        finally
+        {
+            await heldLock.DisposeAsync();
+        }
+
+        await rekeyTask;
+        Assert.NotEqual(initialSecret, connection.Secret.ToByteArray());
+        Assert.Equal((uint)0, connection.Transport.CurrentSendSequence);
+        Assert.Single(connection.FakeTcp.SentMessages);
+
+        // Also cover CIPHER_UPDATE send-lock synchronization.
+        IAsyncDisposable lock2 = await connection.Transport.AcquireSendLockAsync();
+        ValueTask cipherTask;
+        try
+        {
+            Control update = new();
+            update.Initialize(ControlType.CIPHER_UPDATE, sequenceId: 8, reasonCode: (ProtocolReason)CipherSuiteType.Salsa20Poly1305);
+            using PacketContext<Control> updateCtx = PacketContextFactory.Create(update, connection, encryptedOnWire: true);
+
+            cipherTask = SystemControlHandlers.HandleAsync(updateCtx);
+            await Task.Delay(40);
+            Assert.Equal(CipherSuiteType.Chacha20Poly1305, connection.Algorithm);
+        }
+        finally
+        {
+            await lock2.DisposeAsync();
+        }
+
+        await cipherTask;
+        Assert.Equal(CipherSuiteType.Salsa20Poly1305, connection.Algorithm);
+        Assert.Equal(2, connection.FakeTcp.SentMessages.Count);
+    }
 }

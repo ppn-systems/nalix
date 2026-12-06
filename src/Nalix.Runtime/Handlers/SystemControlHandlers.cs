@@ -18,8 +18,10 @@ using Nalix.Codec.Extensions;
 using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Security;
+using Nalix.Environment.Memory;
 using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Internal;
+using Nalix.Runtime.Internal.Pipelines;
 using Nalix.Runtime.Internal.RateLimiting;
 
 namespace Nalix.Runtime.Handlers;
@@ -160,18 +162,18 @@ public static partial class SystemControlHandlers
         }
     }
 
-    private static ValueTask HandleCipherUpdate(IPacketContext<Control> context, Control packet)
+    private static async ValueTask HandleCipherUpdate(IPacketContext<Control> context, Control packet)
     {
         if (context.Connection.Transport is IDatagramTransport)
         {
-            return default;
+            return;
         }
 
         IConnection connection = context.Connection;
         if (!connection.GetRuntimeState().HandshakeEstablished || !context.EncryptedOnWire)
         {
             connection.Disconnect("CIPHER_UPDATE requires an established, encrypted session.");
-            return default;
+            return;
         }
 
         CipherSuiteType requestedCipher = (CipherSuiteType)packet.Reason;
@@ -181,32 +183,33 @@ public static partial class SystemControlHandlers
             requestedCipher is not (CipherSuiteType.Chacha20Poly1305 or CipherSuiteType.Salsa20Poly1305))
         {
             connection.Disconnect("Invalid or disallowed cipher suite requested.");
-            return default;
+            return;
         }
 
-        connection.Algorithm = requestedCipher;
-
-        PacketScope<Control> lease = PacketFactory<Control>.Acquire();
+        IAsyncDisposable sendLock = await connection.Transport.AcquireSendLockAsync(context.CancellationToken).ConfigureAwait(false);
         try
         {
+            connection.Algorithm = requestedCipher;
+
+            using PacketScope<Control> lease = PacketFactory<Control>.Acquire();
             Control ack = lease.Value;
             ack.Initialize(ControlType.CIPHER_UPDATE_ACK, packet.SequenceId, packet.Flags, ProtocolReason.NONE);
 
-            return context.Sender.SendAsync(ack).DisposeOnCompletionAsync(lease);
+            using BufferLease rawLease = PacketPipeline.Serialize(ack, zeroOnDispose: false);
+            await connection.Transport.SendAsyncCore(rawLease.Memory, context.CancellationToken).ConfigureAwait(false);
         }
-        catch
+        finally
         {
-            lease.Dispose();
-            throw;
+            await sendLock.DisposeAsync().ConfigureAwait(false);
         }
     }
 
-    private static ValueTask HandleSessionRekey(IPacketContext<Control> context, Control packet)
+    private static async ValueTask HandleSessionRekey(IPacketContext<Control> context, Control packet)
     {
         if (context.Connection.Transport is IDatagramTransport)
         {
             // Session control runs on the stream connection only, not on datagram sessions.
-            return default;
+            return;
         }
 
         IConnection connection = context.Connection;
@@ -214,28 +217,29 @@ public static partial class SystemControlHandlers
         if (!connection.GetRuntimeState().HandshakeEstablished || !context.EncryptedOnWire)
         {
             connection.Disconnect("Cannot perform Rekey before Handshake is established.");
-            return default;
+            return;
         }
 
-        // Apply the new secret using HKDF Ratcheting
-        connection.Secret = HandshakeX25519.DeriveRekeySecret(connection.Secret);
-
-        // Reset the sequence counters to prevent overflow
-        connection.Transport.SendSequence.Reset();
-        connection.Transport.ReceiveSequence.Reset();
-
-        PacketScope<Control> lease = PacketFactory<Control>.Acquire();
+        IAsyncDisposable sendLock = await connection.Transport.AcquireSendLockAsync(context.CancellationToken).ConfigureAwait(false);
         try
         {
+            // Apply the new secret using HKDF Ratcheting
+            connection.Secret = HandshakeX25519.DeriveRekeySecret(connection.Secret);
+
+            // Reset the sequence counters to prevent overflow
+            connection.Transport.SendSequence.Reset();
+            connection.Transport.ReceiveSequence.Reset();
+
+            using PacketScope<Control> lease = PacketFactory<Control>.Acquire();
             Control ack = lease.Value;
             ack.Initialize(ControlType.SESSION_REKEY_ACK, packet.SequenceId, packet.Flags, ProtocolReason.NONE);
 
-            return context.Sender.SendAsync(ack).DisposeOnCompletionAsync(lease);
+            using BufferLease rawLease = PacketPipeline.Serialize(ack, zeroOnDispose: false);
+            await connection.Transport.SendAsyncCore(rawLease.Memory, context.CancellationToken).ConfigureAwait(false);
         }
-        catch
+        finally
         {
-            lease.Dispose();
-            throw;
+            await sendLock.DisposeAsync().ConfigureAwait(false);
         }
     }
 

@@ -100,7 +100,7 @@ public sealed partial class TokenBucketLimiter
         public long MicroBalance;
         public int SoftViolations;
         public long LastViolationSw;
-        public long AccumulatedMicro;
+        public double AccumulatedMicro;
         public long LastRefillSwTicks;
         public long HardBlockedUntilSw;
         public int Generation;
@@ -120,7 +120,7 @@ public sealed partial class TokenBucketLimiter
             Volatile.Write(ref MicroBalance, 0);
             Volatile.Write(ref SoftViolations, 0);
             Volatile.Write(ref LastViolationSw, 0);
-            Volatile.Write(ref AccumulatedMicro, 0);
+            Volatile.Write(ref AccumulatedMicro, 0.0);
             Volatile.Write(ref LastRefillSwTicks, 0);
             Volatile.Write(ref HardBlockedUntilSw, 0);
             _ = Interlocked.Increment(ref Generation);

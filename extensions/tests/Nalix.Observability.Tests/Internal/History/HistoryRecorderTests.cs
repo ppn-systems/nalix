@@ -52,4 +52,34 @@ public sealed class HistoryRecorderTests : IDisposable
         Assert.False(File.Exists(old));
         Assert.True(File.Exists(kept));
     }
+
+    [Fact]
+    public async Task UseObservability_DoesNotStartBeforeBuild_AndStopsWhenAppDisposes()
+    {
+        HistoryRecorder.Current?.Dispose();
+        _ = Directory.CreateDirectory(_directory.FullPath);
+        string keyPath = Path.Combine(_directory.FullPath, "obs-test.key");
+        File.WriteAllText(keyPath, new string('1', 64));
+
+        var builder = Nalix.Hosting.NetworkApplication.CreateBuilder()
+            .UseObservability(o =>
+            {
+                o.PrivateKeyPath = keyPath;
+                o.HistoryEnabled = true;
+                o.HistoryDirectory = _directory.FullPath;
+                o.HistoryInterval = TimeSpan.FromMilliseconds(200);
+            });
+
+        // Must NOT eagerly start recording before Build() / ActivateAsync().
+        Assert.Null(HistoryRecorder.Current);
+
+        await using (var app = builder.Build())
+        {
+            await app.ActivateAsync();
+            Assert.NotNull(HistoryRecorder.Current);
+        }
+
+        // After app shutdown/dispose, recorder and recurring task must be stopped & file handles closed.
+        Assert.Null(HistoryRecorder.Current);
+    }
 }

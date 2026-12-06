@@ -42,12 +42,35 @@ public static class ObservabilityApplicationBuilderExtensions
 
         if (options.HistoryEnabled)
         {
-            HistoryRecorder.Start(options);
+            _ = builder.AddListener(() => new HistoryRecorderLifecycleListener(options));
         }
 
         _ = builder.MapHandlers<ObservabilityAccessHandlers>();
         _ = builder.MapHandlers<RuntimeObservationHandlers>();
 
         return builder;
+    }
+
+    private sealed class HistoryRecorderLifecycleListener(ObservabilityOptions options) : Nalix.Abstractions.Networking.IListener
+    {
+        public void Activate(System.Threading.CancellationToken cancellationToken = default)
+            => HistoryRecorder.Start(options);
+
+        public void Deactivate(System.Threading.CancellationToken cancellationToken = default)
+            => HistoryRecorder.Current?.Dispose();
+
+        public string GenerateReport()
+            => HistoryRecorder.Current is null ? "HistoryRecorder: inactive" : $"HistoryRecorder: active ({HistoryRecorder.Current.Directory})";
+
+        public void WriteReportData(System.Text.Json.Utf8JsonWriter writer)
+        {
+            ArgumentNullException.ThrowIfNull(writer);
+            writer.WriteStartObject();
+            writer.WriteBoolean("active", HistoryRecorder.Current is not null);
+            writer.WriteEndObject();
+        }
+
+        public void Dispose()
+            => HistoryRecorder.Current?.Dispose();
     }
 }

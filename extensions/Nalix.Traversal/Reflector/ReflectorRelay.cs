@@ -32,6 +32,8 @@ internal sealed class ReflectorRelay : IListener
     private long _relayed;
     private long _dropped;
 
+    internal Func<Socket, Memory<byte>, SocketAddress, CancellationToken, ValueTask<int>>? ReceiveFromOverride { get; set; }
+
     public ReflectorRelay(ReflectorManager manager, ushort port)
     {
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
@@ -147,13 +149,17 @@ internal sealed class ReflectorRelay : IListener
     {
         byte[] buffer = GC.AllocateUninitializedArray<byte>(MaxDatagramSize, pinned: true);
         SocketAddress sender = new(socket.AddressFamily);
+        int consecutiveErrors = 0;
 
         while (!cancellationToken.IsCancellationRequested)
         {
             int received;
             try
             {
-                received = await socket.ReceiveFromAsync(buffer, SocketFlags.None, sender, cancellationToken).ConfigureAwait(false);
+                received = this.ReceiveFromOverride is { } hook
+                    ? await hook(socket, buffer, sender, cancellationToken).ConfigureAwait(false)
+                    : await socket.ReceiveFromAsync(buffer, SocketFlags.None, sender, cancellationToken).ConfigureAwait(false);
+                consecutiveErrors = 0;
             }
             catch (OperationCanceledException)
             {
@@ -166,6 +172,27 @@ internal sealed class ReflectorRelay : IListener
             catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.MessageSize)
             {
                 // ICMP port unreachable from an earlier send, or an oversized datagram: keep receiving.
+                consecutiveErrors = 0;
+                continue;
+            }
+            catch (SocketException)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                consecutiveErrors++;
+                int backoffMs = Math.Min(1000, 10 * consecutiveErrors);
+                try
+                {
+                    await Task.Delay(backoffMs, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
                 continue;
             }
 
