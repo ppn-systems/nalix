@@ -989,6 +989,12 @@ public partial class TaskManager
         }
     }
 
+    /// <summary>
+    /// Optional replacement for the process CPU measurement. Read on every monitor tick; <see langword="null"/> in production.
+    /// Exists so tests can drive the scale-up/scale-down decisions deterministically instead of burning real CPU.
+    /// </summary>
+    internal Func<double>? CpuUsageSampler { get; set; }
+
     private async Task MONITOR_CONCURRENCY_ASYNC(IWorkerContext ctx, CancellationToken ct)
     {
         TaskManagerOptions options = _options;
@@ -1005,7 +1011,8 @@ public partial class TaskManager
         {
             try
             {
-                double cpuUsage = this.MEASURE_CPU_USAGE_PERCENT();
+                Func<double>? sampler = this.CpuUsageSampler;
+                double cpuUsage = sampler is null ? this.MEASURE_CPU_USAGE_PERCENT() : sampler();
 
                 if (cpuUsage > threshHigh)
                 {

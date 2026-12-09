@@ -78,6 +78,13 @@ public sealed class WebSocketListenerOriginEnforcementTests : IDisposable
         await app.ActivateAsync();
         await Task.Delay(300);
 
+        // Activation can create/touch the configuration file, and the file watcher then re-binds every loaded options
+        // object ~300 ms later, discarding what Configure<T> just set. Re-apply the values (the listener holds this
+        // same instance) after that window so the request below always sees the intended policy.
+        NetworkWebSocketOptions live = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        live.AllowedOrigins = allowedOrigins;
+        live.AllowMissingOrigin = allowMissing;
+
         try
         {
             using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
