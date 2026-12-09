@@ -236,6 +236,51 @@ public sealed class State : IPoolRentable
 """);
 
     [Fact]
+    public Task PoolStateTrackedField_ExplicitImplementation_NoDiagnostic() => AssertAsync("""
+public sealed class State : IPoolStateTracked
+{
+    private int _poolState;
+    private object? _owner;
+
+    ref int IPoolStateTracked.PoolState => ref _poolState;
+
+    public void Initialize(object owner) { _owner = owner; }
+
+    public void ResetForPool() { _owner = null; }
+}
+""");
+
+    [Fact]
+    public Task PoolStateTrackedField_ImplicitGetterBody_NoDiagnostic() => AssertAsync("""
+public sealed class State : IPoolStateTracked
+{
+    private int _state;
+    private object? _owner;
+
+    public ref int PoolState { get { return ref this._state; } }
+
+    public void Initialize(object owner) { _owner = owner; }
+
+    public void ResetForPool() { _owner = null; }
+}
+""");
+
+    [Fact]
+    public Task UnrelatedFieldOnPoolStateTrackedType_StillReportsNalix120() => AssertAsync("""
+public sealed class State : IPoolStateTracked
+{
+    private int _poolState;
+    private int _count;
+
+    ref int IPoolStateTracked.PoolState => ref _poolState;
+
+    public void Initialize() { _count++; }
+
+    public void ResetForPool() { }
+}
+""", "NALIX120");
+
+    [Fact]
     public Task MemberMarkedSkipClean_NoDiagnostic() => AssertAsync("""
 public sealed class State : IPoolable
 {

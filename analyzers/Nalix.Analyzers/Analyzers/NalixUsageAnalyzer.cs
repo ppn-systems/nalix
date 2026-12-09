@@ -572,6 +572,10 @@ public sealed partial class NalixUsageAnalyzer : DiagnosticAnalyzer
         ImmutableArray<ISymbol> declaredMembers = containingType.GetMembers();
         List<ISymbol> mutableMembers = [];
 
+        // The field behind IPoolStateTracked.PoolState is owned by the pool (0 = rented, 1 = pooled) and must
+        // never be reset by the type itself, otherwise the double-return guard is defeated.
+        HashSet<string> poolStateFields = CollectPoolStateFieldNames(containingType, context.CancellationToken);
+
         foreach (ISymbol member in declaredMembers)
         {
             if (member.IsStatic || member.IsImplicitlyDeclared)
@@ -604,6 +608,11 @@ public sealed partial class NalixUsageAnalyzer : DiagnosticAnalyzer
             else if (member is IFieldSymbol field)
             {
                 if (field.IsReadOnly || field.IsConst)
+                {
+                    continue;
+                }
+
+                if (poolStateFields.Contains(field.Name))
                 {
                     continue;
                 }
@@ -643,6 +652,38 @@ public sealed partial class NalixUsageAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    private static HashSet<string> CollectPoolStateFieldNames(INamedTypeSymbol containingType, System.Threading.CancellationToken cancellationToken)
+    {
+        HashSet<string> names = new(StringComparer.Ordinal);
+
+        foreach (ISymbol member in containingType.GetMembers())
+        {
+            if (member is not IPropertySymbol { RefKind: not RefKind.None } property)
+            {
+                continue;
+            }
+
+            bool implementsPoolState = property.ExplicitInterfaceImplementations.Any(static p => p.ContainingType?.Name == "IPoolStateTracked")
+                || (property.Name == "PoolState" && containingType.AllInterfaces.Any(static i => i.Name == "IPoolStateTracked"));
+            if (!implementsPoolState)
+            {
+                continue;
+            }
+
+            foreach (SyntaxReference reference in property.DeclaringSyntaxReferences)
+            {
+                foreach (RefExpressionSyntax refExpression in reference.GetSyntax(cancellationToken).DescendantNodesAndSelf().OfType<RefExpressionSyntax>())
+                {
+                    if (TryExtractInstanceMemberName(refExpression.Expression, out string? fieldName))
+                    {
+                        _ = names.Add(fieldName!);
+                    }
+                }
+            }
+        }
+
+        return names;
+    }
     private static void CollectTouchedMemberNames(
         SyntaxNode root,
         INamedTypeSymbol containingType,
