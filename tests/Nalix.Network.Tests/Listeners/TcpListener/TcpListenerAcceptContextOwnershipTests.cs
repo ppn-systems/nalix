@@ -34,28 +34,24 @@ public sealed class TcpListenerAcceptContextOwnershipTests
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         socket.Dispose();
 
+        // A context created outside the pool can only ever appear in the pool if InitializeConnection returned it.
+        // Renting a context from the shared pool here would be unreliable: if any earlier test left a duplicate entry
+        // behind, two Get calls would hand out the same instance even though InitializeConnection never returned it.
         ObjectPoolManager pool = ObjectPoolManager.Shared;
-        PooledAcceptContext context = pool.Get<PooledAcceptContext>();
+        PooledAcceptContext context = new();
 
+        listener.InitializeConnection(socket, context).Should().BeNull();
+
+        // The caller (CreateConnectionAsync finally / accept callback) still owns the context
+        // and returns it itself, so the pool must not already hold it.
+        PooledAcceptContext other = pool.Get<PooledAcceptContext>();
         try
         {
-            listener.InitializeConnection(socket, context).Should().BeNull();
-
-            // The caller (CreateConnectionAsync finally / accept callback) still owns the context
-            // and returns it itself, so the pool must not already hold it.
-            PooledAcceptContext other = pool.Get<PooledAcceptContext>();
-            try
-            {
-                other.Should().NotBeSameAs(context, "a failed InitializeConnection must leave the return to its caller");
-            }
-            finally
-            {
-                pool.Return(other);
-            }
+            other.Should().NotBeSameAs(context, "a failed InitializeConnection must leave the return to its caller");
         }
         finally
         {
-            pool.Return(context);
+            pool.Return(other);
         }
     }
 

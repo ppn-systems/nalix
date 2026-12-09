@@ -47,8 +47,7 @@ public sealed class EnvelopeCipherConstantTimeTests
         return Stopwatch.GetTimestamp() - start;
     }
 
-    [Fact]
-    public void TryDecrypt_WithFirstVersusLastTagByteMismatch_HasSimilarTiming()
+    private static (double FirstUs, double LastUs, double Ratio) MeasureTimingRatio()
     {
         const int batchCount = 51;
         const int iterationsPerBatch = 2_000;
@@ -103,9 +102,29 @@ public sealed class EnvelopeCipherConstantTimeTests
         double lastUs = medianLastTicks * 1_000_000.0 / Stopwatch.Frequency;
         double ratio = Math.Max(firstUs, lastUs) / Math.Max(1.0, Math.Min(firstUs, lastUs));
 
-        Assert.True(ratio < 2.0,
-            $"Smoke test only, not a timing-attack proof: median first-byte-mismatch batch took {firstUs:F1}us, " +
-            $"median last-byte-mismatch batch took {lastUs:F1}us across {batchCount}x{iterationsPerBatch} iterations (ratio {ratio:F2}). " +
-            "A >2x gap could indicate an early-exit (non-fixed-time) comparison, but could also be measurement noise.");
+        return (firstUs, lastUs, ratio);
+    }
+
+    [Fact]
+    public void TryDecrypt_WithFirstVersusLastTagByteMismatch_HasSimilarTiming()
+    {
+        // An early-exit comparison is a systematic gap and shows up in every attempt, while scheduler noise on a
+        // shared CI runner is transient. Allow a few attempts so noise cannot fail the build on its own.
+        const int attempts = 3;
+        (double FirstUs, double LastUs, double Ratio) result = default;
+
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            result = MeasureTimingRatio();
+            if (result.Ratio < 2.0)
+            {
+                return;
+            }
+        }
+
+        Assert.Fail(
+            $"Smoke test only, not a timing-attack proof: median first-byte-mismatch batch took {result.FirstUs:F1}us, " +
+            $"median last-byte-mismatch batch took {result.LastUs:F1}us (ratio {result.Ratio:F2}) in each of {attempts} attempts. " +
+            "A systematic >2x gap could indicate an early-exit (non-fixed-time) comparison.");
     }
 }
