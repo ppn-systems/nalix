@@ -276,7 +276,9 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
 
         ordered.Sort(static (a, b) => a.ExpiresAt.CompareTo(b.ExpiresAt));
 
-        for (int i = 0; i < ordered.Count && _store.Count >= maxSessions; i++)
+        // ConcurrentDictionary.Count acquires every internal lock; track removals locally instead of polling it.
+        int removed = 0;
+        for (int i = 0; i < ordered.Count && removed < excess; i++)
         {
             (ulong evictToken, _, SessionEntry evictEntry) = ordered[i];
             lock (_tokenLocks[evictToken & 63])
@@ -287,6 +289,7 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
                 {
                     _ = Interlocked.Increment(ref _totalExpired);
                     live.Return();
+                    removed++;
                 }
             }
         }

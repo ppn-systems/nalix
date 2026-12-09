@@ -35,6 +35,7 @@ public sealed class ConsumerHandler
 
     [PacketPermission(PermissionLevel.USER)]
     [PacketOpcode(ProtocolOpCode.TUNNEL_CONNECT)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The TunnelSession is owned by the session registry once registered; it is disposed explicitly if startup fails.")]
     public async ValueTask HandleConnectAsync(IPacketContext<TunnelConnect> context)
     {
         ArgumentNullException.ThrowIfNull(context);

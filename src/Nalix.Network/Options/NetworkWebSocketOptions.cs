@@ -129,8 +129,11 @@ public sealed partial class NetworkWebSocketOptions : ConfigurationLoader, IVali
 
     // ponytail: cache is rebuilt when the source string reference changes; races between accept
     // workers are benign (idempotent rebuild). Upgrade to a lock only if origins become mutable at runtime.
-    private string? _originsSource;
-    private string[] _originsCache = [];
+    // Source and parsed result are published together as one immutable object so a concurrent reader can never
+    // pair a new source string with a stale parsed list.
+    private sealed record OriginsSnapshot(string Source, string[] Origins);
+
+    private volatile OriginsSnapshot _origins = new(string.Empty, []);
 
     /// <summary>
     /// Determines whether a handshake carrying the given <c>Origin</c> header value is allowed.
@@ -167,13 +170,14 @@ public sealed partial class NetworkWebSocketOptions : ConfigurationLoader, IVali
     private string[] GetAllowedOriginsCache()
     {
         string source = this.AllowedOrigins ?? string.Empty;
-        if (!ReferenceEquals(source, _originsSource))
+        OriginsSnapshot snapshot = _origins;
+        if (!ReferenceEquals(source, snapshot.Source))
         {
-            _originsCache = ParseOrigins(source);
-            _originsSource = source;
+            snapshot = new OriginsSnapshot(source, ParseOrigins(source));
+            _origins = snapshot;
         }
 
-        return _originsCache;
+        return snapshot.Origins;
     }
 
     private static string[] ParseOrigins(string source)

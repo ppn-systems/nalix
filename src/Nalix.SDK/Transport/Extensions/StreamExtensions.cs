@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
@@ -43,14 +44,13 @@ public static class StreamExtensions
     /// <exception cref="TimeoutException">
     /// No chunk arrived within <paramref name="inactivityTimeoutMs"/> since the last one (or since the start).
     /// </exception>
-#pragma warning disable CA1068 // ct must stay before the new trailing param to preserve existing named-arg call sites.
+    [SuppressMessage("Design", "CA1068:CancellationToken parameters must come last", Justification = "ct must stay before the new trailing param to preserve existing named-arg call sites.")]
     public static async IAsyncEnumerable<TResponse> StreamAsync<TResponse>(
         this ITransportSession client,
         IPacket request,
         RequestOptions? options = null,
         [EnumeratorCancellation] CancellationToken ct = default,
         int inactivityTimeoutMs = 0)
-#pragma warning restore CA1068
         where TResponse : class, IPacket, IPacketStaticOpcode, IPacketStreamable
     {
         ArgumentNullException.ThrowIfNull(client);
@@ -189,7 +189,7 @@ public static class StreamExtensions
     /// positional call sites.
     /// </param>
     /// <returns>The collected stream items.</returns>
-#pragma warning disable CA1068 // options must stay trailing to preserve existing positional call sites.
+    [SuppressMessage("Design", "CA1068:CancellationToken parameters must come last", Justification = "options must stay trailing to preserve existing positional call sites.")]
     public static async Task<List<TResponse>> CollectStreamAsync<TResponse>(
         this ITransportSession client,
         Func<IPacket> requestFactory,
@@ -197,7 +197,6 @@ public static class StreamExtensions
         int maxAttempts = 2,
         CancellationToken ct = default,
         RequestOptions? options = null)
-#pragma warning restore CA1068
         where TResponse : class, IPacket, IPacketStaticOpcode, IPacketStreamable
     {
         ArgumentNullException.ThrowIfNull(client);
@@ -261,7 +260,7 @@ public static class StreamExtensions
     /// <see cref="CollectStreamAsync{TResponse}"/> overload for the full contract.
     /// </param>
     /// <returns>The collected stream items.</returns>
-#pragma warning disable CA1068 // options must stay trailing to preserve existing positional call sites.
+    [SuppressMessage("Design", "CA1068:CancellationToken parameters must come last", Justification = "options must stay trailing to preserve existing positional call sites.")]
     public static async Task<List<TResponse>> CollectStreamAsync<TResponse, TKey>(
         this ITransportSession client,
         Func<IPacket> requestFactory,
@@ -270,7 +269,6 @@ public static class StreamExtensions
         int maxAttempts = 2,
         CancellationToken ct = default,
         RequestOptions? options = null)
-#pragma warning restore CA1068
         where TResponse : class, IPacket, IPacketStaticOpcode, IPacketStreamable
     {
         ArgumentNullException.ThrowIfNull(client);
@@ -346,7 +344,7 @@ public static class StreamExtensions
     /// Forwarded to <see cref="StreamAsync{TResponse}"/> for each attempt; see
     /// <see cref="CollectStreamAsync{TResponse}"/> for the full contract.
     /// </param>
-#pragma warning disable CA1068 // options must stay trailing to preserve existing positional call sites.
+    [SuppressMessage("Design", "CA1068:CancellationToken parameters must come last", Justification = "options must stay trailing to preserve existing positional call sites.")]
     public static async Task StreamIntoAsync<TResponse, TKey>(
         this ITransportSession client,
         Func<IPacket> requestFactory,
@@ -359,7 +357,6 @@ public static class StreamExtensions
         int maxAttempts = 2,
         CancellationToken ct = default,
         RequestOptions? options = null)
-#pragma warning restore CA1068
         where TResponse : class, IPacket, IPacketStaticOpcode, IPacketStreamable
     {
         ArgumentNullException.ThrowIfNull(target);
