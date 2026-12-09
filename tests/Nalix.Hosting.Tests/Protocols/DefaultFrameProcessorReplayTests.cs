@@ -44,10 +44,20 @@ public sealed class DefaultFrameProcessorReplayTests : IDisposable
         var seqOpts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Environment.Options.SequenceOptions>();
         uint prevTcpWindow = seqOpts.TcpWindow;
         seqOpts.TcpWindow = 0;
+        uint prevProcessorWindow = 0;
+        Nalix.Environment.Options.SequenceOptions? restoreProcessorOpts = null;
         try
         {
             IProtocol protocol = Substitute.For<IProtocol>();
             DefaultFrameProcessor processor = new(NullLogger.Instance, protocol);
+
+            // The processor captured its own SequenceOptions reference; pin the window on that exact instance so a
+            // configuration reload elsewhere in the process cannot swap the value this test depends on.
+            Nalix.Environment.Options.SequenceOptions processorOpts = (Nalix.Environment.Options.SequenceOptions)typeof(DefaultFrameProcessor)
+                .GetField("_sequenceOptions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(processor)!;
+            prevProcessorWindow = processorOpts.TcpWindow;
+            restoreProcessorOpts = processorOpts;
+            processorOpts.TcpWindow = 0;
 
             using System.Net.Sockets.TcpListener tcpListener = new(System.Net.IPAddress.Loopback, 0);
             tcpListener.Start();
@@ -112,6 +122,10 @@ public sealed class DefaultFrameProcessorReplayTests : IDisposable
         finally
         {
             seqOpts.TcpWindow = prevTcpWindow;
+            if (restoreProcessorOpts is not null)
+            {
+                restoreProcessorOpts.TcpWindow = prevProcessorWindow;
+            }
         }
     }
 

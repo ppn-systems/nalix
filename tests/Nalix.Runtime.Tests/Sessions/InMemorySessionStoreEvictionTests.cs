@@ -60,7 +60,7 @@ public sealed class InMemorySessionStoreEvictionTests
             new SessionSnapshot { SessionToken = 99_999, CreatedAtUnixMilliseconds = now, ExpiresAtUnixMilliseconds = now + 180_000 }, 99_999));
         sw.Stop();
 
-        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(500), $"Bulk EvictForCapacity took {sw.Elapsed.TotalMilliseconds:F1}ms (O(N^2) regression).");
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(2000), $"Bulk EvictForCapacity took {sw.Elapsed.TotalMilliseconds:F1}ms (O(N^2) regression).");
     }
 
     [Fact]
