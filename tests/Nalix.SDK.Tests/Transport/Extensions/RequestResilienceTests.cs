@@ -90,12 +90,15 @@ public sealed class RequestResilienceTests : IDisposable
         int port = TestEnvironment.GetFreePort();
         TcpListener listener = new(IPAddress.Loopback, port);
         listener.Start();
-        _ = listener.AcceptSocketAsync(); // Accept but never respond.
+        // Accept but never respond. The accepted socket must stay referenced for the whole test: if it becomes
+        // unreachable the GC finalizer closes it and the client sees a disconnect instead of a timeout.
+        Task<Socket> acceptTask = listener.AcceptSocketAsync();
 
         try
         {
             using var session = new TcpSession(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
             await session.ConnectAsync();
+            using Socket accepted = await acceptTask;
 
             var ping = new TimeSync();
             ping.Initialize(ControlType.PING, 2, PacketFlags.NONE);

@@ -328,27 +328,37 @@ public sealed class InMemorySessionStoreConsumptionTests : IDisposable
         using ManualResetEventSlim proceed = new(false);
         bool sawZeroedSecret = false;
 
-        Task<SessionScope> consumer = Task.Run(async () =>
-            await _store.ConsumeAsync(token, entry =>
+        // The predicate blocks synchronously, so run it on a dedicated thread: a starved thread pool on a busy CI
+        // runner must not be able to delay it past the wait below.
+        Task<SessionScope> consumer = Task.Factory.StartNew(
+            () => _store.ConsumeAsync(token, entry =>
             {
                 entered.Set();
-                proceed.Wait(TimeSpan.FromSeconds(5));
+                proceed.Wait(TimeSpan.FromSeconds(10));
                 if (entry.Snapshot.Secret.IsZero)
                 {
                     sawZeroedSecret = true;
                 }
                 return true;
-            }));
+            }).AsTask(),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default).Unwrap();
 
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
 
         // Concurrent StoreAsync overwrites and calls Return() on the previous entry!
-        Task writer = _store.StoreAsync(new SessionEntry(new SessionSnapshot
-        {
-            SessionToken = token,
-            Secret = initialSecret,
-            ExpiresAtUnixMilliseconds = long.MaxValue
-        }, 2UL)).AsTask();
+        // StoreAsync takes the token lock synchronously, so it blocks while the predicate runs: do it off the test thread.
+        Task writer = Task.Factory.StartNew(
+            () => _store.StoreAsync(new SessionEntry(new SessionSnapshot
+            {
+                SessionToken = token,
+                Secret = initialSecret,
+                ExpiresAtUnixMilliseconds = long.MaxValue
+            }, 2UL)).AsTask(),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default).Unwrap();
 
         // Give writer a brief window to overwrite/return if unlocked, then resume predicate.
         await Task.Delay(30);

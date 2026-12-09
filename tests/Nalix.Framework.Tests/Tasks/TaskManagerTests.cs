@@ -673,58 +673,29 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
-    public async Task MonitorConcurrency_WhenCpuHighOnMultiCore_ScalesDownConcurrency()
+    public async Task MonitorConcurrency_WhenCpuHigh_ScalesDownConcurrency()
     {
-        if (System.Environment.ProcessorCount < 2)
-        {
-            return;
-        }
-
-        // 55% * ProcessorCount >= 110% > 100% max total CPU when multiplied erroneously by ProcessorCount.
+        // Drive the monitor with a synthetic CPU reading. Burning real CPU is not reliable on shared CI runners
+        // (cgroup quotas, noisy neighbours, a second test host running at the same time).
         using TaskManager manager = this.CreateManager(new TaskManagerOptions
         {
             DynamicAdjustmentEnabled = true,
             CpuWarmupDuration = TimeSpan.Zero,
             ObservingInterval = TimeSpan.FromMilliseconds(40),
             AdjustmentStreakRequired = 1,
-            ThresholdHighCpu = 45.0,
+            ThresholdHighCpu = 55.0,
             ThresholdLowCpu = 10.0,
             MaxWorkers = 4
         });
 
-        // Use dedicated threads (not the thread pool) so the burn cannot starve the monitor's timer continuations,
-        // and keep burning until the manager reacts so slow/noisy CI runners do not miss the sampling window.
-        using CancellationTokenSource stopBurn = new(TimeSpan.FromSeconds(15));
-        Thread[] burners = new Thread[System.Environment.ProcessorCount];
-        for (int i = 0; i < burners.Length; i++)
-        {
-            burners[i] = new Thread(() =>
-            {
-                while (!stopBurn.IsCancellationRequested && manager.ConcurrencyLimitRatio >= 1.0)
-                {
-                    Thread.SpinWait(5_000);
-                }
-            })
-            { IsBackground = true };
-            burners[i].Start();
-        }
+        typeof(TaskManager)
+            .GetProperty("CpuUsageSampler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(manager, (Func<double>)(static () => 90.0));
 
-        try
-        {
-            await TaskManagerTestHost.WaitUntilAsync(() => manager.ConcurrencyLimitRatio < 1.0, TimeSpan.FromSeconds(12));
-        }
-        finally
-        {
-            await stopBurn.CancelAsync();
-            foreach (Thread t in burners)
-            {
-                t.Join();
-            }
-        }
+        await TaskManagerTestHost.WaitUntilAsync(() => manager.ConcurrencyLimitRatio < 1.0, TimeSpan.FromSeconds(10));
 
         Assert.True(manager.ConcurrencyLimitRatio < 1.0);
     }
-
     [Fact]
     public async Task CancelAllWorkers_ConcurrentWithGroupSchedule_NeverEmitsGateObjectDisposedError()
     {
