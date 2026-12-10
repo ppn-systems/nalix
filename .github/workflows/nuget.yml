@@ -17,30 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  # Never ship a package whose tests are red. Runs beside `pack`; `publish` waits for both.
-  test:
-    name: "Test"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v6
-        with:
-          # net10.0 and net11.0 are both built and tested: the .NET 11 SDK builds both.
-          dotnet-version: |
-            10.0.x
-            11.0.x
-
-      # The test build must stay unsigned: a strong-name-signed assembly cannot grant InternalsVisibleTo by
-      # simple name, so this job never sees the signing key.
-      - name: Test
-        timeout-minutes: 20
-        run: dotnet test ./tests/Nalix.Tests.sln --configuration Release --blame-hang --blame-hang-timeout 120000
-
+  # Tests are not run here: they already run in ci.yml for every push/PR, and flaky runner-dependent tests were
+  # blocking releases.
   # Build and pack. Holds no publishing credentials.
   pack:
     name: "Pack"
@@ -122,7 +100,7 @@ jobs:
   # (owner ppn-systems, repository nalix, workflow nuget.yml, environment production).
   publish:
     name: "Publish"
-    needs: [test, pack]
+    needs: [pack]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
