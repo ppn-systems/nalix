@@ -47,7 +47,7 @@ public static class Csprng
             f(probe);
             s_f = f;
         }
-        catch (Exception ex) when (!ExceptionClassifier.IsNonFatal(ex))
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
             if (Listener.IsEnabled(DiagnosticsEvents.Random.Failure))
             {
