@@ -57,8 +57,33 @@ public sealed class FragmentStreamIdTests
                 ushort third = FragmentStreamId.Next();
 
                 Assert.Equal((ushort)1, wrapped);
-                Assert.Equal((ushort)1, next);
-                Assert.Equal((ushort)2, third);
+                Assert.Equal((ushort)2, next);
+                Assert.Equal((ushort)3, third);
+            }
+            finally
+            {
+                SetCounter(old);
+            }
+        }
+    }
+
+    [Fact]
+    public void Next_WhenCounterWrapsPastUshortMax_DoesNotRepeatAnId()
+    {
+        lock (s_gate)
+        {
+            uint old = GetCounter();
+            try
+            {
+                SetCounter(65530);
+                ushort[] ids = new ushort[16];
+
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    ids[i] = FragmentStreamId.Next();
+                }
+
+                Assert.Equal(ids.Length, ids.Distinct().Count());
             }
             finally
             {
