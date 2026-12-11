@@ -20,11 +20,16 @@ public static class FragmentStreamId
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ushort Next()
     {
-        uint raw = Interlocked.Increment(ref s_counter);
-        ushort id = (ushort)(raw & 0xFFFFu);
+        ushort id;
 
-        // StreamId = 0 is invalid — skip over it
-        return id == 0 ? (ushort)1 : id;
+        // StreamId = 0 is invalid — skip over it to the next counter value.
+        do
+        {
+            id = (ushort)Interlocked.Increment(ref s_counter);
+        }
+        while (id == 0);
+
+        return id;
     }
 }
 
