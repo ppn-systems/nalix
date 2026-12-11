@@ -78,6 +78,28 @@ public sealed class ReportExtensionsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ReportExtensions.FormatTypeName("ExampleType", 3));
     }
 
+    [Theory]
+    [InlineData(1500, "1.5s")]
+    [InlineData(90_000, "1.5m")]
+    [InlineData(5_400_000, "1.5h")]
+    [InlineData(129_600_000, "1.5d")]
+    public void FormatTimeSpan_UnderCommaDecimalCulture_UsesInvariantDecimalPoint(long milliseconds, string expected)
+    {
+        global::System.Globalization.CultureInfo previous = global::System.Globalization.CultureInfo.CurrentCulture;
+
+        try
+        {
+            // de-DE formats 1.5 as "1,5"; the task report around this value is written with the invariant culture.
+            global::System.Globalization.CultureInfo.CurrentCulture = new global::System.Globalization.CultureInfo("de-DE");
+
+            Assert.Equal(expected, TimeSpan.FromMilliseconds(milliseconds).FormatTimeSpan());
+        }
+        finally
+        {
+            global::System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
     private sealed class FakeReportable(string text) : IReportable
     {
         private readonly string _text = text;
