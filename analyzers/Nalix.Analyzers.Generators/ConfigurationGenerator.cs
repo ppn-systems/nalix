@@ -507,7 +507,11 @@ public class ConfigurationGenerator : IIncrementalGenerator
             _ = sb.AppendLine($"{ind}configFile.WriteComment(section, \"{propName}\", \"{Escape(p.Comment)}\");");
         }
 
-        string valueExpr = p.IsString ? $"this.{propName} ?? string.Empty" : $"this.{propName}.ToString()";
+        // Format with the invariant culture: the Get* readers parse numbers and dates with it, so a default written
+        // in the current culture (for example "0,5" under de-DE) would not read back, or would read back wrong.
+        string valueExpr = p.IsString
+            ? $"this.{propName} ?? string.Empty"
+            : $"global::System.Convert.ToString(this.{propName}, global::System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty";
         _ = sb.AppendLine($"{ind}configFile.WriteValue(section, \"{propName}\", {valueExpr});");
     }
 

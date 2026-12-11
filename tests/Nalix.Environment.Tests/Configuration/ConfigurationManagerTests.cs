@@ -523,6 +523,38 @@ public sealed partial class ConfigurationManagerTests : IDisposable
         Assert.Equal(SampleMode.Legacy, configuration.OptionalMode);
     }
 
+    [Fact]
+    public void Get_WhenDefaultsWrittenUnderCommaDecimalCulture_ReadsThemBackUnchanged()
+    {
+        string filePath = Path.Combine(_testDirectory, "culture-defaults.ini");
+        global::System.Globalization.CultureInfo previous = global::System.Globalization.CultureInfo.CurrentCulture;
+
+        try
+        {
+            // de-DE writes 0.5 as "0,5"; the INI readers parse numbers with the invariant culture.
+            global::System.Globalization.CultureInfo.CurrentCulture = new global::System.Globalization.CultureInfo("de-DE");
+
+            using (ConfigurationManager writer = this.CreateManager(filePath))
+            {
+                _ = writer.Get<FractionSampleConfig>();
+                writer.Flush();
+            }
+
+            string content = File.ReadAllText(filePath);
+            Assert.DoesNotContain("0,5", content, StringComparison.Ordinal);
+
+            using ConfigurationManager reader = this.CreateManager(filePath);
+            FractionSampleConfig configuration = reader.Get<FractionSampleConfig>();
+
+            Assert.Equal(0.5, configuration.Ratio);
+            Assert.Equal(0.5m, configuration.Fee);
+        }
+        finally
+        {
+            global::System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
     private ConfigurationManager CreateManager(string? filePath = null)
     {
         ConfigurationManager manager = new();
@@ -587,6 +619,12 @@ public sealed partial class ConfigurationManagerTests : IDisposable
     {
         public SampleMode Mode { get; set; }
         public SampleMode? OptionalMode { get; set; }
+    }
+
+    public sealed partial class FractionSampleConfig : ConfigurationLoader
+    {
+        public double Ratio { get; set; } = 0.5;
+        public decimal Fee { get; set; } = 0.5m;
     }
 
     public enum SampleMode

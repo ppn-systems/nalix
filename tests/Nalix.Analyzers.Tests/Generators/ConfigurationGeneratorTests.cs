@@ -66,6 +66,34 @@ public sealed class ConfigurationGeneratorTests
     }
 
     [Fact]
+    public void Generate_NumericPropertyDefault_WritesWithInvariantCulture()
+    {
+        const string source = """
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.Culture;
+
+            public sealed partial class FractionConfig : ConfigurationLoader
+            {
+                public double Ratio { get; set; } = 0.5;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+
+        // IniConfig.GetDouble parses with the invariant culture, so the default must be written with it too.
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains(
+            "configFile.WriteValue(section, \"Ratio\", global::System.Convert.ToString(this.Ratio, global::System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);",
+            generated.Text);
+        Assert.DoesNotContain("this.Ratio.ToString()", generated.Text);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Fact]
     public void Generate_SameSourceTwice_EmitsIdenticalOutput() =>
         GeneratorDriverHarness.AssertDeterministic(new ConfigurationGenerator(), ConfigSource);
 }
