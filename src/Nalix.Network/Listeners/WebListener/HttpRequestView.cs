@@ -196,8 +196,13 @@ public ref struct HttpResponseWriter
             return;
         }
 
+        // GetMaxByteCount assumes 3 bytes per char, so reserving it alone rejects text above ~341 KB even when its
+        // real UTF-8 size fits under the 1 MB ceiling. Reserve the exact size when the worst case would not fit.
         int maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
-        Span<byte> dest = this.GetSpan(maxBytes);
+        int needed = maxBytes <= MaxResponseBodyCapacity - this.WrittenCount
+            ? maxBytes
+            : Encoding.UTF8.GetByteCount(text);
+        Span<byte> dest = this.GetSpan(needed);
         int written = Encoding.UTF8.GetBytes(text, dest);
         this.WrittenCount += written;
     }
