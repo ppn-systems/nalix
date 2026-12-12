@@ -751,6 +751,53 @@ public sealed partial class TaskManagerTests : IDisposable
         Assert.Empty(gateDisposedErrors);
     }
 
+    [Fact]
+    public void ScheduleWorker_WithWorkerWithoutAttribute_UsesNormalPriority()
+    {
+        using TaskManager manager = this.CreateManager();
+
+        IWorkerHandle handle = manager.ScheduleWorker(new PlainWorker());
+
+        Assert.Equal(WorkerPriority.NORMAL, handle.Options.Priority);
+    }
+
+    [Fact]
+    public void ScheduleWorker_WithAttributeThatSetsNoPriority_UsesNormalPriority()
+    {
+        using TaskManager manager = this.CreateManager();
+
+        IWorkerHandle handle = manager.ScheduleWorker(new AttributedWorker());
+
+        Assert.Equal(WorkerPriority.NORMAL, handle.Options.Priority);
+    }
+
+    [Fact]
+    public void ScheduleWorker_WithAttributeThatAsksForLowPriority_UsesLowPriority()
+    {
+        using TaskManager manager = this.CreateManager();
+
+        IWorkerHandle handle = manager.ScheduleWorker(new LowPriorityWorker());
+
+        Assert.Equal(WorkerPriority.LOW, handle.Options.Priority);
+    }
+
+    private sealed class PlainWorker : IWorker
+    {
+        public ValueTask ExecuteAsync(IWorkerContext context, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    }
+
+    [Worker("worker.attributed", "group-attributed")]
+    private sealed class AttributedWorker : IWorker
+    {
+        public ValueTask ExecuteAsync(IWorkerContext context, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    }
+
+    [Worker("worker.attributed.low", "group-attributed", Priority = (int)WorkerPriority.LOW)]
+    private sealed class LowPriorityWorker : IWorker
+    {
+        public ValueTask ExecuteAsync(IWorkerContext context, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    }
+
     private sealed class KeyValueObserver(Action<KeyValuePair<string, object?>> onNext)
         : IObserver<KeyValuePair<string, object?>>
     {
