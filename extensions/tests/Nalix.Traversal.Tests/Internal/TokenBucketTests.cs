@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Reflection;
+using Nalix.Environment.Time;
 using Nalix.Traversal.Internal;
 
 namespace Nalix.Traversal.Tests.Internal;
@@ -36,5 +38,20 @@ public sealed class TokenBucketTests
 
         Assert.False(bucket.TryConsume(20));
         Assert.True(bucket.TryConsume(10));
+    }
+
+    [Fact]
+    public void TryConsume_AfterIdleLongEnoughToOverflowRefillMath_RefillsToCapacity()
+    {
+        const long fillRate = 10 * 1024 * 1024;
+        TokenBucket bucket = new(capacity: 1000, fillRate: fillRate);
+        Assert.True(bucket.TryConsume(1000));
+
+        // The smallest idle period, in monotonic clock ticks, for which idleTicks * fillRate no longer fits in a long.
+        long idleTicks = (long.MaxValue / fillRate) + 1;
+        FieldInfo field = typeof(TokenBucket).GetField("_lastRefillTicks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        field.SetValue(bucket, Clock.MonoTicksNow() - idleTicks);
+
+        Assert.True(bucket.TryConsume(1000));
     }
 }
