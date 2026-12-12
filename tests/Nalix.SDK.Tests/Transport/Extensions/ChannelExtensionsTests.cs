@@ -45,4 +45,65 @@ public sealed class ChannelExtensionsTests
         Assert.Equal(1, retained.Capacity);
         Assert.Equal(1, NullableStreamItem.DisposeCount);
     }
+
+    [Fact]
+    public async Task SubscribeChannel_WhenWaitModeChannelIsFull_DisposesPacketThatCannotBeWritten()
+    {
+        NullableStreamItem.DisposeCount = 0;
+
+        FakeStreamSession session = new();
+        ChannelReader<NullableStreamItem> reader = session.SubscribeChannel<NullableStreamItem>(
+            boundedCapacity: 1,
+            fullMode: BoundedChannelFullMode.Wait);
+
+        session.Emit(new NullableStreamItem { IsEndOfStream = false, Capacity = 1 });
+        session.Emit(new NullableStreamItem { IsEndOfStream = false, Capacity = 2 });
+
+        NullableStreamItem retained = await reader.ReadAsync();
+
+        Assert.Equal(1, retained.Capacity);
+        Assert.Equal(1, NullableStreamItem.DisposeCount);
+    }
+
+    [Fact]
+    public void SubscribeChannel_AfterCancellation_LeavesNoDisconnectHandler()
+    {
+        RaisableFakeSession session = new();
+        int baseline = session.DisconnectHandlerCount;
+        using CancellationTokenSource cts = new();
+
+        ChannelReader<NullableStreamItem> reader = session.SubscribeChannel<NullableStreamItem>(cancellationToken: cts.Token);
+        cts.Cancel();
+
+        Assert.True(reader.Completion.IsCompleted);
+        Assert.Equal(baseline, session.DisconnectHandlerCount);
+    }
+
+    [Fact]
+    public void SubscribeChannel_AfterDisconnect_LeavesNoDisconnectHandler()
+    {
+        RaisableFakeSession session = new();
+        int baseline = session.DisconnectHandlerCount;
+        using CancellationTokenSource cts = new();
+
+        ChannelReader<NullableStreamItem> reader = session.SubscribeChannel<NullableStreamItem>(cancellationToken: cts.Token);
+        session.RaiseDisconnect(new InvalidOperationException("gone"));
+
+        Assert.True(reader.Completion.IsFaulted);
+        Assert.Equal(baseline, session.DisconnectHandlerCount);
+    }
+
+    [Fact]
+    public void SubscribeChannel_WithAlreadyCancelledToken_CompletesAndLeavesNoDisconnectHandler()
+    {
+        RaisableFakeSession session = new();
+        int baseline = session.DisconnectHandlerCount;
+        using CancellationTokenSource cts = new();
+        cts.Cancel();
+
+        ChannelReader<NullableStreamItem> reader = session.SubscribeChannel<NullableStreamItem>(cancellationToken: cts.Token);
+
+        Assert.True(reader.Completion.IsCompleted);
+        Assert.Equal(baseline, session.DisconnectHandlerCount);
+    }
 }

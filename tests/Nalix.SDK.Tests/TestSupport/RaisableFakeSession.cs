@@ -69,4 +69,6 @@ internal sealed class RaisableFakeSession : TransportSession
     }
 
     public void RaiseDisconnect(Exception ex) => OnDisconnected?.Invoke(this, ex);
+
+    public int DisconnectHandlerCount => OnDisconnected?.GetInvocationList().Length ?? 0;
 }
