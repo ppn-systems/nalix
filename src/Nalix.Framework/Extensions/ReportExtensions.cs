@@ -88,7 +88,7 @@ public static class ReportExtensions
         double ms = value.TotalMilliseconds;
         if (ms < 1000)
         {
-            return $"{ms:F0}ms";
+            return ms.ToString("F0", CultureInfo.InvariantCulture) + "ms";
         }
 
         double sec = value.TotalSeconds;
@@ -114,8 +114,8 @@ public static class ReportExtensions
         static string FormatDecimal(double val, string unit)
         {
             return Math.Abs(val % 1) < 0.001
-                ? $"{val:F0}{unit}"
-                : $"{val:F1}{unit}";
+                ? val.ToString("F0", CultureInfo.InvariantCulture) + unit
+                : val.ToString("F1", CultureInfo.InvariantCulture) + unit;
         }
     }
 
