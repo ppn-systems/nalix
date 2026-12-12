@@ -337,6 +337,58 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task CustomRoute_With204AndWrittenBody_SendsHeaderOnly()
+    {
+        ushort port = GetFreePort();
+        ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
+
+        ConnectionHub hub = new();
+        var builder = NetworkApplication.CreateBuilder();
+        builder.UseSecureConnections(_certificatePath);
+        builder.UseConnectionHub(hub);
+        builder.MapWebSocket<HealthTestProtocol>()
+               .OnPort(port)
+               .WithPath("/ws/")
+               .WithFactory(_ => new HealthTestProtocol())
+               .MapPost("/ack", static (in _, ref res) =>
+               {
+                   res.StatusCode = 204;
+                   res.Write("ignored"u8);
+               });
+
+        using var app = builder.Build();
+        await app.ActivateAsync();
+        await Task.Delay(500);
+
+        try
+        {
+            using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            await socket.ConnectAsync(IPAddress.Loopback, port);
+            string req = "POST /ack HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n";
+            await socket.SendAsync(Encoding.ASCII.GetBytes(req), SocketFlags.None);
+
+            // The server closes after responding, so read until the end of the stream.
+            using MemoryStream received = new();
+            byte[] buffer = new byte[1024];
+            int read;
+            while ((read = await socket.ReceiveAsync(buffer, SocketFlags.None)) > 0)
+            {
+                received.Write(buffer, 0, read);
+            }
+
+            string response = Encoding.ASCII.GetString(received.ToArray());
+
+            Assert.StartsWith("HTTP/1.1 204 No Content\r\n", response, StringComparison.Ordinal);
+            Assert.DoesNotContain("Content-Length", response, StringComparison.Ordinal);
+            Assert.EndsWith("\r\n\r\n", response, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await app.DeactivateAsync();
+        }
+    }
+
     private sealed class IsolatedWebSocketListener : Nalix.Network.Listeners.Web.WebSocketListenerBase
     {
         public IsolatedWebSocketListener(ushort port, string path, IProtocol protocol, IConnectionHub hub, IConnectionGuard guard)
