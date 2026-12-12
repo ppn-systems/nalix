@@ -229,7 +229,9 @@ public static class HeaderStreamExtensions
         where T : class, IPacket, IPacketStreamable
         => item =>
         {
-            if (item.Header.SequenceId != seq)
+            // Once the end-of-stream item has completed the list, the caller owns it: a late or
+            // repeated item must not be appended to it.
+            if (item.Header.SequenceId != seq || tcs.Task.IsCompleted)
             {
                 if (item is IDisposable mismatched)
                 {

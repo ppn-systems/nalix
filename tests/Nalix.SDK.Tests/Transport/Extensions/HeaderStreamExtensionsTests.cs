@@ -107,6 +107,28 @@ public sealed partial class HeaderStreamExtensionsTests
     }
 
     [Fact]
+    public async Task RequestWithStreamAsync_WhenItemArrivesAfterEndOfStream_LeavesItOut()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 8 };
+
+        HeaderStreamDetail header = new() { Total = 1 };
+        header.Header = header.Header with { SequenceId = 8 };
+        HeaderStreamItem last = new() { Value = 1, IsEndOfStream = true };
+        last.Header = last.Header with { SequenceId = 8 };
+        HeaderStreamItem late = new() { Value = 2 };
+        late.Header = late.Header with { SequenceId = 8 };
+
+        FakeHeaderStreamSession session = new(_ => [header, last, late]);
+
+        (HeaderStreamDetail _, List<HeaderStreamItem> items) = await session
+            .RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem>(request, static i => i.Value != 0);
+
+        HeaderStreamItem only = Assert.Single(items);
+        Assert.Equal(1, only.Value);
+    }
+
+    [Fact]
     public async Task RequestWithStreamAsync_WhenSendFails_HeaderTaskFaultsInsteadOfHanging()
     {
         HeaderStreamRequest request = new();
