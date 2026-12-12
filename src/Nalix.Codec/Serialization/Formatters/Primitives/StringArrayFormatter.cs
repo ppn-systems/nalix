@@ -61,8 +61,8 @@ internal sealed class StringArrayFormatter : IFormatter<string[]>
             return;
         }
 
-        // Reserve the sentinel value for null, so valid arrays must stay below it.
-        if (value.Length > SerializationStaticOptions.Instance.MaxStringLength)
+        // The element count is bounded by the array limit, the same limit the reader enforces.
+        if (value.Length > SerializationStaticOptions.Instance.MaxArrayLength)
         {
             throw new SerializationFailureException("The string array exceeds the maximum encodable length.");
         }
@@ -105,7 +105,7 @@ internal sealed class StringArrayFormatter : IFormatter<string[]>
             return null!;
         }
 
-        if (length < 0 || length > SerializationStaticOptions.Instance.MaxStringLength || !CollectionGuard.TryEnsureRead(ref reader, length, sizeof(int)))
+        if (length < 0 || length > SerializationStaticOptions.Instance.MaxArrayLength || !CollectionGuard.TryEnsureRead(ref reader, length, sizeof(int)))
         {
             SerializationDiagnostics.Poison(ref reader, "Out of bounds read");
             return null!;

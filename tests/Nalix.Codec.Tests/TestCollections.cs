@@ -16,6 +16,9 @@ public static class TestCollections
 
     /// <summary>Tests that inspect the outbound path's process-wide adaptive compression state.</summary>
     public const string CompressionStats = "CompressionStats";
+
+    /// <summary>Tests that change the process-wide serialization limits in <c>SerializationOptions</c>.</summary>
+    public const string SerializationLimits = "SerializationLimits";
 }
 
 [CollectionDefinition(TestCollections.PooledBufferScrub, DisableParallelization = true)]
@@ -23,3 +26,6 @@ public sealed class PooledBufferScrubCollection;
 
 [CollectionDefinition(TestCollections.CompressionStats, DisableParallelization = true)]
 public sealed class CompressionStatsCollection;
+
+[CollectionDefinition(TestCollections.SerializationLimits, DisableParallelization = true)]
+public sealed class SerializationLimitsCollection;
