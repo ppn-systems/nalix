@@ -299,6 +299,44 @@ public sealed partial class ConfigurationManagerTests : IDisposable
     }
 
     [Fact]
+    public void SetConfigFilePath_WhenPathIsAlreadyActive_KeepsCurrentFile()
+    {
+        string filePath = this.WriteConfigFile(
+            "same-path.ini",
+            """
+            [Sample]
+            Number = 7
+            """);
+
+        using ConfigurationManager manager = this.CreateManager(filePath);
+        SampleConfig before = manager.Get<SampleConfig>();
+
+        manager.SetConfigFilePath(filePath);
+
+        Assert.Equal(Path.GetFullPath(filePath), manager.ConfigFilePath);
+        Assert.Same(before, manager.Get<SampleConfig>());
+    }
+
+    [Fact]
+    public void Get_WithPathCalledTwice_ReturnsSameContainer()
+    {
+        string filePath = this.WriteConfigFile(
+            "get-same-path.ini",
+            """
+            [Sample]
+            Number = 8
+            """);
+
+        using ConfigurationManager manager = this.CreateManager();
+
+        SampleConfig first = manager.Get<SampleConfig>(filePath);
+        SampleConfig second = manager.Get<SampleConfig>(filePath);
+
+        Assert.Same(first, second);
+        Assert.Equal(8, second.Number);
+    }
+
+    [Fact]
     public void SetConfigFilePath_WhenAutoReloadIsEnabled_UpdatesContextTimestamp()
     {
         string firstPath = this.WriteConfigFile(

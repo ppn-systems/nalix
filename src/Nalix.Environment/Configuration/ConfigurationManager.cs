@@ -217,8 +217,9 @@ public sealed class ConfigurationManager : IDisposable
             {
                 if (string.Equals(_configFilePath, normalizedPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new ArgumentException(
-                        $"Config path unchanged: value='{normalizedPath}'.");
+                    // Already the active file: nothing to switch. Get<TClass>(path) relies on this when
+                    // it is called again with the same path, or with the path the host already set.
+                    return;
                 }
 
                 ConfigurationContext oldContext = _currentContext;
