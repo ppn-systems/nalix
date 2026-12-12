@@ -81,13 +81,25 @@ public static class HeaderStreamExtensions
 
         await SendOrFailAsync(client, request, encrypt, ct, headerTcs, tcs1).ConfigureAwait(false);
 
-        using CancellationTokenSource timeoutCts = new(TimeSpan.FromMilliseconds(timeoutMs));
-        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        try
+        {
+            using CancellationTokenSource timeoutCts = new(TimeSpan.FromMilliseconds(timeoutMs));
+            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
-        THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(THeader)).ConfigureAwait(false);
-        List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T1)).ConfigureAwait(false);
+            THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(THeader)).ConfigureAwait(false);
+            List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T1)).ConfigureAwait(false);
 
-        return (header, items1);
+            return (header, items1);
+        }
+        catch
+        {
+            // The caller gets nothing on failure, so release what already arrived: the header and any
+            // buffered items are pooled packets nobody else will dispose.
+            subs.Dispose();
+            DisposeHeader(headerTcs);
+            DisposeItems(buf1);
+            throw;
+        }
     }
 
     /// <summary>
@@ -121,14 +133,27 @@ public static class HeaderStreamExtensions
 
         await SendOrFailAsync(client, request, encrypt, ct, headerTcs, tcs1, tcs2).ConfigureAwait(false);
 
-        using CancellationTokenSource timeoutCts = new(TimeSpan.FromMilliseconds(timeoutMs));
-        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        try
+        {
+            using CancellationTokenSource timeoutCts = new(TimeSpan.FromMilliseconds(timeoutMs));
+            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
-        THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(THeader)).ConfigureAwait(false);
-        List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T1)).ConfigureAwait(false);
-        List<T2> items2 = await AwaitOrTimeout(tcs2.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T2)).ConfigureAwait(false);
+            THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(THeader)).ConfigureAwait(false);
+            List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T1)).ConfigureAwait(false);
+            List<T2> items2 = await AwaitOrTimeout(tcs2.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T2)).ConfigureAwait(false);
 
-        return (header, items1, items2);
+            return (header, items1, items2);
+        }
+        catch
+        {
+            // The caller gets nothing on failure, so release what already arrived: the header and any
+            // buffered items are pooled packets nobody else will dispose.
+            subs.Dispose();
+            DisposeHeader(headerTcs);
+            DisposeItems(buf1);
+            DisposeItems(buf2);
+            throw;
+        }
     }
 
     /// <summary>
@@ -167,15 +192,29 @@ public static class HeaderStreamExtensions
 
         await SendOrFailAsync(client, request, encrypt, ct, headerTcs, tcs1, tcs2, tcs3).ConfigureAwait(false);
 
-        using CancellationTokenSource timeoutCts = new(TimeSpan.FromMilliseconds(timeoutMs));
-        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        try
+        {
+            using CancellationTokenSource timeoutCts = new(TimeSpan.FromMilliseconds(timeoutMs));
+            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
-        THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(THeader)).ConfigureAwait(false);
-        List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T1)).ConfigureAwait(false);
-        List<T2> items2 = await AwaitOrTimeout(tcs2.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T2)).ConfigureAwait(false);
-        List<T3> items3 = await AwaitOrTimeout(tcs3.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T3)).ConfigureAwait(false);
+            THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(THeader)).ConfigureAwait(false);
+            List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T1)).ConfigureAwait(false);
+            List<T2> items2 = await AwaitOrTimeout(tcs2.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T2)).ConfigureAwait(false);
+            List<T3> items3 = await AwaitOrTimeout(tcs3.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T3)).ConfigureAwait(false);
 
-        return (header, items1, items2, items3);
+            return (header, items1, items2, items3);
+        }
+        catch
+        {
+            // The caller gets nothing on failure, so release what already arrived: the header and any
+            // buffered items are pooled packets nobody else will dispose.
+            subs.Dispose();
+            DisposeHeader(headerTcs);
+            DisposeItems(buf1);
+            DisposeItems(buf2);
+            DisposeItems(buf3);
+            throw;
+        }
     }
 
     private static ushort StampAndValidate(ITransportSession client, IPacket request, int timeoutMs)
@@ -202,6 +241,27 @@ public static class HeaderStreamExtensions
         }
 
         return request.Header.SequenceId;
+    }
+
+    private static void DisposeHeader<THeader>(TaskCompletionSource<THeader> tcs)
+    {
+        if (tcs.Task.IsCompletedSuccessfully && tcs.Task.Result is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
+    }
+
+    private static void DisposeItems<T>(List<T> buffer)
+    {
+        for (int i = buffer.Count - 1; i >= 0; i--)
+        {
+            if (buffer[i] is IDisposable disposable)
+            {
+                disposable.Dispose();
+            }
+        }
+
+        buffer.Clear();
     }
 
     private static TaskCompletionSource<T> NewTcs<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
