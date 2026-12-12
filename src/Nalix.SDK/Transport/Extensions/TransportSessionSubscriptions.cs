@@ -291,14 +291,33 @@ public static class TransportSessionSubscriptions
             {
                 ref readonly PacketHeader header = ref buffer.Span.AsHeaderRef();
                 IPacket p = PacketRegistry.Deserialize(buffer.Span);
-                p.Header = header;
-
-                if (p is null || !predicate(p))
+                if (p is null)
                 {
                     return;
                 }
 
-                handler(p);
+                p.Header = header;
+
+                // The handler owns a packet it receives. A packet the predicate rejects (or fails on)
+                // has no other owner, so return it to the pool here.
+                bool delivered = false;
+                try
+                {
+                    if (!predicate(p))
+                    {
+                        return;
+                    }
+
+                    delivered = true;
+                    handler(p);
+                }
+                finally
+                {
+                    if (!delivered && p is IDisposable d)
+                    {
+                        d.Dispose();
+                    }
+                }
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
