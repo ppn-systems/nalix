@@ -123,6 +123,9 @@ internal static class NetworkBanStore
     /// <summary>
     /// Saves banned IPs to disk using an atomic write approach.
     /// </summary>
+    /// <remarks>
+    /// Write errors propagate so the caller can keep its pending changes and retry later.
+    /// </remarks>
     public static void Save(string filePath, IEnumerable<NetworkBanRecord> records, int recordCount)
     {
         string tmpPath = filePath + ".tmp";
@@ -159,10 +162,6 @@ internal static class NetworkBanStore
             }
 
             File.Move(tmpPath, filePath, overwrite: true);
-        }
-        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-        {
-            // Do not crash server on save error
         }
         finally
         {

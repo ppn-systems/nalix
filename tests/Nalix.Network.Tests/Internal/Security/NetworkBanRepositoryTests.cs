@@ -366,4 +366,64 @@ public sealed class NetworkBanRepositoryTests
             }
         }
     }
+
+    [Fact]
+    public void Save_AfterFailedSave_RetriesOnNextNonForcedSave()
+    {
+        using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();
+        ConnectionBanStoreOptions storeConfig = storeScope.Options;
+        storeConfig.Enabled = true;
+        storeConfig.StoreFileName = $"bans_test_save_failure_{Guid.NewGuid():N}.bin";
+        storeConfig.MaxPersistedBans = 100;
+
+        string path = Path.Combine(Directories.DataDirectory, storeConfig.StoreFileName);
+
+        try
+        {
+            NetworkBanRepository repo = new();
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = new();
+            SocketEndpoint sep = SocketEndpoint.FromIpAddress(IPAddress.Parse("10.30.0.1"));
+            map.TryAdd(sep, new ConnectionGuard.ConnectionLimitEntry
+            {
+                BannedUntilTicks = DateTime.UtcNow.AddMinutes(10).Ticks,
+                BanCount = 2,
+                LastBanTimeTicks = DateTime.UtcNow.Ticks,
+                LastSeenAtTicks = DateTime.UtcNow.Ticks
+            });
+
+            // A directory at the target path makes the atomic move into place fail.
+            _ = Directory.CreateDirectory(path);
+
+            repo.MarkDirty();
+            Action failingSave = () => repo.Save(map);
+            failingSave.Should().NotThrow("a failed save must not crash the server");
+            File.Exists(path).Should().BeFalse();
+
+            // Remove the obstacle: the pending changes must still be saved by the next non-forced save.
+            Directory.Delete(path, recursive: true);
+            repo.Save(map);
+
+            File.Exists(path).Should().BeTrue("a failed save must leave the repository dirty so the next save retries");
+
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> loadedMap = new();
+            repo.Load(loadedMap);
+            loadedMap.TryGetValue(sep, out ConnectionGuard.ConnectionLimitEntry? loaded).Should().BeTrue();
+            loaded!.BanCount.Should().Be(2);
+        }
+        finally
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+            if (File.Exists(path + ".tmp"))
+            {
+                File.Delete(path + ".tmp");
+            }
+        }
+    }
 }
