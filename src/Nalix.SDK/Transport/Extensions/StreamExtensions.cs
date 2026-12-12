@@ -167,6 +167,13 @@ public static class StreamExtensions
 
             // Ensure the channel is completed if we exit early (e.g. cancellation)
             _ = channel.Writer.TryComplete();
+
+            // Chunks still buffered when the caller stops early never reach the caller,
+            // so they go back to the pool here.
+            while (channel.Reader.TryRead(out TResponse? leftover))
+            {
+                DisposePacket(leftover);
+            }
         }
     }
 
@@ -216,15 +223,24 @@ public static class StreamExtensions
                 using CancellationTokenSource attemptCts = CreateAttemptTokenSource(timeoutMs, ct);
                 List<TResponse> items = [];
 
-                await foreach (TResponse item in client.StreamAsync<TResponse>(request, options, ct: attemptCts.Token).ConfigureAwait(false))
+                try
                 {
-                    if (IsExplicitTerminator(item))
+                    await foreach (TResponse item in client.StreamAsync<TResponse>(request, options, ct: attemptCts.Token).ConfigureAwait(false))
                     {
-                        DisposePacket(item);
-                        continue;
-                    }
+                        if (IsExplicitTerminator(item))
+                        {
+                            DisposePacket(item);
+                            continue;
+                        }
 
-                    items.Add(item);
+                        items.Add(item);
+                    }
+                }
+                catch
+                {
+                    // A failed attempt's partial items never reach the caller.
+                    DisposeAll(items);
+                    throw;
                 }
 
                 return items;
@@ -290,22 +306,31 @@ public static class StreamExtensions
                 List<TResponse> items = [];
                 HashSet<TKey> seen = [];
 
-                await foreach (TResponse item in client.StreamAsync<TResponse>(request, options, ct: attemptCts.Token).ConfigureAwait(false))
+                try
                 {
-                    if (IsExplicitTerminator(item))
+                    await foreach (TResponse item in client.StreamAsync<TResponse>(request, options, ct: attemptCts.Token).ConfigureAwait(false))
                     {
-                        DisposePacket(item);
-                        continue;
-                    }
+                        if (IsExplicitTerminator(item))
+                        {
+                            DisposePacket(item);
+                            continue;
+                        }
 
-                    if (seen.Add(keySelector(item)))
-                    {
-                        items.Add(item);
+                        if (seen.Add(keySelector(item)))
+                        {
+                            items.Add(item);
+                        }
+                        else
+                        {
+                            DisposePacket(item);
+                        }
                     }
-                    else
-                    {
-                        DisposePacket(item);
-                    }
+                }
+                catch
+                {
+                    // A failed attempt's partial items never reach the caller.
+                    DisposeAll(items);
+                    throw;
                 }
 
                 return items;
@@ -469,6 +494,16 @@ public static class StreamExtensions
         {
             throw new ArgumentOutOfRangeException(nameof(maxAttempts), maxAttempts, $"{nameof(maxAttempts)} must be > 0.");
         }
+    }
+
+    private static void DisposeAll<TResponse>(List<TResponse> items) where TResponse : IPacket
+    {
+        foreach (TResponse item in items)
+        {
+            DisposePacket(item);
+        }
+
+        items.Clear();
     }
 
     private static void DisposePacket(IPacket packet)
