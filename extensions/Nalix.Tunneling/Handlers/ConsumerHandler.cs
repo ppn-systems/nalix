@@ -78,8 +78,9 @@ public sealed class ConsumerHandler
         (Task<IConnection>? providerTask, Abstractions.Primitives.Bytes32 token) = _tunnelRegistry.Register();
 
         // 3. Request the Provider to open a new data connection
-        using (PacketScope<TunnelRequest> requestScope = PacketFactory<TunnelRequest>.Acquire())
+        try
         {
+            using PacketScope<TunnelRequest> requestScope = PacketFactory<TunnelRequest>.Acquire();
             TunnelRequest request = requestScope.Value;
             request.Token = token;
 
@@ -87,6 +88,19 @@ public sealed class ConsumerHandler
             // the sender's metadata comes from TUNNEL_PROVIDE and does not request encryption. Without a
             // negotiated cipher the send throws instead of falling back to plaintext.
             await providerControlConnection.SendAsync(request, enableEncrypt: true).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            if (_logger != null && _logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug(ex, "[Tunneling.ConsumerHandler] tunnel-request-send-failed provider={ProviderId} channel={ChannelId}", providerControlConnection.ConnectionId, channelId);
+            }
+
+            // The provider never received the token, so free the pending slot now instead of at the next stale sweep.
+            _ = _tunnelRegistry.Remove(token);
+
+            await SendAsync(context, false, 2).ConfigureAwait(false); // 2 = ProviderTimeout (provider unreachable)
+            return;
         }
 
         if (_logger != null && _logger.IsEnabled(LogLevel.Trace))
