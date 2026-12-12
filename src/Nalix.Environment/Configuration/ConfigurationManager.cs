@@ -55,6 +55,13 @@ public sealed class ConfigurationManager : IDisposable
 
     private static DiagnosticListener Listener => DiagnosticsEvents.Source;
 
+    // File names are case-insensitive by default on Windows and macOS and case-sensitive elsewhere (Linux).
+    // Comparing paths case-insensitively on Linux would treat "server.ini" and "Server.ini", or "config/" and
+    // "Config/", as the same file or directory when they are not.
+    private static readonly bool s_pathsIgnoreCase = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
+    private static readonly StringComparison s_pathComparison = s_pathsIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    private static readonly StringComparer s_pathComparer = s_pathsIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     private readonly string _baseConfigDirectory;
     private readonly ReaderWriterLockSlim _configLock;
 
@@ -159,7 +166,7 @@ public sealed class ConfigurationManager : IDisposable
         // If the watcher fires during construction it needs _configLock and _reloadGate to exist.
         _configLock = new(LockRecursionPolicy.NoRecursion);
         _reloadGate = new SemaphoreSlim(1, 1);
-        _contextCache = new(StringComparer.OrdinalIgnoreCase);
+        _contextCache = new(s_pathComparer);
 
         // Initialise the default context
         _currentContext = this.GET_OR_CREATE_CONTEXT(_configFilePath);
@@ -215,7 +222,7 @@ public sealed class ConfigurationManager : IDisposable
             _configLock.EnterWriteLock();
             try
             {
-                if (string.Equals(_configFilePath, normalizedPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(_configFilePath, normalizedPath, s_pathComparison))
                 {
                     // Already the active file: nothing to switch. Get<TClass>(path) relies on this when
                     // it is called again with the same path, or with the path the host already set.
@@ -724,9 +731,7 @@ public sealed class ConfigurationManager : IDisposable
 
         // Capture path at setup time — lambda must not close over _configFilePath directly.
         string watchedPath = currentPath;
-        StringComparison pathComparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
+        StringComparison pathComparison = s_pathComparison;
 
         void ON_WATCHER_EVENT(object _, FileSystemEventArgs e)
         {
@@ -800,10 +805,10 @@ public sealed class ConfigurationManager : IDisposable
             normalizedBaseDir += Path.DirectorySeparatorChar;
         }
 
-        if (!normalizedPath.StartsWith(normalizedBaseDir, StringComparison.OrdinalIgnoreCase))
+        if (!normalizedPath.StartsWith(normalizedBaseDir, s_pathComparison))
         {
             // Allow if the path is exactly the base directory (though it's usually a file path)
-            if (!string.Equals(normalizedPath, Path.GetFullPath(_baseConfigDirectory), StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(normalizedPath, Path.GetFullPath(_baseConfigDirectory), s_pathComparison))
             {
                 throw new InternalErrorException(
                     $"Configuration file path '{pathToValidate}' is outside the allowed configuration directory '{_baseConfigDirectory}'.");
