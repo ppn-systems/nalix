@@ -184,8 +184,8 @@ public sealed record RequestOptions
 
             if (this.DeadlineMs > 0)
             {
-                int left = this.AttemptTimeoutMs(startTimestamp);
-                if (left < 0 || delayMs >= left)
+                long left = this.DeadlineMs - (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                if (delayMs >= left)
                 {
                     return false;
                 }
