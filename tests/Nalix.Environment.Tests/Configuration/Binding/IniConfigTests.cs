@@ -78,6 +78,56 @@ public sealed class IniConfigTests : IDisposable
     }
 
     [Theory]
+    [InlineData("he-IL")]
+    [InlineData("ar-SA")]
+    [InlineData("fa-IR")]
+    public void GetInt32_WhenCultureMarksMinusSign_ParsesInvariantNegativeValue(string cultureName)
+    {
+        File.WriteAllText(_path, "[Section]\nKey=-5\n");
+        System.Globalization.CultureInfo previous = System.Globalization.CultureInfo.CurrentCulture;
+
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(cultureName);
+
+            using IniConfig config = new(_path);
+
+            Assert.Equal(-5, config.GetInt32("Section", "Key"));
+            Assert.Equal(-5L, config.GetInt64("Section", "Key"));
+            Assert.Equal((short)-5, config.GetInt16("Section", "Key"));
+            Assert.Equal((sbyte)-5, config.GetSByte("Section", "Key"));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Fact]
+    public void WriteValue_WhenCultureMarksMinusSign_WritesInvariantNegativeValue()
+    {
+        File.WriteAllText(_path, "[Section]\n");
+        System.Globalization.CultureInfo previous = System.Globalization.CultureInfo.CurrentCulture;
+
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("he-IL");
+
+            using (IniConfig config = new(_path))
+            {
+                config.WriteValue("Section", "Key", -5);
+                config.Flush();
+            }
+
+            Assert.Contains("Key = -5", File.ReadAllText(_path), StringComparison.Ordinal);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Theory]
     [InlineData("enabled")]
     [InlineData("on")]
     [InlineData("ture")]

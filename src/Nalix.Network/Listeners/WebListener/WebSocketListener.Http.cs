@@ -252,7 +252,8 @@ public abstract partial class WebSocketListenerBase
             {
                 // Same 1s bound as the handshake response: a peer that stopped reading must not pin this thread.
                 state.Socket.SendTimeout = 1000;
-                ReadOnlySpan<byte> bodySpan = writer.WrittenSpan;
+                // A 204 response ends at its header (RFC 9110, section 15.3.5), so a body the handler wrote is dropped.
+                ReadOnlySpan<byte> bodySpan = writer.StatusCode == 204 ? default : writer.WrittenSpan;
                 ReadOnlySpan<byte> contentType = writer.ContentType.IsEmpty
                     ? "text/plain; charset=utf-8"u8
                     : writer.ContentType;
@@ -345,6 +346,22 @@ public abstract partial class WebSocketListenerBase
             }
             " OK\r\n"u8.CopyTo(destination[offset..]);
             offset += 5;
+        }
+
+        // RFC 9110 (section 8.6): a server MUST NOT send Content-Length in a 204 response,
+        // which also carries no content to describe with Content-Type.
+        if (statusCode == 204)
+        {
+            if (allowAnyOrigin)
+            {
+                ReadOnlySpan<byte> cors = "Access-Control-Allow-Origin: *\r\n"u8;
+                cors.CopyTo(destination[offset..]);
+                offset += cors.Length;
+            }
+
+            ReadOnlySpan<byte> noContentSuffix = "Connection: close\r\n\r\n"u8;
+            noContentSuffix.CopyTo(destination[offset..]);
+            return offset + noContentSuffix.Length;
         }
 
         ReadOnlySpan<byte> ctPrefix = allowAnyOrigin
