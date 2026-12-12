@@ -555,6 +555,36 @@ public sealed partial class ConfigurationManagerTests : IDisposable
         }
     }
 
+    [Fact]
+    public void Get_WhenNegativeValueReadUnderCultureWithMarkedMinusSign_KeepsValueFromFile()
+    {
+        string filePath = this.WriteConfigFile(
+            "culture-negative.ini",
+            """
+            [Sample]
+            Number = -5
+            Message = hello
+            """);
+        global::System.Globalization.CultureInfo previous = global::System.Globalization.CultureInfo.CurrentCulture;
+
+        try
+        {
+            // he-IL's minus sign is U+200E followed by '-', so a current-culture parse rejects a plain "-5".
+            global::System.Globalization.CultureInfo.CurrentCulture = new global::System.Globalization.CultureInfo("he-IL");
+
+            using ConfigurationManager manager = this.CreateManager(filePath);
+            SampleConfig configuration = manager.Get<SampleConfig>();
+            manager.Flush();
+
+            Assert.Equal(-5, configuration.Number);
+            Assert.Matches(@"(?m)^Number\s*=\s*-5\s*$", File.ReadAllText(filePath));
+        }
+        finally
+        {
+            global::System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
     private ConfigurationManager CreateManager(string? filePath = null)
     {
         ConfigurationManager manager = new();

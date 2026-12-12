@@ -513,7 +513,7 @@ public sealed class IniConfig : IDisposable
         {
             return null;
         }
-        else if (byte.TryParse(stringValue, out byte parsedValue))
+        else if (byte.TryParse(stringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte parsedValue))
         {
             this.AddToCache(cacheKey, parsedValue);
             return parsedValue;
@@ -547,7 +547,7 @@ public sealed class IniConfig : IDisposable
         {
             return null;
         }
-        else if (sbyte.TryParse(stringValue, out sbyte parsedValue))
+        else if (sbyte.TryParse(stringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out sbyte parsedValue))
         {
             this.AddToCache(cacheKey, parsedValue);
             return parsedValue;
@@ -581,7 +581,7 @@ public sealed class IniConfig : IDisposable
         {
             return null;
         }
-        else if (short.TryParse(stringValue, out short parsedValue))
+        else if (short.TryParse(stringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out short parsedValue))
         {
             this.AddToCache(cacheKey, parsedValue);
             return parsedValue;
@@ -615,7 +615,7 @@ public sealed class IniConfig : IDisposable
         {
             return null;
         }
-        else if (ushort.TryParse(stringValue, out ushort parsedValue))
+        else if (ushort.TryParse(stringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out ushort parsedValue))
         {
             this.AddToCache(cacheKey, parsedValue);
             return parsedValue;
@@ -649,7 +649,7 @@ public sealed class IniConfig : IDisposable
         {
             return null;
         }
-        else if (int.TryParse(stringValue, out int parsedValue))
+        else if (int.TryParse(stringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedValue))
         {
             this.AddToCache(cacheKey, parsedValue);
             return parsedValue;
@@ -683,7 +683,7 @@ public sealed class IniConfig : IDisposable
         {
             return null;
         }
-        else if (uint.TryParse(stringValue, out uint parsedValue))
+        else if (uint.TryParse(stringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint parsedValue))
         {
             this.AddToCache(cacheKey, parsedValue);
             return parsedValue;
@@ -715,7 +715,7 @@ public sealed class IniConfig : IDisposable
         {
             return null;
         }
-        else if (long.TryParse(stringValue, out long parsedValue))
+        else if (long.TryParse(stringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedValue))
         {
             this.AddToCache(cacheKey, parsedValue);
             return parsedValue;
@@ -749,7 +749,7 @@ public sealed class IniConfig : IDisposable
         {
             return null;
         }
-        else if (ulong.TryParse(stringValue, out ulong parsedValue))
+        else if (ulong.TryParse(stringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedValue))
         {
             this.AddToCache(cacheKey, parsedValue);
             return parsedValue;
@@ -1068,6 +1068,10 @@ public sealed class IniConfig : IDisposable
             double d => d.ToString("R", CultureInfo.InvariantCulture),
             decimal m => m.ToString("G", CultureInfo.InvariantCulture),
             DateTime dt => dt.ToString("O", CultureInfo.InvariantCulture),
+
+            // Integers too: some cultures (he-IL, ar-SA, fa-IR, ...) put a direction mark before the minus sign,
+            // which the invariant-culture readers above do not accept.
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
             _ => value.ToString() ?? string.Empty
         };
 

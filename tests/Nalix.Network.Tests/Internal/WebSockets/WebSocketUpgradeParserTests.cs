@@ -224,6 +224,27 @@ public sealed class WebSocketUpgradeParserTests
         Assert.DoesNotContain("<script>", formatted);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FormatHttpResponseHeader_With204_OmitsContentLengthAndContentType(bool allowAnyOrigin)
+    {
+        System.Span<byte> dest = stackalloc byte[512];
+
+        int written = Nalix.Network.Listeners.Web.WebSocketListenerBase.FormatHttpResponseHeader(
+            204,
+            "text/plain; charset=utf-8"u8,
+            0,
+            dest,
+            allowAnyOrigin);
+
+        string formatted = Encoding.ASCII.GetString(dest[..written]);
+        string expected = allowAnyOrigin
+            ? "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            : "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+        Assert.Equal(expected, formatted);
+    }
+
     [Fact]
     public void ComputeAcceptKey_WithRfc6455SampleKey_ReturnsExpectedAcceptKey()
     {
