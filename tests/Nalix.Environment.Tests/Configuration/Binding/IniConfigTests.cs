@@ -76,4 +76,22 @@ public sealed class IniConfigTests : IDisposable
 
         Assert.Equal(1, occurrences);
     }
+
+    [Fact]
+    public void GetDateTime_AfterWritingUtcValue_ReadsBackSameUtcValue()
+    {
+        DateTime written = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        using (IniConfig config = new(_path))
+        {
+            config.WriteValue("Section", "Expires", written);
+            config.Flush();
+        }
+
+        using IniConfig reread = new(_path);
+        DateTime? read = reread.GetDateTime("Section", "Expires");
+
+        Assert.Equal(written, read);
+        Assert.Equal(DateTimeKind.Utc, read!.Value.Kind);
+    }
 }

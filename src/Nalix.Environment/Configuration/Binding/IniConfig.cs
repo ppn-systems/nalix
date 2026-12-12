@@ -853,9 +853,11 @@ public sealed class IniConfig : IDisposable
         {
             return null;
         }
+        // RoundtripKind: WriteValue stores dates with the "O" format, so a UTC value is written with a trailing Z.
+        // DateTimeStyles.None turned it into local time, and the value read back no longer equaled the one written.
         else if (DateTime.TryParse(
             stringValue, CultureInfo.InvariantCulture,
-            DateTimeStyles.None, out DateTime parsedValue))
+            DateTimeStyles.RoundtripKind, out DateTime parsedValue))
         {
             this.AddToCache(cacheKey, parsedValue);
             return parsedValue;
