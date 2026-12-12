@@ -389,5 +389,10 @@ public static class RequestExtensions
         {
             throw new NetworkException($"[SDK.RequestAsync<{responseTypeName}>] Client is not connected (reconnect timed out).");
         }
+        catch (Exception ex) when (ex is not OperationCanceledException && ExceptionClassifier.IsNonFatal(ex))
+        {
+            // The reconnect loop gave up (TimeoutException) or the session was disposed while reconnecting.
+            throw new NetworkException($"[SDK.RequestAsync<{responseTypeName}>] Client is not connected (reconnect failed).", ex);
+        }
     }
 }
