@@ -295,6 +295,7 @@ public partial class TaskManager
             // Start failed before the worker body owned the global permit: return it and drop the worker.
             this.RELEASE_GLOBAL_GATE();
             _ = _workers.TryRemove(worker.Id, out _);
+            worker.MarkNeverStarted();
             throw;
         }
 
@@ -340,6 +341,7 @@ public partial class TaskManager
                         worker.MarkError(ex);
                         _ = Interlocked.Increment(ref _workerErrorCount);
                         this.RETAIN_OR_REMOVE(worker);
+                        worker.MarkNeverStarted();
                     }
 
                     if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
