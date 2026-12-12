@@ -389,7 +389,7 @@ public sealed class DatagramSession : TransportSession
             .WithTimeout(Math.Max(1_000, this.Options.ConnectTimeoutMillis))
             .WithEncrypt(this.State.EncryptionEnabled);
 
-        DatagramTicket response = await _stream.RequestAsync<DatagramTicket>(
+        using DatagramTicket response = await _stream.RequestAsync<DatagramTicket>(
             request,
             options,
             static r => r.Stage == DatagramTicketStage.RESPONSE,
