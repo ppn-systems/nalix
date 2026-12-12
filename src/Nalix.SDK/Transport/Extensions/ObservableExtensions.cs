@@ -35,10 +35,20 @@ public static class ObservableExtensions
         {
             ArgumentNullException.ThrowIfNull(observer);
 
+            // OnError and OnCompleted are terminal in the Rx contract: once either has been
+            // delivered, the observer must get no further notifications. 1 means terminated.
+            int terminated = 0;
+            IDisposable? msgSub = null;
+
             // 1. Subscribe to the event stream
 #pragma warning disable CA2000 // Ownership is transferred to the Unsubscriber
-            IDisposable msgSub = client.On<TEvent>(packet =>
+            msgSub = client.On<TEvent>(packet =>
             {
+                if (Volatile.Read(ref terminated) != 0)
+                {
+                    return;
+                }
+
                 try
                 {
                     observer.OnNext(packet);
@@ -46,7 +56,10 @@ public static class ObservableExtensions
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                 {
                     // Exceptions thrown by the observer's OnNext should propagate to OnError per Rx contract
-                    observer.OnError(ex);
+                    if (TryTerminate())
+                    {
+                        observer.OnError(ex);
+                    }
                 }
             });
 #pragma warning restore CA2000
@@ -54,6 +67,11 @@ public static class ObservableExtensions
             // 2. Handle disconnections
             void OnDisconnected(object? sender, Exception ex)
             {
+                if (!TryTerminate())
+                {
+                    return;
+                }
+
                 if (ex != null)
                 {
                     observer.OnError(ex);
@@ -64,13 +82,38 @@ public static class ObservableExtensions
                 }
             }
 
+            // Marks the sequence terminated and detaches from the session. Returns false when
+            // the sequence had already ended, so a terminal notification is delivered only once.
+            bool TryTerminate()
+            {
+                if (Interlocked.Exchange(ref terminated, 1) != 0)
+                {
+                    return false;
+                }
+
+                Detach();
+                return true;
+            }
+
+            void Detach()
+            {
+                msgSub?.Dispose();
+                client.OnDisconnected -= OnDisconnected;
+            }
+
             client.OnDisconnected += OnDisconnected;
+
+            // OnNext may have failed and terminated before msgSub was assigned.
+            if (Volatile.Read(ref terminated) != 0)
+            {
+                Detach();
+            }
 
             // 3. Return the cleanup handle
             return new Unsubscriber(() =>
             {
-                msgSub.Dispose();
-                client.OnDisconnected -= OnDisconnected;
+                _ = Interlocked.Exchange(ref terminated, 1);
+                Detach();
             });
         }
     }
