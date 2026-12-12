@@ -32,10 +32,10 @@ public sealed class WorkerAttribute : Attribute
 
     /// <summary>
     /// Worker priority in the scheduling queue.
-    /// Default: NORMAL (0).
+    /// Default: NORMAL (1).
     /// Maps to WorkerPriority enum.
     /// </summary>
-    public int Priority { get; init; } // WorkerPriority.NORMAL
+    public int Priority { get; init; } = (int)WorkerPriority.NORMAL;
 
     /// <summary>
     /// Snowflake ID type for the worker handle.
