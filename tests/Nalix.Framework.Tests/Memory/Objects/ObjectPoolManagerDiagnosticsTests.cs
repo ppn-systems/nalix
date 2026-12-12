@@ -81,6 +81,63 @@ public sealed class ObjectPoolManagerDiagnosticsTests
     }
 
     [Fact]
+    public void GetTypeInfo_WhenNothingReturnedYet_ReportsZeroAverageLifetime()
+    {
+        ObjectPoolOptions config = new() { EnableDiagnostics = true, EnableObjectTrimming = false };
+        using ObjectPoolManager manager = new(config);
+
+        _ = manager.Get<TestPoolable>();
+
+        double avgMs = (double)manager.GetTypeInfo<TestPoolable>()["AvgLifetimeMs"];
+
+        Assert.False(double.IsNaN(avgMs));
+        Assert.Equal(0.0, avgMs);
+    }
+
+    [Fact]
+    public void GetTypeInfo_WithFewerSamplesThanReservoir_P95IgnoresEmptySlots()
+    {
+        ObjectPoolOptions config = new() { EnableDiagnostics = true, EnableObjectTrimming = false };
+        using ObjectPoolManager manager = new(config);
+
+        TestPoolable[] items = [manager.Get<TestPoolable>(), manager.Get<TestPoolable>(), manager.Get<TestPoolable>()];
+        Thread.Sleep(30);
+        foreach (TestPoolable item in items)
+        {
+            manager.Return(item);
+        }
+
+        Dictionary<string, object> info = manager.GetTypeInfo<TestPoolable>();
+
+        // Every object was out for at least 30 ms, so no percentile of their lifetimes can be near zero.
+        Assert.True((double)info["p95LifetimeMs"] >= 20.0, $"p95LifetimeMs was {info["p95LifetimeMs"]}");
+        Assert.True((double)info["p95LifetimeMs"] <= (double)info["MaxLifetimeMs"]);
+    }
+
+    [Fact]
+    public void ResetMetrics_WithDiagnostics_ClearsPeakAndLifetimeFigures()
+    {
+        ObjectPoolOptions config = new() { EnableDiagnostics = true, EnableObjectTrimming = false };
+        using ObjectPoolManager manager = new(config);
+
+        TestPoolable[] items = [manager.Get<TestPoolable>(), manager.Get<TestPoolable>(), manager.Get<TestPoolable>()];
+        Thread.Sleep(20);
+        foreach (TestPoolable item in items)
+        {
+            manager.Return(item);
+        }
+
+        manager.ResetMetrics();
+
+        Dictionary<string, object> info = manager.GetTypeInfo<TestPoolable>();
+        Assert.Equal(0L, (long)info["PeakOutstanding"]);
+        Assert.Equal(0L, (long)info["TrimCount"]);
+        Assert.Equal(0.0, (double)info["AvgLifetimeMs"]);
+        Assert.Equal(0.0, (double)info["MaxLifetimeMs"]);
+        Assert.Equal(0.0, (double)info["p95LifetimeMs"]);
+    }
+
+    [Fact]
     public void GenerateReport_WhenObjectsExceedThreshold_ListsSuspiciousObjects()
     {
         ObjectPoolOptions config = ConfigurationManager.Instance.Get<ObjectPoolOptions>();
