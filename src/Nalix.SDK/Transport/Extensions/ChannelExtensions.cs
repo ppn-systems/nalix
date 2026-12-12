@@ -55,35 +55,45 @@ public static class ChannelExtensions
 #pragma warning disable CA2000 // Ownership is transferred to the cancellation token and disconnect handlers
         IDisposable msgSub = client.On<TEvent>(packet =>
         {
-            _ = channel.Writer.TryWrite(packet);
+            // A packet the channel does not take (a full channel in Wait mode, or one that
+            // has already completed) would otherwise never go back to the pool.
+            if (!channel.Writer.TryWrite(packet))
+            {
+                DisposePacket(packet);
+            }
         }, disposeAfter: false);
 #pragma warning restore CA2000
 
-        void OnDisconnected(object? sender, Exception ex)
+        int cleanedUp = 0;
+        CancellationTokenRegistration registration = default;
+
+        // Runs once, whichever comes first, and removes every hook this method added,
+        // so neither a disconnect nor a cancellation leaves a handler on the session.
+        void Cleanup(Exception error)
         {
+            if (Interlocked.Exchange(ref cleanedUp, 1) != 0)
+            {
+                return;
+            }
+
             msgSub.Dispose();
-            _ = channel.Writer.TryComplete(ex ?? new NetworkException("Client disconnected unexpectedly during channel subscription."));
+            client.OnDisconnected -= OnDisconnected;
+            registration.Dispose();
+            _ = channel.Writer.TryComplete(error);
         }
+
+        void OnDisconnected(object? sender, Exception ex)
+            => Cleanup(ex ?? new NetworkException("Client disconnected unexpectedly during channel subscription."));
 
         client.OnDisconnected += OnDisconnected;
 
-        // Register cancellation to cleanup
-        CancellationTokenRegistration registration = cancellationToken.Register(() =>
-        {
-            msgSub.Dispose();
-            client.OnDisconnected -= OnDisconnected;
-            _ = channel.Writer.TryComplete(new OperationCanceledException(cancellationToken));
-        });
+        registration = cancellationToken.Register(() => Cleanup(new OperationCanceledException(cancellationToken)));
 
-        // Clean up the registration if the channel completes for another reason (like disconnect)
-        // Note: CancellationTokenRegistration.Dispose is safe to call concurrently or multiple times.
-        void CleanupRegistration(object? sender, Exception ex)
+        // A disconnect may have run Cleanup before the registration was assigned.
+        if (Volatile.Read(ref cleanedUp) != 0)
         {
             registration.Dispose();
-            client.OnDisconnected -= CleanupRegistration;
         }
-
-        client.OnDisconnected += CleanupRegistration;
 
         return channel.Reader;
     }
