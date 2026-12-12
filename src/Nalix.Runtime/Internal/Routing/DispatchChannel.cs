@@ -512,17 +512,30 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
 
         if (!state.IsActive)
         {
+            // RemoveConnection ran after the active check above, so its drain may already be over. Pull back
+            // what is queued at this priority: leases other pushers queued belong to the channel and are
+            // released here, but our own stays the caller's (it releases it when this returns false). If a
+            // concurrent drain, worker or rollback took ours first, it now owns it, so report it as handed over.
+            bool reclaimed = false;
 
 #pragma warning disable CA2000
-            if (state.TryDequeue(priority, out IBufferLease? rolledBack))
+            while (state.TryDequeue(priority, out IBufferLease? rolledBack))
             {
-                rolledBack.Dispose();
                 _ = state.OnDequeued(priority);
                 DecrementNonNegative(ref _packetCount.Value);
+
+                if (ReferenceEquals(rolledBack, raw))
+                {
+                    reclaimed = true;
+                }
+                else
+                {
+                    rolledBack.Dispose();
+                }
             }
 #pragma warning restore CA2000
 
-            return false;
+            return !reclaimed;
         }
 
         // Only enqueue the connection once when it transitions from "not ready"
