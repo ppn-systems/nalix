@@ -61,12 +61,46 @@ public sealed class ObservableExtensionsTests
         Assert.Equal(baseline, session.DisconnectHandlerCount);
     }
 
+    [Fact]
+    public void AsObservable_AfterGracefulDisconnect_CompletesOnceAndStops()
+    {
+        RaisableFakeSession session = new();
+        RecordingObserver observer = new();
+        using IDisposable sub = session.AsObservable<Control>().Subscribe(observer);
+
+        session.RaiseDisconnect(null!);
+        session.RaiseMessage();
+        session.RaiseDisconnect(null!);
+
+        Assert.Equal(0, observer.NextCount);
+        Assert.Equal(0, observer.ErrorCount);
+        Assert.Equal(1, observer.CompletedCount);
+    }
+
+    [Fact]
+    public void AsObservable_AfterDispose_DeliversNothingAndLeavesNoDisconnectHandler()
+    {
+        RaisableFakeSession session = new();
+        int baseline = session.DisconnectHandlerCount;
+        RecordingObserver observer = new();
+        IDisposable sub = session.AsObservable<Control>().Subscribe(observer);
+
+        sub.Dispose();
+        session.RaiseMessage();
+        session.RaiseDisconnect(new InvalidOperationException("gone"));
+
+        Assert.Equal(0, observer.NextCount);
+        Assert.Equal(0, observer.ErrorCount);
+        Assert.Equal(baseline, session.DisconnectHandlerCount);
+    }
+
     private sealed class RecordingObserver : IObserver<Control>
     {
         public bool ThrowOnNext { get; init; }
         public int NextCount { get; private set; }
         public int ErrorCount { get; private set; }
         public Exception? LastError { get; private set; }
+        public int CompletedCount { get; private set; }
 
         public void OnNext(Control value)
         {
@@ -84,8 +118,6 @@ public sealed class ObservableExtensionsTests
             LastError = error;
         }
 
-        public void OnCompleted()
-        {
-        }
+        public void OnCompleted() => CompletedCount++;
     }
 }
