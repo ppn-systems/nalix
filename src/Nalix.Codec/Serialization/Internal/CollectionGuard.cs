@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
 using System.Runtime.CompilerServices;
 using Nalix.Environment.Memory;
 
@@ -21,13 +22,30 @@ internal static class CollectionGuard
             return sizeof(int);
         }
 
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>() && IsWrittenAtFullSize<T>())
         {
-            return default(T) is null ? sizeof(byte) : Unsafe.SizeOf<T>();
+            return Unsafe.SizeOf<T>();
         }
 
         return sizeof(byte);
     }
+
+    /// <summary>
+    /// Whether every <typeparamref name="T"/> value is written as exactly <c>Unsafe.SizeOf&lt;T&gt;()</c> bytes:
+    /// the built-in unmanaged types and enums. Other value types (value tuples, generated struct formatters)
+    /// are written field by field and can take fewer bytes than their padded in-memory size.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsWrittenAtFullSize<T>()
+        => typeof(T).IsEnum
+        || typeof(T) == typeof(bool) || typeof(T) == typeof(byte) || typeof(T) == typeof(sbyte)
+        || typeof(T) == typeof(char) || typeof(T) == typeof(short) || typeof(T) == typeof(ushort)
+        || typeof(T) == typeof(int) || typeof(T) == typeof(uint) || typeof(T) == typeof(long)
+        || typeof(T) == typeof(ulong) || typeof(T) == typeof(float) || typeof(T) == typeof(double)
+        || typeof(T) == typeof(decimal) || typeof(T) == typeof(Half) || typeof(T) == typeof(Int128)
+        || typeof(T) == typeof(UInt128) || typeof(T) == typeof(Guid) || typeof(T) == typeof(DateTime)
+        || typeof(T) == typeof(DateTimeOffset) || typeof(T) == typeof(TimeSpan) || typeof(T) == typeof(DateOnly)
+        || typeof(T) == typeof(TimeOnly);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryEnsureRead<T>(ref DataReader reader, int count)
