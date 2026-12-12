@@ -119,6 +119,55 @@ public sealed class NetworkAccessListTests
     }
 
     [Fact]
+    public void IsBlacklisted_WhenIpv4MappedAddressMatchesIpv4Entry_ReturnsTrue()
+    {
+        using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
+        ConnectionBlacklistStoreOptions blacklistOptions = blacklistScope.Options;
+        blacklistOptions.Enabled = true;
+        blacklistOptions.StoreFileName = $"blacklist_mapped_nal_test_{Guid.NewGuid():N}.txt";
+        blacklistOptions.MaxBlacklistedIps = 10;
+
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        TrustedProxyOptions proxyOptions = proxyScope.Options;
+        proxyOptions.StoreFileName = $"trusted_proxies_nal_test_{Guid.NewGuid():N}.txt";
+
+        string blacklistPath = Path.Combine(Directories.ConfigurationDirectory, blacklistOptions.StoreFileName);
+        string proxyPath = Path.Combine(Directories.ConfigurationDirectory, proxyOptions.StoreFileName);
+        string? dir = Path.GetDirectoryName(blacklistPath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+        {
+            _ = Directory.CreateDirectory(dir);
+        }
+
+        File.WriteAllLines(blacklistPath, new[]
+        {
+            "1.2.3.4",
+            "192.168.1.0/24"
+        });
+
+        try
+        {
+            NetworkAccessList accessList = new(proxyOptions);
+
+            // Dual-stack listeners report IPv4 clients in this form.
+            accessList.IsBlacklisted(IPAddress.Parse("::ffff:1.2.3.4")).Should().BeTrue();
+            accessList.IsBlacklisted(IPAddress.Parse("::ffff:192.168.1.5")).Should().BeTrue();
+            accessList.IsBlacklisted(IPAddress.Parse("::ffff:10.0.0.1")).Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(blacklistPath))
+            {
+                File.Delete(blacklistPath);
+            }
+            if (File.Exists(proxyPath))
+            {
+                File.Delete(proxyPath);
+            }
+        }
+    }
+
+    [Fact]
     public void IsTrustedProxy_WhenIpInTrustedProxiesFile_ReturnsTrue()
     {
         using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
