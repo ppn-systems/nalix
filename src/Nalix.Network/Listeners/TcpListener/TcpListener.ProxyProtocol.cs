@@ -258,7 +258,19 @@ public abstract partial class TcpListenerBase
         }
         else
         {
-            IPEndPoint fallbackIp = (IPEndPoint)state.Socket!.RemoteEndPoint!;
+            IPEndPoint fallbackIp;
+            try
+            {
+                fallbackIp = (IPEndPoint)state.Socket!.RemoteEndPoint!;
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                // The socket was closed (e.g. by the header-timeout sweep) while this read was completing.
+                this.Metrics.RECORD_PROXY_ERROR();
+                this.ReleaseProxyContext(state, args, success: false);
+                return;
+            }
+
             accepted = _limiter.TryAccept(fallbackIp);
         }
 
