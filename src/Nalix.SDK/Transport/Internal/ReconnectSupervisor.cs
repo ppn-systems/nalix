@@ -215,13 +215,13 @@ internal sealed class ReconnectSupervisor
                         if (Volatile.Read(ref _disconnectDuringAttempt) != 0 || !connected || _session.IntentionalDisconnectEpoch != startEpoch)
                         {
                             // The connection dropped while the resume/re-auth callbacks were running (and the
-                            // drop was swallowed); publishing ready now would hand out a dead session.
+                            // drop was swallowed); publishing ready now would hand out a dead session. This counts
+                            // as a failed attempt, so a server that keeps dropping right after connect is given up on.
                             SdkTelemetry.RecordReconnect(SdkTelemetry.ReconnectFailed);
                             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Reconnect.AttemptFailed))
                             {
                                 DiagnosticsEvents.Write(DiagnosticsEvents.Reconnect.AttemptFailed, new DiagnosticLog("SDK.ReconnectSupervisor:Run", $"reconnect-dropped-during-callbacks attempt={attempt}"));
                             }
-                            attempt = 0;
                             continue;
                         }
 
