@@ -272,4 +272,30 @@ public sealed class IniConfigTests : IDisposable
 
         Assert.Contains("Key = Other", File.ReadAllText(_path), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void GetInt32_AfterFileEditedOnDisk_ReturnsNewValue()
+    {
+        File.WriteAllText(_path, "[Section]\nCount = 1\n");
+        using IniConfig config = new(_path);
+        Assert.Equal(1, config.GetInt32("Section", "Count"));
+
+        File.WriteAllText(_path, "[Section]\nCount = 2\n");
+        File.SetLastWriteTimeUtc(_path, DateTime.UtcNow.AddMinutes(1));
+
+        Assert.Equal(2, config.GetInt32("Section", "Count"));
+    }
+
+    [Fact]
+    public void GetBool_AfterFileEditedOnDisk_ReturnsNewValue()
+    {
+        File.WriteAllText(_path, "[Section]\nFlag = true\n");
+        using IniConfig config = new(_path);
+        Assert.True(config.GetBool("Section", "Flag"));
+
+        File.WriteAllText(_path, "[Section]\nFlag = false\n");
+        File.SetLastWriteTimeUtc(_path, DateTime.UtcNow.AddMinutes(1));
+
+        Assert.False(config.GetBool("Section", "Flag"));
+    }
 }
