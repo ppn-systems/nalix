@@ -116,6 +116,57 @@ public sealed class SingletonTests : IDisposable
         Assert.False(Singleton.IsDisposing);
     }
 
+    [Fact]
+    public void Clear_AfterInterfaceResolvedToRegisteredImplementation_ForgetsInterface()
+    {
+        Service service = new("alpha");
+        Singleton.Register<IService, Service>();
+        Singleton.Register<Service>(service);
+        Assert.Same(service, Singleton.Resolve<IService>());
+
+        Singleton.Clear();
+
+        Assert.Null(Singleton.Resolve<IService>(createIfNotExists: false));
+    }
+
+    [Fact]
+    public void Register_WhenImplementationOverwritten_InterfaceResolvesNewInstance()
+    {
+        Singleton.Register<IService, Service>();
+        Singleton.Register<Service>(new Service("old"));
+        Assert.Equal("old", Singleton.Resolve<IService>()!.Name);
+
+        Singleton.Register<Service>(new Service("new"), allowOverwrite: true);
+
+        Assert.Equal("new", Singleton.Resolve<IService>()!.Name);
+    }
+
+    [Fact]
+    public void Remove_WhenImplementationRemoved_InterfaceNoLongerResolvesIt()
+    {
+        Singleton.Register<IService, Service>();
+        Singleton.Register<Service>(new Service("alpha"));
+        _ = Singleton.Resolve<IService>();
+
+        Singleton.Remove<Service>();
+
+        Assert.Null(Singleton.Resolve<IService>(createIfNotExists: false));
+    }
+
+    [Fact]
+    public void Dispose_WhenInstanceRegisteredUnderTwoTypes_DisposesItOnce()
+    {
+        CountingDisposable disposable = new();
+        Singleton.Register<CountingDisposable>(disposable);
+        Singleton.Register<IDisposable>(disposable);
+        _ = Singleton.Resolve<CountingDisposable>();
+        _ = Singleton.Resolve<IDisposable>();
+
+        Singleton.Dispose();
+
+        Assert.Equal(1, disposable.DisposeCount);
+    }
+
     private interface IService
     {
         string Name { get; }
@@ -135,5 +186,11 @@ public sealed class SingletonTests : IDisposable
     {
         public bool IsDisposed { get; private set; }
         public void Dispose() => IsDisposed = true;
+    }
+
+    private sealed class CountingDisposable : IDisposable
+    {
+        public int DisposeCount { get; private set; }
+        public void Dispose() => DisposeCount++;
     }
 }
