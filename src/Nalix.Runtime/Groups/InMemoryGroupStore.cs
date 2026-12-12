@@ -25,6 +25,11 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
     // connectionId -> set of groupNames
     private readonly ConcurrentDictionary<ulong, ConcurrentDictionary<string, byte>> _connectionGroups;
 
+    // Serializes membership changes. Each change touches both maps and drops a map once it
+    // is empty, so an add that runs alongside a remove could otherwise write into a map that
+    // was just dropped and be lost. Reads stay lock-free.
+    private readonly Lock _membershipLock = new();
+
     /// <summary>
     /// Initializes a new instance of the <see cref="InMemoryGroupStore"/> class.
     /// </summary>
@@ -45,17 +50,20 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
             return Task.FromCanceled(cancellationToken);
         }
 
-        ConcurrentDictionary<ulong, IConnection> groupConnections = _groups.GetOrAdd(
-            groupName,
-            static _ => new ConcurrentDictionary<ulong, IConnection>());
+        lock (_membershipLock)
+        {
+            ConcurrentDictionary<ulong, IConnection> groupConnections = _groups.GetOrAdd(
+                groupName,
+                static _ => new ConcurrentDictionary<ulong, IConnection>());
 
-        groupConnections[connection.ConnectionId] = connection;
+            groupConnections[connection.ConnectionId] = connection;
 
-        ConcurrentDictionary<string, byte> groupsForConnection = _connectionGroups.GetOrAdd(
-            connection.ConnectionId,
-            static _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal));
+            ConcurrentDictionary<string, byte> groupsForConnection = _connectionGroups.GetOrAdd(
+                connection.ConnectionId,
+                static _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal));
 
-        groupsForConnection[groupName] = 1;
+            groupsForConnection[groupName] = 1;
+        }
 
         return Task.CompletedTask;
     }
@@ -71,24 +79,27 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
             return Task.FromCanceled(cancellationToken);
         }
 
-        if (_groups.TryGetValue(groupName, out ConcurrentDictionary<ulong, IConnection>? groupConnections))
+        lock (_membershipLock)
         {
-            _ = groupConnections.TryRemove(connection.ConnectionId, out _);
-
-            // Clean up empty groups if desired
-            if (groupConnections.IsEmpty)
+            if (_groups.TryGetValue(groupName, out ConcurrentDictionary<ulong, IConnection>? groupConnections))
             {
-                _ = _groups.TryRemove(new KeyValuePair<string, ConcurrentDictionary<ulong, IConnection>>(groupName, groupConnections));
+                _ = groupConnections.TryRemove(connection.ConnectionId, out _);
+
+                // Clean up empty groups if desired
+                if (groupConnections.IsEmpty)
+                {
+                    _ = _groups.TryRemove(new KeyValuePair<string, ConcurrentDictionary<ulong, IConnection>>(groupName, groupConnections));
+                }
             }
-        }
 
-        if (_connectionGroups.TryGetValue(connection.ConnectionId, out ConcurrentDictionary<string, byte>? groupsForConnection))
-        {
-            _ = groupsForConnection.TryRemove(groupName, out _);
-
-            if (groupsForConnection.IsEmpty)
+            if (_connectionGroups.TryGetValue(connection.ConnectionId, out ConcurrentDictionary<string, byte>? groupsForConnection))
             {
-                _ = _connectionGroups.TryRemove(new KeyValuePair<ulong, ConcurrentDictionary<string, byte>>(connection.ConnectionId, groupsForConnection));
+                _ = groupsForConnection.TryRemove(groupName, out _);
+
+                if (groupsForConnection.IsEmpty)
+                {
+                    _ = _connectionGroups.TryRemove(new KeyValuePair<ulong, ConcurrentDictionary<string, byte>>(connection.ConnectionId, groupsForConnection));
+                }
             }
         }
 
@@ -105,17 +116,20 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
             return Task.FromCanceled(cancellationToken);
         }
 
-        if (_connectionGroups.TryRemove(connection.ConnectionId, out ConcurrentDictionary<string, byte>? groupsForConnection))
+        lock (_membershipLock)
         {
-            foreach (string groupName in groupsForConnection.Keys)
+            if (_connectionGroups.TryRemove(connection.ConnectionId, out ConcurrentDictionary<string, byte>? groupsForConnection))
             {
-                if (_groups.TryGetValue(groupName, out ConcurrentDictionary<ulong, IConnection>? groupConnections))
+                foreach (string groupName in groupsForConnection.Keys)
                 {
-                    _ = groupConnections.TryRemove(connection.ConnectionId, out _);
-
-                    if (groupConnections.IsEmpty)
+                    if (_groups.TryGetValue(groupName, out ConcurrentDictionary<ulong, IConnection>? groupConnections))
                     {
-                        _ = _groups.TryRemove(new KeyValuePair<string, ConcurrentDictionary<ulong, IConnection>>(groupName, groupConnections));
+                        _ = groupConnections.TryRemove(connection.ConnectionId, out _);
+
+                        if (groupConnections.IsEmpty)
+                        {
+                            _ = _groups.TryRemove(new KeyValuePair<string, ConcurrentDictionary<ulong, IConnection>>(groupName, groupConnections));
+                        }
                     }
                 }
             }

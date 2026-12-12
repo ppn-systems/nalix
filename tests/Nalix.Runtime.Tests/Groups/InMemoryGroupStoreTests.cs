@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions;
@@ -68,5 +69,64 @@ public sealed class InMemoryGroupStoreTests
         Action act = () => store.WriteReportData(null!);
 
         act.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task AddToGroupAsync_WhileLastMemberLeavesSameGroup_KeepsNewMember()
+    {
+        using FakeConnection leaving = new();
+        using FakeConnection joining = new();
+
+        // The race window is small, so repeat the overlap many times.
+        for (int i = 0; i < 2000; i++)
+        {
+            InMemoryGroupStore store = new();
+            await store.AddToGroupAsync("room", leaving);
+
+            using Barrier start = new(2);
+            Task remove = Task.Run(async () =>
+            {
+                start.SignalAndWait();
+                await store.RemoveFromGroupAsync("room", leaving);
+            });
+            Task add = Task.Run(async () =>
+            {
+                start.SignalAndWait();
+                await store.AddToGroupAsync("room", joining);
+            });
+            await Task.WhenAll(remove, add);
+
+            store.GetGroupMembers("room").Should().ContainSingle().Which.Should().BeSameAs(joining);
+        }
+    }
+
+    [Fact]
+    public async Task RemoveFromAllGroupsAsync_AfterLeavingAndJoiningGroupsAtOnce_LeavesNoMembership()
+    {
+        using FakeConnection connection = new();
+
+        // The race window is small, so repeat the overlap many times.
+        for (int i = 0; i < 2000; i++)
+        {
+            InMemoryGroupStore store = new();
+            await store.AddToGroupAsync("old", connection);
+
+            using Barrier start = new(2);
+            Task leave = Task.Run(async () =>
+            {
+                start.SignalAndWait();
+                await store.RemoveFromGroupAsync("old", connection);
+            });
+            Task join = Task.Run(async () =>
+            {
+                start.SignalAndWait();
+                await store.AddToGroupAsync("new", connection);
+            });
+            await Task.WhenAll(leave, join);
+
+            await store.RemoveFromAllGroupsAsync(connection);
+
+            store.GetGroupMembers("new").Should().BeEmpty();
+        }
     }
 }
