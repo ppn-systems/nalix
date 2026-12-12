@@ -69,7 +69,7 @@ public sealed class TraversalClient
         {
             candidate = await signalTcs.Task.WaitAsync(cts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException("Timed out waiting for PeerSignal CandidateOffer.");
         }
@@ -89,7 +89,7 @@ public sealed class TraversalClient
 
         UdpClient? udpClient = null;
         TaskCompletionSource<bool> probeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        using CancellationTokenSource probeCts = new();
+        using CancellationTokenSource probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         probeCts.CancelAfter(TimeSpan.FromSeconds(3));
         Task? receiveTask = null;
 
@@ -133,7 +133,7 @@ public sealed class TraversalClient
                 return new TraversalSocket(result, false, 0);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             // Hole punch failed, fallback to Reflector
         }
@@ -182,7 +182,7 @@ public sealed class TraversalClient
         {
             reflectorToken = await reflectorTcs.Task.WaitAsync(cts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException("Timed out waiting for Reflector allocation.");
         }
