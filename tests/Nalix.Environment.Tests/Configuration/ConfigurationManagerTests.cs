@@ -337,6 +337,42 @@ public sealed partial class ConfigurationManagerTests : IDisposable
     }
 
     [Fact]
+    public void SetConfigFilePath_WhenSwitchingBackToFileEditedMeanwhile_ReadsNewValues()
+    {
+        string firstPath = this.WriteConfigFile(
+            "edited-first.ini",
+            """
+            [Sample]
+            Number = 1
+            """);
+
+        string secondPath = this.WriteConfigFile(
+            "edited-second.ini",
+            """
+            [Sample]
+            Number = 2
+            """);
+
+        using ConfigurationManager manager = this.CreateManager(firstPath);
+        Assert.Equal(1, manager.Get<SampleConfig>().Number);
+
+        manager.SetConfigFilePath(secondPath);
+        Assert.Equal(2, manager.Get<SampleConfig>().Number);
+
+        // Edit the first file while it is not the active (watched) one.
+        _ = this.WriteConfigFile(
+            "edited-first.ini",
+            """
+            [Sample]
+            Number = 3
+            """);
+
+        manager.SetConfigFilePath(firstPath);
+
+        Assert.Equal(3, manager.Get<SampleConfig>().Number);
+    }
+
+    [Fact]
     public void SetConfigFilePath_WhenAutoReloadIsEnabled_UpdatesContextTimestamp()
     {
         string firstPath = this.WriteConfigFile(
