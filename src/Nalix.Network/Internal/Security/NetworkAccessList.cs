@@ -67,7 +67,10 @@ internal sealed class NetworkAccessList
     {
         AccessListState state = _state;
 
-        if (state.BlacklistedIps.Contains(address))
+        // Dual-stack sockets report IPv4 clients as IPv4-mapped IPv6 (::ffff:a.b.c.d), which the
+        // exact-match set (holding IPv4 entries as IPv4 addresses) only finds in the unmapped form.
+        if (state.BlacklistedIps.Contains(address)
+         || (address.IsIPv4MappedToIPv6 && state.BlacklistedIps.Contains(address.MapToIPv4())))
         {
             return true;
         }
