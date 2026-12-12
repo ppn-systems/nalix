@@ -424,6 +424,19 @@ public sealed class TokenBucketLimiterTests
         Assert.True(allowed, "Policy-overload bucket starved while receiving requests faster than 1 micro-token interval.");
     }
 
+    [Theory]
+    [InlineData(3_000, 1_000_000)]
+    [InlineData(1_000_000, 10_000)]
+    public void RateLimitPolicy_WhenRpsTimesTokenScaleExceedsInt32_RefillsAtTheConfiguredRate(int rps, int tokenScale)
+    {
+        const double swFreq = 1_000_000_000d;
+
+        var policy = new TokenBucketLimiter.RateLimitPolicy(rps, 1, tokenScale, swFreq, 60, 3);
+
+        policy.RefillPerTick.Should().BeApproximately((double)rps * tokenScale / swFreq, 1e-12);
+        policy.RefillPerSecMicro.Should().Be((long)rps * tokenScale);
+    }
+
     private sealed class StubTaskManager : Nalix.Abstractions.Concurrency.ITaskManager
     {
         public double ConcurrencyLimitRatio { get; set; } = 1.0;
