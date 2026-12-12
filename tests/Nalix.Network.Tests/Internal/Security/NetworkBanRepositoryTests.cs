@@ -269,6 +269,53 @@ public sealed class NetworkBanRepositoryTests
     }
 
     [Fact]
+    public void Load_WhenRecordCountCannotFitInFile_TreatsFileAsCorrupt()
+    {
+        using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();
+        ConnectionBanStoreOptions storeConfig = storeScope.Options;
+        storeConfig.Enabled = true;
+        storeConfig.StoreFileName = $"bans_test_bad_count_{Guid.NewGuid():N}.bin";
+        storeConfig.MaxPersistedBans = 10;
+
+        string path = Path.Combine(Directories.DataDirectory, storeConfig.StoreFileName);
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+
+        try
+        {
+            // Valid header (magic "NBAN", version 1) claiming 1000 records, followed by no record data.
+            byte[] header = new byte[9];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(0, 4), 0x4E42414E);
+            header[4] = 1;
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(5, 4), 1000);
+            File.WriteAllBytes(path, header);
+
+            NetworkBanRepository repo = new();
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = new();
+
+            Action load = () => repo.Load(map);
+            load.Should().NotThrow();
+
+            map.Should().BeEmpty();
+            Directory.GetFiles(Directories.DataDirectory, storeConfig.StoreFileName + ".corrupt.*")
+                .Should().NotBeEmpty("a record count larger than the file can hold means the file is corrupt");
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+            foreach (string corrupt in Directory.GetFiles(Directories.DataDirectory, storeConfig.StoreFileName + ".corrupt.*"))
+            {
+                File.Delete(corrupt);
+            }
+        }
+    }
+
+    [Fact]
     public void Save_WhenNotDirtyAndNotForced_DoesNotWriteFile()
     {
         using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();
