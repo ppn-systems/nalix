@@ -299,6 +299,84 @@ public sealed class StreamExtensionsTests
         };
     }
 
+    [Fact]
+    public async Task StreamAsync_WhenCallerStopsEarly_DisposesBufferedChunks()
+    {
+        NullableStreamItem.DisposeCount = 0;
+
+        NullableStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 1006 };
+
+        NullableStreamItem first = new() { Capacity = 1 };
+        NullableStreamItem second = new() { Capacity = 2 };
+        NullableStreamItem last = new() { Capacity = 3, IsEndOfStream = true };
+        first.Header = first.Header with { SequenceId = request.Header.SequenceId };
+        second.Header = second.Header with { SequenceId = request.Header.SequenceId };
+        last.Header = last.Header with { SequenceId = request.Header.SequenceId };
+
+        FakeStreamSession session = new(first, second, last);
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(3));
+
+        int? taken = null;
+        await foreach (NullableStreamItem item in session.StreamAsync<NullableStreamItem>(request, ct: cts.Token))
+        {
+            taken = item.Capacity;
+            break;
+        }
+
+        Assert.Equal(1, taken);
+        Assert.Equal(2, NullableStreamItem.DisposeCount);
+    }
+
+    [Fact]
+    public async Task CollectStreamAsync_WhenAttemptTimesOut_DisposesPartialItems()
+    {
+        NullableStreamItem.DisposeCount = 0;
+        int requestCount = 0;
+
+        List<NullableStreamItem> items = await CreatePartialFirstAttemptSession().CollectStreamAsync<NullableStreamItem>(
+            () => NextRequest(ref requestCount),
+            timeoutMs: 25,
+            maxAttempts: 2);
+
+        NullableStreamItem result = Assert.Single(items);
+        Assert.Equal(2, result.Capacity);
+        Assert.Equal(1, NullableStreamItem.DisposeCount);
+    }
+
+    [Fact]
+    public async Task CollectStreamAsync_WithKeySelector_WhenAttemptTimesOut_DisposesPartialItems()
+    {
+        NullableStreamItem.DisposeCount = 0;
+        int requestCount = 0;
+
+        List<NullableStreamItem> items = await CreatePartialFirstAttemptSession().CollectStreamAsync<NullableStreamItem, int?>(
+            () => NextRequest(ref requestCount),
+            item => item.Capacity,
+            timeoutMs: 25,
+            maxAttempts: 2);
+
+        NullableStreamItem result = Assert.Single(items);
+        Assert.Equal(2, result.Capacity);
+        Assert.Equal(1, NullableStreamItem.DisposeCount);
+    }
+
+    // The first attempt sends one item and never ends; the second sends one item that ends the stream.
+    private static FakeStreamSession CreatePartialFirstAttemptSession() => new(attempt =>
+    {
+        NullableStreamItem item = new() { Capacity = attempt, IsEndOfStream = attempt > 1 };
+        item.Header = item.Header with { SequenceId = (ushort)(3000 + attempt) };
+        return [item];
+    });
+
+    private static NullableStreamRequest NextRequest(ref int requestCount)
+    {
+        requestCount++;
+        NullableStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = (ushort)(3000 + requestCount) };
+        return request;
+    }
+
     private static async Task<List<NullableStreamSnapshot>> ReadAllSnapshotsAsync(
         FakeStreamSession session,
         NullableStreamRequest request,
