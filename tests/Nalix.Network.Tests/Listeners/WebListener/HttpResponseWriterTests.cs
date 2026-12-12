@@ -74,4 +74,70 @@ public sealed class HttpResponseWriterTests
             writer.Dispose();
         }
     }
+    [Fact]
+    public void WriteInt32_WhenDigitsFitUnderBodyLimit_WritesDigits()
+    {
+        HttpResponseWriter writer = new();
+
+        try
+        {
+            // Two bytes are left: enough for "42", but less than the 16-byte scratch the writer used to reserve.
+            writer.Write(new byte[MaxBodyBytes - 2]);
+            writer.WriteInt32(42);
+
+            Assert.Equal(MaxBodyBytes, writer.WrittenCount);
+            Assert.Equal("42"u8.ToArray(), writer.WrittenSpan[^2..].ToArray());
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+    }
+
+    [Fact]
+    public void WriteInt64_WhenDigitsFitUnderBodyLimit_WritesDigits()
+    {
+        HttpResponseWriter writer = new();
+
+        try
+        {
+            writer.Write(new byte[MaxBodyBytes - 3]);
+            writer.WriteInt64(-12L);
+
+            Assert.Equal(MaxBodyBytes, writer.WrittenCount);
+            Assert.Equal("-12"u8.ToArray(), writer.WrittenSpan[^3..].ToArray());
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+    }
+
+    [Fact]
+    public void WriteInt32_WhenDigitsExceedBodyLimit_ThrowsInvalidOperationException()
+    {
+        HttpResponseWriter writer = new();
+
+        try
+        {
+            writer.Write(new byte[MaxBodyBytes - 1]);
+
+            InvalidOperationException? thrown = null;
+            try
+            {
+                writer.WriteInt32(42);
+            }
+            catch (InvalidOperationException ex)
+            {
+                thrown = ex;
+            }
+
+            Assert.NotNull(thrown);
+            Assert.Equal(MaxBodyBytes - 1, writer.WrittenCount);
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+    }
 }
