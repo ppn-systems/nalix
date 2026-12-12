@@ -213,6 +213,109 @@ public sealed class NetworkBanRepositoryTests
     }
 
     [Fact]
+    public void Load_WhenFileHoldsMoreBansThanMaxPersistedBans_LoadsUpToTheLimit()
+    {
+        using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();
+        ConnectionBanStoreOptions storeConfig = storeScope.Options;
+        storeConfig.Enabled = true;
+        storeConfig.StoreFileName = $"bans_test_over_limit_{Guid.NewGuid():N}.bin";
+        storeConfig.MaxPersistedBans = 10;
+
+        string path = Path.Combine(Directories.DataDirectory, storeConfig.StoreFileName);
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+
+        try
+        {
+            NetworkBanRepository repo = new();
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = new();
+            long futureTime = DateTime.UtcNow.AddMinutes(10).Ticks;
+            for (int i = 1; i <= 15; i++)
+            {
+                SocketEndpoint sep = SocketEndpoint.FromIpAddress(IPAddress.Parse($"10.20.0.{i}"));
+                map.TryAdd(sep, new ConnectionGuard.ConnectionLimitEntry
+                {
+                    BannedUntilTicks = futureTime,
+                    BanCount = 1,
+                    LastBanTimeTicks = DateTime.UtcNow.Ticks,
+                    LastSeenAtTicks = DateTime.UtcNow.Ticks
+                });
+            }
+
+            repo.MarkDirty();
+            repo.Save(map);
+            File.Exists(path).Should().BeTrue();
+
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> loadedMap = new();
+            repo.Load(loadedMap);
+
+            loadedMap.Count.Should().Be(10, "a ban file with more records than the load limit is valid and loads up to the limit");
+            Directory.GetFiles(Directories.DataDirectory, storeConfig.StoreFileName + ".corrupt.*")
+                .Should().BeEmpty("a ban file with more records than the load limit is not corrupt");
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+            foreach (string corrupt in Directory.GetFiles(Directories.DataDirectory, storeConfig.StoreFileName + ".corrupt.*"))
+            {
+                File.Delete(corrupt);
+            }
+        }
+    }
+
+    [Fact]
+    public void Load_WhenRecordCountCannotFitInFile_TreatsFileAsCorrupt()
+    {
+        using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();
+        ConnectionBanStoreOptions storeConfig = storeScope.Options;
+        storeConfig.Enabled = true;
+        storeConfig.StoreFileName = $"bans_test_bad_count_{Guid.NewGuid():N}.bin";
+        storeConfig.MaxPersistedBans = 10;
+
+        string path = Path.Combine(Directories.DataDirectory, storeConfig.StoreFileName);
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+
+        try
+        {
+            // Valid header (magic "NBAN", version 1) claiming 1000 records, followed by no record data.
+            byte[] header = new byte[9];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(0, 4), 0x4E42414E);
+            header[4] = 1;
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(5, 4), 1000);
+            File.WriteAllBytes(path, header);
+
+            NetworkBanRepository repo = new();
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = new();
+
+            Action load = () => repo.Load(map);
+            load.Should().NotThrow();
+
+            map.Should().BeEmpty();
+            Directory.GetFiles(Directories.DataDirectory, storeConfig.StoreFileName + ".corrupt.*")
+                .Should().NotBeEmpty("a record count larger than the file can hold means the file is corrupt");
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+            foreach (string corrupt in Directory.GetFiles(Directories.DataDirectory, storeConfig.StoreFileName + ".corrupt.*"))
+            {
+                File.Delete(corrupt);
+            }
+        }
+    }
+
+    [Fact]
     public void Save_WhenNotDirtyAndNotForced_DoesNotWriteFile()
     {
         using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();

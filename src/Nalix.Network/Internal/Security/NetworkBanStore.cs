@@ -20,6 +20,12 @@ internal static class NetworkBanStore
     private const byte Version = 1;
     private const int MagicNumber = 0x4E42414E; // 'N' 'B' 'A' 'N'
 
+    // Magic (4) + version (1) + record count (4).
+    private const int HeaderSize = 9;
+
+    // Address length (1) + banned-until (8) + ban count (4) + last ban time (8) + last seen (8), with an empty address.
+    private const int MinRecordSize = 29;
+
     /// <summary>
     /// Loads banned IPs from disk, filtering expired entries and applying BanCount decay.
     /// </summary>
@@ -41,7 +47,7 @@ internal static class NetworkBanStore
                 using FileStream fs = new(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
                 using BinaryReader reader = new(fs);
 
-                if (fs.Length < 9)
+                if (fs.Length < HeaderSize)
                 {
                     throw new InvalidDataException("File too short for header");
                 }
@@ -58,15 +64,18 @@ internal static class NetworkBanStore
                     throw new InvalidDataException($"Unsupported version: {version}");
                 }
 
+                // The file may hold more records than maxRecords (Save writes every live ban, and the
+                // limit can be lowered between runs). That is not corruption: load up to the limit.
+                // A count that cannot fit in the file is.
                 int recordCount = reader.ReadInt32();
-                if (recordCount < 0 || recordCount > maxRecords)
+                if (recordCount < 0 || recordCount > (fs.Length - HeaderSize) / MinRecordSize)
                 {
                     throw new InvalidDataException($"Invalid record count: {recordCount}");
                 }
 
                 records.Capacity = Math.Min(recordCount, maxRecords);
 
-                for (int i = 0; i < recordCount; i++)
+                for (int i = 0; i < recordCount && records.Count < maxRecords; i++)
                 {
                     byte addrLen = reader.ReadByte();
                     byte[] addressBytes = reader.ReadBytes(addrLen);
