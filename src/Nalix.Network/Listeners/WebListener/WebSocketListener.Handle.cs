@@ -396,33 +396,54 @@ public abstract partial class WebSocketListenerBase
                 }
             }
 
-            Span<byte> responseBuffer = stackalloc byte[256];
-            int offset = 0;
-
-            HandshakeResponsePrefix.CopyTo(responseBuffer[offset..]);
-            offset += HandshakeResponsePrefix.Length;
-
-            acceptKey.CopyTo(responseBuffer[offset..]);
-            offset += acceptKeyLen;
-
+            // A long configured subprotocol does not fit the stack buffer, so size the response first.
+            int responseLength = HandshakeResponsePrefix.Length + acceptKeyLen + HandshakeResponseSuffix.Length;
             if (hasSubProtocol)
             {
-                HandshakeSubProtocolPrefix.CopyTo(responseBuffer[offset..]);
-                offset += HandshakeSubProtocolPrefix.Length;
-
-                int bytesWritten = Encoding.UTF8.GetBytes(configuredSubProtocol, responseBuffer[offset..]);
-                offset += bytesWritten;
+                responseLength += HandshakeSubProtocolPrefix.Length + Encoding.UTF8.GetByteCount(configuredSubProtocol);
             }
 
-            HandshakeResponseSuffix.CopyTo(responseBuffer[offset..]);
-            offset += HandshakeResponseSuffix.Length;
+            byte[]? rentedResponse = null;
+            bool sent;
+            try
+            {
+                Span<byte> responseBuffer = responseLength <= 256
+                    ? stackalloc byte[256]
+                    : (rentedResponse = BufferLease.ByteArrayPool.Rent(responseLength));
+                int offset = 0;
 
-            int responseLength = offset;
+                HandshakeResponsePrefix.CopyTo(responseBuffer[offset..]);
+                offset += HandshakeResponsePrefix.Length;
 
-            // ponytail: fixed 1s timeout guards against a slow/stalled peer blocking this
-            // IOCP completion thread indefinitely; make configurable if load demands it.
-            socket.SendTimeout = 1000;
-            if (!SendAll(socket, responseBuffer[..responseLength]))
+                acceptKey.CopyTo(responseBuffer[offset..]);
+                offset += acceptKeyLen;
+
+                if (hasSubProtocol)
+                {
+                    HandshakeSubProtocolPrefix.CopyTo(responseBuffer[offset..]);
+                    offset += HandshakeSubProtocolPrefix.Length;
+
+                    int bytesWritten = Encoding.UTF8.GetBytes(configuredSubProtocol, responseBuffer[offset..]);
+                    offset += bytesWritten;
+                }
+
+                HandshakeResponseSuffix.CopyTo(responseBuffer[offset..]);
+                offset += HandshakeResponseSuffix.Length;
+
+                // ponytail: fixed 1s timeout guards against a slow/stalled peer blocking this
+                // IOCP completion thread indefinitely; make configurable if load demands it.
+                socket.SendTimeout = 1000;
+                sent = SendAll(socket, responseBuffer[..offset]);
+            }
+            finally
+            {
+                if (rentedResponse is not null)
+                {
+                    BufferLease.ByteArrayPool.Return(rentedResponse);
+                }
+            }
+
+            if (!sent)
             {
                 this.Metrics.RECORD_ERROR();
                 this.ReleaseWsUpgradeContext(state, args, success: false);
