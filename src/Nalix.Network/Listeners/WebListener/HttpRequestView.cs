@@ -224,9 +224,12 @@ public ref struct HttpResponseWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteInt32(int value)
     {
-        Span<byte> dest = this.GetSpan(16);
-        if (Utf8Formatter.TryFormat(value, dest, out int written))
+        // Format into a scratch buffer first so only the real digit count is reserved; reserving the worst case
+        // up front rejected short numbers that still fit under the body ceiling.
+        Span<byte> digits = stackalloc byte[11]; // "-2147483648"
+        if (Utf8Formatter.TryFormat(value, digits, out int written))
         {
+            digits[..written].CopyTo(this.GetSpan(written));
             this.WrittenCount += written;
         }
     }
@@ -238,9 +241,10 @@ public ref struct HttpResponseWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteInt64(long value)
     {
-        Span<byte> dest = this.GetSpan(24);
-        if (Utf8Formatter.TryFormat(value, dest, out int written))
+        Span<byte> digits = stackalloc byte[20]; // "-9223372036854775808"
+        if (Utf8Formatter.TryFormat(value, digits, out int written))
         {
+            digits[..written].CopyTo(this.GetSpan(written));
             this.WrittenCount += written;
         }
     }
