@@ -194,4 +194,43 @@ public sealed class BufferPoolManagerTests
         Assert.Equal(4000, report.RootElement.GetProperty("ReturnCount").GetInt64());
         Assert.Equal(0, report.RootElement.GetProperty("OutstandingCount").GetInt64());
     }
+
+    [Fact]
+    public void RentAndReturn_OfTwoOverlappingEmptyBuffers_KeepsCountsBalanced()
+    {
+        // Rent(0) gives every caller the same empty array, so two outstanding empty rents are not a double return.
+        using BufferPoolManager manager = new(MemoryTestSupport.CreateBufferOptions(enableMemoryTrimming: false));
+
+        byte[] first = manager.Rent(0);
+        byte[] second = manager.Rent(0);
+        manager.Return(first);
+        manager.Return(second);
+
+        using MemoryStream stream = new();
+        using (Utf8JsonWriter writer = new(stream))
+        {
+            manager.WriteReportData(writer);
+        }
+
+        using JsonDocument report = JsonDocument.Parse(stream.ToArray());
+        Assert.Empty(first);
+        Assert.Empty(second);
+        Assert.Equal(report.RootElement.GetProperty("RentCount").GetInt64(), report.RootElement.GetProperty("ReturnCount").GetInt64());
+        Assert.Equal(0, report.RootElement.GetProperty("OutstandingCount").GetInt64());
+    }
+
+    [Fact]
+    public void Rent_OfTwoOverlappingEmptyBuffersWithLeakDetection_DoesNotThrow()
+    {
+        BufferOptions options = MemoryTestSupport.CreateBufferOptions(enableMemoryTrimming: false);
+        options.EnableBufferLeakDetection = true;
+        using BufferPoolManager manager = new(options);
+
+        byte[] first = manager.Rent(0);
+        byte[] second = manager.Rent(0);
+
+        manager.Return(first);
+        manager.Return(second);
+        Assert.Empty(second);
+    }
 }

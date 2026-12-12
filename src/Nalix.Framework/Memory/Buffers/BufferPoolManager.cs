@@ -84,6 +84,15 @@ public sealed partial class BufferPoolManager : IBufferPoolManager, IDisposable
         // ArrayPool<byte>.Shared called directly, not through a field of the abstract ArrayPool<byte> type: the JIT
         // then knows the pool's exact type, devirtualizes and inlines the call instead of going through a stub.
         byte[] array = ArrayPool<byte>.Shared.Rent(minimumLength);
+
+        // Rent(0) hands every caller the same Array.Empty<byte>() and Return drops it: it is not a pooled buffer.
+        // Tracking it made two outstanding empty rents look like a double return (the second Return was dropped
+        // without being counted) and, with leak detection on, made the second Rent throw from the sentinel table.
+        if (array.Length == 0)
+        {
+            return array;
+        }
+
         this.UntrackFree(array);
 
         ref CounterSlot counters = ref this.Counters;
@@ -280,7 +289,7 @@ public sealed partial class BufferPoolManager : IBufferPoolManager, IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Return(byte[]? array, bool arrayClear = false)
     {
-        if (array is null)
+        if (array is null || array.Length == 0)
         {
             return;
         }
