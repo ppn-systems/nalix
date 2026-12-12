@@ -57,12 +57,26 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
     {
         ArgumentNullException.ThrowIfNull(configure);
 
+        TOptions? appliedTo = null;
+        DateTime appliedToLoadTime = default;
+
         _state.Options.Add(new OptionsConfiguration(
             typeof(TOptions),
             apply: () =>
             {
                 TOptions options = ConfigurationManager.Instance.Get<TOptions>();
+
+                // Build and every activation call this, but the callback may not be idempotent
+                // (o.X += n), so run it once per loaded state: again only after the instance was
+                // replaced or re-bound from the INI file (which discards the earlier changes).
+                if (ReferenceEquals(options, appliedTo) && options.LastInitializationTime == appliedToLoadTime)
+                {
+                    return;
+                }
+
                 configure(options);
+                appliedTo = options;
+                appliedToLoadTime = options.LastInitializationTime;
 
                 if (options is IValidatableConfiguration validatable)
                 {
@@ -442,7 +456,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
 
         void PrepareCallbacks()
         {
-            // Options already applied above; re-apply is idempotent.
+            // Options were applied above; this re-applies only those reloaded since.
             ApplyOptions(_state);
 
             ServiceRegistrar.RegisterLogger(_state);
