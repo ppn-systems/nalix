@@ -42,4 +42,32 @@ public sealed class TypedObjectPoolTests
         _ = Assert.Throws<ArgumentNullException>(() => adapter.Return(null!));
         _ = Assert.Throws<ArgumentNullException>(() => adapter.ReturnMultiple(null!));
     }
+
+    [Fact]
+    public void Trim_WhenParentPoolHoldsOtherTypes_TrimsOnlyItsOwnType()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 10);
+        _ = pool.Prealloc<GenericPoolable<int>>(10);
+        _ = pool.Prealloc<GenericPoolable<string>>(10);
+        TypedObjectPool<GenericPoolable<int>> typedPool = pool.CreateTypedPool<GenericPoolable<int>>();
+
+        int removed = typedPool.Trim(50);
+
+        Assert.Equal(5, removed);
+        Assert.Equal(5, pool.AvailableCountByType(typeof(GenericPoolable<int>)));
+        Assert.Equal(10, pool.AvailableCountByType(typeof(GenericPoolable<string>)));
+    }
+
+    [Fact]
+    public void Trim_WhenOwnTypeHasNoPooledObjects_RemovesNothing()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 10);
+        _ = pool.Prealloc<GenericPoolable<string>>(10);
+        TypedObjectPool<GenericPoolable<int>> typedPool = pool.CreateTypedPool<GenericPoolable<int>>();
+
+        int removed = typedPool.Trim(50);
+
+        Assert.Equal(0, removed);
+        Assert.Equal(10, pool.AvailableCountByType(typeof(GenericPoolable<string>)));
+    }
 }
