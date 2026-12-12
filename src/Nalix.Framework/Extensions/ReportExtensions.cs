@@ -27,12 +27,14 @@ public static class ReportExtensions
             return value.ToString(CultureInfo.InvariantCulture);
         }
 
-        if (value < 1000000)
+        // One decimal rounds 999.95 up to 1000.0, so values from that point move to the next unit
+        // (999_950 is "1M", not "1000.0k").
+        if (value < 999_950)
         {
             return FormatDecimal(value / 1000.0, "k");
         }
 
-        if (value < 1000000000)
+        if (value < 999_950_000)
         {
             return FormatDecimal(value / 1000000.0, "M");
         }
@@ -85,26 +87,28 @@ public static class ReportExtensions
     /// </summary>
     public static string FormatTimeSpan(this TimeSpan value)
     {
+        // Each limit sits where rounding would print the next unit's size in this one
+        // (999.5ms is "1000ms" and 59.95s is "60.0s"), so those values move up a unit instead.
         double ms = value.TotalMilliseconds;
-        if (ms < 1000)
+        if (ms < 999.5)
         {
             return ms.ToString("F0", CultureInfo.InvariantCulture) + "ms";
         }
 
         double sec = value.TotalSeconds;
-        if (sec < 60)
+        if (sec < 59.95)
         {
             return FormatDecimal(sec, "s");
         }
 
         double min = value.TotalMinutes;
-        if (min < 60)
+        if (min < 59.95)
         {
             return FormatDecimal(min, "m");
         }
 
         double hours = value.TotalHours;
-        if (hours < 24)
+        if (hours < 23.95)
         {
             return FormatDecimal(hours, "h");
         }

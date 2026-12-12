@@ -100,6 +100,25 @@ public sealed class ReportExtensionsTests
         }
     }
 
+    [Theory]
+    [InlineData(999_949L, "999.9k")]
+    [InlineData(999_950L, "1M")]
+    [InlineData(999_999L, "1M")]
+    [InlineData(999_949_999L, "999.9M")]
+    [InlineData(999_950_000L, "1G")]
+    public void FormatCompact_WhenRoundingReachesNextUnit_UsesNextUnit(long value, string expected)
+        => Assert.Equal(expected, value.FormatCompact());
+
+    [Theory]
+    [InlineData(9_994_000L, "999ms")]
+    [InlineData(9_995_000L, "1.0s")]
+    [InlineData(599_400_000L, "59.9s")]
+    [InlineData(599_600_000L, "1.0m")]
+    [InlineData(35_976_000_000L, "1.0h")]
+    [InlineData(862_560_000_000L, "1.0d")]
+    public void FormatTimeSpan_WhenRoundingReachesNextUnit_UsesNextUnit(long ticks, string expected)
+        => Assert.Equal(expected, TimeSpan.FromTicks(ticks).FormatTimeSpan());
+
     private sealed class FakeReportable(string text) : IReportable
     {
         private readonly string _text = text;
