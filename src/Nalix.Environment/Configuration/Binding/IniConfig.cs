@@ -1081,6 +1081,36 @@ public sealed class IniConfig : IDisposable
     }
 
     /// <summary>
+    /// Wraps <paramref name="value"/> in double quotes when the reader would not otherwise read it back unchanged:
+    /// when it starts or ends with whitespace, which the reader trims, or when it is itself wrapped in double quotes,
+    /// which the reader removes. Every other value is written as is, so files stay as they were.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static string QuoteValueIfNeeded(string value)
+    {
+        if (value.Length == 0)
+        {
+            return value;
+        }
+
+        bool needsQuotes = char.IsWhiteSpace(value[0])
+            || char.IsWhiteSpace(value[^1])
+            || IsWrappedInQuotes(value);
+
+        return needsQuotes ? "\"" + value + "\"" : value;
+    }
+
+    /// <summary>
+    /// Removes one pair of surrounding double quotes written by <see cref="QuoteValueIfNeeded"/>.
+    /// A value without both a leading and a trailing quote is returned unchanged.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static string UnquoteValue(string value) => IsWrappedInQuotes(value) ? value[1..^1] : value;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsWrappedInQuotes(string value) => value.Length >= 2 && value[0] == '"' && value[^1] == '"';
+
+    /// <summary>
     /// Loads the INI file with retry logic for handling file access issues.
     /// </summary>
     [StackTraceHidden]
@@ -1209,7 +1239,7 @@ public sealed class IniConfig : IDisposable
                 if (separatorIndex > 0)
                 {
                     string key = trimmedLine[..separatorIndex].Trim();
-                    string value = trimmedLine[(separatorIndex + 1)..].Trim();
+                    string value = UnquoteValue(trimmedLine[(separatorIndex + 1)..].Trim());
 
                     // Detect duplicates ( SEC-20 )
                     if (currentSectionData.ContainsKey(key))
@@ -1484,7 +1514,7 @@ public sealed class IniConfig : IDisposable
 
                             writer.Write(keyValue.Key.PadRight(maxKeyLength));
                             writer.Write(" = ");
-                            writer.WriteLine(keyValue.Value);
+                            writer.WriteLine(QuoteValueIfNeeded(keyValue.Value));
                         }
                     }
 

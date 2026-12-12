@@ -212,4 +212,64 @@ public sealed class IniConfigTests : IDisposable
 
         _ = Assert.ThrowsAny<IOException>(() => new IniConfig(_path));
     }
+
+    [Theory]
+    [InlineData("  padded  ")]
+    [InlineData(" leading")]
+    [InlineData("trailing\t")]
+    [InlineData("\"quoted\"")]
+    [InlineData("\"")]
+    [InlineData("\"\"")]
+    [InlineData("plain value")]
+    public void GetString_AfterWriteFlushAndReopen_ReturnsValueUnchanged(string value)
+    {
+        using (IniConfig writer = new(_path))
+        {
+            writer.WriteValue("Section", "Text", value);
+            writer.Flush();
+        }
+
+        using IniConfig reader = new(_path);
+
+        Assert.Equal(value, reader.GetString("Section", "Text"));
+    }
+
+    [Theory]
+    [InlineData("Key = Value", "Value")]
+    [InlineData("Key=Value", "Value")]
+    [InlineData("Key =   spaced out   ", "spaced out")]
+    [InlineData("Key = a \"quote\" inside", "a \"quote\" inside")]
+    [InlineData("Key = \"", "\"")]
+    public void GetString_WhenValueIsUnquoted_ReadsTrimmedValueAsBefore(string line, string expected)
+    {
+        File.WriteAllText(_path, $"[Section]\n{line}\n");
+
+        using IniConfig config = new(_path);
+
+        Assert.Equal(expected, config.GetString("Section", "Key"));
+    }
+
+    [Theory]
+    [InlineData("Key = \"  padded  \"", "  padded  ")]
+    [InlineData("Key = \"\"", "")]
+    public void GetString_WhenValueIsWrappedInQuotes_ReturnsTextInsideQuotes(string line, string expected)
+    {
+        File.WriteAllText(_path, $"[Section]\n{line}\n");
+
+        using IniConfig config = new(_path);
+
+        Assert.Equal(expected, config.GetString("Section", "Key"));
+    }
+
+    [Fact]
+    public void WriteValue_WhenValueNeedsNoQuotes_WritesItUnquoted()
+    {
+        using (IniConfig config = new(_path))
+        {
+            config.WriteValue("Section", "Key", "Other");
+            config.Flush();
+        }
+
+        Assert.Contains("Key = Other", File.ReadAllText(_path), StringComparison.Ordinal);
+    }
 }
