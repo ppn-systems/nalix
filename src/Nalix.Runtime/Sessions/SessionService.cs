@@ -83,7 +83,7 @@ public sealed class SessionService : ISessionService, IDisposable, IReportable
         try
         {
             ValueTask task = _store.StoreAsync(entry, cancellationToken);
-            if (task.IsCompleted)
+            if (task.IsCompletedSuccessfully)
             {
                 _ = Interlocked.Increment(ref _totalStoresSucceeded);
                 return task;
