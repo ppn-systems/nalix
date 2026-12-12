@@ -113,4 +113,14 @@ public sealed class LiteSerializerEmptyPayloadTests
         _ = Assert.ThrowsAny<SerializationFailureException>(() => LiteSerializer.Deserialize(empty, ref text));
         _ = Assert.ThrowsAny<SerializationFailureException>(() => LiteSerializer.Deserialize(empty, ref list));
     }
+
+    [Fact]
+    public void Deserialize_EmptySpanForUnmanagedValue_ThrowsSerializationFailureException()
+    {
+        byte[] empty = [];
+        int byRef = 0;
+
+        _ = Assert.ThrowsAny<SerializationFailureException>(() => LiteSerializer.Deserialize((ReadOnlySpan<byte>)empty, ref byRef));
+        _ = Assert.ThrowsAny<SerializationFailureException>(() => LiteSerializer.Deserialize<int>((ReadOnlySpan<byte>)empty, out _));
+    }
 }
