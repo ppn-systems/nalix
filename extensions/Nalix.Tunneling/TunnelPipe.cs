@@ -64,6 +64,12 @@ public static class TunnelPipe
             ? new TokenBucket(maxBytesPerSecond, maxBytesPerSecond)
             : null;
 
+        // The bucket can charge at most its capacity per call, so never read more than that at once
+        // or a large buffer would let each read exceed the bandwidth cap.
+        int readSize = bucket != null
+            ? (int)Math.Min(bufferSize, maxBytesPerSecond)
+            : bufferSize;
+
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -74,7 +80,7 @@ public static class TunnelPipe
                 }
 
                 int received = await source.ReceiveAsync(
-                    buffer.AsMemory(0, bufferSize),
+                    buffer.AsMemory(0, readSize),
                     SocketFlags.None,
                     cancellationToken).ConfigureAwait(false);
 
