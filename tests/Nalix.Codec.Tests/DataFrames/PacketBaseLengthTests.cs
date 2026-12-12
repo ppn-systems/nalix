@@ -199,6 +199,53 @@ public sealed partial class PacketBaseLengthTests
         Assert.Equal(bytes, buffer);
     }
 
+    [Fact]
+    public void Length_WhenPacketContainsNestedDtoWithBaseAndInternalMembers_MatchesSerializedByteCount()
+    {
+        NestedDtoPacket packet = new()
+        {
+            Payload = new NestedDto { BaseValue = 1, A = 2, Hidden = 3, Ignored = 4 }
+        };
+
+        byte[] bytes = packet.Serialize();
+        Assert.Equal(bytes.Length, packet.Length);
+
+        byte[] buffer = new byte[packet.Length];
+        int written = packet.Serialize(buffer);
+        Assert.Equal(packet.Length, written);
+        Assert.Equal(bytes, buffer);
+    }
+
+    internal class NestedDtoBase
+    {
+        [SerializeOrder(0)]
+        public long BaseValue;
+    }
+
+    [GenerateFormatter]
+    internal sealed class NestedDto : NestedDtoBase
+    {
+        [SerializeOrder(1)]
+        public int A;
+
+        [SerializeOrder(2)]
+        internal long Hidden;
+
+        [SerializeIgnore]
+        public int Ignored;
+
+        public static NestedDto Create() => new();
+    }
+
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Sequential)]
+    internal sealed partial class NestedDtoPacket : PacketBase<NestedDtoPacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 9999;
+        [SerializeOrder(0)]
+        public NestedDto Payload { get; set; } = new();
+    }
+
     [GenerateFormatter]
     [SerializePackable(SerializeLayout.Sequential)]
     internal sealed partial class LeasePacket : PacketBase<LeasePacket>, IPacketStaticOpcode

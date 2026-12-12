@@ -520,15 +520,11 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
         // ---- Custom Classes / Structs (Fallback) ----
         if (type.TypeKind is TypeKind.Class or TypeKind.Struct)
         {
-            INamedTypeSymbol namedType = (INamedTypeSymbol)type;
-            List<IPropertySymbol> props = [.. namedType.GetMembers()
-                .OfType<IPropertySymbol>()
-                .Where(p => p.DeclaredAccessibility == Accessibility.Public && !p.IsStatic && !p.IsReadOnly)];
-            List<IFieldSymbol> fields = [.. namedType.GetMembers()
-                .OfType<IFieldSymbol>()
-                .Where(f => f.DeclaredAccessibility == Accessibility.Public && !f.IsStatic && !f.IsReadOnly)];
+            // Size the same members, in the same way, that the generated formatter serializes
+            // (base-class members, internal/[SerializeOrder] members, [SerializeIgnore] honoured).
+            List<ISymbol> members = SerializationMember.Resolve(type);
 
-            if (props.Count == 0 && fields.Count == 0)
+            if (members.Count == 0)
             {
                 return "0";
             }
@@ -551,14 +547,9 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
             }
 
             List<string> parts = new();
-            foreach (IPropertySymbol p in props)
+            foreach (ISymbol member in members)
             {
-                parts.Add(BUILD_SIZE_EXPRESSION(p.Type, $"{accessor}.{p.Name}"));
-            }
-
-            foreach (IFieldSymbol f in fields)
-            {
-                parts.Add(BUILD_SIZE_EXPRESSION(f.Type, $"{accessor}.{f.Name}"));
+                parts.Add(BUILD_SIZE_EXPRESSION(GET_MEMBER_TYPE(member), $"{accessor}.{member.Name}"));
             }
 
             string sum = string.Join(" + ", parts);
