@@ -56,6 +56,25 @@ public sealed class RequestReconnectOutcomeTests : IDisposable
         Assert.IsType<ObjectDisposedException>(outcome.Error!.InnerException);
     }
 
+    [Fact]
+    public async Task AwaitReadyOrThrowAsync_WhenCallerCancelsDuringReconnect_ThrowsOperationCanceled()
+    {
+        using GatedReconnectSession session = new(() => new NetworkException("connect refused"));
+        session.RaiseDrop();
+        Assert.True(session.ReconnectSupervisor.IsReconnecting);
+        await session.ConnectEntered.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        using CancellationTokenSource caller = new();
+        ValueTask wait = RequestExtensions.AwaitReadyOrThrowAsync(session, 30_000, nameof(TimeSync), caller.Token);
+        caller.Cancel();
+
+        // The caller's own cancellation is not a connection failure: it must not be wrapped in NetworkException.
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => wait.AsTask().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+
+        session.OpenGate();
+    }
+
     public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
 
     private static async Task<RequestOutcome<TimeSync>> RequestWhileReconnectingAsync(GatedReconnectSession session)
