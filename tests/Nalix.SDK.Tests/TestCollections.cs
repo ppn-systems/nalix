@@ -13,7 +13,13 @@ public static class TestCollections
 {
     /// <summary>Tests that start a real listener on loopback.</summary>
     public const string RealServer = "RealServerTests";
+
+    /// <summary>Tests that change the process-wide <c>Clock</c> synchronization offset.</summary>
+    public const string GlobalClock = "GlobalClockTests";
 }
 
 [CollectionDefinition(TestCollections.RealServer)]
 public sealed class RealServerCollection;
+
+[CollectionDefinition(TestCollections.GlobalClock, DisableParallelization = true)]
+public sealed class GlobalClockCollection;
