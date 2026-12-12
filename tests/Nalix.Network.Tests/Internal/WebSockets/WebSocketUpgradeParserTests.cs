@@ -135,6 +135,34 @@ public sealed class WebSocketUpgradeParserTests
         Assert.False(result.IsValid);
     }
 
+    [Theory]
+    [InlineData("GET /healthz HTTP/1.0\r\n\r\n", "GET", "/healthz")]
+    [InlineData("OPTIONS / HTTP/1.0\r\n\r\n", "OPTIONS", "/")]
+    public void Parse_WithRequestLineAndNoHeaders_ReturnsCompleteRequest(string rawRequest, string method, string path)
+    {
+        byte[] request = Encoding.ASCII.GetBytes(rawRequest);
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.False(result.IsMalformed);
+        Assert.False(result.IsValid);
+        Assert.Equal(request.Length, result.BytesConsumed);
+        Assert.Equal(method, Encoding.ASCII.GetString(result.HttpMethod));
+        Assert.Equal(path, Encoding.ASCII.GetString(result.Path));
+    }
+
+    [Fact]
+    public void Parse_WithEmptyRequestLine_ReturnsMalformed()
+    {
+        byte[] request = Encoding.ASCII.GetBytes("\r\n\r\nGET / HTTP/1.0\r\n\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.True(result.IsMalformed);
+    }
+
     [Fact]
     public void Parse_WithOversizedHeaderKey_ReturnsMalformed()
     {

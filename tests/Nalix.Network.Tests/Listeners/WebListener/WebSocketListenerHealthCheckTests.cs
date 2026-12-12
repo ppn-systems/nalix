@@ -57,13 +57,14 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
     }
 
     [Theory]
-    [InlineData("/healthz")]
-    [InlineData("/health")]
-    [InlineData("/livez")]
-    [InlineData("/readyz")]
-    [InlineData("/startupz")]
-    [InlineData("/ping")]
-    public async Task HealthEndpoint_WithHealthPath_Returns200Healthy(string path)
+    [InlineData("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: kube-probe/1.28\r\n\r\n")]
+    [InlineData("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: kube-probe/1.28\r\n\r\n")]
+    [InlineData("GET /livez HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: kube-probe/1.28\r\n\r\n")]
+    [InlineData("GET /readyz HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: kube-probe/1.28\r\n\r\n")]
+    [InlineData("GET /startupz HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: kube-probe/1.28\r\n\r\n")]
+    [InlineData("GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: kube-probe/1.28\r\n\r\n")]
+    [InlineData("GET /healthz HTTP/1.0\r\n\r\n")]
+    public async Task HealthEndpoint_WithHealthPath_Returns200Healthy(string requestLine)
     {
         ushort port = GetFreePort();
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
@@ -86,7 +87,6 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
             using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             await socket.ConnectAsync(IPAddress.Loopback, port);
 
-            string requestLine = $"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: kube-probe/1.28\r\n\r\n";
             await socket.SendAsync(Encoding.ASCII.GetBytes(requestLine), SocketFlags.None);
 
             byte[] buffer = new byte[512];

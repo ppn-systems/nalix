@@ -60,9 +60,14 @@ internal static class WebSocketUpgradeParser
         int totalBytesConsumed = headerEnd + 4; // Including \r\n\r\n
         ReadOnlySpan<byte> headersSpan = buffer[..headerEnd];
 
-        // 1. Parse Request Line
+        // 1. Parse Request Line. A request with no header fields has no CRLF before the blank line.
         int firstLineEnd = headersSpan.IndexOf(Crlf);
-        if (firstLineEnd <= 0)
+        if (firstLineEnd < 0)
+        {
+            firstLineEnd = headersSpan.Length;
+        }
+
+        if (firstLineEnd == 0)
         {
             return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
         }
@@ -73,7 +78,7 @@ internal static class WebSocketUpgradeParser
             return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
         }
 
-        headersSpan = headersSpan[(firstLineEnd + 2)..];
+        headersSpan = firstLineEnd < headersSpan.Length ? headersSpan[(firstLineEnd + 2)..] : default;
 
         int methodEnd = requestLine.IndexOf((byte)' ');
         if (methodEnd <= 0)
