@@ -173,4 +173,43 @@ public sealed class IniConfigTests : IDisposable
 
         Assert.Equal(expected, config.GetBool("Section", "Flag"));
     }
+
+    [Theory]
+    [InlineData("Empty =")]
+    [InlineData("Empty=")]
+    public void Flush_WhenFileHasKeyWithEmptyValue_KeepsTheKey(string emptyLine)
+    {
+        File.WriteAllText(_path, $"[Section]\n{emptyLine}\nKey = Value\n");
+
+        using (IniConfig config = new(_path))
+        {
+            config.WriteValue("Section", "Other", "1");
+            config.Flush();
+        }
+
+        string content = File.ReadAllText(_path).Replace("\r\n", "\n");
+        Assert.Matches(@"(?m)^Empty =\s*$", content);
+    }
+
+    [Fact]
+    public void Load_WhenKeyWithEmptyValueHasComment_KeepsCommentOnThatKey()
+    {
+        File.WriteAllText(_path, "[Section]\n; about empty\nEmpty =\nKey = Value\n");
+
+        using IniConfig config = new(_path);
+
+        FieldInfo commentsField = typeof(IniConfig).GetField("_comments", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Dictionary<string, string> comments = (Dictionary<string, string>)commentsField.GetValue(config)!;
+
+        KeyValuePair<string, string> comment = Assert.Single(comments);
+        Assert.Equal("Section:Empty", comment.Key);
+    }
+
+    [Fact]
+    public void Load_WhenKeyWithEmptyValueIsDuplicated_Throws()
+    {
+        File.WriteAllText(_path, "[Section]\nEmpty =\nEmpty = 1\n");
+
+        _ = Assert.ThrowsAny<IOException>(() => new IniConfig(_path));
+    }
 }

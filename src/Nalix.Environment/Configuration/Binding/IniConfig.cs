@@ -1204,7 +1204,9 @@ public sealed class IniConfig : IDisposable
 
                 // Handle key-value pairs with optimized parsing
                 int separatorIndex = trimmedLine.IndexOf(KeyValueSeparator, StringComparison.Ordinal);
-                if (separatorIndex > 0 && separatorIndex < trimmedLine.Length - 1)
+                // A separator at the end of the line ("Key =") is a key with an empty value, which
+                // WriteValue writes for empty strings; it must read back as that key.
+                if (separatorIndex > 0)
                 {
                     string key = trimmedLine[..separatorIndex].Trim();
                     string value = trimmedLine[(separatorIndex + 1)..].Trim();
