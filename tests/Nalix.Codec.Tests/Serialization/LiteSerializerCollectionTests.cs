@@ -164,6 +164,28 @@ public sealed class LiteSerializerCollectionTests
     }
 
     [Fact]
+    public void SerializeDeserialize_WhenListOfPaddedValueTuples_RoundTripsState()
+    {
+        FormatterProvider.RegisterExtraCollections<(int, bool)>();
+        List<(int, bool)> input = [(1, true), (2, false), (3, true)];
+
+        List<(int, bool)> output = LiteSerializerRoundTrip.RoundTrip(input);
+
+        Assert.Equal(input, output);
+    }
+
+    [Fact]
+    public void SerializeDeserialize_WhenDictionaryValueIsPaddedValueTuple_RoundTripsState()
+    {
+        FormatterProvider.RegisterDictionary<int, (int, bool)>();
+        Dictionary<int, (int, bool)> input = new() { [7] = (1, true) };
+
+        Dictionary<int, (int, bool)> output = LiteSerializerRoundTrip.RoundTrip(input);
+
+        Assert.Equal(input, output);
+    }
+
+    [Fact]
     public void SerializeDeserialize_UnmarkedComplexClass_ThrowsSerializationFailureException()
     {
         AutoTestClass input = new()
