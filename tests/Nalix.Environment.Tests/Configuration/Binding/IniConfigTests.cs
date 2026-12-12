@@ -144,4 +144,33 @@ public sealed class IniConfigTests : IDisposable
         Assert.Equal(written, read);
         Assert.Equal(DateTimeKind.Utc, read!.Value.Kind);
     }
+
+    [Theory]
+    [InlineData("enabled")]
+    [InlineData("on")]
+    [InlineData("ture")]
+    public void GetBool_WhenValueIsNotRecognized_ReturnsNull(string value)
+    {
+        File.WriteAllText(_path, $"[Section]\nFlag = {value}\n");
+
+        using IniConfig config = new(_path);
+
+        Assert.Null(config.GetBool("Section", "Flag"));
+    }
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("Yes", true)]
+    [InlineData("1", true)]
+    [InlineData("FALSE", false)]
+    [InlineData("no", false)]
+    [InlineData("0", false)]
+    public void GetBool_WhenValueIsRecognized_ReturnsIt(string value, bool expected)
+    {
+        File.WriteAllText(_path, $"[Section]\nFlag = {value}\n");
+
+        using IniConfig config = new(_path);
+
+        Assert.Equal(expected, config.GetBool("Section", "Flag"));
+    }
 }

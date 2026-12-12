@@ -439,11 +439,13 @@ public sealed class IniConfig : IDisposable
             {
                 result = false;
             }
-            else
+            else if (bool.TryParse(stringValue, out bool parsedValue))
             {
-                _ = bool.TryParse(stringValue, out bool parsedValue);
                 result = parsedValue;
             }
+
+            // Any other word ("on", "enabled", a typo) stays null, as documented, like an unreadable number. It used
+            // to read as false, which silently turned off a setting whose default is true.
 
             // Caches the result
             this.AddToCache(cacheKey, result);
