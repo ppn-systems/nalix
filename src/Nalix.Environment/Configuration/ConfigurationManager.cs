@@ -254,6 +254,13 @@ public sealed class ConfigurationManager : IDisposable
                 {
                     try
                     {
+                        // A cached context keeps the file contents it read when it was last active, and
+                        // only the active file is watched. Read it again so edits made since then apply.
+                        if (newContext.IniFile.IsValueCreated)
+                        {
+                            newContext.IniFile.Value.Reload();
+                        }
+
                         // Perform reload of the current context state
                         this.ReloadCurrentContextInternal();
                         pathToWatch = normalizedPath;
