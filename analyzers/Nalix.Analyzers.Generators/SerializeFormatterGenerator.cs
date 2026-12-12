@@ -610,12 +610,14 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         }
         else
         {
+            // Reached by a class with Create() whose members are not all settable: build it with Create(), never default (null).
             string structAssign = GenerateAssignmentBody(members, "instance", fieldRegistry, isFillContext: false, includeInitOnly: false);
+            string newInstance = hasStaticCreate ? $"{typeName}.Create()" : "default";
             deserializeBody =
                 $"        if (!FormatterProvider.EnterReadDepth(ref reader)) return default;\r\n" +
                 $"        try\r\n" +
                 $"        {{\r\n" +
-                $"            {typeName} instance = default;\r\n" +
+                $"            {typeName} instance = {newInstance};\r\n" +
                 IndentLines(structAssign, 4) +
                 $"            return instance;\r\n" +
                 $"        }}\r\n" +
@@ -728,6 +730,8 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             ISymbol m = members[i];
             if (!IsReadableForAssignment(m, includeInitOnly: true))
             {
+                // Serialize writes this member; consume its bytes so the members after it stay in sync.
+                _ = sb.AppendLine($"            _ = {GenerateReadExpression(GetSymbolType(m), fieldRegistry)};");
                 continue;
             }
 
@@ -1156,6 +1160,8 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             ISymbol m = members[i];
             if (!IsReadableForAssignment(m, includeInitOnly))
             {
+                // Serialize writes this member; consume its bytes so the members after it stay in sync.
+                _ = code.AppendLine($"        _ = {GenerateReadExpression(GetSymbolType(m), fieldRegistry)};");
                 continue;
             }
 

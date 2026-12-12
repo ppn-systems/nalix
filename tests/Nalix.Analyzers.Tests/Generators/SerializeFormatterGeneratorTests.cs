@@ -71,6 +71,64 @@ public sealed class SerializeFormatterGeneratorTests
     }
 
     [Fact]
+    public void Generate_ClassWithCreateAndComputedProperty_DeserializesIntoCreatedInstance()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            [GenerateFormatter]
+            public sealed class ComputedDto
+            {
+                [SerializeOrder(0)]
+                public int A { get; set; }
+
+                public int Computed => A * 2;
+
+                public static ComputedDto Create() => new();
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string deserialize = DeserializeBody(result, "ComputedDtoFormatter");
+        Assert.Contains("ComputedDto.Create()", deserialize);
+        Assert.DoesNotContain("instance = default", deserialize);
+        Assert.Contains("_ = reader.", deserialize);
+    }
+
+    [Fact]
+    public void Generate_StructWithComputedProperty_ConsumesItsBytesOnDeserialize()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            [GenerateFormatter]
+            public struct ComputedStruct
+            {
+                [SerializeOrder(0)]
+                public int A;
+
+                public readonly int B => 7;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string deserialize = DeserializeBody(result, "ComputedStructFormatter");
+        Assert.Contains("_ = reader.", deserialize);
+    }
+
+    [Fact]
     public void Generate_DecimalAndDateTimeMembers_CompilesWithoutErrors()
     {
         const string source = """
@@ -301,5 +359,13 @@ public sealed class SerializeFormatterGeneratorTests
         // InitWithMutableDto must NOT expose Fill() that skips FixedId bytes on the wire.
         (string _, string initText) = result.GeneratedSources.Single(static s => s.HintName.Contains("InitWithMutableDto"));
         Assert.DoesNotContain("public void Fill(", initText);
+    }
+
+    private static string DeserializeBody(GeneratorDriverHarness.Result result, string formatterName)
+    {
+        string text = result.GeneratedSources.Single(s => s.HintName.Contains(formatterName)).Text;
+        int start = text.IndexOf(" Deserialize(ref DataReader reader)", global::System.StringComparison.Ordinal);
+        int end = text.IndexOf("    public ", start + 1, global::System.StringComparison.Ordinal);
+        return end < 0 ? text[start..] : text[start..end];
     }
 }
