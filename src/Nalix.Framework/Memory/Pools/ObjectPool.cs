@@ -490,6 +490,22 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
     }
 
     /// <summary>
+    /// Trims the pool of a single type to its target size.
+    /// </summary>
+    /// <typeparam name="T">The type whose pool is trimmed.</typeparam>
+    /// <param name="percentage">The percentage of the maximum capacity to keep (0-100), as for <see cref="Trim"/>.</param>
+    /// <returns>The number of objects removed.</returns>
+    internal int TrimType<T>(int percentage) where T : IPoolable
+    {
+        if (!_typePools.TryGetValue(typeof(T), out TypePool? typePool))
+        {
+            return 0;
+        }
+
+        return typePool.Trim(Math.Clamp(percentage, 0, 100));
+    }
+
+    /// <summary>
     /// Resets the statistics of the pool.
     /// </summary>
     [System.Runtime.CompilerServices.MethodImpl(
