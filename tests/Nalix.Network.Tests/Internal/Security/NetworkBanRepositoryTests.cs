@@ -426,4 +426,55 @@ public sealed class NetworkBanRepositoryTests
             }
         }
     }
+
+    [Fact]
+    public void Save_WhenLastBanIsLiftedAfterEarlierSave_DoesNotRestoreBanOnLoad()
+    {
+        using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();
+        ConnectionBanStoreOptions storeConfig = storeScope.Options;
+        storeConfig.Enabled = true;
+        storeConfig.StoreFileName = $"bans_test_lifted_{Guid.NewGuid():N}.bin";
+        storeConfig.MaxPersistedBans = 100;
+
+        string path = Path.Combine(Directories.DataDirectory, storeConfig.StoreFileName);
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+
+        try
+        {
+            NetworkBanRepository repo = new();
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = new();
+            SocketEndpoint sep = SocketEndpoint.FromIpAddress(IPAddress.Parse("10.30.0.1"));
+            ConnectionGuard.ConnectionLimitEntry entry = new()
+            {
+                BannedUntilTicks = DateTime.UtcNow.AddHours(24).Ticks,
+                LastBanTimeTicks = DateTime.UtcNow.Ticks,
+                LastSeenAtTicks = DateTime.UtcNow.Ticks
+            };
+            map.TryAdd(sep, entry);
+
+            repo.MarkDirty();
+            repo.Save(map);
+            File.Exists(path).Should().BeTrue();
+
+            // Lift the only ban while it is still within its duration, then persist the change.
+            entry.BannedUntilTicks = DateTime.UtcNow.AddMinutes(-1).Ticks;
+            repo.MarkDirty();
+            repo.Save(map);
+
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> loadedMap = new();
+            new NetworkBanRepository().Load(loadedMap);
+
+            loadedMap.Should().BeEmpty("a ban lifted and saved must not come back from the earlier ban file");
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
 }
