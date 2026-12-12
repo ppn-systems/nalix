@@ -64,7 +64,7 @@ public sealed partial class TokenBucketLimiter
             this.Rps = rps;
             this.TokenScale = tokenScale;
             this.CapacityMicro = (long)(burst * tokenScale);
-            this.RefillPerTick = rps * tokenScale / swFreq;
+            this.RefillPerTick = (double)rps * tokenScale / swFreq;
             this.HardLockoutSeconds = hardLockoutSec;
             this.MaxSoftViolations = maxSoftViolations;
             this.RefillPerSecMicro = (long)Math.Round(rps * (double)tokenScale);
