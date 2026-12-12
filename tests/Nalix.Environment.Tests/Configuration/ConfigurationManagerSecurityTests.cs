@@ -66,4 +66,23 @@ public sealed class ConfigurationManagerSecurityTests : IDisposable
 
         Assert.Equal(Path.GetFullPath(validPath), manager.ConfigFilePath);
     }
+
+    [Fact]
+    public void SetConfigFilePath_WhenDirectoryDiffersOnlyByCaseOnCaseSensitiveFileSystem_ThrowsInternalErrorException()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux directory names are case-sensitive; Windows and macOS default to case-insensitive.");
+
+        // Base:   /.../config
+        // Attack: /.../CONFIG/hacker.ini, a different directory on a case-sensitive file system.
+        string baseDir = Path.GetFullPath(Directories.ConfigurationDirectory).TrimEnd(Path.DirectorySeparatorChar);
+        string baseName = Path.GetFileName(baseDir);
+        string otherCaseName = baseName.ToUpperInvariant() == baseName ? baseName.ToLowerInvariant() : baseName.ToUpperInvariant();
+        Assert.NotEqual(baseName, otherCaseName);
+
+        string hackerIni = Path.Combine(Path.GetDirectoryName(baseDir)!, otherCaseName, "hacker.ini");
+
+        using ConfigurationManager manager = new();
+
+        _ = Assert.Throws<InternalErrorException>(() => manager.SetConfigFilePath(hackerIni, autoReload: false));
+    }
 }

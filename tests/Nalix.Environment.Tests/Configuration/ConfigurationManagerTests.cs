@@ -318,6 +318,34 @@ public sealed partial class ConfigurationManagerTests : IDisposable
     }
 
     [Fact]
+    public void SetConfigFilePath_WhenPathDiffersOnlyByCaseOnCaseSensitiveFileSystem_SwitchesFile()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux file names are case-sensitive; Windows and macOS default to case-insensitive.");
+
+        string lowerPath = this.WriteConfigFile(
+            "case-test.ini",
+            """
+            [Sample]
+            Number = 1
+            """);
+
+        string upperPath = this.WriteConfigFile(
+            "Case-Test.ini",
+            """
+            [Sample]
+            Number = 2
+            """);
+
+        using ConfigurationManager manager = this.CreateManager(lowerPath);
+        Assert.Equal(1, manager.Get<SampleConfig>().Number);
+
+        manager.SetConfigFilePath(upperPath);
+
+        Assert.Equal(Path.GetFullPath(upperPath), manager.ConfigFilePath);
+        Assert.Equal(2, manager.Get<SampleConfig>().Number);
+    }
+
+    [Fact]
     public void Get_WithPathCalledTwice_ReturnsSameContainer()
     {
         string filePath = this.WriteConfigFile(
