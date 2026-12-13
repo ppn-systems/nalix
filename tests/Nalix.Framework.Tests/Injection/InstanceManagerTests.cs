@@ -239,6 +239,37 @@ public sealed class InstanceManagerTests : IDisposable
     }
 
     [Fact]
+    public void RemoveInstance_WhenInterfaceSlotHoldsAnotherType_KeepsThatSlot()
+    {
+        TestService service = new("first");
+        TrackedTestService tracked = new("second");
+
+        // Both concrete types map to ITestService; the later registration owns the interface slot.
+        _manager.Register(service);
+        _manager.Register(tracked);
+        Assert.Same(tracked, _manager.GetExistingInstance<ITestService>());
+
+        Assert.True(_manager.RemoveInstance(typeof(TestService)));
+
+        Assert.Same(tracked, _manager.GetExistingInstance<ITestService>());
+        Assert.False(tracked.IsDisposed);
+    }
+
+    [Fact]
+    public void RemoveInstance_WhenRegisteredForClassOnly_KeepsInterfaceSlotOfOtherInstance()
+    {
+        TrackedTestService tracked = new("interface-owner");
+        TestService service = new("class-only");
+
+        _manager.Register(tracked);
+        _manager.RegisterForClassOnly(service);
+
+        Assert.True(_manager.RemoveInstance(typeof(TestService)));
+
+        Assert.Same(tracked, _manager.GetExistingInstance<ITestService>());
+    }
+
+    [Fact]
     public void GetOrCreateInstance_WhenLockedAndTypeNotCached_Throws()
     {
         _manager.Lockdown();

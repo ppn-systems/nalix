@@ -422,14 +422,20 @@ public sealed partial class InstanceManager : SingletonBase<InstanceManager>, IR
             {
                 removedAny = true;
 
-                // Remove mapped interface entries from _instanceCache if any exist
+                // Remove the mapped interface entries that still point at this instance. Several concrete types
+                // can map to one interface, and the slot may hold another type's instance registered later (or the
+                // type may have been registered without its interfaces); that entry is not this type's to remove.
                 if (s_preRegisteredServiceMappings.TryGetValue(type, out System.Collections.Generic.List<Type>? serviceTypes))
                 {
                     lock (serviceTypes)
                     {
                         for (int i = 0; i < serviceTypes.Count; i++)
                         {
-                            _ = _instanceCache.TryRemove(serviceTypes[i].TypeHandle, out _);
+                            RuntimeTypeHandle itfKey = serviceTypes[i].TypeHandle;
+                            if (_instanceCache.TryGetValue(itfKey, out object? mapped) && ReferenceEquals(mapped, instance))
+                            {
+                                _ = _instanceCache.TryRemove(new KeyValuePair<RuntimeTypeHandle, object>(itfKey, mapped));
+                            }
                         }
                     }
                 }
