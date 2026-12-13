@@ -104,10 +104,10 @@ public static class TimeSyncExtensions
         {
             double offset = TimeSyncCalculator.CalculateOffsetMs(res.Timestamp, rttMs);
             double stepMs = offset * 0.1;
-            session.Options.TimeOffsetMs = (session.Options.TimeOffsetMs * 0.9) + stepMs;
             Clock.NudgeOffset(TimeSpan.FromMilliseconds(stepMs));
+            session.Options.TimeOffsetMs += stepMs;
 
-            adjustedMs = session.Options.TimeOffsetMs;
+            adjustedMs = stepMs;
         }
 
         return (rttMs, adjustedMs);
