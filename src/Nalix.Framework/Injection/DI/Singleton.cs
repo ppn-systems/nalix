@@ -80,12 +80,13 @@ public static class Singleton
         Lazy<object> lazy = new(
             () => instance, LazyThreadSafetyMode.ExecutionAndPublication);
 
-        // Dispose cache entry if it exists
+        // Drop every cached resolution, not only this type's: an interface mapped to TClass caches the
+        // implementation instance under the interface, and it must not keep returning the replaced one.
         s_cacheLock.EnterWriteLock();
 
         try
         {
-            _ = s_resolutionCache.Remove(type);
+            s_resolutionCache.Clear();
         }
         finally
         {
@@ -209,12 +210,12 @@ public static class Singleton
     {
         Type type = typeof(TClass);
 
-        // Remove from cache
+        // Remove from cache, including interfaces that resolved to this type's instance.
         s_cacheLock.EnterWriteLock();
 
         try
         {
-            _ = s_resolutionCache.Remove(type);
+            s_resolutionCache.Clear();
         }
         finally
         {
@@ -236,11 +237,9 @@ public static class Singleton
 
         try
         {
-            // ConditionalWeakTable doesn't have Dispose method, so we're recreating it
-            foreach (Type key in GET_ALL_CACHED_TYPES())
-            {
-                _ = s_resolutionCache.Remove(key);
-            }
+            // Interfaces resolved through a type mapping are cached under the interface, which need not be
+            // a key of s_services, so the whole table is cleared rather than only the registered types.
+            s_resolutionCache.Clear();
         }
         finally
         {
@@ -255,23 +254,6 @@ public static class Singleton
     #endregion Public Methods
 
     #region Private Methods
-
-    /// <summary>
-    /// Helper method to get all cached types for clearing
-    /// </summary>
-    [Pure]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static List<Type> GET_ALL_CACHED_TYPES()
-    {
-        List<Type> result =
-        [
-            // This is a bit of a hack because ConditionalWeakTable doesn't expose keys directly
-            // In production, you might want a different approach
-            .. s_services.Keys,
-        ];
-
-        return result;
-    }
 
     /// <summary>
     /// Internal implementation of Resolve without caching
@@ -342,11 +324,15 @@ public static class Singleton
         }
 
         // Collect disposable instances first to avoid modification during enumeration
+        // One instance can sit under several keys (an interface mapping shares the implementation's Lazy, and
+        // the same object can be registered for two types), so each instance is disposed only once.
         List<IDisposable> disposables = [];
+        HashSet<object> seen = new(ReferenceEqualityComparer.Instance);
         foreach (Lazy<object> lazyService in s_services.Values)
         {
             if (lazyService.IsValueCreated &&
-                lazyService.Value is IDisposable disposable)
+                lazyService.Value is IDisposable disposable &&
+                seen.Add(disposable))
             {
                 disposables.Add(disposable);
             }
