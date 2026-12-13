@@ -16,8 +16,15 @@ namespace Nalix.Tunneling;
 /// </summary>
 public sealed class TunnelRegistry
 {
+    /// <summary>
+    /// Age after which the opportunistic sweep in <see cref="Register"/> drops a pending request.
+    /// Must stay above the time a consumer handler waits for the provider (15 s), so the sweep only
+    /// collects requests whose handler is gone and never cancels one that is still being waited on.
+    /// </summary>
+    internal static readonly TimeSpan OpportunisticStaleAfter = TimeSpan.FromSeconds(30);
+
     private readonly ConcurrentDictionary<Bytes32, PendingEntry> _pendingTunnels = new();
-    private long _nextCleanupAt;
+    private long _nextSweepAt;
 
     /// <summary>
     /// Registers a pending tunnel request for a connection.
@@ -26,7 +33,7 @@ public sealed class TunnelRegistry
     public (Task<IConnection> Task, Bytes32 Token) Register()
     {
         // Opportunistic cleanup: prevent memory leaks from abandoned tunnel requests
-        _ = this.CleanupStale(TimeSpan.FromSeconds(10));
+        _ = this.SweepIfDue(System.Environment.TickCount64);
 
         TaskCompletionSource<IConnection> tcs =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -98,17 +105,27 @@ public sealed class TunnelRegistry
     /// Removes and cancels all pending tunnel requests that have exceeded the specified timeout.
     /// </summary>
     public int CleanupStale(TimeSpan timeout)
-    {
-        long now = System.Environment.TickCount64;
-        long timeoutMs = (long)timeout.TotalMilliseconds;
+        => this.RemoveOlderThan(System.Environment.TickCount64 - (long)timeout.TotalMilliseconds);
 
-        // Gate: skip scan if called faster than the timeout window allows
-        if (now < Volatile.Read(ref _nextCleanupAt) && timeoutMs >= 1000)
+    /// <summary>
+    /// Opportunistic sweep used by <see cref="Register"/>: scans at most once per
+    /// <see cref="OpportunisticStaleAfter"/> window and drops requests older than that window.
+    /// </summary>
+    internal int SweepIfDue(long now)
+    {
+        if (now < Volatile.Read(ref _nextSweepAt))
         {
             return 0;
         }
 
-        long cutoff = now - timeoutMs;
+        long windowMs = (long)OpportunisticStaleAfter.TotalMilliseconds;
+        Volatile.Write(ref _nextSweepAt, now + windowMs);
+
+        return this.RemoveOlderThan(now - windowMs);
+    }
+
+    private int RemoveOlderThan(long cutoff)
+    {
         int cleaned = 0;
 
         foreach (KeyValuePair<Bytes32, PendingEntry> entry in _pendingTunnels)
@@ -122,9 +139,6 @@ public sealed class TunnelRegistry
                 }
             }
         }
-
-        // Next cleanup gate: scan at most once per timeout window (min 5s for large timeouts)
-        Volatile.Write(ref _nextCleanupAt, now + Math.Max(timeoutMs, 5000));
 
         return cleaned;
     }

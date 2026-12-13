@@ -100,4 +100,46 @@ public sealed class TunnelRegistryTests
         Assert.Equal(0, cleaned);
         Assert.Equal(2, registry.PendingCount);
     }
+
+    [Fact]
+    public async Task CleanupStale_WhenCalledRightAfterRegister_StillRemovesExpiredEntries()
+    {
+        TunnelRegistry registry = new();
+        (Task<IConnection> task, _) = registry.Register();
+
+        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+        int cleaned = registry.CleanupStale(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(1, cleaned);
+        Assert.Equal(0, registry.PendingCount);
+        Assert.True(task.IsCanceled);
+    }
+
+    [Fact]
+    public void SweepIfDue_WhenRequestIsStillWithinHandlerWait_DoesNotCancelIt()
+    {
+        TunnelRegistry registry = new();
+        (Task<IConnection> task, _) = registry.Register();
+        long now = System.Environment.TickCount64;
+
+        // 12 s later another consumer registers; the first handler still waits up to 15 s.
+        int cleaned = registry.SweepIfDue(now + 12_000);
+
+        Assert.Equal(0, cleaned);
+        Assert.False(task.IsCompleted);
+        Assert.Equal(1, registry.PendingCount);
+    }
+
+    [Fact]
+    public void SweepIfDue_WhenRequestIsOlderThanWindow_CancelsIt()
+    {
+        TunnelRegistry registry = new();
+        (Task<IConnection> task, _) = registry.Register();
+        long now = System.Environment.TickCount64;
+
+        int cleaned = registry.SweepIfDue(now + (long)TunnelRegistry.OpportunisticStaleAfter.TotalMilliseconds + 1_000);
+
+        Assert.Equal(1, cleaned);
+        Assert.True(task.IsCanceled);
+    }
 }
