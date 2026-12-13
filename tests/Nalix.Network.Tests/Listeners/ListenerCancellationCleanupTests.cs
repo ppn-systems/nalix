@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net.Sockets;
@@ -9,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Protocols;
@@ -18,6 +20,7 @@ using Nalix.Network.Listeners.Datagram;
 using Nalix.Network.Listeners.Tcp;
 using Nalix.Network.Listeners.Web;
 using Nalix.Network.Options;
+using Nalix.Runtime;
 using Nalix.Tests.Shared;
 using NSubstitute;
 using Xunit;
@@ -75,6 +78,27 @@ public sealed class ListenerCancellationCleanupTests
 
         bool stopped = SpinWait.SpinUntil(() => listener.GetStateName() == "STOPPED", 5_000);
         stopped.Should().BeTrue("cancelling Activate(ct) must complete full TcpListenerBase cleanup to STOPPED");
+
+        listener.Activate();
+        listener.GetStateName().Should().Be("RUNNING");
+        listener.Deactivate();
+    }
+
+    [Fact]
+    public void TcpListener_WhenDeactivatedWhileActivateIsBindingSocket_EndsStoppedAndCanBeReactivated()
+    {
+        ushort port = (ushort)TestPorts.Next();
+        using ConnectionHub hub = new();
+        using TestTcpListener listener = new(port, CreateProtocol(), hub, CreateAcceptingGuard());
+
+        DeactivateOnBindObserver observer = new(listener);
+        using (DiagnosticsEvents.Source.Subscribe(observer))
+        {
+            listener.Activate();
+        }
+
+        observer.Deactivated.Should().BeTrue("the test must stop the listener while Activate is still setting up its socket");
+        listener.GetStateName().Should().Be("STOPPED", "a Deactivate that completed during startup must not be overwritten with RUNNING");
 
         listener.Activate();
         listener.GetStateName().Should().Be("RUNNING");
@@ -163,6 +187,29 @@ public sealed class ListenerCancellationCleanupTests
 
         using JsonDocument doc = JsonDocument.Parse(ms.ToArray());
         return doc.RootElement.GetProperty("State").GetString() ?? string.Empty;
+    }
+
+    /// <summary>Calls <c>Deactivate</c> from the listener's own "about to bind" diagnostic, while it is still STARTING.</summary>
+    private sealed class DeactivateOnBindObserver(TestTcpListener listener) : IObserver<KeyValuePair<string, object?>>
+    {
+        private int _deactivated;
+
+        public bool Deactivated => Volatile.Read(ref _deactivated) != 0;
+
+        public void OnCompleted() { }
+
+        public void OnError(Exception error) { }
+
+        public void OnNext(KeyValuePair<string, object?> value)
+        {
+            if (value.Value is DiagnosticLog { Tag: "NW.TcpListenerBase:Initialize" } log
+                && log.Message.StartsWith("config-bind", StringComparison.Ordinal)
+                && listener.GetStateName() == "STARTING"
+                && Interlocked.Exchange(ref _deactivated, 1) == 0)
+            {
+                listener.Deactivate();
+            }
+        }
     }
 
     private static IProtocol CreateProtocol()
