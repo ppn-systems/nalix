@@ -38,6 +38,23 @@ public sealed class HistoryRecorderTests : IDisposable
     }
 
     [Fact]
+    public void Sample_AfterDispose_DoesNotReopenDayFile()
+    {
+        HistoryRecorder recorder = _directory.CreateRecorder();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        recorder.Sample(now);
+        recorder.Dispose();
+
+        string day = Path.Combine(_directory.FullPath, HistoryFormat.FileName(HistoryFormat.DayOf(now)));
+        long length = new FileInfo(day).Length;
+
+        // A recurring tick that was already running when Dispose cancelled the job reaches Sample afterwards.
+        recorder.Sample(now + 1_000);
+
+        Assert.Equal(length, new FileInfo(day).Length);
+    }
+
+    [Fact]
     public void Sample_WhenDayChanges_DeletesFilesOlderThanRetention()
     {
         _ = Directory.CreateDirectory(_directory.FullPath);
