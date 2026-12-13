@@ -148,7 +148,16 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
                 return;
             }
 
-            if (_core.GetStatus(_core.Version) == ValueTaskSourceStatus.Succeeded)
+            ValueTaskSourceStatus status = _core.GetStatus(_core.Version);
+            if (status == ValueTaskSourceStatus.Pending)
+            {
+                // Another thread won the settle but has not completed the source yet. Resetting and pooling now
+                // would let its late SetResult/SetException complete the next rental with this use's outcome,
+                // so leave this instance to that thread and the GC instead of reusing it.
+                return;
+            }
+
+            if (status == ValueTaskSourceStatus.Succeeded)
             {
                 TPkt unclaimed = _core.GetResult(_core.Version);
                 if (unclaimed is IDisposable disposable)

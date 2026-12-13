@@ -3,8 +3,13 @@
 
 using System.Diagnostics;
 using System.Reflection;
+using Nalix.Abstractions;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Environment.Memory;
+using Nalix.SDK.Options;
+using Nalix.SDK.Transport;
 using Nalix.SDK.Tests.TestSupport;
 using Nalix.SDK.Transport.Internal;
 
@@ -289,6 +294,146 @@ public sealed class PendingRequestTests
             await Task.WhenAll(tDeliver, tReturn);
             Assert.Null(observed);
             _ = waitTask;
+        }
+    }
+
+    [Fact]
+    public async Task Return_WhenAnotherThreadIsStillSettling_DoesNotCompleteNextRental()
+    {
+        using GatedUnsubscribeSession session = new();
+        session.EnsureRegistry();
+
+        PendingRequest<Control> a = PendingRequest<Control>.Rent(session, _ => true);
+        a.Subscribe();
+
+        // A frame wins the settle, then pauses at the end of Unsubscribe before it completes the source.
+        session.ArmRemoveGate();
+        Task deliver = Task.Run(session.RaiseMessage);
+        Assert.True(session.RemoveEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Meanwhile the caller's send fails, so it gives the request back without awaiting it.
+        a.TrySetException(new InvalidOperationException("send failed"));
+        a.Return(wasAwaited: false);
+
+        session.ReleaseRemove();
+        await deliver.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // If the instance went back to the pool, the late completion must not reach whoever rents it next.
+        List<PendingRequest<Control>> others = [];
+        PendingRequest<Control> b = PendingRequest<Control>.Rent(session, _ => false);
+        while (!ReferenceEquals(a, b) && others.Count < 10_000)
+        {
+            others.Add(b);
+            b = PendingRequest<Control>.Rent(session, _ => false);
+        }
+
+        others.ForEach(static other => other.Return(wasAwaited: false));
+
+        bool completedWithStaleResult = false;
+        if (ReferenceEquals(a, b))
+        {
+            b.Subscribe();
+            ValueTask<Control> bTask = b.WaitAsync(0, CancellationToken.None);
+            completedWithStaleResult = bTask.IsCompleted;
+            if (completedWithStaleResult)
+            {
+                (await bTask).Dispose();
+            }
+
+            b.Return(wasAwaited: completedWithStaleResult);
+        }
+        else
+        {
+            b.Return(wasAwaited: false);
+        }
+
+        Assert.False(completedWithStaleResult, "A late completion from the returned use reached the next rental of the pooled instance.");
+    }
+
+    /// <summary>A fake session whose disconnect-handler removal can be held open to pause a settling thread.</summary>
+    private sealed class GatedUnsubscribeSession : TransportSession
+    {
+        private readonly ManualResetEventSlim _release = new(false);
+        private EventHandler<IBufferLease>? _onMessage;
+        private EventHandler<Exception>? _onDisconnected;
+        private int _armed;
+
+        public ManualResetEventSlim RemoveEntered { get; } = new(false);
+
+        public override TransportOptions Options { get; } = new();
+        public override bool IsConnected => true;
+
+        public override event EventHandler? OnConnected
+        {
+            add { }
+            remove { }
+        }
+
+        public override event EventHandler<Exception>? OnDisconnected
+        {
+            add => _onDisconnected += value;
+            remove
+            {
+                // The last step a settling request takes before it completes its source.
+                if (Interlocked.Exchange(ref _armed, 0) == 1)
+                {
+                    this.RemoveEntered.Set();
+                    _ = _release.Wait(TimeSpan.FromSeconds(10));
+                }
+
+                _onDisconnected -= value;
+            }
+        }
+
+        public override event EventHandler<IBufferLease>? OnMessageReceived
+        {
+            add => _onMessage += value;
+            remove => _onMessage -= value;
+        }
+
+        public override event EventHandler<Exception>? OnError
+        {
+            add { }
+            remove { }
+        }
+
+        public void ArmRemoveGate() => Volatile.Write(ref _armed, 1);
+
+        public void ReleaseRemove() => _release.Set();
+
+        public void EnsureRegistry() => PacketRegistry.Build();
+
+        public void RaiseMessage()
+        {
+            using BufferLease lease = BufferLease.CopyFrom(new Control().Serialize());
+            _onMessage?.Invoke(this, lease);
+        }
+
+        public override Task ConnectAsync(string? host = null, ushort? port = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public override Task DisconnectAsync()
+        {
+            _onDisconnected?.Invoke(this, new InvalidOperationException("disconnect"));
+            return Task.CompletedTask;
+        }
+
+        public override Task SendAsync(IPacket packet, CancellationToken ct = default) => Task.CompletedTask;
+
+        public override Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default) => Task.CompletedTask;
+
+        public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public override void ResetSequenceCounters() { }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _release.Dispose();
+                this.RemoveEntered.Dispose();
+            }
         }
     }
 }
