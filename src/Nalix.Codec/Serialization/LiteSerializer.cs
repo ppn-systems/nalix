@@ -254,11 +254,6 @@ public static class LiteSerializer
             return Deserialize<T>((ReadOnlySpan<byte>)buffer, ref value);
         }
 
-        if (buffer.Length == 0)
-        {
-            Throw.EmptyBuffer();
-        }
-
         DataReader reader = new(buffer);
         DeserializeInternal(ref reader, ref value);
 
@@ -284,11 +279,6 @@ public static class LiteSerializer
         if (!UsesFormatterReader<T>())
         {
             return Deserialize<T>((ReadOnlySpan<byte>)buffer, out value);
-        }
-
-        if (buffer.Length == 0)
-        {
-            Throw.EmptyBuffer();
         }
 
         IFormatter<T> formatter = ResolveRootFormatterForRead<T>();
@@ -319,11 +309,6 @@ public static class LiteSerializer
         if (!UsesFormatterReader<T>())
         {
             return Deserialize<T>(buffer.Span, ref value);
-        }
-
-        if (buffer.IsEmpty)
-        {
-            Throw.EmptyBuffer();
         }
 
         IFormatter<T> formatter = RootFormatterCache<T>.Formatter;
@@ -366,11 +351,6 @@ public static class LiteSerializer
             return Deserialize<T>(buffer.Span, out value);
         }
 
-        if (buffer.IsEmpty)
-        {
-            Throw.EmptyBuffer();
-        }
-
         IFormatter<T> formatter = ResolveRootFormatterForRead<T>();
         DataReader reader = new(buffer);
         T result = formatter.Deserialize(ref reader);
@@ -396,13 +376,13 @@ public static class LiteSerializer
     public static int Deserialize<[
         DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>(ReadOnlySpan<byte> buffer, ref T value)
     {
-        if (buffer.IsEmpty)
-        {
-            Throw.EmptyBuffer();
-        }
-
         if (TypeMetadata.IsUnmanaged<T>())
         {
+            if (buffer.IsEmpty)
+            {
+                Throw.EmptyBuffer();
+            }
+
             if (buffer.Length < TypeMetadata.SizeOf<T>())
             {
                 Throw.EndOfStream();
@@ -455,13 +435,13 @@ public static class LiteSerializer
     public static T Deserialize<[
         DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>(ReadOnlySpan<byte> buffer, out int value)
     {
-        if (buffer.IsEmpty)
-        {
-            Throw.EmptyBuffer();
-        }
-
         if (TypeMetadata.IsUnmanaged<T>())
         {
+            if (buffer.IsEmpty)
+            {
+                Throw.EmptyBuffer();
+            }
+
             if (buffer.Length < TypeMetadata.SizeOf<T>())
             {
                 Throw.EndOfStream();
@@ -513,11 +493,6 @@ public static class LiteSerializer
     public static int Fill<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>(ReadOnlySpan<byte> buffer, ref T value)
     {
-        if (buffer.IsEmpty)
-        {
-            Throw.EmptyBuffer();
-        }
-
         IFillableFormatter<T>? fillable = RootFormatterCache<T>.Fillable ?? throw new SerializationFailureException(
                 $"Fill API is not supported for type '{typeof(T).FullName}'. " +
                 "Only registered IFillableFormatter implementations, source-generated class formatters, and supported collections are allowed. " +
@@ -548,11 +523,6 @@ public static class LiteSerializer
     public static int Fill<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>(ReadOnlyMemory<byte> buffer, ref T value)
     {
-        if (buffer.IsEmpty)
-        {
-            Throw.EmptyBuffer();
-        }
-
         IFillableFormatter<T>? fillable = RootFormatterCache<T>.Fillable ?? throw new SerializationFailureException(
                 $"Fill API is not supported for type '{typeof(T).FullName}'.");
         if (value is null && typeof(T).IsClass)
