@@ -92,7 +92,10 @@ internal sealed class LossRecovery
     /// <param name="now">The current time.</param>
     /// <param name="rtt">The RTT estimator.</param>
     /// <param name="lost">Receives the lost packets, ascending.</param>
-    /// <param name="contiguous">Whether no packet between the first and last lost one survived.</param>
+    /// <param name="contiguous">
+    /// Whether no packet between the first and last lost one survived or was acknowledged. Acknowledged packets
+    /// have already left the list, so a gap in packet numbers between two lost packets also breaks the run.
+    /// </param>
     public void DetectLost(long now, RttEstimator rtt, List<SentPacket> lost, out bool contiguous)
     {
         this.LossTime = long.MaxValue;
@@ -105,6 +108,7 @@ internal sealed class LossRecovery
         long lossDelay = Math.Max(9 * Math.Max(rtt.Smoothed, rtt.Latest) / 8, RttEstimator.Granularity);
         long lostSendTime = now - lossDelay;
         int lastLost = -1;
+        ulong lastLostNumber = 0;
         int kept = 0;
 
         for (int i = 0; i < _sent.Count; i++)
@@ -124,12 +128,13 @@ internal sealed class LossRecovery
                 continue;
             }
 
-            if (lastLost >= 0 && i != lastLost + 1)
+            if (lastLost >= 0 && (i != lastLost + 1 || p.PacketNumber != lastLostNumber + 1))
             {
                 contiguous = false;
             }
 
             lastLost = i;
+            lastLostNumber = p.PacketNumber;
             lost.Add(p);
         }
 
