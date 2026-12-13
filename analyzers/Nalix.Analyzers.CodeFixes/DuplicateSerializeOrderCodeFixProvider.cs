@@ -21,6 +21,7 @@ public sealed class DuplicateSerializeOrderCodeFixProvider : CodeFixProvider
 {
     private const string Title = "Assign next available SerializeOrder";
     private const string EquivalenceKey = "Nalix.Serialization.SerializeOrder.ResolveDuplicate";
+    private const string SerializeOrderAttributeMetadataName = "Nalix.Abstractions.Serialization.SerializeOrderAttribute";
 
     public override ImmutableArray<string> FixableDiagnosticIds => ["NALIX014"];
 
@@ -66,18 +67,26 @@ public sealed class DuplicateSerializeOrderCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        HashSet<int> usedOrders = [];
-        foreach (MemberDeclarationSyntax sibling in containingType.Members)
+        INamedTypeSymbol? typeSymbol = semanticModel.GetDeclaredSymbol(containingType, cancellationToken);
+        INamedTypeSymbol? serializeOrderAttribute = semanticModel.Compilation.GetTypeByMetadataName(SerializeOrderAttributeMetadataName);
+        if (typeSymbol is null || serializeOrderAttribute is null)
         {
-            foreach (AttributeSyntax attribute in sibling.AttributeLists.SelectMany(static list => list.Attributes))
+            return document;
+        }
+
+        // Match the analyzer: orders are unique across all partial declarations and the base type chain.
+        HashSet<int> usedOrders = [];
+        for (INamedTypeSymbol? current = typeSymbol; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+        {
+            foreach (AttributeData attribute in current.GetMembers().SelectMany(static sibling => sibling.GetAttributes()))
             {
-                if (GetAttributeName(attribute) != "SerializeOrder" || attribute.ArgumentList?.Arguments.Count != 1)
+                if (!SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, serializeOrderAttribute)
+                    || attribute.ConstructorArguments.Length != 1)
                 {
                     continue;
                 }
 
-                Optional<object?> constantValue = semanticModel.GetConstantValue(attribute.ArgumentList.Arguments[0].Expression, cancellationToken);
-                switch (constantValue.Value)
+                switch (attribute.ConstructorArguments[0].Value)
                 {
                     case int intValue:
                         _ = usedOrders.Add(intValue);
@@ -103,7 +112,9 @@ public sealed class DuplicateSerializeOrderCodeFixProvider : CodeFixProvider
         DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
         foreach (AttributeSyntax attribute in member.AttributeLists.SelectMany(static list => list.Attributes))
         {
-            if (GetAttributeName(attribute) != "SerializeOrder")
+            if (!SymbolEqualityComparer.Default.Equals(
+                semanticModel.GetSymbolInfo(attribute, cancellationToken).Symbol?.ContainingType,
+                serializeOrderAttribute))
             {
                 continue;
             }
@@ -121,16 +132,5 @@ public sealed class DuplicateSerializeOrderCodeFixProvider : CodeFixProvider
         }
 
         return editor.GetChangedDocument();
-    }
-
-    private static string GetAttributeName(AttributeSyntax attribute)
-    {
-        return attribute.Name switch
-        {
-            IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
-            QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
-            AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name.Identifier.ValueText,
-            _ => attribute.Name.ToString()
-        };
     }
 }
