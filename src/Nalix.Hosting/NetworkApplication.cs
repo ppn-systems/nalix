@@ -370,7 +370,15 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
                     break;
                 }
 
-                await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Cancellation only cuts the drain wait short; shutdown still closes the connections.
+                    break;
+                }
             }
         }
 

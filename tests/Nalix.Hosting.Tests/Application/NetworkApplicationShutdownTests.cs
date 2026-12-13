@@ -15,6 +15,7 @@ using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
+using Nalix.Framework.Memory.Objects;
 using Nalix.Framework.Options;
 using Nalix.Framework.Tasks;
 using Nalix.Hosting;
@@ -39,6 +40,24 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
         public string GenerateReport() => string.Empty;
         public void WriteReportData(System.Text.Json.Utf8JsonWriter writer) { }
         public void Dispose() => Interlocked.Increment(ref this.DisposeCalls);
+    }
+
+    // Connection's type initializer needs the shared pool manager, whichever test here runs first.
+    public NetworkApplicationShutdownTests() => EnsurePoolConfigured();
+
+    private static void EnsurePoolConfigured()
+    {
+        try
+        {
+            ObjectPoolManager poolManager = new(new ObjectPoolOptions { EnableDiagnostics = false });
+            ObjectPoolManager.Configure(poolManager);
+            InstanceManager.Instance.Register<IObjectPoolManager>(poolManager);
+            InstanceManager.Instance.Register<ObjectPoolManager>(poolManager);
+        }
+        catch (InvalidOperationException)
+        {
+            // Another test already configured the shared pool manager.
+        }
     }
 
     [Fact]
@@ -246,6 +265,88 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
         }
         finally
         {
+            hostingOpts.GracefulDrainTimeoutMs = origDrain;
+        }
+    }
+
+    [Fact]
+    public async Task DeactivateAsync_WhenTokenCanceledDuringDrain_StillShutsDownAndCanActivateAgain()
+    {
+        HostingOptions hostingOpts = ConfigurationManager.Instance.Get<HostingOptions>();
+        int origDrain = hostingOpts.GracefulDrainTimeoutMs;
+        hostingOpts.GracefulDrainTimeoutMs = 2_000;
+
+        ManualResetEventSlim release = new(false);
+
+        try
+        {
+            using Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            listener.Listen(1);
+            using Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            client.Connect((IPEndPoint)listener.LocalEndPoint!);
+            using Socket server = listener.Accept();
+
+            IOpCodeExtractor extractor = Substitute.For<IOpCodeExtractor>();
+            using Connection conn = new(server, extractor);
+
+            ManualResetEventSlim entered = new(false);
+            conn.MessageProcessing += (_, _) =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+            };
+            conn.Transport.UseFraming(TransportFraming.UInt16LengthPrefixed);
+            conn.Transport.BeginReceive();
+
+            await client.SendAsync(new byte[] { 10, 0, 1, 2, 3, 4, 5, 6, 7, 8 }, SocketFlags.None);
+            entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            conn.PendingPackets.Should().BeGreaterThan(0);
+
+            // The first listing is the drain loop's pending check: cancel the shutdown token there so the
+            // drain is waiting on in-flight work when cancellation arrives. Later listings release the work.
+            using CancellationTokenSource shutdownCts = new();
+            int listings = 0;
+            IConnectionHub hub = Substitute.For<IConnectionHub>();
+            hub.Count.Returns(1);
+            hub.ListConnections().Returns(_ =>
+            {
+                if (Interlocked.Increment(ref listings) == 1)
+                {
+                    shutdownCts.Cancel();
+                }
+                else
+                {
+                    release.Set();
+                }
+
+                return new IConnection[] { conn };
+            });
+            InstanceManager.Instance.Register<IConnectionHub>(hub);
+
+            int dispatchCreations = 0;
+            DisposablePacketDispatch dispatch = new();
+            using NetworkApplication app = new(
+                NullLogger.Instance,
+                static () => { },
+                () => Interlocked.Increment(ref dispatchCreations) == 1 ? dispatch : new DisposablePacketDispatch(),
+                []);
+            await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+
+            Func<Task> deactivate = () => app.DeactivateAsync(shutdownCts.Token).WaitAsync(TestUtils.Timeout);
+            _ = await deactivate.Should().NotThrowAsync("canceling the token only cuts the drain wait short");
+
+            conn.IsDisposed.Should().BeTrue("connections are still closed when the drain wait is canceled");
+            dispatch.DisposeCalls.Should().Be(1, "the packet dispatch is still disposed when the drain wait is canceled");
+
+            await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+            dispatchCreations.Should().Be(2, "the application must be stopped so a later ActivateAsync starts it again");
+            await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+        }
+        finally
+        {
+            release.Set();
+            release.Dispose();
             hostingOpts.GracefulDrainTimeoutMs = origDrain;
         }
     }
