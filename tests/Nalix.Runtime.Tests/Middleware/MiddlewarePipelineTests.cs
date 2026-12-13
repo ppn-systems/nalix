@@ -38,6 +38,29 @@ public sealed class MiddlewarePipelineTests
     private static PacketHandler<IPacket> CreateNoopHandler() => CreateHandler(_ => default);
 
     [Fact]
+    public async Task ExecuteAsync_WhenMiddlewareTakesAboutFiftyMilliseconds_ReportsTimesInTimeSpanTicks()
+    {
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
+        pipeline.Use(new DelayMiddleware());
+
+        await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
+
+        // Stopwatch.Frequency is 1 GHz on Linux and macOS, so raw Stopwatch ticks read as TimeSpan ticks
+        // would turn a 50 ms run into about 5 s.
+        PipelineMetrics metrics = pipeline.Metrics;
+        metrics.TotalExecutions.Should().Be(1);
+        metrics.AverageExecutionTime.Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(40))
+            .And.BeLessThan(TimeSpan.FromSeconds(2));
+        TimeSpan.FromTicks(metrics.MaxExecutionTicks).Should().BeLessThan(TimeSpan.FromSeconds(2));
+
+        PerMiddlewareMetrics middleware = pipeline.MiddlewareMetrics[0];
+        middleware.TotalExecutions.Should().Be(1);
+        TimeSpan.FromTicks(middleware.TotalExecutionTicks).Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(40))
+            .And.BeLessThan(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public void ExecuteAsync_WithMiddlewareRegisteredOutOfOrder_RunsInDeclaredOrder()
     {
         List<string> order = [];
@@ -390,6 +413,16 @@ public sealed class MiddlewarePipelineTests
         {
             log.Add("Outbound");
             return next(context.CancellationToken);
+        }
+    }
+
+    [MiddlewareStage(MiddlewareStage.Inbound)]
+    private sealed class DelayMiddleware : IPacketMiddleware<IPacket>
+    {
+        public async ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            await Task.Delay(50, context.CancellationToken).ConfigureAwait(false);
+            await next(context.CancellationToken).ConfigureAwait(false);
         }
     }
 
