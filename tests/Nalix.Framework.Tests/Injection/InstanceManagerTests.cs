@@ -270,6 +270,22 @@ public sealed class InstanceManagerTests : IDisposable
     }
 
     [Fact]
+    public void GetOrCreateInstance_WhenMappedInterfaceWasReadOnThisThread_GetExistingInstanceReturnsCreatedInstance()
+    {
+        InstanceManager.RegisterActivator(typeof(MappedService), static _ => new MappedService());
+        InstanceManager.RegisterServiceMapping(typeof(MappedService), typeof(IMappedService));
+
+        MappedService earlier = new();
+        _manager.Register<IMappedService>(earlier);
+        Assert.Same(earlier, _manager.GetExistingInstance<IMappedService>());
+
+        MappedService created = _manager.GetOrCreateInstance<MappedService>();
+
+        // The interface slot now holds the created instance; this thread must not keep serving the old one.
+        Assert.Same(created, _manager.GetExistingInstance<IMappedService>());
+    }
+
+    [Fact]
     public void GetOrCreateInstance_WhenLockedAndTypeNotCached_Throws()
     {
         _manager.Lockdown();
@@ -352,6 +368,14 @@ public sealed class InstanceManagerTests : IDisposable
     }
 
     private sealed class LockdownProbe
+    {
+    }
+
+    private interface IMappedService
+    {
+    }
+
+    private sealed class MappedService : IMappedService
     {
     }
 
