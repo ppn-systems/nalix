@@ -161,6 +161,9 @@ public static class HandshakeExtensions
                 serverHello = (SessionChallenge)response;
             }
 
+            // The challenge is rented from the packet pool: return it however the handshake ends.
+            using SessionChallenge challengeLease = serverHello;
+
             if (!serverHello.Validate(out string? reason))
             {
                 throw new NetworkException($"Malformed SessionChallenge packet: {reason}");
