@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Globalization;
 using System.Linq;
 using Nalix.Analyzers.Generators;
 using Nalix.Analyzers.Tests.TestSupport;
@@ -89,6 +90,44 @@ public sealed class ConfigurationGeneratorTests
             "configFile.WriteValue(section, \"Ratio\", global::System.Convert.ToString(this.Ratio, global::System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);",
             generated.Text);
         Assert.DoesNotContain("this.Ratio.ToString()", generated.Text);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Fact]
+    public void Generate_FractionalValueRangeUnderCommaDecimalCulture_EmitsInvariantLiterals()
+    {
+        const string source = """
+            using Nalix.Abstractions.Validation;
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.RangeCulture;
+
+            public sealed partial class RatioConfig : ConfigurationLoader
+            {
+                [ValueRange(0.5, 1.5)]
+                public double Ratio { get; set; } = 1.0;
+            }
+            """;
+
+        CultureInfo previous = CultureInfo.CurrentCulture;
+        GeneratorDriverHarness.Result result;
+        try
+        {
+            // The compiler runs generators under the developer's own culture; de-DE writes 0.5 as "0,5".
+            CultureInfo.CurrentCulture = new CultureInfo("de-DE");
+            result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+
+        Assert.Empty(result.GeneratorDiagnostics);
+
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains("this.Ratio < 0.5d || this.Ratio > 1.5d", generated.Text);
+        Assert.Contains("Ratio must be between 0.5 and 1.5.", generated.Text);
 
         GeneratorDriverHarness.AssertNoCompileErrors(result);
     }

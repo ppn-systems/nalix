@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -261,17 +262,17 @@ public class ConfigurationGenerator : IIncrementalGenerator
                                 }
                             }
                         }
-                        minStr = lo.ToString();
-                        maxStr = hi.ToString();
-                        string loLit = lo switch { int.MaxValue => "global::System.Int32.MaxValue", long.MaxValue => "global::System.Int64.MaxValue", _ => lo.ToString() };
-                        string hiLit = hi switch { int.MaxValue => "global::System.Int32.MaxValue", long.MaxValue => "global::System.Int64.MaxValue", _ => hi.ToString() };
+                        minStr = lo.ToString(CultureInfo.InvariantCulture);
+                        maxStr = hi.ToString(CultureInfo.InvariantCulture);
+                        string loLit = lo switch { int.MaxValue => "global::System.Int32.MaxValue", long.MaxValue => "global::System.Int64.MaxValue", _ => lo.ToString(CultureInfo.InvariantCulture) };
+                        string hiLit = hi switch { int.MaxValue => "global::System.Int32.MaxValue", long.MaxValue => "global::System.Int64.MaxValue", _ => hi.ToString(CultureInfo.InvariantCulture) };
                         minVal = loLit;
                         maxVal = hiLit;
                     }
                     else
                     {
-                        minStr = attr.ConstructorArguments[0].Value?.ToString() ?? "0";
-                        maxStr = attr.ConstructorArguments[1].Value?.ToString() ?? "0";
+                        minStr = FormatConstant(attr.ConstructorArguments[0].Value);
+                        maxStr = FormatConstant(attr.ConstructorArguments[1].Value);
                         minVal = minStr;
                         maxVal = maxStr;
                         if (attr.ConstructorArguments[0].Value is double) { minVal += "d"; maxVal += "d"; }
@@ -289,7 +290,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
                 else if (attrName == KnownNames.LengthAttributeName && attrNs == KnownNames.ValidationNamespace)
                 {
                     // [Length(n)] — minimum length for string / collection
-                    string minLen = attr.ConstructorArguments[0].Value?.ToString() ?? "0";
+                    string minLen = FormatConstant(attr.ConstructorArguments[0].Value);
                     if (p.Type.SpecialType == SpecialType.System_String || p.Type is IArrayTypeSymbol)
                     {
                         validationSnippets.Add($"if (this.{p.Name} is not null && this.{p.Name}.Length < {minLen}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} length must be at least {minLen}.\");");
@@ -306,8 +307,8 @@ public class ConfigurationGenerator : IIncrementalGenerator
                     string minVal = "", maxVal = "", minStr = "", maxStr = "";
                     if (attr.ConstructorArguments.Length >= 3 || (attr.ConstructorArguments.Length > 0 && attr.ConstructorArguments[0].Kind == TypedConstantKind.Type))
                     {
-                        minStr = attr.ConstructorArguments[1].Value?.ToString() ?? "0";
-                        maxStr = attr.ConstructorArguments[2].Value?.ToString() ?? "0";
+                        minStr = FormatConstant(attr.ConstructorArguments[1].Value);
+                        maxStr = FormatConstant(attr.ConstructorArguments[2].Value);
                         minVal = minStr;
                         maxVal = maxStr;
 
@@ -325,8 +326,8 @@ public class ConfigurationGenerator : IIncrementalGenerator
                     }
                     else if (attr.ConstructorArguments.Length >= 2)
                     {
-                        minStr = attr.ConstructorArguments[0].Value?.ToString() ?? "0";
-                        maxStr = attr.ConstructorArguments[1].Value?.ToString() ?? "0";
+                        minStr = FormatConstant(attr.ConstructorArguments[0].Value);
+                        maxStr = FormatConstant(attr.ConstructorArguments[1].Value);
                         minVal = minStr;
                         maxVal = maxStr;
 
@@ -548,6 +549,19 @@ public class ConfigurationGenerator : IIncrementalGenerator
             SpecialType.None or _ => type.Name == "TimeSpan" ? "GetTimeSpan" : type.Name == "Guid" ? "GetGuid" : "GetString"
         };
     }
+
+    /// <summary>
+    /// Formats an attribute constant as a C# numeric literal body. The compiler runs generators under the
+    /// developer's culture, where <see cref="object.ToString"/> can write <c>0,5</c> or a Unicode minus sign.
+    /// </summary>
+    private static string FormatConstant(object? value) => value switch
+    {
+        null => "0",
+        double d => d.ToString("R", CultureInfo.InvariantCulture),
+        float f => f.ToString("R", CultureInfo.InvariantCulture),
+        IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+        _ => value.ToString() ?? "0",
+    };
 
     private static string Escape(string? s) =>
         s?.Replace("\\", "\\\\")
