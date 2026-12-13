@@ -87,16 +87,18 @@ public abstract partial class Protocol : IProtocol
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void HandlePostProcessError(IConnectionEventArgs args, Exception ex)
     {
-        _ = Interlocked.Increment(ref _totalErrors);
-
-        if (args.Connection != null)
+        if (args.Connection == null)
         {
-            if (Internal.Security.ThrottledEventGate.TryAcquire(ref s_postFailTicks, ref s_postFailSuppressed, DateTime.UtcNow.Ticks, TimeSpan.TicksPerSecond * 5, out long suppressed)) { if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Error)) { DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Error, new DiagnosticLog("NW.Protocol:HandlePostProcessError", $"post-fail id={args.Connection.ConnectionId} suppressed={suppressed}", ex)); } }
-
-            // Give the derived protocol a chance to observe the failure before the socket closes.
-            this.OnConnectionError(args.Connection, ex);
-            args.Connection.Disconnect();
+            _ = Interlocked.Increment(ref _totalErrors);
+            return;
         }
+
+        if (Internal.Security.ThrottledEventGate.TryAcquire(ref s_postFailTicks, ref s_postFailSuppressed, DateTime.UtcNow.Ticks, TimeSpan.TicksPerSecond * 5, out long suppressed)) { if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Error)) { DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Error, new DiagnosticLog("NW.Protocol:HandlePostProcessError", $"post-fail id={args.Connection.ConnectionId} suppressed={suppressed}", ex)); } }
+
+        // Give the derived protocol a chance to observe the failure before the socket closes.
+        // The base OnConnectionError counts the error, as on the accept path, so it is not counted here too.
+        this.OnConnectionError(args.Connection, ex);
+        args.Connection.Disconnect();
     }
 
     /// <summary>
