@@ -46,6 +46,61 @@ public sealed class TraversalClientHolePunchTests
         Assert.False(socket.IsReflected);
     }
 
+    [Fact]
+    public async Task ConnectAsync_WhenCandidatePortOpensAfterFirstProbe_HolePunchesWithoutReflector()
+    {
+        // Reserve a free port and release it, so the first probes reach a closed port and draw ICMP port-unreachable
+        // (on Linux the next send or receive on the connected socket then fails with ConnectionRefused).
+        IPEndPoint candidateEndpoint;
+        using (UdpClient reservation = new(new IPEndPoint(IPAddress.Loopback, 0)))
+        {
+            candidateEndpoint = (IPEndPoint)reservation.Client.LocalEndPoint!;
+        }
+
+        using UdpClient reflector = new(new IPEndPoint(IPAddress.Loopback, 0));
+        TaskCompletionSource offerDelivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The peer opens its port well after probing started, as a peer that starts punching late does, and answers.
+        Task responder = Task.Run(async () =>
+        {
+            await offerDelivered.Task;
+            await Task.Delay(500);
+
+            using UdpClient candidate = new(candidateEndpoint);
+            UdpReceiveResult probe = await candidate.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(2));
+            _ = await candidate.SendAsync(new byte[] { 1 }, probe.RemoteEndPoint);
+        });
+
+        FakeTraversalSession session = new();
+        session.OnSend = packet =>
+        {
+            if (packet is PeerSignal request && request.Type == SignalType.Request)
+            {
+                session.Deliver(CreateIPv4CandidateOffer(request.TargetPeerId, candidateEndpoint));
+                offerDelivered.TrySetResult();
+            }
+            else if (packet is ReflectorInit init)
+            {
+                session.Deliver(new ReflectorAllocated
+                {
+                    ReflectorToken = 7,
+                    Success = true,
+                    PeerId = init.TargetPeerId,
+                    RequestNonce = init.RequestNonce,
+                });
+            }
+        };
+
+        TraversalClient client = new(session);
+        using TraversalSocket socket = await client.ConnectAsync(
+            2UL,
+            (IPEndPoint)reflector.Client.LocalEndPoint!,
+            TimeSpan.FromSeconds(30));
+
+        Assert.False(socket.IsReflected);
+        await responder.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     private static PeerSignal CreateIPv4CandidateOffer(ulong targetPeerId, IPEndPoint candidate)
     {
         // The server carries addresses as 16 bytes; IPv4 is carried in its IPv4-mapped IPv6 form (::ffff:a.b.c.d).

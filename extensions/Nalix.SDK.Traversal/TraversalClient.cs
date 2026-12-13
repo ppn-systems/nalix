@@ -119,6 +119,11 @@ public sealed class TraversalClient
                         _ = await capturedClient.SendAsync(dummyProbe, dummyProbe.Length).ConfigureAwait(false);
                         await Task.Delay(200, probeCts.Token).ConfigureAwait(false);
                     }
+                    catch (SocketException ex) when (IsPortUnreachable(ex))
+                    {
+                        // An earlier probe reached the peer before it opened its port; keep probing until it does.
+                        await Task.Delay(200, probeCts.Token).ConfigureAwait(false);
+                    }
                     catch (SocketException) { break; }
                     catch (ObjectDisposedException) { break; }
                 }
@@ -214,7 +219,17 @@ public sealed class TraversalClient
         {
             while (!ct.IsCancellationRequested)
             {
-                UdpReceiveResult result = await client.ReceiveAsync(ct).ConfigureAwait(false);
+                UdpReceiveResult result;
+                try
+                {
+                    result = await client.ReceiveAsync(ct).ConfigureAwait(false);
+                }
+                catch (SocketException ex) when (IsPortUnreachable(ex))
+                {
+                    // ICMP port-unreachable for one of our probes: the peer has not opened its port yet.
+                    continue;
+                }
+
                 if (result.Buffer.Length > 0)
                 {
                     _ = tcs.TrySetResult(true);
@@ -235,4 +250,9 @@ public sealed class TraversalClient
             // Expected on timeout
         }
     }
+
+    // A connected UDP socket reports an ICMP port-unreachable for an earlier datagram on its next operation:
+    // ConnectionRefused on Linux and macOS, ConnectionReset on Windows. Neither means the peer is unreachable for good.
+    private static bool IsPortUnreachable(SocketException ex)
+        => ex.SocketErrorCode is SocketError.ConnectionRefused or SocketError.ConnectionReset;
 }
