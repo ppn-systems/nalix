@@ -817,7 +817,13 @@ public partial class TaskManager
 
                     s.MarkSuccess();
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    // The run was cut short by cancellation; clear the running flag so a retained handle
+                    // does not report the job as still running forever.
+                    s.MarkCancelled();
+                    break;
+                }
                 catch (OperationCanceledException oce)
                 {
                     _ = Interlocked.Increment(ref _recurringErrorCount);
