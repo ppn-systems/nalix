@@ -62,6 +62,17 @@ internal sealed class ReliableSender
         }
     }
 
+    /// <summary>Gets the number of datagram chunks a message of <paramref name="length"/> bytes is sent as.</summary>
+    internal static int ChunkCount(int length)
+        => length <= DatagramEngine.MaxUnfragmentedMessageSize ? 1 : (length + DatagramEngine.ChunkBodySize - 1) / DatagramEngine.ChunkBodySize;
+
+    /// <summary>
+    /// Gets the bytes a reliable message of <paramref name="length"/> bytes is charged against the peer's receive
+    /// budgets: the payload plus a fragment header and the per-message overhead for every chunk.
+    /// </summary>
+    internal static long ReceiveBudgetCost(int length)
+        => length + ((long)ChunkCount(length) * (FragmentHeader.WireSize + ReliableReceiver.PerMessageOverhead));
+
     /// <summary>Gets a value indicating whether a write may find something to send.</summary>
     public bool MayHaveSendable { get; private set; }
 
@@ -85,7 +96,7 @@ internal sealed class ReliableSender
         }
 
         bool reliable = method.IsReliable();
-        int chunks = message.Length <= DatagramEngine.MaxUnfragmentedMessageSize ? 1 : (message.Length + DatagramEngine.ChunkBodySize - 1) / DatagramEngine.ChunkBodySize;
+        int chunks = ChunkCount(message.Length);
 
         if (chunks > 1 && method is not (DeliveryMethod.ReliableOrdered or DeliveryMethod.ReliableUnordered))
         {
@@ -100,7 +111,7 @@ internal sealed class ReliableSender
         MessageGroup? group = null;
         if (reliable)
         {
-            long cost = message.Length + ((long)chunks * (FragmentHeader.WireSize + ReliableReceiver.PerMessageOverhead));
+            long cost = ReceiveBudgetCost(message.Length);
             if (cost > _peer.ChannelReceiveBufferBytes || cost > _peer.ReceiveBufferBytes)
             {
                 return false; // Could never be released by this peer.
