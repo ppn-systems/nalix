@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -54,9 +55,11 @@ internal sealed class TokenBucket
 
             if (deltaTicks > 0)
             {
-                // Use integer math instead of double for performance in hot path.
-                // Overflow only happens if session is idle for > 100 days at 1MB/s.
-                long generated = deltaTicks * _fillRate / Stopwatch.Frequency;
+                // Widen to 128 bits: deltaTicks * _fillRate overflows a long after a long idle
+                // period (about 15 minutes at 10 MiB/s with a 1 GHz Stopwatch), which would leave
+                // the bucket empty for good. Clamp to capacity before narrowing back.
+                Int128 generatedWide = (Int128)deltaTicks * _fillRate / Stopwatch.Frequency;
+                long generated = generatedWide >= _capacity ? _capacity : (long)generatedWide;
 
                 if (generated > 0)
                 {

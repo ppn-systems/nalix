@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Reflection;
+using Nalix.Environment.Time;
 using Nalix.Tunneling.Internal;
 
 namespace Nalix.Tunneling.Tests.Internal;
@@ -48,5 +50,38 @@ public sealed class TokenBucketTests
         watch.Stop();
 
         Assert.True(watch.ElapsedMilliseconds >= 30, $"Expected a refill wait, took {watch.ElapsedMilliseconds} ms.");
+    }
+
+    [Fact]
+    public void TryConsume_AfterIdleLongEnoughToOverflowRefillMath_RefillsToCapacity()
+    {
+        const long fillRate = 10 * 1024 * 1024;
+        TokenBucket bucket = new(capacity: 1000, fillRate: fillRate);
+        Assert.True(bucket.TryConsume(1000));
+
+        MoveLastRefillBack(bucket, OverflowingIdleTicks(fillRate));
+
+        Assert.True(bucket.TryConsume(1000));
+    }
+
+    [Fact]
+    public async Task ConsumeOrWaitAsync_AfterIdleLongEnoughToOverflowRefillMath_CompletesWithoutWaiting()
+    {
+        const long fillRate = 10 * 1024 * 1024;
+        TokenBucket bucket = new(capacity: 1000, fillRate: fillRate);
+        Assert.True(bucket.TryConsume(1000));
+
+        MoveLastRefillBack(bucket, OverflowingIdleTicks(fillRate));
+
+        await bucket.ConsumeOrWaitAsync(1000).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    // The smallest idle period, in monotonic clock ticks, for which idleTicks * fillRate no longer fits in a long.
+    private static long OverflowingIdleTicks(long fillRate) => (long.MaxValue / fillRate) + 1;
+
+    private static void MoveLastRefillBack(TokenBucket bucket, long ticks)
+    {
+        FieldInfo field = typeof(TokenBucket).GetField("_lastRefillTicks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        field.SetValue(bucket, Clock.MonoTicksNow() - ticks);
     }
 }
