@@ -74,6 +74,46 @@ public sealed class HandlerRegistrationTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task MapHandlers_SameTypeTwice_ActivatesAndDispatchesOnce()
+    {
+        HandlerScanController.ReceivedCount = 0;
+        int port = TestUtils.GetFreePort();
+
+        var builder = NetworkApplication.CreateBuilder();
+        builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
+        builder.MapHandlers<HandlerScanController>();
+        builder.MapHandlers<HandlerScanController>();
+
+        using NetworkApplication app = builder.Build();
+        await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+
+        try
+        {
+            using TcpSession client = new(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
+            await client.ConnectAsync().WaitAsync(TestUtils.Timeout);
+
+            using HandlerScanPacket pkt = new() { Value = 1 };
+            var h = pkt.Header;
+            h.OpCode = 8888;
+            pkt.Header = h;
+            await client.SendAsync(pkt, ct: default);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (HandlerScanController.ReceivedCount < 1 && !cts.IsCancellationRequested)
+            {
+                await Task.Delay(50, cts.Token);
+            }
+
+            await Task.Delay(200);
+            Assert.Equal(1, HandlerScanController.ReceivedCount);
+        }
+        finally
+        {
+            await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+        }
+    }
+
     [PacketHandler("HandlerScanDup1")]
     [Nalix.Abstractions.Injection.Injectable]
     public sealed class DupHandlerA

@@ -70,16 +70,16 @@ public sealed class NetworkApplicationBuilderRegistrationTests
     }
 
     [Fact]
-    public void MapHandlers_DuplicateType_RegistersBothDescriptors()
+    public void MapHandlers_DuplicateType_KeepsOneDescriptor()
     {
         NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
 
         builder.MapHandlers<TestAotController>();
         builder.MapHandlers(typeof(TestAotController));
 
+        // Two descriptors for one type would register its opcodes twice when the dispatcher is built.
         HostingBuilderContext state = GetState(builder);
-        state.Handlers.Should().HaveCount(2);
-        state.Handlers.Should().AllSatisfy(h => h.HandlerType.Should().Be(typeof(TestAotController)));
+        state.Handlers.Should().ContainSingle(h => h.HandlerType == typeof(TestAotController));
     }
 
     #endregion
