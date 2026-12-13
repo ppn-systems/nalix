@@ -171,18 +171,6 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     internal (T obj, bool isCacheHit) GetWithInfoFast<T>(int id) where T : IPoolable, new()
     {
-        // Try the fast-path thread-local slot first (only when enabled)
-        if (_threadCacheDepth > 0)
-        {
-            T? localObj = ThreadLocalCache<T>.TryPop(this);
-            if (localObj != null)
-            {
-                MarkRented(localObj);
-                this.CountRented();
-                return (localObj, true);
-            }
-        }
-
         /*
          * [Type-Sharded Retrieval]
          * We resolve the bucket for this specific type. Each type has its 
@@ -190,6 +178,18 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
          */
         TypePool? typePool = id < _typePoolsArray.Length ? _typePoolsArray[id] : null;
         typePool ??= this.InitializeTypePoolFast<T>(id);
+
+        // Try the fast-path thread-local slot first (only when enabled)
+        if (_threadCacheDepth > 0)
+        {
+            T? localObj = ThreadLocalCache<T>.TryPop(this, typePool.ClearGeneration);
+            if (localObj != null)
+            {
+                MarkRented(localObj);
+                this.CountRented();
+                return (localObj, true);
+            }
+        }
 
         // Rent from the bucket when possible; otherwise create a fresh instance.
         if (typePool.TryPop(out IPoolable? obj) && obj != null)
@@ -234,7 +234,7 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             }
 
             // Then the fast-path thread-local slot.
-            if (ThreadLocalCache<T>.TryPush(this, obj))
+            if (ThreadLocalCache<T>.TryPush(this, obj, typePool.ClearGeneration))
             {
                 this.CountReturned();
                 return true;
