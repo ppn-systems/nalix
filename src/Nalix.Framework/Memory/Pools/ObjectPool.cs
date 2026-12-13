@@ -127,7 +127,8 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
     public int TypeCount => _typePools.Count;
 
     /// <summary>
-    /// Gets the total number of objects returned to the pool.
+    /// Gets the total number of objects returned to the pool, including those dropped because the pool was full.
+    /// Objects added by <see cref="Prealloc{T}(int)"/> are not counted, because they were never rented.
     /// </summary>
     public long TotalReturnedCount => this.SumTraffic(returned: true);
 
@@ -247,7 +248,9 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             return true;
         }
 
-        // Object was dropped because the pool is at MaxCapacity
+        // Object was dropped because the pool is at MaxCapacity. The caller still gave it back, so it counts as
+        // returned; otherwise ActiveRentals would grow by one for every drop.
+        this.CountReturned();
         _ = Interlocked.Increment(ref _totalDropped);
         return false;
     }
@@ -349,9 +352,9 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             _ = TryMarkReturned(obj);
             if (typePool.TryPush(obj))
             {
+                // Not counted as a return: the object was never rented, so counting it would push ActiveRentals below zero.
                 created++;
                 _ = Interlocked.Increment(ref _totalCreated);
-                this.CountReturned();
             }
             else
             {
@@ -575,10 +578,14 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
 
             obj.ResetForPool();
 
+            this.CountReturned();
             if (typePool.TryPush(obj))
             {
                 returnedCount++;
-                this.CountReturned();
+            }
+            else
+            {
+                _ = Interlocked.Increment(ref _totalDropped);
             }
         }
 

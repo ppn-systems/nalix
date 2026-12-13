@@ -175,4 +175,47 @@ public sealed class ObjectPoolTests
         Assert.Equal(8, cleared);
         Assert.Equal(0, pool.TotalAvailableCount);
     }
+
+    [Fact]
+    public void GetStatistics_AfterPreallocAndRoundTrip_ReportsZeroActiveRentals()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 16);
+        _ = pool.Prealloc<TestPoolable>(4);
+
+        Assert.Equal(0L, pool.GetStatistics()["ActiveRentals"]);
+
+        TestPoolable instance = pool.Get<TestPoolable>();
+        Assert.Equal(1L, pool.GetStatistics()["ActiveRentals"]);
+
+        pool.Return(instance);
+        Assert.Equal(0L, pool.GetStatistics()["ActiveRentals"]);
+    }
+
+    [Fact]
+    public void Return_WhenPoolIsFull_CountsReturnAndDrop()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 1);
+        TestPoolable first = pool.Get<TestPoolable>();
+        TestPoolable second = pool.Get<TestPoolable>();
+
+        pool.Return(first);
+        pool.Return(second);
+
+        Assert.Equal(1L, pool.TotalDroppedCount);
+        Assert.Equal(2L, pool.TotalReturnedCount);
+        Assert.Equal(0L, pool.GetStatistics()["ActiveRentals"]);
+    }
+
+    [Fact]
+    public void ReturnMultiple_WhenPoolIsFull_CountsDroppedObjects()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 1);
+        List<TestPoolable> rented = pool.GetMultiple<TestPoolable>(3);
+
+        int kept = pool.ReturnMultiple(rented);
+
+        Assert.Equal(1, kept);
+        Assert.Equal(2L, pool.TotalDroppedCount);
+        Assert.Equal(0L, pool.GetStatistics()["ActiveRentals"]);
+    }
 }
