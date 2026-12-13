@@ -125,7 +125,8 @@ public sealed class TunnelSession : IAsyncDisposable
 
         if (_registry is not null)
         {
-            _ = _registry.TryRemove(_connectionId, out _);
+            // Only remove our own entry: a session that lost a register race must not drop the live one.
+            _ = _registry.TryRemove(_connectionId, this);
         }
 
         _cts.Dispose();
