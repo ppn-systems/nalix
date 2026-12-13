@@ -236,7 +236,9 @@ public partial class TaskManager
             return 0;
         }
 
-        long target = (long)(total * percentile);
+        // Rank of the sample that sits at the percentile (1-based). Rounding down could
+        // give 0, which an empty first bucket already satisfies.
+        long target = Math.Max(1, (long)Math.Ceiling(total * percentile));
         long accumulated = 0;
 
         double[] thresholds = [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0];

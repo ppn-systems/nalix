@@ -415,6 +415,36 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task ScheduleWorker_WhenSingleWorkerRuns_PercentileUptimeUsesItsBucket()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(5),
+            DynamicAdjustmentEnabled = false,
+            IsEnableLatency = true,
+            MaxWorkers = 1
+        });
+
+        _ = manager.ScheduleWorker(
+            "worker.percentile",
+            "group-percentile",
+            async (_, cancellationToken) =>
+            {
+                await Task.Delay(120, cancellationToken).ConfigureAwait(true);
+            },
+            new WorkerOptions { RetainFor = TimeSpan.FromMinutes(1) });
+
+        await TaskManagerTestHost.WaitUntilAsync(
+            () => manager.AverageWorkerUptime >= 100,
+            TimeSpan.FromSeconds(15));
+
+        // A single sample between 100 and 250 ms falls in the "< 250 ms" bucket.
+        Assert.InRange(manager.AverageWorkerUptime, 100, 250);
+        Assert.Equal(250.0, manager.P95WorkerUptime);
+        Assert.Equal(250.0, manager.P99WorkerUptime);
+    }
+
+    [Fact]
     public void ScheduleWorker_WhenGroupConcurrencyLimitConflicts_ThrowsInvalidOperationException()
     {
         using TaskManager manager = this.CreateManager();
