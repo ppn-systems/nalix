@@ -195,25 +195,37 @@ public abstract partial class TcpListenerBase
 
         // Fallback: IPv4-only socket.
         // Used when: EnableIPv6 = false, or IPv6 bind fails.
-        _listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        this.ConfigureListenerSocket(_listener);
-
-        IPEndPoint epV4Any = new(IPAddress.Any, _port);
-
-        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
+        // Like the IPv6 path, publish the socket only once it is listening, so a concurrent Deactivate never sees a
+        // half-configured socket in _listener (and never nulls the field out from under the bind below).
+        Socket v4 = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        try
         {
-            DiagnosticsEvents.Write(
-                DiagnosticsEvents.Internal.Debug,
-                new DiagnosticLog("NW.TcpListenerBase:Initialize", $"config-bind mode=ipv4-only ep-v4-any={epV4Any}"));
+            this.ConfigureListenerSocket(v4);
+
+            IPEndPoint epV4Any = new(IPAddress.Any, _port);
+
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
+            {
+                DiagnosticsEvents.Write(
+                    DiagnosticsEvents.Internal.Debug,
+                    new DiagnosticLog("NW.TcpListenerBase:Initialize", $"config-bind mode=ipv4-only ep-v4-any={epV4Any}"));
+            }
+
+            v4.Bind(epV4Any);
+            v4.Listen(_config.Backlog);
+        }
+        catch
+        {
+            v4.Dispose();
+            throw;
         }
 
-        _listener.Bind(epV4Any);
-        _listener.Listen(_config.Backlog);
+        _listener = v4;
 
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
         {
             DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug,
-                new DiagnosticLog("NW.TcpListenerBase:Initialize", $"config-listen local-endpoint={_listener.LocalEndPoint}"));
+                new DiagnosticLog("NW.TcpListenerBase:Initialize", $"config-listen local-endpoint={v4.LocalEndPoint}"));
         }
     }
 
