@@ -58,6 +58,37 @@ public sealed class TunnelSessionRegistryTests
     }
 
     [Fact]
+    public async Task DisposeAsync_WhenSessionWasNeverRegistered_KeepsTheRegisteredSessionForSameConnection()
+    {
+        TunnelSessionRegistry registry = new();
+        IConnection consumer = Substitute.For<IConnection>();
+        _ = consumer.ConnectionId.Returns(5UL);
+        TunnelSession registered = new(consumer, new TunnelOptions(), registry);
+        registry.Register(5UL, registered);
+        TunnelSession loser = new(consumer, new TunnelOptions(), registry);
+
+        await loser.DisposeAsync();
+
+        Assert.True(registry.Contains(5UL));
+        Assert.True(registry.TryRemove(5UL, out TunnelSession? found));
+        Assert.Same(registered, found);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WhenSessionIsRegistered_RemovesItsOwnEntry()
+    {
+        TunnelSessionRegistry registry = new();
+        IConnection consumer = Substitute.For<IConnection>();
+        _ = consumer.ConnectionId.Returns(6UL);
+        TunnelSession session = new(consumer, new TunnelOptions(), registry);
+        registry.Register(6UL, session);
+
+        await session.DisposeAsync();
+
+        Assert.False(registry.Contains(6UL));
+    }
+
+    [Fact]
     public async Task DisposeAsync_WhenPipeEndsNaturally_DoesNotSelfDeadlockInCleanup()
     {
         using System.Net.Sockets.TcpListener l1 = new(System.Net.IPAddress.Loopback, 0);
