@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Nalix.Abstractions.Networking.Packets;
 using Nalix.Codec.Pooling;
 using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Extensions;
@@ -61,7 +62,7 @@ public sealed class TraversalClient
             PeerSignal request = signalLease.Value;
             request.TargetPeerId = targetPeerId;
             request.Type = SignalType.Request;
-            await _controlSession.SendAsync(request, cts.Token).ConfigureAwait(false);
+            await this.SendSignalAsync(request, cts.Token, ct, "PeerSignal request").ConfigureAwait(false);
         }
 
         (ulong High, ulong Low, ushort Port) candidate;
@@ -89,7 +90,8 @@ public sealed class TraversalClient
 
         UdpClient? udpClient = null;
         TaskCompletionSource<bool> probeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        using CancellationTokenSource probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // Linked to the overall deadline as well, so the hole punch never runs past the caller's timeout.
+        using CancellationTokenSource probeCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
         probeCts.CancelAfter(TimeSpan.FromSeconds(3));
         Task? receiveTask = null;
 
@@ -179,7 +181,7 @@ public sealed class TraversalClient
             ReflectorInit refInit = refLease.Value;
             refInit.TargetPeerId = targetPeerId;
             refInit.RequestNonce = requestNonce;
-            await _controlSession.SendAsync(refInit, cts.Token).ConfigureAwait(false);
+            await this.SendSignalAsync(refInit, cts.Token, ct, "Reflector request").ConfigureAwait(false);
         }
 
         ulong reflectorToken;
@@ -210,6 +212,20 @@ public sealed class TraversalClient
         finally
         {
             refClient?.Dispose();
+        }
+    }
+
+    // Sends a signalling packet under the overall deadline. If that deadline (not the caller) cancels the send,
+    // report it as the timeout it is, like the waits that follow each send.
+    private async Task SendSignalAsync(IPacket packet, CancellationToken deadline, CancellationToken callerToken, string what)
+    {
+        try
+        {
+            await _controlSession.SendAsync(packet, deadline).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !callerToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Timed out sending {what}.");
         }
     }
 

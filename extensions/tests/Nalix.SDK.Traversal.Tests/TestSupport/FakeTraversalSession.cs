@@ -22,6 +22,9 @@ internal sealed class FakeTraversalSession : TransportSession
     /// <summary>Invoked for every packet sent, after the client has subscribed to its replies.</summary>
     public Action<IPacket>? OnSend { get; set; }
 
+    /// <summary>When set, a send with a cancelled token throws, as the real transports do.</summary>
+    public bool HonorCancellation { get; set; }
+
     public override event EventHandler? OnConnected
     {
         add { }
@@ -49,12 +52,22 @@ internal sealed class FakeTraversalSession : TransportSession
 
     public override Task SendAsync(IPacket packet, CancellationToken ct = default)
     {
+        if (this.HonorCancellation)
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+
         this.OnSend?.Invoke(packet);
         return Task.CompletedTask;
     }
 
     public override Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default)
     {
+        if (this.HonorCancellation)
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+
         this.OnSend?.Invoke(packet);
         return Task.CompletedTask;
     }
