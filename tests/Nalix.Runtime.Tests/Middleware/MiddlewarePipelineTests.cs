@@ -199,6 +199,50 @@ public sealed class MiddlewarePipelineTests
             $"pipeline should not add per-packet allocations beyond baseline (delta={delta}, per-packet={deltaPerPacket:F1})");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteAsync_ContinueOnErrorAndMiddlewareThrowsBeforeNext_RunsDownstreamOnce(bool failAsynchronously)
+    {
+        List<string> log = [];
+        var pipeline = CreatePipeline();
+        var dispatch = CreateDispatch();
+        pipeline.Use(new FailingContinueMiddleware(log, failAsynchronously, throwAfterNext: false));
+        pipeline.Use(new ContinueInboundMiddleware(log));
+        pipeline.Use(new ContinueOutboundAlwaysMiddleware(log));
+        pipeline.Use(new ContinueOutboundMiddleware(log));
+        pipeline.Use(new ContinueLastOutboundMiddleware(log));
+        pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
+        var handler = CreateHandler(_ => { log.Add("Handler"); return default; });
+
+        await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
+
+        log.Should().Equal(
+            "Failing", "Error:" + nameof(FailingContinueMiddleware), "Inbound", "Handler", "OutboundAlways", "Outbound", "LastOutbound");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteAsync_ContinueOnErrorAndMiddlewareThrowsAfterNext_RunsDownstreamOnce(bool failAsynchronously)
+    {
+        List<string> log = [];
+        var pipeline = CreatePipeline();
+        var dispatch = CreateDispatch();
+        pipeline.Use(new FailingContinueMiddleware(log, failAsynchronously, throwAfterNext: true));
+        pipeline.Use(new ContinueInboundMiddleware(log));
+        pipeline.Use(new ContinueOutboundAlwaysMiddleware(log));
+        pipeline.Use(new ContinueOutboundMiddleware(log));
+        pipeline.Use(new ContinueLastOutboundMiddleware(log));
+        pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
+        var handler = CreateHandler(_ => { log.Add("Handler"); return default; });
+
+        await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
+
+        log.Should().Equal(
+            "Failing", "Inbound", "Handler", "OutboundAlways", "Outbound", "LastOutbound", "Error:" + nameof(FailingContinueMiddleware));
+    }
+
     // --- Test middleware types ---
 
     [MiddlewareOrder(100)]
@@ -269,6 +313,83 @@ public sealed class MiddlewarePipelineTests
             await Task.Yield();
             log.Add("Async1");
             await next(context.CancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    [MiddlewareOrder(10)]
+    [MiddlewareStage(MiddlewareStage.Inbound)]
+    private sealed class FailingContinueMiddleware(List<string> log, bool failAsynchronously, bool throwAfterNext) : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            log.Add("Failing");
+            return failAsynchronously ? this.FAIL_ASYNC(context, next) : this.FAIL_SYNC(context, next);
+        }
+
+        private ValueTask FAIL_SYNC(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            if (throwAfterNext)
+            {
+                next(context.CancellationToken).GetAwaiter().GetResult();
+            }
+
+            throw new InvalidOperationException("continue-boom");
+        }
+
+        private async ValueTask FAIL_ASYNC(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            await Task.Yield();
+            if (throwAfterNext)
+            {
+                await next(context.CancellationToken).ConfigureAwait(false);
+            }
+
+            throw new InvalidOperationException("continue-boom");
+        }
+    }
+
+    [MiddlewareOrder(20)]
+    [MiddlewareStage(MiddlewareStage.Inbound)]
+    private sealed class ContinueInboundMiddleware(List<string> log) : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            log.Add("Inbound");
+            return next(context.CancellationToken);
+        }
+    }
+
+    [MiddlewareOrder(10)]
+    [MiddlewareStage(MiddlewareStage.Outbound, AlwaysExecute = true)]
+    private sealed class ContinueOutboundAlwaysMiddleware(List<string> log) : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            log.Add("OutboundAlways");
+            return next(context.CancellationToken);
+        }
+    }
+
+    // Outbound runs in descending order, so order 5 runs after ContinueOutboundMiddleware (order 10).
+    [MiddlewareOrder(5)]
+    [MiddlewareStage(MiddlewareStage.Outbound)]
+    private sealed class ContinueLastOutboundMiddleware(List<string> log) : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            log.Add("LastOutbound");
+            return next(context.CancellationToken);
+        }
+    }
+
+    [MiddlewareOrder(10)]
+    [MiddlewareStage(MiddlewareStage.Outbound)]
+    private sealed class ContinueOutboundMiddleware(List<string> log) : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            log.Add("Outbound");
+            return next(context.CancellationToken);
         }
     }
 

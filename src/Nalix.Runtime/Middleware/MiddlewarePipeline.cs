@@ -475,6 +475,10 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
         private Func<CancellationToken, ValueTask>? _final;
 
+        // Counts step entries in this execution. continueOnError compares it to tell whether a
+        // failing middleware already called next, so the rest of the chain is not run a second time.
+        private long _stepEntries;
+
         // The step delegates are bound to this instance and index only, so they are kept across rents.
         [SkipClean]
         private Func<CancellationToken, ValueTask>[] _steps = [];
@@ -518,6 +522,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             _middlewares = [];
             _context = null;
             _final = null;
+            _stepEntries = 0;
             _startToken = default;
             _rootCt = default;
             _continueOnError = false;
@@ -571,6 +576,8 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
         private ValueTask INVOKE_ASYNC(int index, CancellationToken token)
         {
+            long stepEntry = ++_stepEntries;
+
             if ((uint)index >= (uint)_middlewares.Length)
             {
                 // Last step in current stage
@@ -615,7 +622,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                     return AWAIT_AND_RECORD_ASYNC(this, pending, entry, startTicks);
                 }
 
-                return AWAIT_WITH_CONTINUE_AND_RECORD_ASYNC(this, pending, entry, next, token, startTicks);
+                return AWAIT_WITH_CONTINUE_AND_RECORD_ASYNC(this, pending, entry, next, token, startTicks, stepEntry);
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
@@ -631,7 +638,9 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                 }
 
                 _errorHandler?.Invoke(ex, entry.Middleware.GetType());
-                return next(token);
+
+                // Skip only the failing middleware: if it already entered next, the rest of the chain has run.
+                return _stepEntries == stepEntry ? next(token) : ValueTask.CompletedTask;
             }
         }
 
@@ -771,7 +780,8 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             MiddlewareEntry entry,
             Func<CancellationToken, ValueTask> next,
             CancellationToken token,
-            long startTicks)
+            long startTicks,
+            long stepEntry)
         {
             try
             {
@@ -794,7 +804,12 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                 runner._owner?.RecordError();
 
                 runner._errorHandler?.Invoke(ex, entry.Middleware.GetType());
-                await next(token).ConfigureAwait(false);
+
+                // Skip only the failing middleware: if it already entered next, the rest of the chain has run.
+                if (runner._stepEntries == stepEntry)
+                {
+                    await next(token).ConfigureAwait(false);
+                }
             }
         }
 
