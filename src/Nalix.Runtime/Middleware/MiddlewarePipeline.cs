@@ -290,7 +290,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
     private void RECORD_EXECUTION(long startTicks)
     {
-        long elapsed = Stopwatch.GetTimestamp() - startTicks;
+        long elapsed = Stopwatch.GetElapsedTime(startTicks).Ticks;
         _ = Interlocked.Add(ref _totalExecutionTicks, elapsed);
         _ = Interlocked.Increment(ref _totalExecutions);
         _ = Interlocked.Decrement(ref _activeExecutions);
@@ -607,7 +607,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                 ValueTask pending = entry.Middleware.InvokeAsync(context, next);
                 if (pending.IsCompletedSuccessfully)
                 {
-                    long elapsed = Stopwatch.GetTimestamp() - startTicks;
+                    long elapsed = Stopwatch.GetElapsedTime(startTicks).Ticks;
                     if (_snapshot is not null)
                     {
                         _ = Interlocked.Add(ref _snapshot.Metrics[entry.MetricIndex]._totalExecutionTicks, elapsed);
@@ -787,7 +787,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             {
                 await pending.ConfigureAwait(false);
 
-                long elapsed = Stopwatch.GetTimestamp() - startTicks;
+                long elapsed = Stopwatch.GetElapsedTime(startTicks).Ticks;
                 if (runner._snapshot is not null)
                 {
                     _ = Interlocked.Add(ref runner._snapshot.Metrics[entry.MetricIndex]._totalExecutionTicks, elapsed);
@@ -816,7 +816,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         private static async ValueTask AWAIT_AND_RECORD_ASYNC(PooledPipelineContext runner, ValueTask pending, MiddlewareEntry entry, long startTicks)
         {
             await pending.ConfigureAwait(false);
-            long elapsed = Stopwatch.GetTimestamp() - startTicks;
+            long elapsed = Stopwatch.GetElapsedTime(startTicks).Ticks;
             if (runner._snapshot is not null)
             {
                 _ = Interlocked.Add(ref runner._snapshot.Metrics[entry.MetricIndex]._totalExecutionTicks, elapsed);
