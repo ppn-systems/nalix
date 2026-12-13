@@ -352,7 +352,21 @@ public sealed partial class PacketDispatchOptions<TPacket>
             throw;
         }
 
-        ValueTask pending = this.ExecuteHandlerAsync(descriptor, context);
+        ValueTask pending;
+        try
+        {
+            pending = this.ExecuteHandlerAsync(descriptor, context);
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            // With no middleware the terminal handler runs inline, so a cancelled token or a handler that throws
+            // before returning escapes synchronously. The context owns the packet by now: release both here.
+#pragma warning disable CA1849 // Synchronous rollback path
+            context.Dispose();
+#pragma warning restore CA1849
+            throw;
+        }
+
         if (pending.IsCompletedSuccessfully)
         {
             try

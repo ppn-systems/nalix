@@ -311,6 +311,56 @@ public sealed class PacketDispatchOptionsTests
         }
     }
 
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WithAlreadyCancelledToken_ReleasesPacket()
+    {
+        PacketDispatchOptions<DisposeCountingPacket> options = new();
+        PacketHandler<DisposeCountingPacket> descriptor = PacketHandlerFactory.CreateDescriptor<DisposeCountingPacket>(
+            (_, _) => new ValueTask<object?>((object?)null));
+
+        DisposeCountingPacket packet = new();
+        FakeConnection connection = new();
+        using CancellationTokenSource cts = new();
+        cts.Cancel();
+
+        try
+        {
+            Func<Task> act = async () => await options.ExecuteResolvedHandlerAsync(
+                descriptor, packet, connection, encryptedOnWire: false, token: cts.Token).AsTask();
+
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            packet.DisposeCount.Should().Be(1, "the dispatcher owns the packet once it is handed over, even when dispatch is cancelled");
+        }
+        finally
+        {
+            connection.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WithSynchronousThrowingHandler_ReleasesPacket()
+    {
+        PacketDispatchOptions<DisposeCountingPacket> options = new();
+        PacketHandler<DisposeCountingPacket> descriptor = PacketHandlerFactory.CreateDescriptor<DisposeCountingPacket>(
+            (_, _) => throw new InvalidOperationException("sync boom"));
+
+        DisposeCountingPacket packet = new();
+        FakeConnection connection = new();
+
+        try
+        {
+            Func<Task> act = async () => await options.ExecuteResolvedHandlerAsync(
+                descriptor, packet, connection, encryptedOnWire: false).AsTask();
+
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("sync boom");
+            packet.DisposeCount.Should().Be(1, "the dispatcher owns the packet once it is handed over, even when the handler throws");
+        }
+        finally
+        {
+            connection.Dispose();
+        }
+    }
+
     /// <summary>
     /// A handler returning <c>IAsyncEnumerable&lt;TResponse&gt;</c> must have every yielded item sent,
     /// with the LAST item (and only the last) marked <see cref="IPacketStreamable.IsEndOfStream"/> —
@@ -429,6 +479,18 @@ public sealed class PacketDispatchOptionsTests
             buffer[0] = (byte)Value;
             return 1;
         }
+    }
+
+    private sealed class DisposeCountingPacket : IPacket, IDisposable
+    {
+        private int _disposeCount;
+
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+        public int Length => 0;
+        public PacketHeader Header { get; set; }
+        public byte[] Serialize() => [];
+        public int Serialize(Span<byte> buffer) => 0;
+        public void Dispose() => _ = Interlocked.Increment(ref _disposeCount);
     }
 
     private sealed class ValidatingPacket(bool valid) : IPacket, IPacketValidatable
