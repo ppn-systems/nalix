@@ -13,17 +13,19 @@ namespace Nalix.Codec.Transforms;
 /// </summary>
 /// <remarks>
 /// <para>
-/// After <see cref="MissesBeforeBackoff"/> attempts in a row that did not pay off, the opcode backs off: a thread
-/// then attempts only one frame in <see cref="MinSkipFrames"/> of that opcode. Each further failed probe doubles
+/// After <see cref="MissesBeforeBackoff"/> attempts in a row that did not pay off, the opcode backs off: only
+/// one frame in <see cref="MinSkipFrames"/> of that opcode is then attempted. Each further failed probe doubles
 /// that interval up to <see cref="MaxSkipFrames"/>; one probe that pays off returns the opcode to always
 /// compressing. A skipped frame goes out uncompressed, exactly as an attempt that did not pay off would, so
 /// receivers see no difference.
 /// </para>
 /// <para>
-/// Every opcode has its own entry (one byte, 64 KB in all), so opcodes never share state. Deciding whether to
-/// attempt only reads that entry: the probe cadence comes from a per-thread counter, so frames sent from several
-/// cores do not write the same cache line. The entry is written only when an attempt finishes, and those writes are
-/// not synchronized on purpose: a lost update only shifts when the next probe happens.
+/// Every opcode has its own entry (one byte, 64 KB in all), so opcodes never share state. A compressing opcode
+/// only reads that entry. A backed-off opcode also counts its skipped frames in its own slot, so the probe cadence
+/// of one opcode does not depend on how its frames interleave with other opcodes' frames (a shared counter let
+/// an opcode whose frames always landed between probe points never be probed again). Those writes happen only on
+/// frames that skip compression, and like the entry writes they are not synchronized on purpose: a lost update
+/// only shifts when the next probe happens.
 /// </para>
 /// </remarks>
 internal static class AdaptiveCompression
@@ -40,12 +42,12 @@ internal static class AdaptiveCompression
 
     private static readonly byte[] s_state = new byte[ushort.MaxValue + 1];
 
-    [ThreadStatic]
-    private static uint s_frames;
+    // Frames skipped since the last probe, per backed-off opcode.
+    private static readonly ushort[] s_sinceProbe = new ushort[ushort.MaxValue + 1];
 
     /// <summary>
     /// Returns <see langword="true"/> when the frame should try compression: always for an opcode that compresses,
-    /// and one frame in the backoff interval (per thread) for an opcode that does not.
+    /// and one frame in the backoff interval for an opcode that does not.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool ShouldAttempt(ushort opCode)
@@ -56,8 +58,16 @@ internal static class AdaptiveCompression
             return true;
         }
 
-        uint interval = (uint)MinSkipFrames << (level - 1);
-        return (++s_frames & (interval - 1)) == 0;
+        int interval = MinSkipFrames << (level - 1);
+        int skipped = s_sinceProbe[opCode] + 1;
+        if (skipped >= interval)
+        {
+            s_sinceProbe[opCode] = 0;
+            return true;
+        }
+
+        s_sinceProbe[opCode] = (ushort)skipped;
+        return false;
     }
 
     /// <summary>Records whether an attempt for the opcode paid off, and backs off after repeated misses.</summary>
@@ -84,11 +94,11 @@ internal static class AdaptiveCompression
         return level == 0 ? 1 : MinSkipFrames << (level - 1);
     }
 
-    /// <summary>Forgets what was learned about every opcode, and restarts this thread's probe counter (tests).</summary>
+    /// <summary>Forgets what was learned about every opcode, and restarts every probe counter (tests).</summary>
     internal static void Reset()
     {
         Array.Clear(s_state);
-        s_frames = 0;
+        Array.Clear(s_sinceProbe);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -105,6 +115,14 @@ internal static class AdaptiveCompression
         }
 
         int misses = (state >> MissShift) + 1;
-        s_state[opCode] = misses >= MissesBeforeBackoff ? (byte)1 : (byte)(misses << MissShift);
+        if (misses >= MissesBeforeBackoff)
+        {
+            // Entering backoff: the first probe comes a full interval from now.
+            s_sinceProbe[opCode] = 0;
+            s_state[opCode] = 1;
+            return;
+        }
+
+        s_state[opCode] = (byte)(misses << MissShift);
     }
 }
