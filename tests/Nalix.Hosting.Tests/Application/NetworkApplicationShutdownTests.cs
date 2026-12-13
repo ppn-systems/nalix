@@ -34,8 +34,15 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
     private sealed class DisposablePacketDispatch : IPacketDispatch, IDisposable
     {
         public int DisposeCalls;
+        public bool ThrowOnDeactivate;
         public void Activate(CancellationToken cancellationToken = default) { }
-        public void Deactivate(CancellationToken cancellationToken = default) { }
+        public void Deactivate(CancellationToken cancellationToken = default)
+        {
+            if (this.ThrowOnDeactivate)
+            {
+                throw new InvalidOperationException("dispatch deactivate failure");
+            }
+        }
         public void HandlePacket(IBufferLease lease, IConnection connection) { }
         public string GenerateReport() => string.Empty;
         public void WriteReportData(System.Text.Json.Utf8JsonWriter writer) { }
@@ -74,6 +81,41 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
         await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
 
         dispatch.DisposeCalls.Should().Be(1, "_packetDispatch must be disposed during DeactivateAsync");
+    }
+
+    [Fact]
+    public async Task DeactivateAsync_WhenPacketDispatchDeactivateThrows_StillDisposesPacketDispatch()
+    {
+        DisposablePacketDispatch dispatch = new() { ThrowOnDeactivate = true };
+        using NetworkApplication app = new(
+            NullLogger.Instance,
+            static () => { },
+            () => dispatch,
+            []);
+
+        await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+        await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+
+        dispatch.DisposeCalls.Should().Be(1, "a failed Deactivate must not skip disposing the packet dispatch");
+    }
+
+    [Fact]
+    public async Task DeactivateAsync_WhenListenerDeactivateThrows_StillDisposesListener()
+    {
+        IListener listener = Substitute.For<IListener>();
+        listener.When(x => x.Deactivate(Arg.Any<CancellationToken>()))
+            .Do(_ => throw new InvalidOperationException("listener deactivate failure"));
+
+        using NetworkApplication app = new(
+            NullLogger.Instance,
+            static () => { },
+            () => new DisposablePacketDispatch(),
+            [_ => new ListenerBinding(listener, null, null, null)]);
+
+        await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+        await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+
+        listener.Received(1).Dispose();
     }
 
     [Fact]
