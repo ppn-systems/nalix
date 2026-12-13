@@ -1021,6 +1021,10 @@ public sealed class IniConfig : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryGetCache(string key, [NotNullWhen(true)] out object? value)
     {
+        // A cached value must not hide an edit made to the file on disk: GetString checks for one on every call,
+        // and reloading clears the cache, so the typed getters check here before trusting a cached value.
+        this.CheckFileChanges();
+
         _fileLock.EnterReadLock();
         try
         {
