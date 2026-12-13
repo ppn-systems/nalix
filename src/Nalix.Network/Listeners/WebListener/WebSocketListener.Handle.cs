@@ -160,13 +160,15 @@ public abstract partial class WebSocketListenerBase
             this.EnqueueWsUpgradeContext(state);
         }
 
+        // Attach the buffer before any receive is posted: the proxy path below may post one
+        // through ProcessWebSocketUpgradeBuffer, which only moves the offset of the current buffer.
+        args.SetBuffer(state.Buffer, 0, state.Buffer.Length);
+
         if (state.BytesReceived > 0)
         {
             this.ProcessWebSocketUpgradeBuffer(socket, state, args);
             return true;
         }
-
-        args.SetBuffer(state.Buffer, 0, state.Buffer.Length);
 
         bool pending = false;
         try
