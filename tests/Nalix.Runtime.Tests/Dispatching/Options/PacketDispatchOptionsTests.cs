@@ -412,6 +412,78 @@ public sealed class PacketDispatchOptionsTests
         }
     }
 
+    /// <summary>
+    /// When sending a stream item fails, the item the look-ahead already pulled from the enumerable is
+    /// never sent, so the runtime must dispose it (pooled packets would otherwise leak).
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenStreamItemSendFails_DisposesPrefetchedItem()
+    {
+        PacketDispatchOptions<TestPacket> options = new();
+        DisposableStreamPacket failing = new(throwOnSerialize: true);
+        DisposableStreamPacket prefetched = new(throwOnSerialize: false);
+
+        static async IAsyncEnumerable<DisposableStreamPacket> ToStream(DisposableStreamPacket first, DisposableStreamPacket second)
+        {
+            yield return first;
+            yield return second;
+            await Task.CompletedTask;
+        }
+
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(
+            (_, _) => new ValueTask<object?>(ToStream(failing, prefetched)));
+
+        FakeConnection connection = new();
+        try
+        {
+            await options.ExecuteResolvedHandlerAsync(
+                descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+            failing.SerializeAttempts.Should().BeGreaterThan(0, "the first item must have been sent");
+            failing.IsDisposed.Should().BeTrue();
+            prefetched.SerializeAttempts.Should().Be(0, "the stream stops at the failed send");
+            prefetched.IsDisposed.Should().BeTrue(
+                "the look-ahead item that will never be sent must still be released");
+        }
+        finally
+        {
+            connection.Dispose();
+        }
+    }
+
+    private sealed class DisposableStreamPacket(bool throwOnSerialize) : IPacket, IPacketStreamable, IDisposable
+    {
+        public int Length => 1;
+
+        public PacketHeader Header { get; set; }
+
+        public bool IsEndOfStream { get; set; }
+
+        public bool IsDisposed { get; private set; }
+
+        public int SerializeAttempts { get; private set; }
+
+        public byte[] Serialize()
+        {
+            this.SerializeAttempts++;
+            return throwOnSerialize ? throw new InvalidOperationException("send failed") : [1];
+        }
+
+        public int Serialize(Span<byte> buffer)
+        {
+            this.SerializeAttempts++;
+            if (throwOnSerialize)
+            {
+                throw new InvalidOperationException("send failed");
+            }
+
+            buffer[0] = 1;
+            return 1;
+        }
+
+        public void Dispose() => this.IsDisposed = true;
+    }
+
     private sealed class StreamTestPacket : IPacket, IPacketStreamable
     {
         public int Length => 1;

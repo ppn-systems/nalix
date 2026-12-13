@@ -236,10 +236,13 @@ public sealed partial class PacketDispatchOptions<TPacket>
         {
             IPacket current = enumerator.Current;
             bool disposeCurrent = !ReferenceEquals(current, context.Packet);
+            bool advanced = false;
+            bool sent = false;
 
             try
             {
                 hasCurrent = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                advanced = true;
 
                 if (!hasCurrent && current is IPacketStreamable streamable)
                 {
@@ -247,12 +250,26 @@ public sealed partial class PacketDispatchOptions<TPacket>
                 }
 
                 await AwaitReturnAsync(context.Sender.ReplyAsync(current, ct), ct).ConfigureAwait(false);
+                sent = true;
             }
             finally
             {
                 if (disposeCurrent && current is IDisposable disposableCurrent)
                 {
                     disposableCurrent.Dispose();
+                }
+
+                // The look-ahead already pulled the next item; if sending the current one failed, that item
+                // will never be sent, so release it here instead of leaking it.
+                if (advanced && !sent && hasCurrent)
+                {
+                    IPacket next = enumerator.Current;
+
+                    if (!ReferenceEquals(next, context.Packet) && !ReferenceEquals(next, current)
+                        && next is IDisposable disposableNext)
+                    {
+                        disposableNext.Dispose();
+                    }
                 }
             }
         }
