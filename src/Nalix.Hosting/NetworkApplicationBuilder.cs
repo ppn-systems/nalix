@@ -227,7 +227,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
         object factory() => InstanceManager.Instance.CreateInstanceWithInjection(handlerType);
 
         this.ValidateHandlerRegistration(handlerType, factory);
-        _state.Handlers.Add(new HandlerDescriptor(handlerType, factory));
+        this.AddOrReplaceHandler(new HandlerDescriptor(handlerType, factory));
 #pragma warning restore CA2263
 
         return this;
@@ -243,7 +243,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
         object objectFactory() => factory();
 
         this.ValidateHandlerRegistration(handlerType, objectFactory);
-        _state.Handlers.Add(new HandlerDescriptor(handlerType, objectFactory));
+        this.AddOrReplaceHandler(new HandlerDescriptor(handlerType, objectFactory));
         return this;
     }
 
@@ -256,7 +256,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
         object factory() => InstanceManager.Instance.CreateInstanceWithInjection(controllerType);
 
         this.ValidateHandlerRegistration(controllerType, factory);
-        _state.Handlers.Add(new HandlerDescriptor(controllerType, factory));
+        this.AddOrReplaceHandler(new HandlerDescriptor(controllerType, factory));
         return this;
     }
 
@@ -567,6 +567,25 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
     // AOT-safe: assembly scanning (Assembly.GetTypes) has been removed.
     // Handlers are registered explicitly via MapHandlers<T>() / MapHandlers(Type)
     // or discovered at compile time via source-generated PacketHandlerRegistry.
+    /// <summary>
+    /// Stores a handler mapping. Mapping a type that is already mapped replaces its descriptor, matching
+    /// <see cref="ValidateHandlerRegistration"/>, which validates the new mapping in place of the old one;
+    /// keeping both would register every opcode of the type twice when the dispatcher is built.
+    /// </summary>
+    private void AddOrReplaceHandler(HandlerDescriptor descriptor)
+    {
+        for (int i = 0; i < _state.Handlers.Count; i++)
+        {
+            if (_state.Handlers[i].HandlerType == descriptor.HandlerType)
+            {
+                _state.Handlers[i] = descriptor;
+                return;
+            }
+        }
+
+        _state.Handlers.Add(descriptor);
+    }
+
     internal bool IsHandlerMapped(Type handlerType)
     {
         for (int i = 0; i < _state.Handlers.Count; i++)
