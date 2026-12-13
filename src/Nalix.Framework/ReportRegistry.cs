@@ -94,14 +94,17 @@ public sealed class ReportRegistry : SingletonBase<ReportRegistry>, IReportable
         bool removed = _registry.TryRemove((key, typeof(T)), out IReportable? instance);
         if (instance is not null)
         {
+            // Remove only the aliases that still point at this instance. Another instance
+            // registered under the same key may own some of them (for example, the last
+            // registration owns the shared IReportable slot).
             Type concreteType = instance.GetType();
-            _ = _registry.TryRemove((key, concreteType), out _);
+            _ = _registry.TryRemove(new KeyValuePair<(Enum Key, Type Type), IReportable>((key, concreteType), instance));
 
             foreach (Type iface in concreteType.GetInterfaces())
             {
                 if (typeof(IReportable).IsAssignableFrom(iface))
                 {
-                    _ = _registry.TryRemove((key, iface), out _);
+                    _ = _registry.TryRemove(new KeyValuePair<(Enum Key, Type Type), IReportable>((key, iface), instance));
                 }
             }
         }
