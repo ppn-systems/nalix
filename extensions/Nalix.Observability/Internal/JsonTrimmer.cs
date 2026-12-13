@@ -98,7 +98,9 @@ internal static class JsonTrimmer
                     string text = reader.GetString()!;
                     if (text.Length > MaxStringChars)
                     {
-                        text = string.Concat(text.AsSpan(0, MaxStringChars), "…");
+                        // Never split a surrogate pair: a lone high surrogate is invalid UTF-16 and the writer rejects it.
+                        int cut = char.IsHighSurrogate(text[MaxStringChars - 1]) ? MaxStringChars - 1 : MaxStringChars;
+                        text = string.Concat(text.AsSpan(0, cut), "…");
                         trimmed = true;
                     }
 
