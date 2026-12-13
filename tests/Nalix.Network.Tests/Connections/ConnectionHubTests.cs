@@ -49,6 +49,22 @@ public sealed class ConnectionHubTests
     }
 
     [Fact]
+    public async Task RegisterConnection_WhenAlreadyRegistered_KeepsOwnerHub()
+    {
+        using ConnectionHub hub = new();
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync();
+        using Connection connection = new(scope.ServerSocket, s_testOpCodeExtractor);
+        hub.RegisterConnection(connection);
+
+        Action registerAgain = () => hub.RegisterConnection(connection);
+
+        registerAgain.Should().Throw<Nalix.Abstractions.Exceptions.InternalErrorException>();
+        hub.GetConnection(connection.ConnectionId).Should().BeSameAs(connection);
+        connection.Attributes.TryGetValue(ConnectionAttributes.OwnerHub, out object? owner).Should().BeTrue();
+        owner.Should().BeSameAs(hub, "a refused duplicate registration must not detach the connection from its hub");
+    }
+
+    [Fact]
     public async Task UnregisterConnection_AfterRegister_DecrementsCountAndRaisesEvent()
     {
         using ConnectionHub hub = new();

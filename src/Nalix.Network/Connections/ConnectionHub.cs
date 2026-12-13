@@ -463,6 +463,10 @@ public sealed partial class ConnectionHub : IConnectionHub
         ulong connectionKey = connection.ConnectionId;
 
         connection.ConnectionClosed += this.OnClientDisconnected;
+
+        // Remember the previous owner so a refused (duplicate) registration can put it back: the connection may
+        // already be registered here, and removing the attribute would detach it from its hub.
+        bool hadOwner = connection.Attributes.TryGetValue(ConnectionAttributes.OwnerHub, out object? previousOwner);
         connection.Attributes[ConnectionAttributes.OwnerHub] = this;
 
         bool added = false;
@@ -513,7 +517,14 @@ public sealed partial class ConnectionHub : IConnectionHub
             if (!added)
             {
                 connection.ConnectionClosed -= this.OnClientDisconnected;
-                _ = connection.Attributes.Remove(ConnectionAttributes.OwnerHub);
+                if (hadOwner)
+                {
+                    connection.Attributes[ConnectionAttributes.OwnerHub] = previousOwner!;
+                }
+                else
+                {
+                    _ = connection.Attributes.Remove(ConnectionAttributes.OwnerHub);
+                }
             }
         }
     }
