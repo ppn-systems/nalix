@@ -208,14 +208,27 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         return (newObj, false);
     }
 
+    /// <summary>What happened to an object handed to <see cref="ReturnFast{T}(T, int)"/>.</summary>
+    internal enum ReturnOutcome
+    {
+        /// <summary>The object was stored for reuse.</summary>
+        Retained,
+
+        /// <summary>The object was accepted but discarded because the pool is full.</summary>
+        Dropped,
+
+        /// <summary>The object was refused because it was not rented (for example, a double return).</summary>
+        Rejected,
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal bool ReturnFast<T>(T obj, int id) where T : IPoolable
+    internal ReturnOutcome ReturnFast<T>(T obj, int id) where T : IPoolable
     {
         if (!TryMarkReturned(obj))
         {
             _ = Interlocked.Increment(ref _totalRejectedReturns);
-            return false;
+            return ReturnOutcome.Rejected;
         }
 
         obj.ResetForPool();
@@ -230,14 +243,14 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             if (typePool.AvailableCount == 0 && typePool.TryPush(obj))
             {
                 this.CountReturned();
-                return true;
+                return ReturnOutcome.Retained;
             }
 
             // Then the fast-path thread-local slot.
             if (ThreadLocalCache<T>.TryPush(this, obj, typePool.ClearGeneration))
             {
                 this.CountReturned();
-                return true;
+                return ReturnOutcome.Retained;
             }
         }
 
@@ -245,14 +258,14 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         if (typePool.TryPush(obj))
         {
             this.CountReturned();
-            return true;
+            return ReturnOutcome.Retained;
         }
 
         // Object was dropped because the pool is at MaxCapacity. The caller still gave it back, so it counts as
         // returned; otherwise ActiveRentals would grow by one for every drop.
         this.CountReturned();
         _ = Interlocked.Increment(ref _totalDropped);
-        return false;
+        return ReturnOutcome.Dropped;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(

@@ -34,6 +34,24 @@ public sealed class TypedObjectPoolTests
     }
 
     [Fact]
+    public void ReturnMultiple_WithManagerAndDuplicateItem_CountsOnlyAcceptedReturns()
+    {
+        using ObjectPoolManager manager = new(new Nalix.Framework.Options.ObjectPoolOptions
+        {
+            EnableObjectTrimming = false,
+            DefaultPreallocate = 0,
+        });
+        TypedObjectPool<TestPoolable> adapter = manager.GetTypedPool<TestPoolable>();
+
+        TestPoolable item = adapter.Get();
+
+        int returned = adapter.ReturnMultiple([item, item]);
+
+        Assert.Equal(1, returned);
+        Assert.Equal(1L, manager.TotalReturnOperations);
+    }
+
+    [Fact]
     public void Return_WhenArgumentsAreNull_ThrowsArgumentNullException()
     {
         ObjectPoolManager manager = new();
