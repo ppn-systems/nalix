@@ -140,6 +140,30 @@ public sealed partial class HeaderStreamExtensionsTests
             () => session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem>(request, static _ => true));
     }
 
+    [Fact]
+    public async Task RequestWithStreamAsync_WhenStreamTimesOut_DisposesReceivedHeaderAndItems()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 11 };
+
+        HeaderStreamDetail header = new() { Total = 2 };
+        header.Header = header.Header with { SequenceId = 11 };
+        HeaderStreamItem partial = new() { Value = 1 };
+        partial.Header = partial.Header with { SequenceId = 11 };
+
+        // The end-of-stream item never arrives, so the call times out holding the header and one item.
+        FakeHeaderStreamSession session = new(_ => [header, partial]);
+        HeaderStreamDetail.DisposeCount = 0;
+        HeaderStreamItem.DisposeCount = 0;
+
+        _ = await Assert.ThrowsAsync<TimeoutException>(
+            () => session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem>(
+                request, static i => i.Value != 0, timeoutMs: 100));
+
+        Assert.Equal(1, HeaderStreamDetail.DisposeCount);
+        Assert.Equal(1, HeaderStreamItem.DisposeCount);
+    }
+
     private sealed class FakeHeaderStreamSession(Func<int, IPacket[]> responseFactory) : TransportSession
     {
         private int _sendCount;
@@ -224,9 +248,20 @@ public sealed partial class HeaderStreamExtensionsTests
     public sealed partial class HeaderStreamDetail : PacketBase<HeaderStreamDetail>, IPacketStaticOpcode
     {
         public static ushort StaticOpCode => 0x7B11;
+        public static int DisposeCount;
 
         [SerializeOrder(0)]
         public int Total { get; set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _ = Interlocked.Increment(ref DisposeCount);
+            }
+
+            base.Dispose(disposing);
+        }
     }
 
     [Packet]
@@ -235,12 +270,23 @@ public sealed partial class HeaderStreamExtensionsTests
     public sealed partial class HeaderStreamItem : PacketBase<HeaderStreamItem>, IPacketStaticOpcode, IPacketStreamable
     {
         public static ushort StaticOpCode => 0x7B12;
+        public static int DisposeCount;
 
         [SerializeOrder(0)]
         public int Value { get; set; }
 
         [SerializeOrder(1)]
         public bool IsEndOfStream { get; set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _ = Interlocked.Increment(ref DisposeCount);
+            }
+
+            base.Dispose(disposing);
+        }
     }
 
     [Packet]
