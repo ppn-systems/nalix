@@ -49,6 +49,26 @@ internal static class ProxyProtocolParser
         return false;
     }
 
+    /// <summary>
+    /// Reads the total length (16-byte fixed part plus the declared address and TLV length) of a
+    /// V2 header once its fixed part has been received.
+    /// </summary>
+    /// <returns>
+    /// true when <paramref name="buffer"/> starts with the V2 signature and holds the 16-byte fixed part;
+    /// otherwise false.
+    /// </returns>
+    public static bool TryGetV2HeaderLength(ReadOnlySpan<byte> buffer, out int headerLength)
+    {
+        if (buffer.Length < 16 || !buffer.StartsWith(V2Magic))
+        {
+            headerLength = 0;
+            return false;
+        }
+
+        headerLength = 16 + BinaryPrimitives.ReadUInt16BigEndian(buffer[14..16]);
+        return true;
+    }
+
     // ── V2 zero-alloc ─────────────────────────────────────────────────────────
     private static bool TryParseV2ZeroAlloc(ReadOnlySpan<byte> buffer, out SocketEndpoint endpoint, out int bytesToConsume)
     {

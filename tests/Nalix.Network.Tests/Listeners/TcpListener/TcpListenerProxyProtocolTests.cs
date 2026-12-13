@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -32,6 +33,122 @@ public sealed class TcpListenerProxyProtocolTests
 
         internal override AcceptResult ProcessProxyAcceptedSocket(Socket socket, EndPoint? realEndPoint, int headerBytesConsumed, byte[]? receiveBuffer, int bytesReceived)
             => throw new InvalidOperationException("simulated initialization failure");
+    }
+
+    private sealed class RecordingProxyTcpListener : TcpListenerBase
+    {
+        public RecordingProxyTcpListener(IProtocol protocol, IConnectionHub hub, IConnectionGuard guard)
+            : base(12351, protocol, hub, guard)
+        {
+        }
+
+        public TaskCompletionSource<(EndPoint? RealEndPoint, int Consumed, int BytesReceived)> Accepted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void BeginProxyHeaderRead(Socket socket) =>
+            typeof(TcpListenerBase)
+                .GetMethod("BeginProxyHeaderRead", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(this, [socket]);
+
+        internal override AcceptResult ProcessProxyAcceptedSocket(Socket socket, EndPoint? realEndPoint, int headerBytesConsumed, byte[]? receiveBuffer, int bytesReceived)
+        {
+            _ = this.Accepted.TrySetResult((realEndPoint, headerBytesConsumed, bytesReceived));
+
+            // Pending keeps the socket open, so the client only sees a close when the header is rejected.
+            return new AcceptResult(AcceptConnectionResult.Pending, null);
+        }
+    }
+
+    private static async Task<(Socket Client, Socket Server)> ConnectPairAsync()
+    {
+        using Socket acceptor = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        acceptor.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        acceptor.Listen(1);
+        Task<Socket> acceptTask = Task.Run(() => acceptor.Accept());
+
+        Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await client.ConnectAsync(acceptor.LocalEndPoint!);
+        return (client, await acceptTask);
+    }
+
+    /// <summary>
+    /// Builds a PROXY v2 "PROXY" command header for TCP over IPv4 (203.0.113.7:40000 -> 198.51.100.1:443)
+    /// followed by a single PP2_TYPE_NOOP TLV whose value is <paramref name="noopValueLength"/> bytes.
+    /// </summary>
+    private static byte[] BuildV2Ipv4HeaderWithNoopTlv(int noopValueLength)
+    {
+        int len = 12 + 3 + noopValueLength;
+        byte[] header = new byte[16 + len];
+        "\r\n\r\n\0\r\nQUIT\n"u8.CopyTo(header);
+        header[12] = 0x21; // version 2, PROXY command
+        header[13] = 0x11; // AF_INET, STREAM
+        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(14, 2), (ushort)len);
+        new byte[] { 203, 0, 113, 7 }.CopyTo(header, 16);
+        new byte[] { 198, 51, 100, 1 }.CopyTo(header, 20);
+        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(24, 2), 40000);
+        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(26, 2), 443);
+        header[28] = 0x04; // PP2_TYPE_NOOP
+        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(29, 2), (ushort)noopValueLength);
+        return header;
+    }
+
+    [Fact]
+    public async Task OnProxyReadCompleted_V2HeaderWithTlvsLongerThanInitialRead_AcceptsHeader()
+    {
+        var protocol = Substitute.For<IProtocol>();
+        var hub = Substitute.For<IConnectionHub>();
+        var guard = Substitute.For<IConnectionGuard>();
+        guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(true);
+        using var listener = new RecordingProxyTcpListener(protocol, hub, guard);
+
+        (Socket client, Socket server) = await ConnectPairAsync();
+        using (client)
+        using (server)
+        {
+            byte[] header = BuildV2Ipv4HeaderWithNoopTlv(noopValueLength: 285); // 288-byte TLV, len = 300
+            header.Length.Should().Be(316);
+
+            listener.BeginProxyHeaderRead(server);
+            _ = await client.SendAsync(header, SocketFlags.None);
+
+            // Either the header is handed on, or the listener closes the socket (a zero-byte read or reset on the client).
+            Task<int> closed = client.ReceiveAsync(new byte[1], SocketFlags.None);
+            _ = await Task.WhenAny(listener.Accepted.Task, closed, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            listener.Accepted.Task.IsCompletedSuccessfully.Should().BeTrue("a valid v2 header with TLVs must not be dropped");
+            (EndPoint? realEndPoint, int consumed, int bytesReceived) = await listener.Accepted.Task;
+            consumed.Should().Be(316);
+            bytesReceived.Should().BeGreaterThanOrEqualTo(316);
+            realEndPoint.Should().Be(new IPEndPoint(IPAddress.Parse("203.0.113.7"), 40000));
+        }
+    }
+
+    [Fact]
+    public async Task OnProxyReadCompleted_V2HeaderLongerThanReadLimit_ClosesSocket()
+    {
+        var protocol = Substitute.For<IProtocol>();
+        var hub = Substitute.For<IConnectionHub>();
+        var guard = Substitute.For<IConnectionGuard>();
+        guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(true);
+        using var listener = new RecordingProxyTcpListener(protocol, hub, guard);
+
+        (Socket client, Socket server) = await ConnectPairAsync();
+        using (client)
+        using (server)
+        {
+            // Only the 16-byte fixed part plus the addresses: the declared len (12 + 3 + 8192) exceeds the read limit,
+            // so the listener must drop the connection without waiting for the rest.
+            byte[] header = BuildV2Ipv4HeaderWithNoopTlv(noopValueLength: 8192);
+
+            listener.BeginProxyHeaderRead(server);
+            _ = await client.SendAsync(header.AsMemory(0, 28), SocketFlags.None);
+
+            Task<int> closed = client.ReceiveAsync(new byte[1], SocketFlags.None);
+            Task completed = await Task.WhenAny(listener.Accepted.Task, closed, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            completed.Should().BeSameAs(closed, "an oversized v2 header must close the socket");
+            listener.Accepted.Task.IsCompleted.Should().BeFalse();
+        }
     }
 
     [Fact]

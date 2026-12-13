@@ -27,6 +27,18 @@ public abstract partial class TcpListenerBase
     #region Fields
 
     /// <summary>
+    /// Number of bytes read for a Proxy Protocol header before its version is known.
+    /// Covers any V1 header and V2 headers without large TLVs.
+    /// </summary>
+    private const int ProxyHeaderInitialReadBytes = 232;
+
+    /// <summary>
+    /// Upper bound on the total size of a V2 header (fixed part plus addresses and TLVs);
+    /// longer headers are rejected.
+    /// </summary>
+    private const int ProxyHeaderMaxV2Bytes = 4096;
+
+    /// <summary>
     /// Synchronizes access to the intrusive list that tracks in-flight Proxy Protocol handshakes.
     /// </summary>
     private readonly Lock _proxyLock = new();
@@ -196,7 +208,14 @@ public abstract partial class TcpListenerBase
         // On the reject path, no IPAddress/IPEndPoint heap allocation occurs.
         if (!ProxyProtocolParser.TryParse(buffer, out SocketEndpoint parsedEndpoint, out int consumed))
         {
-            if (state.BytesReceived >= 232)
+            // V2 headers carry their own length (addresses plus TLVs), which may exceed the initial read.
+            int readLimit = ProxyHeaderInitialReadBytes;
+            if (ProxyProtocolParser.TryGetV2HeaderLength(buffer, out int v2HeaderLength))
+            {
+                readLimit = v2HeaderLength > ProxyHeaderMaxV2Bytes ? 0 : Math.Max(readLimit, v2HeaderLength);
+            }
+
+            if (state.BytesReceived >= readLimit)
             {
                 lock (_proxyLock)
                 {
@@ -214,7 +233,15 @@ public abstract partial class TcpListenerBase
                 return;
             }
 
-            args.SetBuffer(state.Buffer, state.BytesReceived, 232 - state.BytesReceived);
+            if (state.Buffer!.Length < readLimit)
+            {
+                byte[] larger = BufferLease.ByteArrayPool.Rent(readLimit);
+                state.Buffer.AsSpan(0, state.BytesReceived).CopyTo(larger);
+                BufferLease.ByteArrayPool.Return(state.Buffer);
+                state.Buffer = larger;
+            }
+
+            args.SetBuffer(state.Buffer, state.BytesReceived, readLimit - state.BytesReceived);
 
             try
             {
@@ -352,7 +379,7 @@ public abstract partial class TcpListenerBase
 #pragma warning restore CA2000
 
         args.UserToken = state;
-        args.SetBuffer(state.Buffer, 0, 232);
+        args.SetBuffer(state.Buffer, 0, ProxyHeaderInitialReadBytes);
 
         lock (_proxyLock)
         {
