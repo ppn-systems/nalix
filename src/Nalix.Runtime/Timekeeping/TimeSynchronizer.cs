@@ -294,6 +294,7 @@ public sealed class TimeSynchronizer : IDisposable, IActivatable
         }
 
         CancellationToken linkedToken;
+        CancellationTokenSource runCts;
         lock (_gate)
         {
             if (_cts is not null)
@@ -302,11 +303,10 @@ public sealed class TimeSynchronizer : IDisposable, IActivatable
                 return;
             }
 
-            _cts = new CancellationTokenSource();
+            _cts = runCts = new CancellationTokenSource();
             linkedToken = _cts.Token;
+            _stoppedSignal.Reset();
         }
-
-        _stoppedSignal.Reset();
 
         _ = InstanceManager.Instance.GetOrCreateInstance<TaskManager>().ScheduleWorker(
             name: $"{TaskNaming.Tags.Time}.{TaskNaming.Tags.Sync}",
@@ -408,8 +408,21 @@ public sealed class TimeSynchronizer : IDisposable, IActivatable
                 }
                 finally
                 {
-                    Volatile.Write(ref _isRunning, 0);
-                    _stoppedSignal.Set();
+                    // A cancelled loop can finish after a quick Deactivate/Activate has started a newer loop;
+                    // only touch the shared state while no newer loop owns it.
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(_cts, runCts))
+                        {
+                            Volatile.Write(ref _isRunning, 0);
+                        }
+
+                        if (_cts is null || ReferenceEquals(_cts, runCts))
+                        {
+                            _stoppedSignal.Set();
+                        }
+                    }
+
                     if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Information))
                     {
                         DiagnosticsEvents.Write(
