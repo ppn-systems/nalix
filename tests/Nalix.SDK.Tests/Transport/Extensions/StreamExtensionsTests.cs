@@ -361,6 +361,27 @@ public sealed class StreamExtensionsTests
         Assert.Equal(1, NullableStreamItem.DisposeCount);
     }
 
+    [Fact]
+    public async Task StreamIntoAsync_WhenAttemptTimesOut_DisposesPartialItems()
+    {
+        NullableStreamItem.DisposeCount = 0;
+        int requestCount = 0;
+        List<NullableStreamItem> target = [];
+
+        await CreatePartialFirstAttemptSession().StreamIntoAsync<NullableStreamItem, int?>(
+            () => NextRequest(ref requestCount),
+            target,
+            item => item.Capacity,
+            () => { },
+            batchCount: 1,
+            timeoutMs: 25,
+            maxAttempts: 2);
+
+        NullableStreamItem result = Assert.Single(target);
+        Assert.Equal(2, result.Capacity);
+        Assert.Equal(1, NullableStreamItem.DisposeCount);
+    }
+
     // The first attempt sends one item and never ends; the second sends one item that ends the stream.
     private static FakeStreamSession CreatePartialFirstAttemptSession() => new(attempt =>
     {

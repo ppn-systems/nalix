@@ -455,7 +455,9 @@ public static class StreamExtensions
             catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && timeoutMs > 0)
             {
                 lastException = ex;
-                target.Clear();
+
+                // The timed-out attempt's items are discarded, so return them to the pool.
+                DisposeAll(target);
                 onBatch();
             }
             finally
