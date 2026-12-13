@@ -297,9 +297,9 @@ public static class Singleton
                 Lazy<object> lazyInstance = new(
                     activatorFactory, LazyThreadSafetyMode.ExecutionAndPublication);
 
-                _ = s_services.TryAdd(implementationType, lazyInstance);
-                _ = s_services.TryAdd(type, lazyInstance);
-                return (TClass)lazyInstance.Value;
+                // Keep the instance under the implementation only: the interface resolves through the mapping,
+                // so overwriting or removing the implementation also changes what the interface returns.
+                lazyImpl = s_services.GetOrAdd(implementationType, lazyInstance);
             }
             return (TClass)lazyImpl.Value;
         }
