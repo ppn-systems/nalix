@@ -146,14 +146,13 @@ internal sealed class NetworkBanRepository
                 }
             }
 
-            if (snapshot.Count > 0)
-            {
-                NetworkBanStore.Save(_filePath, snapshot, snapshot.Count);
+            // Write even an empty snapshot: skipping it would leave the previous file on disk,
+            // and bans lifted since then would come back on the next load.
+            NetworkBanStore.Save(_filePath, snapshot, snapshot.Count);
 
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
-                {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug, new DiagnosticLog("NW.NetworkBanRepository:Save", $"Persisted snapshot-count={snapshot.Count} bans to disk."));
-                }
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
+            {
+                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug, new DiagnosticLog("NW.NetworkBanRepository:Save", $"Persisted snapshot-count={snapshot.Count} bans to disk."));
             }
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
