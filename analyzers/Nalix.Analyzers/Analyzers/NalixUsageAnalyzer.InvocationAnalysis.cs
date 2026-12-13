@@ -161,13 +161,9 @@ public sealed partial class NalixUsageAnalyzer
             return;
         }
 
-        if (invocation.Arguments.Length < 3)
-        {
-            return;
-        }
-
-        IArgumentOperation optionsArgument = invocation.Arguments[2];
-        if (optionsArgument.IsImplicit || IsNullLiteral(optionsArgument.Value))
+        // By parameter, not position: named arguments keep their written order in Arguments.
+        IArgumentOperation? optionsArgument = invocation.Arguments.FirstOrDefault(static argument => argument.Parameter?.Name == "options");
+        if (optionsArgument is null || optionsArgument.IsImplicit || IsNullLiteral(optionsArgument.Value))
         {
             return;
         }
