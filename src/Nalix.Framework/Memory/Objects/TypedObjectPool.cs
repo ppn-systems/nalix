@@ -104,8 +104,11 @@ public sealed class TypedObjectPool<T> where T : IPoolable, new()
         int count = 0;
         foreach (T obj in objects)
         {
-            _manager.Return(obj);
-            count++;
+            // Match ObjectPool.ReturnMultiple: count only objects actually stored for reuse.
+            if (_manager.ReturnCore(obj) == ObjectPool.ReturnOutcome.Retained)
+            {
+                count++;
+            }
         }
         return count;
     }

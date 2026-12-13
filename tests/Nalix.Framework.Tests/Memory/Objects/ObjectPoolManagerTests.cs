@@ -87,6 +87,43 @@ public sealed class ObjectPoolManagerTests
     }
 
     [Fact]
+    public void Return_WhenSameObjectReturnedTwice_CountsOnlyOneReturnAndNoDrop()
+    {
+        ObjectPoolOptions options = new()
+        {
+            EnableObjectTrimming = false,
+            DefaultPreallocate = 0,
+        };
+
+        using ObjectPoolManager manager = new(options);
+
+        TestPoolable returned = manager.Get<TestPoolable>();
+        TestPoolable stillRented = manager.Get<TestPoolable>();
+
+        manager.Return(returned);
+        manager.Return(returned);
+
+        Assert.Equal(1L, manager.TotalReturnOperations);
+
+        string json = WriteReportJson(manager);
+        Assert.Contains("\"Dropped\":0", json, StringComparison.Ordinal);
+        Assert.Contains("\"Outstanding\":1", json, StringComparison.Ordinal);
+
+        GC.KeepAlive(stillRented);
+    }
+
+    private static string WriteReportJson(ObjectPoolManager manager)
+    {
+        using System.IO.MemoryStream stream = new();
+        using (System.Text.Json.Utf8JsonWriter writer = new(stream))
+        {
+            manager.WriteReportData(writer);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    [Fact]
     public void GetAndReturn_FromManyThreads_CountsEveryOperationAndResetMetricsClearsThem()
     {
         using ObjectPoolManager manager = new(new ObjectPoolOptions { EnableObjectTrimming = false, DefaultPreallocate = 0 });
