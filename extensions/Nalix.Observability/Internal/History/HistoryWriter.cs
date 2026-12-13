@@ -26,6 +26,10 @@ internal sealed class HistoryWriter : IDisposable
     private FileStream? _file;
     private DateOnly _day;
 
+    // Set by Begin, cleared once End has written the sample. Still set at the next Begin means the previous sample
+    // failed between the two: its new columns and values are in memory but not (or only partly) in the file.
+    private bool _sampleOpen;
+
     public HistoryWriter(string directory)
     {
         _directory = directory;
@@ -39,10 +43,14 @@ internal sealed class HistoryWriter : IDisposable
     public void Begin(long unixMs)
     {
         DateOnly day = HistoryFormat.DayOf(unixMs);
-        if (_file is null || day != _day)
+        if (_file is null || day != _day || _sampleOpen)
         {
+            // After a failed sample, reopening re-reads the columns the file really has, forgets values it never
+            // got and cuts off a torn record, so this sample writes everything again.
             OPEN(day);
         }
+
+        _sampleOpen = true;
 
         // Column definitions found during this sample are buffered first, so they precede the sample record.
         _length = 0;
@@ -112,6 +120,7 @@ internal sealed class HistoryWriter : IDisposable
         }
 
         _length = 0;
+        _sampleOpen = false;
     }
 
     public void Dispose()

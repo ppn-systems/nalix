@@ -47,6 +47,43 @@ public sealed class HistoryWriterTests : IDisposable
     }
 
     [Fact]
+    public void Begin_AfterSampleFailedBeforeEnd_WritesColumnAndValueAgain()
+    {
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            // A sample that fails after Write but before End (for example while flattening the snapshot).
+            writer.Begin(s_day);
+            writer.Write("A.Value", 1);
+
+            writer.Begin(s_day + 1000);
+            writer.Write("A.Value", 1);
+            writer.End();
+        }
+
+        List<string> columns = [];
+        List<(long Time, ushort Id, float Value)> pairs = [];
+        using HistoryReader reader = new(_directory.DayFile(s_day));
+        while (reader.Next())
+        {
+            if (reader.Kind == HistoryFormat.ColumnRecord)
+            {
+                columns.Add(reader.ColumnId + ":" + reader.ColumnName);
+            }
+            else if (reader.Kind == HistoryFormat.SampleRecord)
+            {
+                for (int i = 0; i < reader.PairCount; i++)
+                {
+                    (ushort id, float value) = reader.GetPair(i);
+                    pairs.Add((reader.SampleTime, id, value));
+                }
+            }
+        }
+
+        Assert.Equal(["0:A.Value"], columns);
+        Assert.Equal([(s_day + 1000, (ushort)0, 1f)], pairs);
+    }
+
+    [Fact]
     public void Write_WhenDayFileExists_ContinuesWithSameColumnIds()
     {
         using (HistoryWriter writer = new(_directory.FullPath))
