@@ -507,6 +507,7 @@ public partial class TaskManager
         CancellationToken ct = cts.Token;
         bool completedSuccessfully = false;
         bool wasCancelled = false;
+        bool rejected = false;
         Exception? failure = null;
         long executionStartTicks = 0;
 
@@ -520,6 +521,9 @@ public partial class TaskManager
                                                        .ConfigureAwait(false);
                     if (!acquired)
                     {
+                        // The work never runs, so the finally block must not report it as completed.
+                        rejected = true;
+
                         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
                         {
                             DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager", $"worker-reject name={name} group={group} error=group-cap"));
@@ -615,7 +619,10 @@ public partial class TaskManager
             {
                 if (failure is null)
                 {
-                    concreteOptions?.OnCompleted?.Invoke(st);
+                    if (!rejected)
+                    {
+                        concreteOptions?.OnCompleted?.Invoke(st);
+                    }
                 }
                 else
                 {

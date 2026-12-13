@@ -469,6 +469,79 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task ScheduleWorker_WhenGroupFullAndTryAcquireSlotImmediately_DoesNotRunWorkOrInvokeOnCompleted()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(5),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 2
+        });
+        TaskCompletionSource<bool> blockerStarted = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> releaseBlocker = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> probeRan = TaskManagerTestHost.CreateCompletionSource<bool>();
+        int workRan = 0;
+        int completedCalls = 0;
+        int failedCalls = 0;
+
+        try
+        {
+            _ = manager.ScheduleWorker(
+                "worker.reject.blocker",
+                "group-reject",
+                async (ctx, ct) =>
+                {
+                    _ = blockerStarted.TrySetResult(true);
+                    try
+                    {
+                        _ = await releaseBlocker.Task.WaitAsync(ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                },
+                new WorkerOptions { GroupConcurrencyLimit = 1 });
+
+            _ = await blockerStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            IWorkerHandle rejected = manager.ScheduleWorker(
+                "worker.reject.rejected",
+                "group-reject",
+                (_, _) =>
+                {
+                    _ = Interlocked.Increment(ref workRan);
+                    return ValueTask.CompletedTask;
+                },
+                new WorkerOptions
+                {
+                    GroupConcurrencyLimit = 1,
+                    TryAcquireSlotImmediately = true,
+                    OnCompleted = _ => Interlocked.Increment(ref completedCalls),
+                    OnFailed = (_, _) => Interlocked.Increment(ref failedCalls)
+                });
+
+            // MaxWorkers = 2 and the blocker holds one permit, so the probe can only start once the
+            // rejected worker has fully finished and returned the other permit.
+            _ = manager.ScheduleWorker("worker.reject.probe", "group-probe", (_, _) =>
+            {
+                _ = probeRan.TrySetResult(true);
+                return ValueTask.CompletedTask;
+            });
+
+            _ = await probeRan.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            Assert.Equal(0, Volatile.Read(ref workRan));
+            Assert.Equal(0, Volatile.Read(ref completedCalls));
+            Assert.Equal(0, Volatile.Read(ref failedCalls));
+            Assert.Equal(0, rejected.TotalRuns);
+        }
+        finally
+        {
+            _ = releaseBlocker.TrySetResult(true);
+        }
+    }
+
+    [Fact]
     public async Task CancelWorker_WhenWorkerExists_CancelsWork()
     {
         using TaskManager manager = this.CreateManager();
