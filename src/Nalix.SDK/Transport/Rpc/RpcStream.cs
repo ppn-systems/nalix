@@ -86,9 +86,26 @@ public readonly struct RpcStream<TResponse> where TResponse : class, IPacket, IP
 
             await foreach (TResponse item in session.StreamAsync<TResponse>(request, options, token).ConfigureAwait(false))
             {
-                if (predicate is null || predicate(item))
+                bool keep;
+                try
+                {
+                    keep = predicate is null || predicate(item);
+                }
+                catch
+                {
+                    // The chunk never reaches the caller, so nobody else can return it to the pool.
+                    (item as IDisposable)?.Dispose();
+                    throw;
+                }
+
+                if (keep)
                 {
                     yield return item;
+                }
+                else
+                {
+                    // A rejected chunk is dropped here; release it instead of leaking the pooled packet.
+                    (item as IDisposable)?.Dispose();
                 }
             }
         }
