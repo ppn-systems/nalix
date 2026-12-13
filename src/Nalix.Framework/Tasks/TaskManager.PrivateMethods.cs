@@ -695,6 +695,10 @@ public partial class TaskManager
     private async Task RECURRING_LOOP_ASYNC(
         RecurringState s, Func<CancellationToken, ValueTask> work)
     {
+        // Leave the caller's thread first: the loop can otherwise run synchronously inside
+        // ScheduleRecurring (busy-wait, sub-millisecond delay, or a job behind schedule).
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
         CancellationToken ct = s.CancellationTokenSource.Token;
 
         // Initial jitter spreads recurring jobs out so they do not all wake up together.
@@ -762,6 +766,9 @@ public partial class TaskManager
                     // If the job fell behind, advance past any skipped slots; finally adds the final step.
                     long missed = (-delayTicks) / step;
                     next += missed * step;
+
+                    // Yield so a job that keeps overrunning its interval cannot hold a thread forever.
+                    await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                 }
 
                 if (s.Options.NonReentrant)

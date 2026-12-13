@@ -474,4 +474,75 @@ public sealed partial class TaskManagerTests
 
         Assert.True(manager.RecurringErrorCount >= 2, $"Expected RecurringErrorCount >= 2, got {manager.RecurringErrorCount}");
     }
+
+    [Fact]
+    public async Task ScheduleRecurring_WhenFirstRunBlocksSynchronously_ReturnsBeforeRunCompletes()
+    {
+        // A busy-wait threshold above the interval turns the first wait into a synchronous spin,
+        // so the first run is reached without any await on the way.
+        using TaskManager manager = this.CreateManager(CreateBusyWaitFirstRunOptions());
+        using ManualResetEventSlim releaseRun = new(initialState: false);
+        TaskCompletionSource<bool> entered = TaskManagerTestHost.CreateCompletionSource<bool>();
+
+        Task<IRecurringHandle> schedule = Task.Factory.StartNew(
+            () => manager.ScheduleRecurring(
+                "recurring.sync-first-run",
+                TimeSpan.FromMilliseconds(1),
+                cancellationToken =>
+                {
+                    _ = entered.TrySetResult(true);
+                    _ = releaseRun.Wait(TimeSpan.FromSeconds(15));
+                    return ValueTask.CompletedTask;
+                },
+                new RecurringOptions { Jitter = TimeSpan.Zero, NonReentrant = false }),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        try
+        {
+            IRecurringHandle handle = await schedule.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            Assert.False(releaseRun.IsSet);
+            manager.CancelRecurring(handle.Name);
+        }
+        finally
+        {
+            releaseRun.Set();
+        }
+    }
+
+    [Fact]
+    public async Task ScheduleRecurring_WhenSyncWorkOverrunsInterval_ReturnsAndKeepsRunning()
+    {
+        using TaskManager manager = this.CreateManager(CreateBusyWaitFirstRunOptions());
+
+        Task<IRecurringHandle> schedule = Task.Factory.StartNew(
+            () => manager.ScheduleRecurring(
+                "recurring.sync-overrun",
+                TimeSpan.FromMilliseconds(1),
+                _ =>
+                {
+                    Thread.Sleep(2);
+                    return ValueTask.CompletedTask;
+                },
+                new RecurringOptions { Jitter = TimeSpan.Zero, NonReentrant = false }),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        IRecurringHandle handle = await schedule.WaitAsync(TimeSpan.FromSeconds(5));
+        await TaskManagerTestHost.WaitUntilAsync(() => handle.TotalRuns >= 3, TimeSpan.FromSeconds(10));
+
+        manager.CancelRecurring(handle.Name);
+    }
+
+    private static TaskManagerOptions CreateBusyWaitFirstRunOptions() => new()
+    {
+        CleanupInterval = TimeSpan.FromSeconds(5),
+        DynamicAdjustmentEnabled = false,
+        MaxWorkers = 8,
+        BusyWaitThreshold = TimeSpan.FromMilliseconds(50)
+    };
 }
