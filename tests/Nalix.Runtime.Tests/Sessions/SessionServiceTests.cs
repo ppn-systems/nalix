@@ -1,6 +1,9 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
+using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions;
@@ -20,6 +23,69 @@ public sealed class SessionServiceTests
         {
             return connection.Attributes.ContainsKey(AttributeKey.FromName("should_save"));
         }
+    }
+
+    private sealed class AcceptAllPolicy : ISessionPersistencePolicy
+    {
+        public bool ShouldPersist(IConnection connection) => true;
+    }
+
+    private sealed class FixedEntryFactory(SessionEntry entry) : ISessionFactory
+    {
+        public SessionEntry CreateSession(IConnection connection) => entry;
+    }
+
+    private sealed class SynchronouslyFailingStore(Func<ValueTask> storeResult) : ISessionStore
+    {
+        public ValueTask StoreAsync(SessionEntry entry, CancellationToken cancellationToken = default) => storeResult();
+
+        public ValueTask<SessionScope> ConsumeAsync(ulong sessionToken, Func<SessionEntry, bool>? predicate = null, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
+    private static SessionEntry CreateEntryWithAttributes(out IObjectMap<AttributeKey, object> attributes)
+    {
+        attributes = Substitute.For<IObjectMap<AttributeKey, object>>();
+        SessionSnapshot snapshot = new() { SessionToken = 42, Attributes = attributes };
+        return new SessionEntry(snapshot, 42);
+    }
+
+    [Fact]
+    public async Task SaveSessionAsync_StoreReturnsFaultedValueTask_CountsFailureAndReturnsEntry()
+    {
+        SessionEntry entry = CreateEntryWithAttributes(out IObjectMap<AttributeKey, object> attributes);
+        var store = new SynchronouslyFailingStore(() => ValueTask.FromException(new IOException("disk full")));
+        var service = new SessionService(new FixedEntryFactory(entry), store, new AcceptAllPolicy());
+        var connection = Substitute.For<IConnection>();
+        connection.IsDisposed.Returns(false);
+
+        Func<Task> act = async () => await service.SaveSessionAsync(connection);
+
+        _ = await act.Should().ThrowAsync<IOException>();
+        string report = service.GenerateReport();
+        report.Should().Contain("Total Stores Succeeded  : 0");
+        report.Should().Contain("Total Stores Failed     : 1");
+        attributes.Received(1).Return();
+        entry.Snapshot.Attributes.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task SaveSessionAsync_StoreReturnsCanceledValueTask_CountsFailureAndReturnsEntry()
+    {
+        SessionEntry entry = CreateEntryWithAttributes(out IObjectMap<AttributeKey, object> attributes);
+        var store = new SynchronouslyFailingStore(() => ValueTask.FromCanceled(new CancellationToken(canceled: true)));
+        var service = new SessionService(new FixedEntryFactory(entry), store, new AcceptAllPolicy());
+        var connection = Substitute.For<IConnection>();
+        connection.IsDisposed.Returns(false);
+
+        Func<Task> act = async () => await service.SaveSessionAsync(connection);
+
+        _ = await act.Should().ThrowAsync<OperationCanceledException>();
+        string report = service.GenerateReport();
+        report.Should().Contain("Total Stores Succeeded  : 0");
+        report.Should().Contain("Total Stores Failed     : 1");
+        attributes.Received(1).Return();
+        entry.Snapshot.Attributes.Should().BeNull();
     }
 
     [Fact]
