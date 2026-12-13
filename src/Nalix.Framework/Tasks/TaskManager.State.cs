@@ -436,6 +436,9 @@ public partial class TaskManager
             _ = Interlocked.Increment(ref _totalRuns);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public void MarkCancelled() => this.IsRunning = false;
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Cancel()
         {

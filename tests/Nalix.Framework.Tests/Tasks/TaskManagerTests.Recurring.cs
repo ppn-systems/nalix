@@ -352,6 +352,31 @@ public sealed partial class TaskManagerTests
     }
 
     [Fact]
+    public async Task CancelRecurring_WhenCancelledMidRun_HandleNoLongerReportsRunning()
+    {
+        using TaskManager manager = this.CreateManager();
+        TaskCompletionSource<bool> started = TaskManagerTestHost.CreateCompletionSource<bool>();
+
+        IRecurringHandle handle = manager.ScheduleRecurring(
+            "recurring.cancel.midrun",
+            TimeSpan.FromMilliseconds(20),
+            async cancellationToken =>
+            {
+                _ = started.TrySetResult(true);
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            },
+            new RecurringOptions { Jitter = TimeSpan.Zero, NonReentrant = false });
+
+        _ = await started.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await TaskManagerTestHost.WaitUntilAsync(() => handle.IsRunning, TimeSpan.FromSeconds(15));
+
+        manager.CancelRecurring("recurring.cancel.midrun");
+
+        await TaskManagerTestHost.WaitUntilAsync(() => !handle.IsRunning, TimeSpan.FromSeconds(5));
+        Assert.False(handle.IsRunning);
+    }
+
+    [Fact]
     public void Dispose_WhenRecurringHandleWasDisposed_DoesNotThrow()
     {
         TaskManager manager = this.CreateManager();
