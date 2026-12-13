@@ -13,6 +13,7 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Editing;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Nalix.Analyzers.CodeFixes;
 
@@ -37,12 +38,23 @@ public sealed class RequestOptionsConsistencyCodeFixProvider : CodeFixProvider
         Diagnostic diagnostic = context.Diagnostics[0];
         SyntaxNode? node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
         InvocationExpressionSyntax? requestInvocation = node.FirstAncestorOrSelf<InvocationExpressionSyntax>();
-        if (requestInvocation is null || requestInvocation.ArgumentList.Arguments.Count < 3)
+        if (requestInvocation is null)
         {
             return;
         }
 
-        ExpressionSyntax optionsExpression = requestInvocation.ArgumentList.Arguments[2].Expression;
+        // Find the options argument by parameter, not by position: in the usual extension-method form
+        // (client.RequestAsync(request, options)) it is the second written argument, and named arguments can
+        // appear in any order.
+        SemanticModel? semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
+        if (semanticModel?.GetOperation(requestInvocation, context.CancellationToken) is not IInvocationOperation invocation
+            || invocation.Arguments.FirstOrDefault(static argument => argument.Parameter?.Name == "options") is not { IsImplicit: false } optionsArgument
+            || optionsArgument.Syntax is not ArgumentSyntax optionsSyntax)
+        {
+            return;
+        }
+
+        ExpressionSyntax optionsExpression = optionsSyntax.Expression;
         if (!CanFixOptionsExpression(optionsExpression))
         {
             return;
