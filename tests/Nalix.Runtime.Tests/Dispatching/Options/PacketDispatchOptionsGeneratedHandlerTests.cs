@@ -60,6 +60,25 @@ public sealed class PacketDispatchOptionsGeneratedHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WithoutMiddleware_RecordsDispatchMetrics()
+    {
+        EchoController controller = new();
+        PacketDispatchOptions<EchoPacket> options = BuildDispatcher(controller);
+        FakeConnection connection = new();
+
+        _ = options.TryResolveHandler(EchoController.VoidOpCode, out PacketHandler<EchoPacket> descriptor);
+        for (int i = 0; i < 3; i++)
+        {
+            await options.ExecuteResolvedHandlerAsync(descriptor, MakePacket(EchoController.VoidOpCode), connection, encryptedOnWire: false);
+        }
+
+        // No middleware is registered, which is the default for an application; the dispatch metrics
+        // (and the Observability history derived from them) must still count these executions.
+        options.Metrics.TotalExecutions.Should().Be(3);
+        options.Metrics.ActiveExecutions.Should().Be(0);
+    }
+
+    [Fact]
     public async Task ExecuteResolvedHandlerAsync_WithValueTaskHandler_AwaitsButSendsNoResponse()
     {
         EchoController controller = new();
