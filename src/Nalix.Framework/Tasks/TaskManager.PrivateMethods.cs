@@ -556,6 +556,9 @@ public partial class TaskManager
                 }
             }
 
+            // A worker cancelled while it waited in the queue or on its group gate never runs.
+            ct.ThrowIfCancellationRequested();
+
             st.MarkStart();
             startedExecution = true;
 
@@ -612,7 +615,7 @@ public partial class TaskManager
             {
                 st.MarkError(failure);
             }
-            else if (completedSuccessfully || wasCancelled)
+            else if (completedSuccessfully || (wasCancelled && startedExecution))
             {
                 st.MarkStop();
             }
@@ -621,7 +624,8 @@ public partial class TaskManager
             {
                 if (failure is null)
                 {
-                    if (!rejected)
+                    // A worker that never started (rejected, or cancelled before it ran) did not complete.
+                    if (!rejected && startedExecution)
                     {
                         concreteOptions?.OnCompleted?.Invoke(st);
                     }
