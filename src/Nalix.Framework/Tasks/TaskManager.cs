@@ -746,11 +746,8 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
 
             if (match)
             {
-                Task? t = st.Task;
-                if (t is not null)
-                {
-                    tasks.Add(t);
-                }
+                // Completion also covers workers still queued behind the global concurrency gate.
+                tasks.Add(st.Completion);
             }
         }
 

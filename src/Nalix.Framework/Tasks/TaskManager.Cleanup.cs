@@ -155,6 +155,12 @@ public sealed partial class TaskManager
             st.Cancel();
 
             Task? t = st.Task;
+            if (t is null)
+            {
+                // Still queued: the dispatcher is stopping, so release any WaitGroupAsync callers.
+                st.MarkNeverStarted();
+            }
+
             if (t?.IsCompleted == true)
             {
                 try

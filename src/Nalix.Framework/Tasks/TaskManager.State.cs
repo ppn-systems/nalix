@@ -66,9 +66,30 @@ public partial class TaskManager
         #region Properties
 
         /// <summary>
+        /// Completes with <see cref="Task"/> once it is assigned, or with a completed task when the worker never starts.
+        /// </summary>
+        private readonly TaskCompletionSource<Task> _taskAssigned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>
         /// Holds the actual scheduled task so the manager can observe or clean it up.
         /// </summary>
-        public Task? Task;
+        public Task? Task
+        {
+            get => Volatile.Read(ref field);
+            set
+            {
+                Volatile.Write(ref field, value);
+                if (value is not null)
+                {
+                    _ = _taskAssigned.TrySetResult(value);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gets a task that completes when the worker finishes, including while it is still queued.
+        /// </summary>
+        internal Task Completion => _taskAssigned.Task.Unwrap();
 
         public ISnowflake Id { get; } = id;
 
@@ -198,6 +219,11 @@ public partial class TaskManager
             _ = Interlocked.Exchange(ref _completedUtcTicks, ticks);
             _ = Interlocked.Exchange(ref _lastHeartbeatUtcTicks, ticks);
         }
+
+        /// <summary>
+        /// Completes <see cref="Completion"/> for a worker that will never start, so group waits do not hang.
+        /// </summary>
+        public void MarkNeverStarted() => _ = _taskAssigned.TrySetResult(System.Threading.Tasks.Task.CompletedTask);
 
         /// <summary>
         /// Refreshes the heartbeat timestamp to show that the worker is still alive.
