@@ -154,6 +154,32 @@ public sealed class SingletonTests : IDisposable
     }
 
     [Fact]
+    public void Register_WhenActivatedImplementationOverwritten_InterfaceResolvesNewInstance()
+    {
+        SingletonActivatorCache.Register(typeof(ActivatedService), static () => new ActivatedService("activated"));
+        Singleton.Register<IService, ActivatedService>();
+        Assert.Equal("activated", Singleton.Resolve<IService>()!.Name);
+
+        ActivatedService replacement = new("new");
+        Singleton.Register<ActivatedService>(replacement, allowOverwrite: true);
+
+        Assert.Same(replacement, Singleton.Resolve<ActivatedService>());
+        Assert.Same(replacement, Singleton.Resolve<IService>());
+    }
+
+    [Fact]
+    public void Remove_WhenActivatedImplementationRemoved_InterfaceNoLongerResolvesIt()
+    {
+        SingletonActivatorCache.Register(typeof(ActivatedService), static () => new ActivatedService("activated"));
+        Singleton.Register<IService, ActivatedService>();
+        _ = Singleton.Resolve<IService>();
+
+        Singleton.Remove<ActivatedService>();
+
+        Assert.Null(Singleton.Resolve<IService>(createIfNotExists: false));
+    }
+
+    [Fact]
     public void Dispose_WhenInstanceRegisteredUnderTwoTypes_DisposesItOnce()
     {
         CountingDisposable disposable = new();
@@ -173,6 +199,11 @@ public sealed class SingletonTests : IDisposable
     }
 
     private sealed class Service(string name) : IService
+    {
+        public string Name { get; } = name;
+    }
+
+    private sealed class ActivatedService(string name) : IService
     {
         public string Name { get; } = name;
     }
