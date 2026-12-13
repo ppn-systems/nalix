@@ -132,7 +132,9 @@ public sealed class SessionService : ISessionService, IDisposable, IReportable
                 {
                     _ = Interlocked.Increment(ref _totalConsumesFailed);
                 }
-                return task;
+
+                // The store's ValueTask has been consumed; it may be backed by a pooled source, so never hand it out again.
+                return new ValueTask<SessionScope>(scope);
             }
 
             return AWAIT_CONSUME_ASYNC(this, task);
