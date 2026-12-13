@@ -48,7 +48,7 @@ public sealed partial class ConnectionGuardOptions : ConfigurationLoader, IValid
     /// restarts, so a long-lived connection with an occasional error is not disconnected cumulatively.
     /// </summary>
     [IniComment("Window over which per-connection errors are counted against MaxErrorThreshold (default 00:01:00)")]
-    [DurationRange("00:00:01", "24:00:00")]
+    [DurationRange("00:00:01", "1.00:00:00")]
     public System.TimeSpan ErrorWindow { get; set; } = System.TimeSpan.FromMinutes(1);
 
     /// <summary>
