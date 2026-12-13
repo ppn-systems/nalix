@@ -131,22 +131,26 @@ internal sealed class HistoryWriter : IDisposable
         _columns.Clear();
         Array.Fill(_last, float.NaN);
         bool exists = File.Exists(path) && new FileInfo(path).Length >= HistoryFormat.Magic.Length;
-        if (exists)
+        long end = exists ? LOAD_COLUMNS(path) : 0;
+
+        // A torn record left by a crash is cut off; appending after it would hide every later record from readers.
+        _file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, bufferSize: 1, FileOptions.None);
+        if (end >= 0)
         {
-            LOAD_COLUMNS(path);
+            _file.SetLength(end);
         }
 
-        _file = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, bufferSize: 1, FileOptions.None);
+        _ = _file.Seek(0, SeekOrigin.End);
         if (!exists)
         {
-            _file.SetLength(0);
             _file.Write(HistoryFormat.Magic);
         }
 
         _day = day;
     }
 
-    private void LOAD_COLUMNS(string path)
+    // Returns the end of the last complete record, or -1 when the file is not a history file.
+    private long LOAD_COLUMNS(string path)
     {
         using HistoryReader reader = new(path);
         while (reader.Next())
@@ -163,6 +167,7 @@ internal sealed class HistoryWriter : IDisposable
 
         // Values carried in the file are unknown here, so the first sample of this run rewrites every metric.
         Array.Fill(_last, float.NaN);
+        return reader.IsValid ? reader.Position : -1;
     }
 
     private void APPEND_COLUMN(ushort id, string name)

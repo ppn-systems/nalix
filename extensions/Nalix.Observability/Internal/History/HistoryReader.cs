@@ -35,6 +35,9 @@ internal sealed class HistoryReader : IDisposable
     /// <summary>Gets a value indicating whether the file starts with the expected magic.</summary>
     public bool IsValid { get; }
 
+    /// <summary>Gets the byte offset just past the last complete record read, where a torn tail would begin.</summary>
+    public long Position => _stream.Position - (_end - _start);
+
     /// <summary>Gets the kind of the current record.</summary>
     public byte Kind { get; private set; }
 

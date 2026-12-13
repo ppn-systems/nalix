@@ -76,4 +76,36 @@ public sealed class HistoryWriterTests : IDisposable
 
         Assert.Equal(["0:A.First", "1:A.Second"], columns);
     }
+
+    [Fact]
+    public void Write_WhenDayFileHasTornTail_KeepsNewSamplesReadable()
+    {
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            HistoryTestSupport.WriteSample(writer, s_day, ("A", 1));
+        }
+
+        // A crash mid-write leaves the record tag and part of the timestamp of the next sample.
+        using (FileStream file = new(_directory.DayFile(s_day), FileMode.Append))
+        {
+            file.Write([HistoryFormat.SampleRecord, 0x10, 0x27, 0x00]);
+        }
+
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A", 2));
+        }
+
+        List<(long Time, float Value)> samples = [];
+        using HistoryReader reader = new(_directory.DayFile(s_day));
+        while (reader.Next())
+        {
+            if (reader.Kind == HistoryFormat.SampleRecord)
+            {
+                samples.Add((reader.SampleTime, reader.GetPair(0).Value));
+            }
+        }
+
+        Assert.Equal([(s_day, 1f), (s_day + 1000, 2f)], samples);
+    }
 }
