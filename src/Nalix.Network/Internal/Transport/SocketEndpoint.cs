@@ -395,6 +395,11 @@ internal readonly struct SocketEndpoint : INetworkEndpoint, IEquatable<SocketEnd
     }
 
     /// <summary>
+    /// Gets a value indicating whether the address is all zeros: <see cref="Empty"/>, 0.0.0.0 or ::.
+    /// </summary>
+    public bool IsUnspecified => _hi == 0UL && _lo == 0UL;
+
+    /// <summary>
     /// Gets a value indicating whether the address is a loopback address
     /// (<c>127.0.0.0/8</c>, <c>::1</c>, or an IPv4-mapped <c>::ffff:127.x.x.x</c>).
     /// </summary>
