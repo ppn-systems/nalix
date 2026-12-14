@@ -148,4 +148,24 @@ public sealed class HistoryQueryTests : IDisposable
         Assert.True(json.RootElement.GetProperty("truncated").GetBoolean());
         Assert.InRange(json.RootElement.GetProperty(RuntimeObservationHistory.Metrics).GetArrayLength(), 1, 1_999);
     }
+
+    [Fact]
+    public void Series_WhenAMetricIsRequestedTwice_ReturnsItOnceWithItsValues()
+    {
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            HistoryTestSupport.WriteSample(writer, s_day + 1_000, ("A.Value", 5));
+        }
+
+        using HistoryRecorder recorder = _directory.CreateRecorder();
+        using BufferLease lease = HistoryQuery.Series(recorder, s_day, s_day + 19_999, 2, ["A.Value", "A.Value"]);
+        using JsonDocument json = JsonDocument.Parse(lease.Memory);
+        List<JsonProperty> entries = [.. json.RootElement.GetProperty("series").EnumerateObject()];
+
+        JsonProperty entry = Assert.Single(entries);
+        Assert.Equal("A.Value", entry.Name);
+        JsonElement avg = entry.Value.GetProperty("avg");
+        Assert.Equal(2, avg.GetArrayLength());
+        Assert.Equal(5d, avg[0].GetDouble());
+    }
 }
