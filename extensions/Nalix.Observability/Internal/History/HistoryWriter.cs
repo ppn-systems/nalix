@@ -141,6 +141,14 @@ internal sealed class HistoryWriter : IDisposable
         Array.Fill(_last, float.NaN);
         bool exists = File.Exists(path) && new FileInfo(path).Length >= HistoryFormat.Magic.Length;
         long end = exists ? LOAD_COLUMNS(path) : 0;
+        if (end < 0)
+        {
+            // Not a history file (for example zero-filled by a crash before its first flush): readers reject it
+            // without the magic, so appending to it would hide every new record. Start the day file over.
+            _columns.Clear();
+            exists = false;
+            end = 0;
+        }
 
         // A torn record left by a crash is cut off; appending after it would hide every later record from readers.
         _file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, bufferSize: 1, FileOptions.None);
