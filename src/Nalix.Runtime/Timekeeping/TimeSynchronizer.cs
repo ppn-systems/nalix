@@ -181,42 +181,10 @@ public sealed class TimeSynchronizer : IDisposable, IActivatable
             return;
         }
 
+        // Start the new loop straight away, as a quick Deactivate/Activate does: the cancelled loop
+        // may still be inside a TimeSynchronized handler, and its exit leaves the newer loop's state alone.
         this.TERMINATE_SYNC_LOOP();
-
-        if (_stoppedSignal.IsSet)
-        {
-            this.INITIALIZE_SYNC_LOOP();
-            return;
-        }
-
-        _ = ThreadPool.UnsafeQueueUserWorkItem(static state =>
-        {
-            if (state is not TimeSynchronizer self)
-            {
-                return;
-            }
-
-            try
-            {
-                if (self._stoppedSignal.Wait(TimeSpan.FromMilliseconds(50)))
-                {
-                    self.INITIALIZE_SYNC_LOOP();
-                }
-                else
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-                    {
-                        DiagnosticsEvents.Write(
-                            DiagnosticsEvents.Internal.Warning,
-                            new DiagnosticLog("RT.TimeSynchronizer:Activate", "restart-timeout waiting-for-previous-loop"));
-                    }
-                }
-            }
-            catch (ObjectDisposedException)
-            {
-                // Dispose won the race.
-            }
-        }, this, preferLocal: false);
+        this.INITIALIZE_SYNC_LOOP();
     }
 
     #endregion APIs
