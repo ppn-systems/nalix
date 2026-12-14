@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
@@ -23,6 +24,41 @@ public sealed partial class PacketFactoryTests
         // explicit second dispose should be ignored
         lease.Dispose();
         lease.Dispose();
+    }
+
+    [Fact]
+    public void AcquireBatch_WhenScopeIsDisposedTwice_ReturnsItsArrayToThePoolOnlyOnce()
+    {
+        ObjectPoolManager manager = new();
+        PacketRegistry.Configure(manager);
+
+        try
+        {
+            PacketBatchScope<PooledCollectionPacket> batch = PacketFactory<PooledCollectionPacket>.AcquireBatch(4);
+
+            batch.Dispose();
+            batch.Dispose();
+
+            PooledCollectionPacket[] first = ArrayPool<PooledCollectionPacket>.Shared.Rent(4);
+            PooledCollectionPacket[] second = ArrayPool<PooledCollectionPacket>.Shared.Rent(4);
+
+            try
+            {
+                Assert.NotSame(first, second);
+            }
+            finally
+            {
+                ArrayPool<PooledCollectionPacket>.Shared.Return(first);
+                if (!ReferenceEquals(first, second))
+                {
+                    ArrayPool<PooledCollectionPacket>.Shared.Return(second);
+                }
+            }
+        }
+        finally
+        {
+            PacketRegistry.Configure(null);
+        }
     }
 
     [Fact]
