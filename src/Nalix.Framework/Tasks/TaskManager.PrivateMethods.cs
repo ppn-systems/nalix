@@ -236,7 +236,9 @@ public partial class TaskManager
             return 0;
         }
 
-        long target = (long)(total * percentile);
+        // Rank of the sample that sits at the percentile (1-based). Rounding down could
+        // give 0, which an empty first bucket already satisfies.
+        long target = Math.Max(1, (long)Math.Ceiling(total * percentile));
         long accumulated = 0;
 
         double[] thresholds = [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0];
@@ -554,6 +556,9 @@ public partial class TaskManager
                 }
             }
 
+            // A worker cancelled while it waited in the queue or on its group gate never runs.
+            ct.ThrowIfCancellationRequested();
+
             st.MarkStart();
             startedExecution = true;
 
@@ -610,7 +615,7 @@ public partial class TaskManager
             {
                 st.MarkError(failure);
             }
-            else if (completedSuccessfully || wasCancelled)
+            else if (completedSuccessfully || (wasCancelled && startedExecution))
             {
                 st.MarkStop();
             }
@@ -619,7 +624,8 @@ public partial class TaskManager
             {
                 if (failure is null)
                 {
-                    if (!rejected)
+                    // A worker that never started (rejected, or cancelled before it ran) did not complete.
+                    if (!rejected && startedExecution)
                     {
                         concreteOptions?.OnCompleted?.Invoke(st);
                     }
@@ -811,7 +817,13 @@ public partial class TaskManager
 
                     s.MarkSuccess();
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    // The run was cut short by cancellation; clear the running flag so a retained handle
+                    // does not report the job as still running forever.
+                    s.MarkCancelled();
+                    break;
+                }
                 catch (OperationCanceledException oce)
                 {
                     _ = Interlocked.Increment(ref _recurringErrorCount);

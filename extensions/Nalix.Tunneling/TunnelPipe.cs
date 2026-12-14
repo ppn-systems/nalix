@@ -35,12 +35,20 @@ public static class TunnelPipe
         long bandwidth = options.MaxBytesPerSecond;
         int bufferSize = options.BufferSize <= 0 ? 8192 : options.BufferSize;
 
-        Task toBackend = PumpAsync(client, backend, bandwidth, bufferSize, cts.Token);
-        Task toClient = PumpAsync(backend, client, bandwidth, bufferSize, cts.Token);
+        Task<bool> toBackend = PumpAsync(client, backend, bandwidth, bufferSize, cts.Token);
+        Task<bool> toClient = PumpAsync(backend, client, bandwidth, bufferSize, cts.Token);
 
         try
         {
-            _ = await Task.WhenAny(toBackend, toClient).ConfigureAwait(false);
+            Task<bool> first = await Task.WhenAny(toBackend, toClient).ConfigureAwait(false);
+
+            // A side that finished sending (end of stream) may still be waiting for the reply, as with a client that
+            // half-closes after its request. Its EOF has been passed on, so let the other direction drain instead of
+            // tearing the tunnel down. An error or cancellation still ends both directions at once.
+            if (await first.ConfigureAwait(false))
+            {
+                _ = await (first == toBackend ? toClient : toBackend).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -52,7 +60,9 @@ public static class TunnelPipe
         }
     }
 
-    private static async Task PumpAsync(
+    // Returns true when the source reached end of stream (passed on to the destination as a send shutdown), and
+    // false when the pump stopped because of cancellation or a socket error.
+    private static async Task<bool> PumpAsync(
         Socket source,
         Socket destination,
         long maxBytesPerSecond,
@@ -86,7 +96,8 @@ public static class TunnelPipe
 
                 if (received <= 0)
                 {
-                    break;
+                    ShutdownSendSafe(destination);
+                    return true;
                 }
 
                 if (bucket != null)
@@ -111,6 +122,17 @@ public static class TunnelPipe
         {
             BufferLease.ByteArrayPool.Return(buffer);
         }
+
+        return false;
+    }
+
+    private static void ShutdownSendSafe(Socket socket)
+    {
+        try
+        {
+            socket.Shutdown(SocketShutdown.Send);
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { }
     }
 
     private static async ValueTask<int> SendAsync(

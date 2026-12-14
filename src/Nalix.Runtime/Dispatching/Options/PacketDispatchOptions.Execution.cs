@@ -46,33 +46,20 @@ public sealed partial class PacketDispatchOptions<TPacket>
         // Void / Task / ValueTask handlers do not produce an outbound packet payload.
         context.SkipOutbound = HasNoOutboundResult(descriptor.ReturnType);
 
-        if (!_pipeline.IsEmpty)
+        // The packet pipeline runs first so middleware can transform, validate, or short-circuit
+        // the context before the actual handler executes. With no middleware registered it calls the
+        // terminal handler directly, but still records the dispatch metrics (Metrics.TotalExecutions,
+        // AverageExecutionTime), which would otherwise stay at zero for applications without middleware.
+        // Terminal handler is invoked directly — no per-packet delegate/closure allocated.
+        ValueTask pending = _pipeline.ExecuteAsync(context, this, descriptor, context.CancellationToken);
+        if (pending.IsCompletedSuccessfully)
         {
-            // The packet pipeline runs first so middleware can transform, validate, or short-circuit
-            // the context before the actual handler executes.
-            // Terminal handler is invoked directly — no per-packet delegate/closure allocated.
-            ValueTask pending = _pipeline.ExecuteAsync(context, this, descriptor, context.CancellationToken);
-            if (pending.IsCompletedSuccessfully)
-            {
 #pragma warning disable CA1849 // Completed-success fast path.
-                pending.GetAwaiter().GetResult();
+            pending.GetAwaiter().GetResult();
 #pragma warning restore CA1849
-                return default;
-            }
-            return AwaitPipelineCompletionAsync(pending);
+            return default;
         }
-        else
-        {
-            ValueTask pending = this.ExecuteTerminalHandler(descriptor, context, context.CancellationToken);
-            if (pending.IsCompletedSuccessfully)
-            {
-#pragma warning disable CA1849 // Completed-success fast path.
-                pending.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-                return default;
-            }
-            return AwaitHandlerCompletionAsync(pending);
-        }
+        return AwaitPipelineCompletionAsync(pending);
     }
 
     /// <summary>
@@ -236,10 +223,13 @@ public sealed partial class PacketDispatchOptions<TPacket>
         {
             IPacket current = enumerator.Current;
             bool disposeCurrent = !ReferenceEquals(current, context.Packet);
+            bool advanced = false;
+            bool sent = false;
 
             try
             {
                 hasCurrent = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                advanced = true;
 
                 if (!hasCurrent && current is IPacketStreamable streamable)
                 {
@@ -247,12 +237,26 @@ public sealed partial class PacketDispatchOptions<TPacket>
                 }
 
                 await AwaitReturnAsync(context.Sender.ReplyAsync(current, ct), ct).ConfigureAwait(false);
+                sent = true;
             }
             finally
             {
                 if (disposeCurrent && current is IDisposable disposableCurrent)
                 {
                     disposableCurrent.Dispose();
+                }
+
+                // The look-ahead already pulled the next item; if sending the current one failed, that item
+                // will never be sent, so release it here instead of leaking it.
+                if (advanced && !sent && hasCurrent)
+                {
+                    IPacket next = enumerator.Current;
+
+                    if (!ReferenceEquals(next, context.Packet) && !ReferenceEquals(next, current)
+                        && next is IDisposable disposableNext)
+                    {
+                        disposableNext.Dispose();
+                    }
                 }
             }
         }
@@ -380,8 +384,6 @@ public sealed partial class PacketDispatchOptions<TPacket>
     }
 
     private static async ValueTask AwaitPipelineCompletionAsync(ValueTask pending) => await pending.ConfigureAwait(false);
-
-    private static async ValueTask AwaitHandlerCompletionAsync(ValueTask pending) => await pending.ConfigureAwait(false);
 
     private static async ValueTask<object?> AwaitHandlerResultAsync(
         PacketContext<TPacket> context, ValueTask<object?> pending, CancellationToken token)

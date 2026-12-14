@@ -242,6 +242,34 @@ public sealed class ReportRegistryTests : IDisposable
         Assert.Equal(1, doc.RootElement.GetProperty("Registrations").GetArrayLength());
     }
 
+    [Fact]
+    public void Unregister_WhenAnotherInstanceSharesKey_KeepsItsSharedSlot()
+    {
+        var listener = new FakeTestListener("listener metrics");
+        var protocol = new FakeTestProtocol("protocol metrics");
+        _registry.Register<ITestListener>(NetworkTransport.TCP, listener);
+        _registry.Register<ITestProtocol>(NetworkTransport.TCP, protocol);
+
+        bool removed = _registry.Unregister<ITestListener>(NetworkTransport.TCP);
+
+        Assert.True(removed);
+        Assert.Null(_registry.Get<ITestListener>(NetworkTransport.TCP));
+        Assert.Same(protocol, _registry.Get<IReportable>(NetworkTransport.TCP));
+        Assert.Same(protocol, _registry.Get<ITestProtocol>(NetworkTransport.TCP));
+    }
+
+    [Fact]
+    public void Unregister_WhenInstanceRegistered_RemovesItsOwnAliases()
+    {
+        var listener = new FakeTestListener("listener metrics");
+        _registry.Register<ITestListener>(NetworkTransport.TCP, listener);
+
+        _ = _registry.Unregister<ITestListener>(NetworkTransport.TCP);
+
+        Assert.Null(_registry.Get<IReportable>(NetworkTransport.TCP));
+        Assert.Null(_registry.Get<FakeTestListener>(NetworkTransport.TCP));
+    }
+
     private interface ITestListener : IReportable {}
     private interface ITestProtocol : IReportable {}
 

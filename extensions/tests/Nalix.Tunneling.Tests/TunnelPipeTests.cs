@@ -124,4 +124,68 @@ public sealed class TunnelPipeTests
         Assert.True(sw.ElapsedMilliseconds >= 1500,
             $"TunnelPipe exceeded the bandwidth cap with BufferSize > MaxBytesPerSecond: transferred {totalRead}B in {sw.ElapsedMilliseconds}ms.");
     }
+
+    [Fact]
+    public async Task StartAsync_WhenClientHalfClosesAfterRequest_StillDeliversBackendReply()
+    {
+        using TcpListener clientIngress = new(IPAddress.Loopback, 0);
+        using TcpListener backendIngress = new(IPAddress.Loopback, 0);
+        clientIngress.Start();
+        backendIngress.Start();
+
+        using Socket outerClient = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using Socket pipeBackend = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+
+        await outerClient.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)clientIngress.LocalEndpoint).Port);
+        using Socket pipeClient = await clientIngress.AcceptSocketAsync();
+        await pipeBackend.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)backendIngress.LocalEndpoint).Port);
+        using Socket outerBackend = await backendIngress.AcceptSocketAsync();
+
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+        Task pipeTask = TunnelPipe.StartAsync(pipeClient, pipeBackend, new TunnelOptions(), cts.Token);
+
+        // The client sends its whole request and then signals end of request with a send shutdown.
+        byte[] request = [1, 2, 3, 4];
+        _ = await outerClient.SendAsync(request, SocketFlags.None, cts.Token);
+        outerClient.Shutdown(SocketShutdown.Send);
+
+        // The backend reads the request to end of stream, and only then replies and closes.
+        byte[] requestRead = await ReadToEndAsync(outerBackend, cts.Token);
+        byte[] reply = [9, 8, 7];
+        _ = await outerBackend.SendAsync(reply, SocketFlags.None, cts.Token);
+        outerBackend.Shutdown(SocketShutdown.Send);
+
+        byte[] replyRead = await ReadToEndAsync(outerClient, cts.Token);
+        await pipeTask.WaitAsync(cts.Token);
+
+        Assert.Equal(request, requestRead);
+        Assert.Equal(reply, replyRead);
+    }
+
+    private static async Task<byte[]> ReadToEndAsync(Socket socket, CancellationToken cancellationToken)
+    {
+        using MemoryStream received = new();
+        byte[] buffer = new byte[256];
+        while (true)
+        {
+            int n;
+            try
+            {
+                n = await socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken);
+            }
+            catch (SocketException)
+            {
+                break;
+            }
+
+            if (n <= 0)
+            {
+                break;
+            }
+
+            received.Write(buffer, 0, n);
+        }
+
+        return received.ToArray();
+    }
 }

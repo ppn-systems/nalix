@@ -141,6 +141,36 @@ public sealed partial class HeaderStreamExtensionsTests
     }
 
     [Fact]
+    public async Task RequestWithStreamAsync_WhenCancelledDuringSend_ThrowsOperationCanceled()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 12 };
+
+        CancellingHeaderStreamSession session = new();
+        using CancellationTokenSource cts = new();
+        await cts.CancelAsync();
+
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem>(
+                request, static _ => true, ct: cts.Token));
+    }
+
+    [Fact]
+    public async Task RequestWithStreamAsync_TwoStreams_WhenCancelledDuringSend_ThrowsOperationCanceled()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 13 };
+
+        CancellingHeaderStreamSession session = new();
+        using CancellationTokenSource cts = new();
+        await cts.CancelAsync();
+
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem, HeaderStreamOtherItem>(
+                request, static _ => true, static _ => true, ct: cts.Token));
+    }
+
+    [Fact]
     public async Task RequestWithStreamAsync_WhenStreamTimesOut_DisposesReceivedHeaderAndItems()
     {
         HeaderStreamRequest request = new();
@@ -225,6 +255,35 @@ public sealed partial class HeaderStreamExtensionsTests
 
         public override Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default)
             => throw new InvalidOperationException("simulated send failure");
+
+        public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public override void ResetSequenceCounters() { }
+
+        protected override void Dispose(bool disposing) { }
+    }
+
+    private sealed class CancellingHeaderStreamSession : TransportSession
+    {
+        public override TransportOptions Options { get; } = new();
+        public override bool IsConnected => true;
+
+        public override event EventHandler? OnConnected { add { } remove { } }
+        public override event EventHandler<Exception>? OnDisconnected { add { } remove { } }
+        public override event EventHandler<IBufferLease>? OnMessageReceived { add { } remove { } }
+        public override event EventHandler<Exception>? OnError { add { } remove { } }
+
+        public override Task ConnectAsync(string? host = null, ushort? port = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public override Task DisconnectAsync() => Task.CompletedTask;
+
+        public override Task SendAsync(IPacket packet, CancellationToken ct = default)
+            => this.SendAsync(packet, encrypt: null, ct);
+
+        public override Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default)
+            => Task.FromCanceled(ct);
 
         public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
             => Task.CompletedTask;

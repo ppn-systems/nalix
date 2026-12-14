@@ -90,6 +90,32 @@ public sealed class TraversalClientCancellationTests
         Assert.True(sinceCancel.Elapsed < TimeSpan.FromSeconds(2), $"cancellation took {sinceCancel.Elapsed} to be observed");
     }
 
+    [Fact]
+    public async Task ConnectAsync_WhenTimeoutElapsesDuringHolePunch_ThrowsTimeoutExceptionWithinTimeout()
+    {
+        // The candidate never answers, so the hole punch would run its whole three-second window.
+        using UdpClient candidate = new(new IPEndPoint(IPAddress.Loopback, 0));
+        IPEndPoint candidateEndpoint = (IPEndPoint)candidate.Client.LocalEndPoint!;
+
+        FakeTraversalSession session = new() { HonorCancellation = true };
+        session.OnSend = packet =>
+        {
+            if (packet is PeerSignal { Type: SignalType.Request } request)
+            {
+                session.Deliver(CreateIPv4CandidateOffer(request.TargetPeerId, candidateEndpoint));
+            }
+        };
+
+        TraversalClient client = new(session);
+        Stopwatch elapsed = Stopwatch.StartNew();
+        Exception? ex = await Record.ExceptionAsync(() =>
+            client.ConnectAsync(2UL, new IPEndPoint(IPAddress.Loopback, 9), TimeSpan.FromMilliseconds(500)));
+        elapsed.Stop();
+
+        _ = Assert.IsType<TimeoutException>(ex);
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(2), $"ConnectAsync ran for {elapsed.Elapsed} with a 500 ms timeout");
+    }
+
     private static PeerSignal CreateIPv4CandidateOffer(ulong targetPeerId, IPEndPoint candidate)
     {
         // The server carries addresses as 16 bytes; IPv4 is carried in its IPv4-mapped IPv6 form (::ffff:a.b.c.d).

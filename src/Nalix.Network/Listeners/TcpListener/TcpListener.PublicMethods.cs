@@ -123,7 +123,14 @@ public abstract partial class TcpListenerBase
                 this.Initialize();
             }
 
-            _ = Interlocked.Exchange(ref _state, (int)ListenerState.RUNNING);
+            // Deactivate may have moved STARTING -> STOPPING (and on to STOPPED) while the socket was being set up.
+            // Overwriting that with RUNNING would leave a bound socket and a "running" listener that nothing stops.
+            if (Interlocked.CompareExchange(ref _state, (int)ListenerState.RUNNING, (int)ListenerState.STARTING)
+                != (int)ListenerState.STARTING)
+            {
+                this.ABORT_STARTUP();
+                return;
+            }
 
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Information))
             {
@@ -382,6 +389,60 @@ public abstract partial class TcpListenerBase
 
             _cts = null;
             _ = Interlocked.Exchange(ref _state, (int)ListenerState.STOPPED);
+        }
+    }
+
+    /// <summary>
+    /// Releases what <see cref="Activate"/> created after a concurrent <see cref="Deactivate"/> already ran its cleanup.
+    /// The state is left to <see cref="Deactivate"/>, which sets <c>STOPPED</c> when it finishes.
+    /// </summary>
+    private void ABORT_STARTUP()
+    {
+        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
+        {
+            DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning,
+                new DiagnosticLog("NW.TcpListenerBase:Activate", $"activate-aborted stop-requested port={_port}"));
+        }
+
+        try
+        {
+            _cancelReg.Dispose();
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
+            {
+                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug,
+                    new DiagnosticLog("NW.TcpListenerBase:Activate", $"abort-cancel-reg-dispose-ignored port={_port}", ex));
+            }
+        }
+
+        CancellationTokenSource? cts = Interlocked.Exchange(ref _cts, null);
+        try
+        {
+            cts?.Cancel();
+            cts?.Dispose();
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
+            {
+                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug,
+                    new DiagnosticLog("NW.TcpListenerBase:Activate", $"abort-cts-dispose-ignored port={_port}", ex));
+            }
+        }
+
+        try
+        {
+            Interlocked.Exchange(ref _listener, null)?.Close();
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
+            {
+                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug,
+                    new DiagnosticLog("NW.TcpListenerBase:Activate", $"abort-listener-close-ignored port={_port}", ex));
+            }
         }
     }
 

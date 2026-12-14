@@ -336,7 +336,10 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     /// <param name="obj">The object to return.</param>
     /// <exception cref="ArgumentNullException"><paramref name="obj"/> is <c>null</c>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Return<T>(T obj) where T : IPoolable
+    public void Return<T>(T obj) where T : IPoolable => _ = this.ReturnCore(obj);
+
+    /// <summary>Returns <paramref name="obj"/> to its pool and reports what the pool did with it.</summary>
+    internal ObjectPool.ReturnOutcome ReturnCore<T>(T obj) where T : IPoolable
     {
         if (EqualityComparer<T>.Default.Equals(obj, default))
         {
@@ -387,16 +390,25 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             }
         }
 
+        ObjectPool.ReturnOutcome outcome = pool.ReturnFast(obj, id);
+
+        if (outcome == ObjectPool.ReturnOutcome.Rejected)
+        {
+            // The pool refused the object (it was not rented, e.g. a double return). Nothing was given back, so it
+            // must not count as a return or a drop.
+            return outcome;
+        }
+
         // 2. Per-type count, always (see Get).
         _ = Interlocked.Increment(ref metrics.Current.Returns);
 
-        bool retained = pool.ReturnFast(obj, id);
-
-        if (!retained)
+        if (outcome == ObjectPool.ReturnOutcome.Dropped)
         {
             // Rare: the pool is full.
             _ = Interlocked.Increment(ref metrics.TotalDropped);
         }
+
+        return outcome;
     }
 
     /// <summary>Gets or creates a type-specific pool adapter for <typeparamref name="T"/>.</summary>

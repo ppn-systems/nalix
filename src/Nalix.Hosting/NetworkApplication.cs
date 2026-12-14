@@ -266,9 +266,17 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 
             for (int i = _listeners.Count - 1; i >= 0; i--)
             {
+                // Separate guards, as in CleanupPartialActivation: a listener whose Deactivate throws must still be disposed.
                 try
                 {
                     _listeners[i].Deactivate(cancellationToken);
+                }
+                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                {
+                }
+
+                try
+                {
                     _listeners[i].Dispose();
                 }
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
@@ -296,13 +304,24 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
             try
             {
                 _packetDispatch?.Deactivate(cancellationToken);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                if (_logger.IsEnabled(LogLevel.Error))
+                {
+                    _logger.LogError(ex, "Failed to deactivate packet dispatch.");
+                }
+            }
+
+            try
+            {
                 (_packetDispatch as IDisposable)?.Dispose();
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
                 if (_logger.IsEnabled(LogLevel.Error))
                 {
-                    _logger.LogError(ex, "Failed to deactivate or dispose packet dispatch.");
+                    _logger.LogError(ex, "Failed to dispose packet dispatch.");
                 }
             }
 

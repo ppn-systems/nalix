@@ -179,12 +179,23 @@ public sealed partial class InstanceManager
 
             if (s_preRegisteredServiceMappings.TryGetValue(type, out System.Collections.Generic.List<Type>? serviceTypes))
             {
-                lock (serviceTypes)
+                // Same order and lock as Register: a RemoveInstance that ran since GetOrAdd may already have
+                // removed and disposed this instance, so publish it under its interfaces only while it is still
+                // the type's entry, then invalidate the thread-local slots so no thread keeps the old interface value.
+                lock (_mutationLock)
                 {
-                    for (int i = 0; i < serviceTypes.Count; i++)
+                    if (_instanceCache.TryGetValue(key, out object? current) && ReferenceEquals(current, instance))
                     {
-                        Type itf = serviceTypes[i];
-                        _instanceCache[itf.TypeHandle] = instance;
+                        lock (serviceTypes)
+                        {
+                            for (int i = 0; i < serviceTypes.Count; i++)
+                            {
+                                Type itf = serviceTypes[i];
+                                _instanceCache[itf.TypeHandle] = instance;
+                            }
+                        }
+
+                        _ = Interlocked.Increment(ref s_slotsInvalidated);
                     }
                 }
             }

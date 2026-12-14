@@ -213,4 +213,45 @@ public sealed class DatagramPrimitivesTests
         // flight, so the last ones find it under half the (now larger) window and stop the growth.
         Assert.Equal(initial + (4 * 1200), congestion.Window);
     }
+
+    [Fact]
+    public void LossRecovery_DetectLost_WhenAPacketBetweenLostOnesWasAcked_IsNotContiguous()
+    {
+        LossRecovery recovery = new();
+        for (ulong pn = 0; pn <= 5; pn++)
+        {
+            recovery.Add(new SentPacket { PacketNumber = pn, TimeSent = 0, AckEliciting = true, InFlight = true });
+        }
+
+        List<SentPacket> acked = [];
+        recovery.OnLargestAcked(5);
+        recovery.CollectAcked(5, 5, acked);
+        recovery.CollectAcked(2, 2, acked);
+
+        List<SentPacket> lost = [];
+        recovery.DetectLost(1_000_000_000_000, new RttEstimator(), lost, out bool contiguous);
+
+        Assert.Equal([0UL, 1UL, 3UL, 4UL], lost.ConvertAll(p => p.PacketNumber));
+        Assert.False(contiguous);
+    }
+
+    [Fact]
+    public void LossRecovery_DetectLost_WhenLostPacketsAreConsecutive_IsContiguous()
+    {
+        LossRecovery recovery = new();
+        for (ulong pn = 0; pn <= 4; pn++)
+        {
+            recovery.Add(new SentPacket { PacketNumber = pn, TimeSent = 0, AckEliciting = true, InFlight = true });
+        }
+
+        List<SentPacket> acked = [];
+        recovery.OnLargestAcked(4);
+        recovery.CollectAcked(4, 4, acked);
+
+        List<SentPacket> lost = [];
+        recovery.DetectLost(1_000_000_000_000, new RttEstimator(), lost, out bool contiguous);
+
+        Assert.Equal([0UL, 1UL, 2UL, 3UL], lost.ConvertAll(p => p.PacketNumber));
+        Assert.True(contiguous);
+    }
 }

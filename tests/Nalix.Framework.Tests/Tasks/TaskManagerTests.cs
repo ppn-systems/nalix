@@ -415,6 +415,36 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task ScheduleWorker_WhenSingleWorkerRuns_PercentileUptimeUsesItsBucket()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(5),
+            DynamicAdjustmentEnabled = false,
+            IsEnableLatency = true,
+            MaxWorkers = 1
+        });
+
+        _ = manager.ScheduleWorker(
+            "worker.percentile",
+            "group-percentile",
+            async (_, cancellationToken) =>
+            {
+                await Task.Delay(120, cancellationToken).ConfigureAwait(true);
+            },
+            new WorkerOptions { RetainFor = TimeSpan.FromMinutes(1) });
+
+        await TaskManagerTestHost.WaitUntilAsync(
+            () => manager.AverageWorkerUptime >= 100,
+            TimeSpan.FromSeconds(15));
+
+        // A single sample between 100 and 250 ms falls in the "< 250 ms" bucket.
+        Assert.InRange(manager.AverageWorkerUptime, 100, 250);
+        Assert.Equal(250.0, manager.P95WorkerUptime);
+        Assert.Equal(250.0, manager.P99WorkerUptime);
+    }
+
+    [Fact]
     public void ScheduleWorker_WhenGroupConcurrencyLimitConflicts_ThrowsInvalidOperationException()
     {
         using TaskManager manager = this.CreateManager();
@@ -574,6 +604,70 @@ public sealed partial class TaskManagerTests : IDisposable
         manager.CancelWorker(handle.Id);
 
         _ = await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+
+    [Fact]
+    public async Task CancelWorker_WhenWorkerStillQueued_DoesNotRunWorkOrInvokeOnCompleted()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(5),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 1
+        });
+        TaskCompletionSource<bool> blockerStarted = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> releaseBlocker = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> probeRan = TaskManagerTestHost.CreateCompletionSource<bool>();
+        int workRan = 0;
+        int completedCalls = 0;
+
+        try
+        {
+            _ = manager.ScheduleWorker(
+                "worker.queued.blocker",
+                "group-queued",
+                async (ctx, ct) =>
+                {
+                    _ = blockerStarted.TrySetResult(true);
+                    _ = await releaseBlocker.Task.WaitAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+                });
+
+            _ = await blockerStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            IWorkerHandle queued = manager.ScheduleWorker(
+                "worker.queued.cancelled",
+                "group-queued",
+                (_, _) =>
+                {
+                    _ = Interlocked.Increment(ref workRan);
+                    return ValueTask.CompletedTask;
+                },
+                new WorkerOptions
+                {
+                    RetainFor = TimeSpan.FromMinutes(1),
+                    OnCompleted = _ => Interlocked.Increment(ref completedCalls)
+                });
+
+            // MaxWorkers = 1, so the probe can only start after the cancelled worker has left the queue.
+            _ = manager.ScheduleWorker("worker.queued.probe", "group-probe", (_, _) =>
+            {
+                _ = probeRan.TrySetResult(true);
+                return ValueTask.CompletedTask;
+            });
+
+            manager.CancelWorker(queued.Id);
+            _ = releaseBlocker.TrySetResult(true);
+
+            _ = await probeRan.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            Assert.Equal(0, Volatile.Read(ref workRan));
+            Assert.Equal(0, Volatile.Read(ref completedCalls));
+            Assert.Equal(0, queued.TotalRuns);
+        }
+        finally
+        {
+            _ = releaseBlocker.TrySetResult(true);
+        }
     }
 
     [Fact]

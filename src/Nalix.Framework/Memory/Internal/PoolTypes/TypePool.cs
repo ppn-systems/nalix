@@ -30,6 +30,7 @@ internal class TypePool(int maxCapacity)
     #region Fields
 
     private int _maxCapacity = maxCapacity;
+    private int _clearGeneration;
 
     /// <summary>
     /// Fixed-slot array. Individual slots are atomically swapped between null and non-null.
@@ -56,6 +57,12 @@ internal class TypePool(int maxCapacity)
     /// Gets the number of objects available in this pool.
     /// </summary>
     public int AvailableCount => System.Math.Max(0, this.SumCounts());
+
+    /// <summary>
+    /// Incremented by every <see cref="Clear"/>. Thread-local cache slots remember the value they were
+    /// filled under, so an object cached before a clear is not handed out after it.
+    /// </summary>
+    public int ClearGeneration => Volatile.Read(ref _clearGeneration);
 
     /// <summary>
     /// Gets the maximum capacity of this pool.
@@ -288,6 +295,8 @@ internal class TypePool(int maxCapacity)
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Clear()
     {
+        _ = Interlocked.Increment(ref _clearGeneration);
+
         IPoolable?[] slots = _slots;
         int removed = 0;
 

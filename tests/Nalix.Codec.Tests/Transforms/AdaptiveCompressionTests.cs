@@ -107,6 +107,33 @@ public sealed class AdaptiveCompressionTests : IDisposable
         Assert.True(SendIsCompressed(OtherOp, compressible: true, encrypt: false));
     }
 
+    [Fact]
+    public void ShouldAttempt_WhenTwoBackedOffOpcodesAlternate_ProbesBothOncePerInterval()
+    {
+        BackOff(Op);
+        BackOff(OtherOp);
+        AlignToNextProbe(Op);
+
+        // Frames of the two opcodes strictly alternate, as a request/notification pair sent in a loop would.
+        int opAttempts = 0;
+        int otherAttempts = 0;
+        for (int i = 0; i < AdaptiveCompression.MinSkipFrames * 4; i++)
+        {
+            if (AdaptiveCompression.ShouldAttempt(Op))
+            {
+                opAttempts++;
+            }
+
+            if (AdaptiveCompression.ShouldAttempt(OtherOp))
+            {
+                otherAttempts++;
+            }
+        }
+
+        Assert.Equal(4, opAttempts);
+        Assert.Equal(4, otherAttempts);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -157,7 +184,7 @@ public sealed class AdaptiveCompressionTests : IDisposable
         Assert.Equal(AdaptiveCompression.MinSkipFrames, AdaptiveCompression.Interval(opCode));
     }
 
-    /// <summary>Advances this thread's probe counter to just after an attempt, so the next frame is skipped.</summary>
+    /// <summary>Advances the opcode's probe counter to just after an attempt, so the next frame is skipped.</summary>
     private static void AlignToNextProbe(ushort opCode)
     {
         int guard = AdaptiveCompression.MaxSkipFrames;

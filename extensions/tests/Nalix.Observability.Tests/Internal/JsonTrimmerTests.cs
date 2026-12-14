@@ -78,6 +78,19 @@ public sealed class JsonTrimmerTests
     }
 
     [Fact]
+    public void Trim_WhenCutFallsInsideSurrogatePair_KeepsPairWholeAndOutputValid()
+    {
+        // 511 ASCII chars, then an emoji (two UTF-16 chars) straddling the 512-char cut.
+        string longText = new string('q', 511) + "\U0001F600" + new string('r', 100);
+        string output = Trim($$"""{"s":"{{longText}}"}""", 10, out bool trimmed);
+
+        Assert.True(trimmed);
+        using JsonDocument document = JsonDocument.Parse(output);
+        string text = document.RootElement.GetProperty("s").GetString()!;
+        Assert.Equal(new string('q', 511) + "…", text);
+    }
+
+    [Fact]
     public void Trim_WhenStringWithinLimit_KeepsStringWhole()
     {
         string text = new('q', 512);

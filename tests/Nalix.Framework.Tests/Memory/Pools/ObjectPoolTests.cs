@@ -218,4 +218,58 @@ public sealed class ObjectPoolTests
         Assert.Equal(2L, pool.TotalDroppedCount);
         Assert.Equal(0L, pool.GetStatistics()["ActiveRentals"]);
     }
+
+    [Fact]
+    public void ClearType_WithThreadCache_DoesNotHandOutCachedInstance()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 8, threadCacheDepth: 1);
+        _ = PoolThreadLocalCacheProbe.Pop<TestPoolable>();
+
+        TestPoolable first = pool.Get<TestPoolable>();
+        TestPoolable second = pool.Get<TestPoolable>();
+        pool.Return(first);  // the central pool is empty, so this one goes there
+        pool.Return(second); // this one lands in the calling thread's cache slot
+
+        _ = pool.ClearType<TestPoolable>();
+        (TestPoolable obj, bool isCacheHit) = pool.GetWithInfo<TestPoolable>();
+
+        Assert.False(isCacheHit);
+        Assert.NotSame(first, obj);
+        Assert.NotSame(second, obj);
+    }
+
+    [Fact]
+    public void Clear_WithThreadCache_DoesNotHandOutCachedInstance()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 8, threadCacheDepth: 1);
+        _ = PoolThreadLocalCacheProbe.Pop<TestPoolable>();
+
+        TestPoolable first = pool.Get<TestPoolable>();
+        TestPoolable second = pool.Get<TestPoolable>();
+        pool.Return(first);
+        pool.Return(second);
+
+        _ = pool.Clear();
+        (TestPoolable obj, bool isCacheHit) = pool.GetWithInfo<TestPoolable>();
+
+        Assert.False(isCacheHit);
+        Assert.NotSame(second, obj);
+    }
+
+    [Fact]
+    public void Get_WithThreadCache_ReusesCachedInstance()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 8, threadCacheDepth: 1);
+        _ = PoolThreadLocalCacheProbe.Pop<TestPoolable>();
+
+        TestPoolable first = pool.Get<TestPoolable>();
+        TestPoolable second = pool.Get<TestPoolable>();
+        pool.Return(first);
+        pool.Return(second);
+
+        (TestPoolable obj, bool isCacheHit) = pool.GetWithInfo<TestPoolable>();
+
+        Assert.True(isCacheHit);
+        Assert.Same(second, obj);
+    }
 }

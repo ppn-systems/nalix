@@ -171,18 +171,6 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     internal (T obj, bool isCacheHit) GetWithInfoFast<T>(int id) where T : IPoolable, new()
     {
-        // Try the fast-path thread-local slot first (only when enabled)
-        if (_threadCacheDepth > 0)
-        {
-            T? localObj = ThreadLocalCache<T>.TryPop(this);
-            if (localObj != null)
-            {
-                MarkRented(localObj);
-                this.CountRented();
-                return (localObj, true);
-            }
-        }
-
         /*
          * [Type-Sharded Retrieval]
          * We resolve the bucket for this specific type. Each type has its 
@@ -190,6 +178,18 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
          */
         TypePool? typePool = id < _typePoolsArray.Length ? _typePoolsArray[id] : null;
         typePool ??= this.InitializeTypePoolFast<T>(id);
+
+        // Try the fast-path thread-local slot first (only when enabled)
+        if (_threadCacheDepth > 0)
+        {
+            T? localObj = ThreadLocalCache<T>.TryPop(this, typePool.ClearGeneration);
+            if (localObj != null)
+            {
+                MarkRented(localObj);
+                this.CountRented();
+                return (localObj, true);
+            }
+        }
 
         // Rent from the bucket when possible; otherwise create a fresh instance.
         if (typePool.TryPop(out IPoolable? obj) && obj != null)
@@ -208,14 +208,27 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         return (newObj, false);
     }
 
+    /// <summary>What happened to an object handed to <see cref="ReturnFast{T}(T, int)"/>.</summary>
+    internal enum ReturnOutcome
+    {
+        /// <summary>The object was stored for reuse.</summary>
+        Retained,
+
+        /// <summary>The object was accepted but discarded because the pool is full.</summary>
+        Dropped,
+
+        /// <summary>The object was refused because it was not rented (for example, a double return).</summary>
+        Rejected,
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal bool ReturnFast<T>(T obj, int id) where T : IPoolable
+    internal ReturnOutcome ReturnFast<T>(T obj, int id) where T : IPoolable
     {
         if (!TryMarkReturned(obj))
         {
             _ = Interlocked.Increment(ref _totalRejectedReturns);
-            return false;
+            return ReturnOutcome.Rejected;
         }
 
         obj.ResetForPool();
@@ -230,14 +243,14 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             if (typePool.AvailableCount == 0 && typePool.TryPush(obj))
             {
                 this.CountReturned();
-                return true;
+                return ReturnOutcome.Retained;
             }
 
             // Then the fast-path thread-local slot.
-            if (ThreadLocalCache<T>.TryPush(this, obj))
+            if (ThreadLocalCache<T>.TryPush(this, obj, typePool.ClearGeneration))
             {
                 this.CountReturned();
-                return true;
+                return ReturnOutcome.Retained;
             }
         }
 
@@ -245,14 +258,14 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         if (typePool.TryPush(obj))
         {
             this.CountReturned();
-            return true;
+            return ReturnOutcome.Retained;
         }
 
         // Object was dropped because the pool is at MaxCapacity. The caller still gave it back, so it counts as
         // returned; otherwise ActiveRentals would grow by one for every drop.
         this.CountReturned();
         _ = Interlocked.Increment(ref _totalDropped);
-        return false;
+        return ReturnOutcome.Dropped;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(

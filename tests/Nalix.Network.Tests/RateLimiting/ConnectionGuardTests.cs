@@ -217,6 +217,46 @@ public sealed class ConnectionGuardTests
     }
 
     [Fact]
+    public void BanEndpoint_WithZeroDurationAfterPersistedBan_DoesNotRestoreBanAfterRestart()
+    {
+        using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();
+        storeScope.Options.Enabled = true;
+        storeScope.Options.StoreFileName = $"bans_guard_lift_{Guid.NewGuid():N}.bin";
+        string path = System.IO.Path.Combine(Nalix.Environment.IO.Directories.DataDirectory, storeScope.Options.StoreFileName);
+
+        ConnectionQuotaOptions options = new() { MaxConnectionsPerIpAddress = 10 };
+        IPAddress address = GetUniqueIp();
+        IPEndPoint endpoint = new(address, 12345);
+
+        try
+        {
+            using (ConnectionGuard guard = new(options))
+            {
+                guard.BanEndpoint(address, TimeSpan.FromHours(24));
+            }
+
+            using (ConnectionGuard guard = new(options))
+            {
+                guard.TryAccept(endpoint).Should().BeFalse("the 24 hour ban was persisted");
+                guard.BanEndpoint(address, TimeSpan.Zero);
+                guard.TryAccept(endpoint).Should().BeTrue("the ban was lifted");
+            }
+
+            using (ConnectionGuard guard = new(options))
+            {
+                guard.TryAccept(endpoint).Should().BeTrue("a lifted ban must stay lifted after a restart");
+            }
+        }
+        finally
+        {
+            if (System.IO.File.Exists(path))
+            {
+                System.IO.File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
     public void TryAccept_WhenIpBlacklistedInFile_ReturnsFalse()
     {
         using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();

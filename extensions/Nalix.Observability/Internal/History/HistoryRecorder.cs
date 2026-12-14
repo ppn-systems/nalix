@@ -23,6 +23,11 @@ internal sealed class HistoryRecorder : IDisposable
     private const string RecurringName = "observability.history";
 
     private readonly HistoryWriter _writer;
+
+    // Serializes Sample with Dispose: cancelling the recurring job does not wait for a tick already running, and a
+    // tick that reached the writer after Dispose would reopen the day file and leave it open.
+    private readonly Lock _gate = new();
+    private bool _disposed;
     private readonly RuntimeObservationTargets _targets;
     private readonly int _retentionDays;
     private char[] _path = new char[256];
@@ -97,24 +102,39 @@ internal sealed class HistoryRecorder : IDisposable
     /// <summary>Takes one sample at <paramref name="unixMs"/> and appends it.</summary>
     public void Sample(long unixMs)
     {
-        PRUNE(HistoryFormat.DayOf(unixMs));
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
 
-        using BufferLease payload = ObservationWriter.Write(_targets, out _);
-        _writer.Begin(unixMs);
-        _cpuMs = _cores = _allocated = double.NaN;
-        _bufferRents = _bufferBytesRented = _dispatchExecutions = _dispatchErrors = double.NaN;
-        _collections = 0;
+            PRUNE(HistoryFormat.DayOf(unixMs));
 
-        FLATTEN(payload.Span);
-        DERIVE(unixMs);
-        _writer.End();
+            using BufferLease payload = ObservationWriter.Write(_targets, out _);
+            _writer.Begin(unixMs);
+            _cpuMs = _cores = _allocated = double.NaN;
+            _bufferRents = _bufferBytesRented = _dispatchExecutions = _dispatchErrors = double.NaN;
+            _collections = 0;
+
+            FLATTEN(payload.Span);
+            DERIVE(unixMs);
+            _writer.End();
+        }
     }
 
     public void Dispose()
     {
         _job?.Dispose();
         _job = null;
-        _writer.Dispose();
+
+        // Waits for a sample that is already running, then stops later ones from touching the file.
+        lock (_gate)
+        {
+            _disposed = true;
+            _writer.Dispose();
+        }
+
         if (ReferenceEquals(Current, this))
         {
             Current = null;

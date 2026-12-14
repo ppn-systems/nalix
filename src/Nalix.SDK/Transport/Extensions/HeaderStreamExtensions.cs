@@ -332,6 +332,13 @@ public static class HeaderStreamExtensions
         {
             await client.SendAsync(request, encrypt, ct).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The caller cancelled: surface the cancellation as documented, not as a send failure.
+            _ = headerTcs.TrySetCanceled(ct);
+            _ = tcs1.TrySetCanceled(ct);
+            throw;
+        }
         catch (Exception sendEx) when (ExceptionClassifier.IsNonFatal(sendEx))
         {
             NetworkException wrapped = WrapSendFailure<THeader>(sendEx);
@@ -348,6 +355,14 @@ public static class HeaderStreamExtensions
         try
         {
             await client.SendAsync(request, encrypt, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The caller cancelled: surface the cancellation as documented, not as a send failure.
+            _ = headerTcs.TrySetCanceled(ct);
+            _ = tcs1.TrySetCanceled(ct);
+            _ = tcs2.TrySetCanceled(ct);
+            throw;
         }
         catch (Exception sendEx) when (ExceptionClassifier.IsNonFatal(sendEx))
         {
@@ -367,6 +382,15 @@ public static class HeaderStreamExtensions
         try
         {
             await client.SendAsync(request, encrypt, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The caller cancelled: surface the cancellation as documented, not as a send failure.
+            _ = headerTcs.TrySetCanceled(ct);
+            _ = tcs1.TrySetCanceled(ct);
+            _ = tcs2.TrySetCanceled(ct);
+            _ = tcs3.TrySetCanceled(ct);
+            throw;
         }
         catch (Exception sendEx) when (ExceptionClassifier.IsNonFatal(sendEx))
         {
