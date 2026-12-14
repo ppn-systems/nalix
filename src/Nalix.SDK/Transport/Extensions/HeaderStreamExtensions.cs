@@ -302,7 +302,25 @@ public static class HeaderStreamExtensions
             }
 
             bool endOfStream = item.IsEndOfStream;
-            if (isValid(item))
+            bool keep;
+            try
+            {
+                keep = isValid(item);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                // Fail the call now, as a throwing predicate does for a single response, instead of leaving it
+                // to time out. The item never reaches the buffer, so release it here.
+                if (item is IDisposable rejected)
+                {
+                    rejected.Dispose();
+                }
+
+                _ = tcs.TrySetException(ex);
+                return;
+            }
+
+            if (keep)
             {
                 buffer.Add(item);
             }
