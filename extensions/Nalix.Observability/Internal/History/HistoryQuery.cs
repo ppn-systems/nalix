@@ -27,8 +27,9 @@ internal static class HistoryQuery
     private static readonly JsonWriterOptions s_options = new() { Indented = false, SkipValidation = true };
 
     // Worst-case JSON bytes per bucket: one time value plus avg and max for every metric.
+    // A float is written in up to 15 characters (e.g. -1.02125844E-22), plus the separating comma.
     private const int BytesPerTime = 15;
-    private const int BytesPerValue = 13;
+    private const int BytesPerValue = 16;
 
     /// <summary>
     /// Lowers <paramref name="points"/> so a series response for <paramref name="metricCount"/> metrics stays within
