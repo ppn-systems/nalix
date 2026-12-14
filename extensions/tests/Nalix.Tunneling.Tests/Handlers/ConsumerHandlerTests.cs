@@ -110,6 +110,26 @@ public sealed class ConsumerHandlerTests
     }
 
     [Fact]
+    public async Task TunnelConnect_WhenSuccessAckSendFails_DisconnectsProviderDataConnection()
+    {
+        Harness harness = new();
+        _ = harness.Providers.TryRegister(3, harness.Provider);
+        FakeConnection consumer = new();
+        FakeConnection providerData = new();
+        FakePacketSender consumerSender = new() { FailWith = new InvalidOperationException("consumer gone") };
+        FakePacketContext<TunnelConnect> context = new(new TunnelConnect { ChannelId = 3 }, consumer, consumerSender);
+        Task pending = CreateHandler(harness).HandleConnectAsync(context).AsTask();
+        await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
+
+        TunnelRequest request = DecryptTunnelRequest(harness.Provider);
+        _ = harness.Tunnels.Resolve(TunnelRegistry.ComputeTunnelId(request.Token), providerData);
+        await pending.WaitAsync(s_wait);
+
+        Assert.True(providerData.Disconnected);
+        Assert.Equal(0, harness.Sessions.Count);
+    }
+
+    [Fact]
     public async Task TunnelConnect_WhenTunnelRequestSendFails_ReleasesPendingSlotAndAcksProviderTimeout()
     {
         // No negotiated cipher on the provider: the encrypted TUNNEL_REQUEST send throws.

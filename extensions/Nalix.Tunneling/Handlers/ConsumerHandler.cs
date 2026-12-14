@@ -135,7 +135,21 @@ public sealed class ConsumerHandler
         }
 
         // 5. Send success ACK to consumer
-        await SendAsync(context, true, 0).ConfigureAwait(false);
+        try
+        {
+            await SendAsync(context, true, 0).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            if (_logger != null && _logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug(ex, "[Tunneling.ConsumerHandler] connect-ack-send-failed consumer={ConsumerId} channel={ChannelId}", consumerConnection.ConnectionId, channelId);
+            }
+
+            // The consumer never learns the tunnel is up and no session will pipe it, so close the provider's data connection.
+            providerDataConnection.Disconnect("tunnel-connect-ack-failed");
+            return;
+        }
 
         // 6. Create TunnelSession and start piping
         TunnelSession session = new(consumerConnection, _options, _sessionRegistry, _logger);

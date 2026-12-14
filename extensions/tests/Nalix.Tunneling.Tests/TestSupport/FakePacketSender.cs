@@ -16,6 +16,9 @@ internal sealed class FakePacketSender : IPacketSender
 {
     public List<IPacket> Sent { get; } = [];
 
+    /// <summary>When set, every send throws this exception instead of recording the packet.</summary>
+    public System.Exception? FailWith { get; set; }
+
     public void Initialize<TPacket>(IPacketContext<TPacket> context) where TPacket : IPacket { }
 
     public ValueTask SendAsync(IPacket packet, CancellationToken ct = default)
@@ -38,11 +41,19 @@ internal sealed class FakePacketSender : IPacketSender
 
     public void ResetForPool() => this.Sent.Clear();
 
-    private void Record(IPacket packet) => this.Sent.Add(packet switch
+    private void Record(IPacket packet)
     {
-        TunnelConnectAck ack => new TunnelConnectAck { Success = ack.Success, Reason = ack.Reason },
-        TunnelProvideAck ack => new TunnelProvideAck { Success = ack.Success, Reason = ack.Reason },
-        TunnelRequest request => new TunnelRequest { Token = request.Token },
-        _ => packet,
-    });
+        if (this.FailWith is not null)
+        {
+            throw this.FailWith;
+        }
+
+        this.Sent.Add(packet switch
+        {
+            TunnelConnectAck ack => new TunnelConnectAck { Success = ack.Success, Reason = ack.Reason },
+            TunnelProvideAck ack => new TunnelProvideAck { Success = ack.Success, Reason = ack.Reason },
+            TunnelRequest request => new TunnelRequest { Token = request.Token },
+            _ => packet,
+        });
+    }
 }
