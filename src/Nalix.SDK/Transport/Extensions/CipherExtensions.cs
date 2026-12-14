@@ -53,7 +53,8 @@ public static class CipherExtensions
         // We reuse the existing 'Control' packet to avoid creating a dedicated cipher packet.
         // Since CIPHER_UPDATE does not use the 'Reason' field, we safely cast our 1-byte 
         // CipherSuiteType into the 2-bytes ProtocolReason to carry it over the wire.
-        Control req = session.NewControl(ControlType.CIPHER_UPDATE)
+        // Both the request and the ACK come from the packet pool; return them whether the update succeeds or not.
+        using Control req = session.NewControl(ControlType.CIPHER_UPDATE)
             .WithSeq(seq)
             .WithReason((ProtocolReason)cipherSuite)
             .Build();
@@ -72,7 +73,7 @@ public static class CipherExtensions
         // 3. Await Server's ACK (Which will be encrypted with New Cipher)
         try
         {
-            _ = await PacketAwaiter.AwaitAsync<Control>(
+            using Control ack = await PacketAwaiter.AwaitAsync<Control>(
                 session,
                 predicate: p => p.Type == ControlType.CIPHER_UPDATE_ACK && p.SequenceId == seq,
                 timeoutMs: timeoutMs,
