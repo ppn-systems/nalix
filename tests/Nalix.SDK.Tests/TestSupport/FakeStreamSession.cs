@@ -70,9 +70,10 @@ internal sealed class FakeStreamSession : TransportSession
         return Task.CompletedTask;
     }
 
-    public void Emit(NullableStreamItem response)
+    public void Emit(IPacket response) => this.Emit(response.Serialize());
+
+    public void Emit(byte[] data)
     {
-        byte[] data = response.Serialize();
         using BufferLease lease = BufferLease.CopyFrom(data);
         this.OnMessageReceived?.Invoke(this, lease);
     }

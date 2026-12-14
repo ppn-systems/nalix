@@ -99,6 +99,10 @@ public static class StreamExtensions
                 return;
             }
 
+            // Read the end flag before the chunk is handed off: once it is in the channel the caller owns it
+            // and may already have disposed it (resetting the flag) by the time this thread looks again.
+            bool endOfStream = chunk.IsEndOfStream;
+
             // Write the chunk to the channel
             if (!channel.Writer.TryWrite(chunk))
             {
@@ -107,7 +111,7 @@ public static class StreamExtensions
             }
 
             // If this is the final chunk, complete the channel
-            if (chunk.IsEndOfStream)
+            if (endOfStream)
             {
                 _ = channel.Writer.TryComplete();
             }
