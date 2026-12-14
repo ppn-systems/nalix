@@ -148,4 +148,27 @@ public sealed class HistoryQueryTests : IDisposable
         Assert.True(json.RootElement.GetProperty("truncated").GetBoolean());
         Assert.InRange(json.RootElement.GetProperty(RuntimeObservationHistory.Metrics).GetArrayLength(), 1, 1_999);
     }
+
+    [Fact]
+    public void Catalog_WhenMetricNamesNeedJsonEscaping_StaysWithinBudget()
+    {
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            writer.Begin(HistoryTestSupport.Day);
+            for (int i = 0; i < 2_000; i++)
+            {
+                // '+' (nested type names) is written as \u002B: six bytes for one character.
+                writer.Write("Instances.Outer+Inner+Type+Name+" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), i);
+            }
+
+            writer.End();
+        }
+
+        using HistoryRecorder recorder = _directory.CreateRecorder();
+        using BufferLease lease = HistoryQuery.Catalog(recorder, HistoryTestSupport.Day, HistoryTestSupport.Day + 1_000, 16 * 1024);
+        using JsonDocument json = JsonDocument.Parse(lease.Memory);
+
+        Assert.True(lease.Length <= 16 * 1024, $"catalog is {lease.Length} bytes");
+        Assert.True(json.RootElement.GetProperty("truncated").GetBoolean());
+    }
 }
