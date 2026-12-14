@@ -863,6 +863,41 @@ public sealed partial class TaskManagerTests : IDisposable
 
         Assert.True(manager.ConcurrencyLimitRatio < 1.0);
     }
+
+    [Fact]
+    public async Task ScheduleWorker_WhenDynamicAdjustmentEnabledWithSingleWorkerSlot_RunsUserWorker()
+    {
+        // The concurrency monitor runs for the manager's whole lifetime. It must not hold one of the
+        // MaxWorkers slots, or with MaxWorkers = 1 no user worker could ever start.
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            DynamicAdjustmentEnabled = true,
+            CpuWarmupDuration = TimeSpan.Zero,
+            ObservingInterval = TimeSpan.FromMilliseconds(40),
+            ThresholdHighCpu = 90.0,
+            ThresholdLowCpu = 5.0,
+            MaxWorkers = 1
+        });
+
+        typeof(TaskManager)
+            .GetProperty("CpuUsageSampler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(manager, (Func<double>)(static () => 50.0));
+
+        TaskCompletionSource ran = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = manager.ScheduleWorker(
+            "user.single-slot",
+            "user",
+            (_, _) =>
+            {
+                _ = ran.TrySetResult();
+                return ValueTask.CompletedTask;
+            },
+            new WorkerOptions { RetainFor = TimeSpan.Zero });
+
+        Task finished = await Task.WhenAny(ran.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+
+        Assert.Same(ran.Task, finished);
+    }
     [Fact]
     public async Task CancelAllWorkers_ConcurrentWithGroupSchedule_NeverEmitsGateObjectDisposedError()
     {
