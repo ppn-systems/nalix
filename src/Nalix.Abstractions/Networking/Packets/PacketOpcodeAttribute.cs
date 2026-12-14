@@ -48,7 +48,13 @@ public sealed class PacketOpcodeAttribute : Attribute
             throw new ArgumentException("The opcode value must be an enum value.", nameof(opcode));
         }
 
-        ulong value = Convert.ToUInt64(opcode, CultureInfo.InvariantCulture);
+        // Convert through a signed type first: Convert.ToUInt64 throws OverflowException for a negative value of a
+        // signed enum (for example an enum : short member of -1) instead of reporting an out-of-range opcode.
+        Type underlying = Enum.GetUnderlyingType(opcodeType);
+        bool isSigned = underlying == typeof(sbyte) || underlying == typeof(short) ||
+                        underlying == typeof(int) || underlying == typeof(long);
+        bool isNegative = isSigned && Convert.ToInt64(opcode, CultureInfo.InvariantCulture) < 0;
+        ulong value = isNegative ? ulong.MaxValue : Convert.ToUInt64(opcode, CultureInfo.InvariantCulture);
 
         if (value > ushort.MaxValue)
         {
