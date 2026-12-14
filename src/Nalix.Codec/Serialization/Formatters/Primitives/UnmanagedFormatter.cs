@@ -131,13 +131,21 @@ internal sealed partial class UnmanagedFormatter<
     /// </summary>
     /// <param name="reader">The <see cref="DataReader"/> to read from.</param>
     /// <returns>The unmanaged value read from the buffer.</returns>
-    /// <exception cref="SerializationFailureException">Thrown when the reader does not contain enough bytes for the unmanaged payload.</exception>
+    /// <remarks>When the reader does not contain enough bytes, the reader is marked as failed and <c>default</c> is returned.</remarks>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: System.Diagnostics.CodeAnalysis.NotNull]
     public T Deserialize(ref DataReader reader)
     {
         int size = System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+
+        // Poison like the other read paths instead of letting GetSpanReference throw, so a truncated payload makes
+        // PacketRegistry.TryDeserialize return false rather than throw.
+        if (reader.BytesRemaining < size)
+        {
+            SerializationDiagnostics.Poison(ref reader, "Out of bounds read");
+            return default!;
+        }
 
         if (size == sizeof(byte))
         {
