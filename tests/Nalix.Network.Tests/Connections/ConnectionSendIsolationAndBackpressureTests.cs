@@ -254,7 +254,67 @@ public sealed class ConnectionSendIsolationAndBackpressureTests : IDisposable
         }
     }
 
-    private (Connection Connection, Socket Client) CreateConnectionPair()
+    [Theory]
+    [InlineData(30_000)] // one frame
+    [InlineData(60_000)] // fragmented
+    public async Task SendAsync_WhenSocketWriteBlocksPastSendTimeoutMs_ThrowsTimeoutException(int payloadSize)
+    {
+        NetworkSocketOptions options = ConfigurationManager.Instance.Get<NetworkSocketOptions>();
+        int originalTimeout = options.SendTimeoutMs;
+        options.SendTimeoutMs = 300;
+        try
+        {
+            // The client never reads, so the server's socket write blocks once the small buffers fill up.
+            (Connection connection, _) = CreateConnectionPair(smallBuffers: true);
+            byte[] payload = new byte[payloadSize];
+
+            Func<Task> fill = async () =>
+            {
+                for (int i = 0; i < 2_000; i++)
+                {
+                    await connection.Transport.SendAsync(payload).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+            };
+
+            _ = await fill.Should().ThrowExactlyAsync<TimeoutException>();
+        }
+        finally
+        {
+            options.SendTimeoutMs = originalTimeout;
+        }
+    }
+
+    [Theory]
+    [InlineData(30_000)] // one frame
+    [InlineData(60_000)] // fragmented
+    public async Task SendAsync_WhenCallerCancelsBlockedSocketWrite_ThrowsOperationCanceledException(int payloadSize)
+    {
+        NetworkSocketOptions options = ConfigurationManager.Instance.Get<NetworkSocketOptions>();
+        int originalTimeout = options.SendTimeoutMs;
+        options.SendTimeoutMs = 0;
+        try
+        {
+            (Connection connection, _) = CreateConnectionPair(smallBuffers: true);
+            byte[] payload = new byte[payloadSize];
+            using CancellationTokenSource cts = new(TimeSpan.FromMilliseconds(500));
+
+            Func<Task> fill = async () =>
+            {
+                for (int i = 0; i < 2_000; i++)
+                {
+                    await connection.Transport.SendAsync(payload, cts.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+            };
+
+            _ = await fill.Should().ThrowAsync<OperationCanceledException>();
+        }
+        finally
+        {
+            options.SendTimeoutMs = originalTimeout;
+        }
+    }
+
+    private (Connection Connection, Socket Client) CreateConnectionPair(bool smallBuffers = false)
     {
         Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         _resources.Add(listener);
@@ -263,10 +323,19 @@ public sealed class ConnectionSendIsolationAndBackpressureTests : IDisposable
 
         Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         _resources.Add(client);
+        if (smallBuffers)
+        {
+            client.ReceiveBufferSize = 4096;
+        }
+
         client.Connect((IPEndPoint)listener.LocalEndPoint!);
 
         Socket server = listener.Accept();
         _resources.Add(server);
+        if (smallBuffers)
+        {
+            server.SendBufferSize = 4096;
+        }
 
         Connection connection = new(server, new StubOpCodeExtractor());
         _resources.Add(connection);
