@@ -1,10 +1,14 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Runtime.Loader;
 using Nalix.Analyzers.Generators;
 using Nalix.Analyzers.Tests.TestSupport;
+using Nalix.Environment.Configuration.Binding;
 using Xunit;
 
 namespace Nalix.Analyzers.Tests.Generators;
@@ -130,6 +134,60 @@ public sealed class ConfigurationGeneratorTests
         Assert.Contains("Ratio must be between 0.5 and 1.5.", generated.Text);
 
         GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Fact]
+    public void Generate_ConfigDerivedFromAnotherConfig_ChainsToInheritedBinding()
+    {
+        const string source = """
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.Inherited;
+
+            public partial class ServerConfig : ConfigurationLoader
+            {
+                public int Port { get; set; } = 1;
+            }
+
+            public sealed partial class GameServerConfig : ServerConfig
+            {
+                public string Name { get; set; } = "game";
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string derived = result.GeneratedSources.Single(static s => s.HintName.Contains("GameServerConfig")).Text;
+        Assert.Contains("base.BindProperties(configFile, section);", derived);
+        Assert.Contains("base.ValidateDataAnnotations();", derived);
+
+        // Clone goes through CopyPropertiesTo: the inherited Port must be copied along with the class's own Name.
+        using MemoryStream image = new();
+        Assert.True(result.OutputCompilation.Emit(image).Success);
+        image.Position = 0;
+
+        AssemblyLoadContext context = new(nameof(Generate_ConfigDerivedFromAnotherConfig_ChainsToInheritedBinding), isCollectible: true);
+        try
+        {
+            Type configType = context.LoadFromStream(image).GetType("GenHarness.Config.Inherited.GameServerConfig", throwOnError: true)!;
+            ConfigurationLoader original = (ConfigurationLoader)Activator.CreateInstance(configType)!;
+            configType.GetProperty("Port")!.SetValue(original, 42);
+            configType.GetProperty("Name")!.SetValue(original, "lobby");
+
+            object clone = typeof(ConfigurationLoader).GetMethod(nameof(ConfigurationLoader.Clone))!
+                .MakeGenericMethod(configType)
+                .Invoke(original, null)!;
+
+            Assert.Equal(42, configType.GetProperty("Port")!.GetValue(clone));
+            Assert.Equal("lobby", configType.GetProperty("Name")!.GetValue(clone));
+        }
+        finally
+        {
+            context.Unload();
+        }
     }
 
     [Fact]
