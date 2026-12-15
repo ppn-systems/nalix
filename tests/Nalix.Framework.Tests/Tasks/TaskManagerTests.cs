@@ -671,6 +671,67 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task CancelWorker_WhenWorkerStillQueued_IsRemovedOnceItsRetentionExpires()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(1),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 1
+        });
+        TaskCompletionSource<bool> blockerStarted = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> releaseBlocker = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> probeRan = TaskManagerTestHost.CreateCompletionSource<bool>();
+
+        try
+        {
+            _ = manager.ScheduleWorker(
+                "worker.queued-retained.blocker",
+                "group-queued-retained",
+                async (ctx, ct) =>
+                {
+                    _ = blockerStarted.TrySetResult(true);
+                    _ = await releaseBlocker.Task.WaitAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+                });
+
+            _ = await blockerStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            IWorkerHandle queued = manager.ScheduleWorker(
+                "worker.queued-retained.cancelled",
+                "group-queued-retained",
+                (_, _) => ValueTask.CompletedTask,
+                new WorkerOptions { RetainFor = TimeSpan.FromMilliseconds(10) });
+
+            _ = manager.ScheduleWorker("worker.queued-retained.probe", "group-queued-retained-probe", (_, _) =>
+            {
+                _ = probeRan.TrySetResult(true);
+                return ValueTask.CompletedTask;
+            });
+
+            manager.CancelWorker(queued.Id);
+            _ = releaseBlocker.TrySetResult(true);
+
+            _ = await probeRan.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            // A worker cancelled before it ran is finished, so the periodic cleanup must release it
+            // once its retention window passes instead of keeping it forever.
+            DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+            while (manager.TryGetWorker(queued.Id, out _) && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(100);
+            }
+
+            Assert.False(manager.TryGetWorker(queued.Id, out _));
+            Assert.False(queued.IsRunning);
+            Assert.Equal(0, queued.TotalRuns);
+        }
+        finally
+        {
+            _ = releaseBlocker.TrySetResult(true);
+        }
+    }
+
+    [Fact]
     public void CancelWorker_WhenWorkerDoesNotExist_DoesNotThrow()
     {
         using TaskManager manager = this.CreateManager();

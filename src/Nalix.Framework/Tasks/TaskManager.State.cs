@@ -227,6 +227,19 @@ public partial class TaskManager
         }
 
         /// <summary>
+        /// Marks a worker that was cancelled before it ever ran as finished, without counting a run,
+        /// so retention and cleanup can release it like any other completed worker.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public void MarkCancelledBeforeStart()
+        {
+            this.IsRunning = false;
+            long ticks = DateTimeOffset.UtcNow.UtcDateTime.Ticks;
+            _ = Interlocked.Exchange(ref _completedUtcTicks, ticks);
+            _ = Interlocked.Exchange(ref _lastHeartbeatUtcTicks, ticks);
+        }
+
+        /// <summary>
         /// Completes <see cref="Completion"/> for a worker that will never start, so group waits do not hang.
         /// </summary>
         public void MarkNeverStarted() => _ = _taskAssigned.TrySetResult(System.Threading.Tasks.Task.CompletedTask);
