@@ -346,7 +346,9 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
             static async ValueTask AWAIT(ValueTask<SocketConnection.SendResult> vt)
             {
                 SocketConnection.SendResult result = await vt.ConfigureAwait(false);
-                if (result != SocketConnection.SendResult.Success)
+                if (result is not (SocketConnection.SendResult.Success
+                                or SocketConnection.SendResult.PeerClosed
+                                or SocketConnection.SendResult.Aborted))
                 {
                     throw SEND_FAILURE(result);
                 }
@@ -421,8 +423,11 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
 
         static async ValueTask AWAIT_SEND_ASYNC(ValueTask<SocketConnection.SendResult> vt)
         {
+            // Same as the synchronous completion: the connection is already closed/closing, so swallow the error.
             SocketConnection.SendResult result = await vt.ConfigureAwait(false);
-            if (result != SocketConnection.SendResult.Success)
+            if (result is not (SocketConnection.SendResult.Success
+                            or SocketConnection.SendResult.PeerClosed
+                            or SocketConnection.SendResult.Aborted))
             {
                 throw SEND_FAILURE(result);
             }
