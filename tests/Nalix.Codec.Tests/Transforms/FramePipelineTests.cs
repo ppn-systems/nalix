@@ -149,6 +149,22 @@ public sealed class FramePipelineTests
     }
 
     [Fact]
+    public void ProcessOutbound_WhenHeaderOnlyFrameMeetsZeroThreshold_SendsFrameUncompressed()
+    {
+        using BufferLease src = BufferLease.Rent(FrameTransformer.Offset);
+        src.CommitLength(FrameTransformer.Offset);
+        src.Span.Clear();
+        src.Span.AsHeaderRef() = new PacketHeader { OpCode = 0x7A01, Flags = PacketFlags.NONE };
+        byte[] expected = src.Span.ToArray();
+
+        IBufferLease outbound = src;
+        FramePipeline.ProcessOutbound(ref outbound, true, 0, false, default, null, CipherSuiteType.None);
+
+        Assert.Same(src, outbound);
+        Assert.Equal(expected, outbound.Span.ToArray());
+    }
+
+    [Fact]
     public void ProcessOutbound_WhenOnlyCompressingCompressiblePayload_SetsCompressedFlagAndRoundTrips()
     {
         byte[] originalPayload = new byte[2048];
