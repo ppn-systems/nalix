@@ -4,6 +4,7 @@
 using System;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
+using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
@@ -15,6 +16,7 @@ using Nalix.Environment.Memory;
 using Nalix.Runtime.Internal.Compilation;
 using Nalix.Tunneling.Handlers;
 using Nalix.Tunneling.Tests.TestSupport;
+using NSubstitute;
 
 namespace Nalix.Tunneling.Tests.Handlers;
 
@@ -98,15 +100,15 @@ public sealed class ConsumerHandlerTests
     {
         Harness harness = new();
         _ = harness.Providers.TryRegister(3, harness.Provider);
-        FakeConnection providerData = new();
-        Task pending = StartConnectAsync(harness, new FakeConnection());
+        IConnection providerData = CreateSocketBackedConnection();
+        Task pending = StartConnectAsync(harness, CreateSocketBackedConnection());
         await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
 
         TunnelRequest request = DecryptTunnelRequest(harness.Provider);
         _ = harness.Tunnels.Resolve(TunnelRegistry.ComputeTunnelId(request.Token), providerData);
         await pending.WaitAsync(s_wait);
 
-        Assert.True(providerData.Disconnected);
+        providerData.Received().Disconnect(Arg.Any<string?>());
     }
 
     [Fact]
@@ -114,10 +116,9 @@ public sealed class ConsumerHandlerTests
     {
         Harness harness = new();
         _ = harness.Providers.TryRegister(3, harness.Provider);
-        FakeConnection consumer = new();
-        FakeConnection providerData = new();
+        IConnection providerData = CreateSocketBackedConnection();
         FakePacketSender consumerSender = new() { FailWith = new InvalidOperationException("consumer gone") };
-        FakePacketContext<TunnelConnect> context = new(new TunnelConnect { ChannelId = 3 }, consumer, consumerSender);
+        FakePacketContext<TunnelConnect> context = new(new TunnelConnect { ChannelId = 3 }, CreateSocketBackedConnection(), consumerSender);
         Task pending = CreateHandler(harness).HandleConnectAsync(context).AsTask();
         await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
 
@@ -125,8 +126,49 @@ public sealed class ConsumerHandlerTests
         _ = harness.Tunnels.Resolve(TunnelRegistry.ComputeTunnelId(request.Token), providerData);
         await pending.WaitAsync(s_wait);
 
-        Assert.True(providerData.Disconnected);
+        providerData.Received().Disconnect(Arg.Any<string?>());
         Assert.Equal(0, harness.Sessions.Count);
+    }
+
+    [Fact]
+    public async Task TunnelConnect_WhenConsumerTransportIsNotSocketBacked_AcksTransportUnsupported()
+    {
+        Harness harness = new();
+        _ = harness.Providers.TryRegister(3, harness.Provider);
+        IConnection providerData = CreateSocketBackedConnection();
+        FakePacketSender consumerSender = new();
+        Task pending = CreateHandler(harness).HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, new FakeConnection(), consumerSender)).AsTask();
+        await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
+
+        TunnelRequest request = DecryptTunnelRequest(harness.Provider);
+        _ = harness.Tunnels.Resolve(TunnelRegistry.ComputeTunnelId(request.Token), providerData);
+        await pending.WaitAsync(s_wait);
+
+        providerData.Received().Disconnect(Arg.Any<string?>());
+        Assert.Equal(0, harness.Sessions.Count);
+        TunnelConnectAck ack = Assert.IsType<TunnelConnectAck>(Assert.Single(consumerSender.Sent));
+        Assert.False(ack.Success);
+        Assert.Equal(5, ack.Reason);
+    }
+
+    [Fact]
+    public async Task TunnelConnect_WhenProviderDataTransportIsNotSocketBacked_AcksTransportUnsupported()
+    {
+        Harness harness = new();
+        _ = harness.Providers.TryRegister(3, harness.Provider);
+        FakeConnection providerData = new();
+        FakePacketSender consumerSender = new();
+        Task pending = CreateHandler(harness).HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, CreateSocketBackedConnection(), consumerSender)).AsTask();
+        await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
+
+        TunnelRequest request = DecryptTunnelRequest(harness.Provider);
+        _ = harness.Tunnels.Resolve(TunnelRegistry.ComputeTunnelId(request.Token), providerData);
+        await pending.WaitAsync(s_wait);
+
+        Assert.True(providerData.Disconnected);
+        TunnelConnectAck ack = Assert.IsType<TunnelConnectAck>(Assert.Single(consumerSender.Sent));
+        Assert.False(ack.Success);
+        Assert.Equal(5, ack.Reason);
     }
 
     [Fact]
@@ -147,7 +189,7 @@ public sealed class ConsumerHandlerTests
         Assert.Empty(provider.FakeTcp.SentMessages);
     }
 
-    private static Task StartConnectAsync(Harness harness, FakeConnection consumer)
+    private static Task StartConnectAsync(Harness harness, IConnection consumer)
     {
         FakePacketContext<TunnelConnect> context = new(new TunnelConnect { ChannelId = 3 }, consumer, new FakePacketSender());
         return CreateHandler(harness).HandleConnectAsync(context).AsTask();
@@ -158,6 +200,16 @@ public sealed class ConsumerHandlerTests
         TunnelRequest request = DecryptTunnelRequest(harness.Provider);
         _ = harness.Tunnels.Resolve(TunnelRegistry.ComputeTunnelId(request.Token), new FakeConnection());
         await pending.WaitAsync(s_wait);
+    }
+
+    // A connection whose transport can hand over its raw socket; unwrapping it fails, so no pipe ever starts.
+    private static IConnection CreateSocketBackedConnection()
+    {
+        IConnection connection = Substitute.For<IConnection>();
+        IConnection.ISocketTransport transport = Substitute.For<IConnection.ISocketTransport>();
+        _ = transport.Unwrap().Returns(_ => throw new InvalidOperationException("socket not available in tests"));
+        _ = connection.Transport.Returns(transport);
+        return connection;
     }
 
     // The provider's control connection has a negotiated cipher; TUNNEL_REQUEST is refused without one.
