@@ -48,8 +48,17 @@ public sealed partial class PacketHandlerGenerator : IIncrementalGenerator
         string classFullName = controller.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         string name = controller.Name;
         bool isStatic = controller.IsStatic;
-        string namespaceName = controller.ContainingNamespace.ToDisplayString();
+        // The global namespace displays as "<global namespace>", which is not a declarable name.
+        string namespaceName = controller.ContainingNamespace.IsGlobalNamespace ? "" : controller.ContainingNamespace.ToDisplayString();
         string generatedNamespace = SourceGenNamespaces.Get(controller);
+
+        // The [Inject] partial must reopen every type the controller is nested in (outermost first), or it declares
+        // an unrelated top-level class of the same name.
+        ImmutableArray<string>.Builder containingTypes = ImmutableArray.CreateBuilder<string>();
+        for (INamedTypeSymbol? container = controller.ContainingType; container is not null; container = container.ContainingType)
+        {
+            containingTypes.Insert(0, SerializationMember.AccessName(container));
+        }
 
         List<ISymbol> injectedMembers = [.. controller.GetMembers().Where(m => (m is IFieldSymbol || m is IPropertySymbol) && m.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == KnownNames.InjectAttributeMetadataName))];
         bool hasInjectedFields = injectedMembers.Count > 0;
@@ -228,7 +237,7 @@ public sealed partial class PacketHandlerGenerator : IIncrementalGenerator
         }
 
         return new ControllerModel(
-            classFullName, name, isStatic, namespaceName, generatedNamespace,
+            classFullName, name, isStatic, namespaceName, generatedNamespace, containingTypes.ToImmutable(),
             hasInjectedFields, injectedAssignments.ToImmutable(), methods.ToImmutable(),
             diagnostics.ToImmutable());
     }

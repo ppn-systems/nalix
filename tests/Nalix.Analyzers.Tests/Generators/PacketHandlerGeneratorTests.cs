@@ -64,6 +64,67 @@ public sealed class PacketHandlerGeneratorTests
         Assert.DoesNotContain("PacketPermissionAttribute((global::Nalix.Abstractions.Security.PermissionLevel)100,", text);
     }
 
+    private static string InjectedController(string namespaceLine, string containerOpen, string containerClose) => $$"""
+        using System.Threading.Tasks;
+        using Nalix.Abstractions.Injection;
+        using Nalix.Abstractions.Networking.Packets;
+        using Nalix.Codec.DataFrames;
+        {{namespaceLine}}
+
+        public sealed class InjectedService
+        {
+        }
+
+        [Packet]
+        public sealed partial class InjectPacket : PacketBase<InjectPacket>, IPacketStaticOpcode
+        {
+            public static ushort StaticOpCode => 0x00FD;
+        }
+
+        {{containerOpen}}
+        [PacketHandler("Harness")]
+        public sealed partial class InjectedHandlers
+        {
+            [Inject]
+            private InjectedService _service = null!;
+
+            [PacketOpcode(0x00FE)]
+            public ValueTask<InjectPacket> HandleAsync(IPacketContext<InjectPacket> context) => default;
+        }
+        {{containerClose}}
+        """;
+
+    private static string GeneratedInjectPartial(string source)
+    {
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(
+            [new PacketHandlerGenerator(), new PacketSchemaGenerator(), new PacketRegistryGenerator()], source);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        return Assert.Single(result.GeneratedSources.Where(static s => s.HintName.EndsWith("_Inject.g.cs", System.StringComparison.Ordinal))).Text;
+    }
+
+    [Fact]
+    public void Generate_InjectedControllerInGlobalNamespace_OmitsNamespaceDeclaration()
+    {
+        string text = GeneratedInjectPartial(InjectedController("", "", ""));
+
+        Assert.DoesNotContain("namespace", text);
+        Assert.Contains("partial class InjectedHandlers", text);
+    }
+
+    [Fact]
+    public void Generate_InjectedControllerNestedInClass_ReopensContainingType()
+    {
+        string text = GeneratedInjectPartial(InjectedController(
+            "namespace GenHarness.Handlers;", "public static partial class Outer\n{", "}"));
+
+        Assert.Contains("namespace GenHarness.Handlers", text);
+        Assert.Contains("partial class Outer", text);
+        Assert.True(
+            text.IndexOf("partial class Outer", System.StringComparison.Ordinal)
+                < text.IndexOf("partial class InjectedHandlers", System.StringComparison.Ordinal),
+            text);
+    }
+
     private static string Handler(string attributes) => $$"""
         using System.Threading.Tasks;
         using Nalix.Abstractions.Networking.Packets;

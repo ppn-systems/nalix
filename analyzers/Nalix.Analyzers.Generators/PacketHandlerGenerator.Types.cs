@@ -148,6 +148,9 @@ public sealed partial class PacketHandlerGenerator
         public bool IsStatic { get; }
         public string NamespaceName { get; }
         public string GeneratedNamespace { get; }
+
+        // Not compared in Equals: the containing type names are already part of FullyQualifiedName.
+        public ImmutableArray<string> ContainingTypes { get; }
         public bool HasInjectedFields { get; }
         public ImmutableArray<string> InjectedMembersAssignments { get; }
         public ImmutableArray<HandlerMethodModel> Methods { get; }
@@ -155,7 +158,7 @@ public sealed partial class PacketHandlerGenerator
 
         public ControllerModel(
             string fullyQualifiedName, string name, bool isStatic, string namespaceName,
-            string generatedNamespace, bool hasInjectedFields,
+            string generatedNamespace, ImmutableArray<string> containingTypes, bool hasInjectedFields,
             ImmutableArray<string> injectedMembersAssignments,
             ImmutableArray<HandlerMethodModel> methods,
             ImmutableArray<Diagnostic> diagnostics)
@@ -165,6 +168,7 @@ public sealed partial class PacketHandlerGenerator
             this.IsStatic = isStatic;
             this.NamespaceName = namespaceName;
             this.GeneratedNamespace = generatedNamespace;
+            this.ContainingTypes = containingTypes;
             this.HasInjectedFields = hasInjectedFields;
             this.InjectedMembersAssignments = injectedMembersAssignments;
             this.Methods = methods;
