@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Abstractions.Primitives;
@@ -66,6 +67,31 @@ public sealed class SessionPersistenceObserverTests
         captured.WasDisposedDuringSave.Should().BeFalse("SaveSessionAsync must receive a non-disposed snapshot even after the live connection is disposed");
         captured.ObservedSecret.Should().Be(expectedSecret, "SaveSessionAsync must observe the connection's Secret before Dispose zeroes it");
         captured.ObservedAttribute.Should().Be("preserved-value", "SaveSessionAsync must observe the connection's Attributes before Dispose returns them to the pool");
+    }
+
+    [Fact]
+    public void Observe_WhenDatagramConnectionUnregisters_DoesNotPersist()
+    {
+        byte[] secretBytes = new byte[32];
+        secretBytes[0] = 0x5A;
+        using DatagramWrapperConnection connection = new();
+        connection.Secret = new Bytes32(secretBytes);
+        connection.Level = PermissionLevel.USER;
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(connection, true);
+
+        using ConnectionHub hub = new();
+        bool saveCalled = false;
+        RecordingSessionService sessionService = new(() => saveCalled = true);
+        using SessionPersistenceObserver observer = new(hub, sessionService);
+
+        MethodInfo? onConnectionClosed = typeof(SessionPersistenceObserver).GetMethod(
+            "OnConnectionClosed",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        onConnectionClosed.Should().NotBeNull();
+
+        _ = onConnectionClosed!.Invoke(observer, [connection]);
+
+        saveCalled.Should().BeFalse("a datagram session is never resumed, so its snapshot would only take a slot in the session store");
     }
 
     [Fact]
@@ -133,6 +159,71 @@ public sealed class SessionPersistenceObserverTests
             => new(new SessionScope(null));
 
         public void Dispose() { }
+    }
+
+    private sealed class DatagramWrapperConnection : IConnection
+    {
+        private readonly FakeConnection _inner = new();
+        private readonly DatagramTransport _transport;
+
+        public DatagramWrapperConnection() => _transport = new DatagramTransport(_inner.FakeTcp);
+
+        public bool IsDisposed => _inner.IsDisposed;
+        public ulong ConnectionId => _inner.ConnectionId;
+        public string? UserId { get => _inner.UserId; set => _inner.UserId = value; }
+        public long UpTime => _inner.UpTime;
+        public long LastPingTime => _inner.LastPingTime;
+        public bool ExcludeFromIdleTimeout { get => _inner.ExcludeFromIdleTimeout; set => _inner.ExcludeFromIdleTimeout = value; }
+        public IOpCodeExtractor PacketClassifier => _inner.PacketClassifier;
+        public INetworkEndpoint NetworkEndpoint => _inner.NetworkEndpoint;
+        public IObjectMap<AttributeKey, object> Attributes => _inner.Attributes;
+        public ConcurrentDictionary<ushort, object> RateLimitCache => _inner.RateLimitCache;
+        public Bytes32 Secret { get => _inner.Secret; set => _inner.Secret = value; }
+        public PermissionLevel Level { get => _inner.Level; set => _inner.Level = value; }
+        public CipherSuiteType Algorithm { get => _inner.Algorithm; set => _inner.Algorithm = value; }
+        public IConnection.ITransport Transport => _transport;
+        public int ErrorCount => _inner.ErrorCount;
+        public int IdleTimeoutMs => _inner.IdleTimeoutMs;
+
+        public event EventHandler<IConnectionEventArgs>? ConnectionClosed
+        {
+            add => _inner.ConnectionClosed += value;
+            remove => _inner.ConnectionClosed -= value;
+        }
+
+        public event EventHandler<IConnectionEventArgs>? MessageProcessing
+        {
+            add => _inner.MessageProcessing += value;
+            remove => _inner.MessageProcessing -= value;
+        }
+
+        public event EventHandler<IConnectionEventArgs>? MessageProcessed
+        {
+            add => _inner.MessageProcessed += value;
+            remove => _inner.MessageProcessed -= value;
+        }
+
+        public void Disconnect(string? reason = null) => _inner.Disconnect(reason);
+        public void IncrementErrorCount() => _inner.IncrementErrorCount();
+        public void UpdateIdleTimeout(int newTimeoutMs) => _inner.UpdateIdleTimeout(newTimeoutMs);
+        public void Dispose() => _inner.Dispose();
+
+        private sealed class DatagramTransport(IConnection.ITransport inner) : IDatagramTransport
+        {
+            public TransportFraming Framing => inner.Framing;
+            public ISequenceCounter SendSequence => inner.SendSequence;
+            public ISequenceCounter ReceiveSequence => inner.ReceiveSequence;
+            public uint CurrentSendSequence => inner.CurrentSendSequence;
+            public uint CurrentReceiveSequence => inner.CurrentReceiveSequence;
+            public uint NextSendSequence() => inner.NextSendSequence();
+            public uint NextReceiveSequence() => inner.NextReceiveSequence();
+            public void Send(ReadOnlySpan<byte> message) => inner.Send(message);
+            public ValueTask SendAsync(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default) => inner.SendAsync(message, cancellationToken);
+            public ValueTask SendAsync(ReadOnlyMemory<byte> message, DeliveryMethod method, byte channel, CancellationToken cancellationToken = default) => inner.SendAsync(message, cancellationToken);
+            public IConnection.ITransport WithDelivery(DeliveryMethod method, byte channel) => this;
+            public void BeginReceive(CancellationToken cancellationToken = default) => inner.BeginReceive(cancellationToken);
+            public void UseFraming(TransportFraming framing) => inner.UseFraming(framing);
+        }
     }
 
     private sealed class ThrowOnAttributesConnection : IConnection
