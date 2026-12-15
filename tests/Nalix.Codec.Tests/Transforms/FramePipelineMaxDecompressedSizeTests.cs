@@ -6,6 +6,7 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
+using Nalix.Codec.LZ4;
 using Nalix.Codec.Options;
 using Nalix.Codec.Transforms;
 using Nalix.Environment.Configuration;
@@ -86,6 +87,18 @@ public sealed class FramePipelineMaxDecompressedSizeTests : IDisposable
 
             original.Dispose();
         }
+    }
+
+    [Fact]
+    public void TryGetDecompressedLength_WhenOriginalLengthExceedsMaxDecompressedSize_ReturnsFalse()
+    {
+        // A well-formed block header within the LZ4 block limit, but larger than the configured limit.
+        byte[] block = new byte[LZ4BlockHeader.Size + 256];
+        BitConverter.GetBytes(Limit * 2).CopyTo(block, 0);
+        BitConverter.GetBytes(block.Length).CopyTo(block, 4);
+
+        Assert.False(FrameTransformer.TryGetDecompressedLength(block, out int length));
+        Assert.Equal(0, length);
     }
 
     private static byte[] CreateKey()
