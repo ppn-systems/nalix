@@ -26,6 +26,7 @@ internal sealed class ReliableSender
     private readonly ulong[] _nextUnreliableSequenced;
     private readonly ulong[] _nextReliableOrdered;
     private readonly ulong[] _nextReliableSequenced;
+    private readonly ulong[] _nextOrderedToCharge;
     private readonly Queue<MessageGroup>[] _orderedGroups;
     private readonly bool[] _blocked;
     private readonly ulong[] _unackedReliable = new ulong[(int)(ReliableReceiver.ReliableWindow / 64)];
@@ -48,6 +49,7 @@ internal sealed class ReliableSender
         _nextUnreliableSequenced = new ulong[channels];
         _nextReliableOrdered = new ulong[channels];
         _nextReliableSequenced = new ulong[channels];
+        _nextOrderedToCharge = new ulong[channels];
         _orderedGroups = new Queue<MessageGroup>[channels];
         _blocked = new bool[channels];
 
@@ -129,6 +131,8 @@ internal sealed class ReliableSender
 
             if (group.Ordered)
             {
+                group.OrderStart = _nextReliableOrdered[channel];
+                group.OrderEnd = group.OrderStart + (ulong)chunks;
                 _orderedGroups[channel].Enqueue(group);
             }
         }
@@ -224,6 +228,8 @@ internal sealed class ReliableSender
 
         Array.Clear(_blocked);
         bool windowBlocked = false;
+        ulong waitingForOrder = 0; // Channels with an ordered message skipped for an earlier one.
+        bool orderUnblocked = false;
 
         for (int level = DatagramEngine.PriorityLevels - 1; level >= 0 && !full; level--)
         {
@@ -244,11 +250,24 @@ internal sealed class ReliableSender
                         continue;
                     }
                 }
+                else if (!_blocked[m.Channel] && this.WaitsForEarlierOrdered(m))
+                {
+                    // An earlier ordered message of this channel waits at a lower priority. It is charged first: a
+                    // later one charged ahead of it is held by the peer until it arrives and is released only
+                    // after it, so later messages filling the budget would leave it, and the channel, stuck.
+                    waitingForOrder |= 1UL << m.Channel;
+                    m = next;
+                    continue;
+                }
                 else if (_blocked[m.Channel] || !this.TryCharge(m, ref windowBlocked))
                 {
                     _blocked[m.Channel] = true;
                     m = next;
                     continue;
+                }
+                else if ((waitingForOrder & (1UL << m.Channel)) != 0 && m.Group!.Ordered)
+                {
+                    orderUnblocked = true; // A skipped message of this channel may be sendable now.
                 }
 
                 if (m.FrameSize > destination.Length - offset)
@@ -276,7 +295,7 @@ internal sealed class ReliableSender
         }
 
         // When everything left is blocked by flow control, wait for an acknowledgement or a new send.
-        if (!full)
+        if (!full && !orderUnblocked)
         {
             this.MayHaveSendable = false;
         }
@@ -414,10 +433,18 @@ internal sealed class ReliableSender
             _unreleasedTotal += group.Cost;
             _unreleasedBytes[group.Channel] += group.Cost;
             group.Charged = true;
+
+            if (group.Ordered)
+            {
+                _nextOrderedToCharge[group.Channel] = group.OrderEnd;
+            }
         }
 
         return true;
     }
+
+    private bool WaitsForEarlierOrdered(OutMessage m)
+        => m.Group is { Ordered: true, Charged: false } group && group.OrderStart != _nextOrderedToCharge[group.Channel];
 
     private void ReleaseOrderedHead(byte channel)
     {

@@ -76,6 +76,13 @@ internal sealed class MessageGroup
     public bool Charged;
     public bool Released;
     public bool Superseded;
+
+    /// <summary>The order index of an ordered group's first frame.</summary>
+    public ulong OrderStart;
+
+    /// <summary>The order index after an ordered group's last frame.</summary>
+    public ulong OrderEnd;
+
     public TaskCompletionSource<bool>? Receipt;
 
     /// <summary>The whole message of a fragmented group, shared by its chunks; empty otherwise.</summary>
