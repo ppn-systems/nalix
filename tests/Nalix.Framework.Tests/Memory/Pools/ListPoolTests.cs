@@ -45,4 +45,23 @@ public sealed class ListPoolTests
         Assert.Equal(0L, pool.TotalReturnOperations);
         Assert.Equal(0L, pool.TrimmedCount);
     }
+
+    [Fact]
+    public void ResetStatistics_WhileListsAreRented_KeepsThemInRentedCount()
+    {
+        ListPool<int> pool = new(maxPoolSize: 4, initialCapacity: 2);
+        List<int> first = pool.Rent();
+        List<int> second = pool.Rent();
+
+        pool.ResetStatistics();
+
+        Assert.Equal(2L, pool.RentedCount);
+        Assert.Equal(0L, pool.TotalRentOperations);
+
+        pool.Return(first);
+        pool.Return(second);
+
+        Assert.Equal(0L, pool.RentedCount);
+        Assert.Equal(0L, pool.GetStatistics()["RentedCount"]);
+    }
 }

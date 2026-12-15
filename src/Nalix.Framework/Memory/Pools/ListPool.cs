@@ -44,6 +44,10 @@ public sealed class ListPool<T>(int maxPoolSize, int initialCapacity)
     private long _returned;
     private long _created;
     private long _trimmed;
+
+    // Lists still rented when the statistics were last reset: the rent and return counts start again from zero,
+    // but those lists are still out and their returns are counted later.
+    private long _rentedAtReset;
     private readonly System.Diagnostics.Stopwatch _uptime = System.Diagnostics.Stopwatch.StartNew();
 
     private readonly int _maxPoolSize = maxPoolSize > 0 ? maxPoolSize : DefaultMaxPoolSize;
@@ -71,7 +75,9 @@ public sealed class ListPool<T>(int maxPoolSize, int initialCapacity)
     /// <summary>
     /// Gets the number of lists currently rented from the pool.
     /// </summary>
-    public long RentedCount => System.Threading.Interlocked.Read(ref _rented) - System.Threading.Interlocked.Read(ref _returned);
+    public long RentedCount => System.Threading.Interlocked.Read(ref _rentedAtReset)
+        + System.Threading.Interlocked.Read(ref _rented)
+        - System.Threading.Interlocked.Read(ref _returned);
 
     /// <summary>
     /// Gets the total number of rent operations performed.
@@ -268,6 +274,8 @@ public sealed class ListPool<T>(int maxPoolSize, int initialCapacity)
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public void ResetStatistics()
     {
+        // Carry the lists still rented over the reset, or their later returns would push RentedCount below zero.
+        _ = System.Threading.Interlocked.Exchange(ref _rentedAtReset, this.RentedCount);
         _ = System.Threading.Interlocked.Exchange(ref _rented, 0);
         _ = System.Threading.Interlocked.Exchange(ref _returned, 0);
         _ = System.Threading.Interlocked.Exchange(ref _created, 0);
