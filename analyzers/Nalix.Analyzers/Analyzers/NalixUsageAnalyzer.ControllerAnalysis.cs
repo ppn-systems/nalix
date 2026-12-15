@@ -39,7 +39,9 @@ public sealed partial class NalixUsageAnalyzer
 
         ImmutableArray<IMethodSymbol> methods = [.. typeSymbol.GetMembers()
             .OfType<IMethodSymbol>()
-            .Where(static method => method.MethodKind == MethodKind.Ordinary && method.DeclaredAccessibility == Accessibility.Public && !method.IsImplicitlyDeclared)];
+            .Where(static method => method.MethodKind == MethodKind.Ordinary
+                && method.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal
+                && !method.IsImplicitlyDeclared)];
 
         foreach (IGrouping<ushort, IMethodSymbol> duplicateGroup in methods
                      .Select(method => (Method: method, Opcode: GetOpcode(method, symbols.PacketOpcodeAttribute)))
