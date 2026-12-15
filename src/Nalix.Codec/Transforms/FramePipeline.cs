@@ -231,9 +231,10 @@ public static class FramePipeline
         IBufferLease original = current;
 
         int payloadSize = current.Length - FrameTransformer.Offset;
+        // A receiver rejects a compressed frame that inflates past MaxDecompressedSize, so a larger payload goes raw.
         bool doCompress = enableCompress
             && payloadSize >= minSizeToCompress
-            && payloadSize <= LZ4.LZ4CompressionConstants.MaxBlockSize;
+            && payloadSize <= FrameTransformer.MaxDecompressedPayloadSize;
         ushort opCode = 0;
         if (doCompress)
         {
