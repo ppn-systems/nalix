@@ -141,6 +141,7 @@ internal sealed class MemoryFormatter<
 
         System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned(ref dst, ref src, (uint)byteCount);
         reader.Advance(byteCount);
+        CollectionGuard.NormalizeBooleans<T>(array);
 
         return System.MemoryExtensions.AsMemory(array);
     }

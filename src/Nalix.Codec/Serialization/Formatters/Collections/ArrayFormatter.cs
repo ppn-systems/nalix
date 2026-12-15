@@ -135,6 +135,7 @@ internal sealed class ArrayFormatter<
             ref src, (uint)total);
 
         reader.Advance(total);
+        CollectionGuard.NormalizeBooleans<T>(result);
         return result;
     }
 }

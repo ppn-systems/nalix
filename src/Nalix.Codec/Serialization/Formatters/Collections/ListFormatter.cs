@@ -127,6 +127,7 @@ internal sealed class ListFormatter<
             (uint)totalBytes);
 
         reader.Advance(totalBytes);
+        CollectionGuard.NormalizeBooleans(span);
 
         return list;
     }
@@ -168,6 +169,7 @@ internal sealed class ListFormatter<
             (uint)totalBytes);
 
         reader.Advance(totalBytes);
+        CollectionGuard.NormalizeBooleans(span);
     }
 
     private static bool ReadElements(ref DataReader reader, Span<T> destination)

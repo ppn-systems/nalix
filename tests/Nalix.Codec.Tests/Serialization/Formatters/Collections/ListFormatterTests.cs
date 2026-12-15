@@ -39,6 +39,27 @@ public sealed class ListFormatterTests
     }
 
     [Fact]
+    public void Deserialize_BoolListWithNonCanonicalTrueBytes_ReadsEachAsTrue()
+    {
+        byte[] payload = [.. BitConverter.GetBytes(3), 0, 2, 0xFF];
+
+        List<bool> values = LiteSerializer.Deserialize<List<bool>>(payload, out _)!;
+
+        Assert.Equal([false, true, true], values);
+    }
+
+    [Fact]
+    public void Fill_BoolListWithNonCanonicalTrueBytes_ReadsEachAsTrue()
+    {
+        byte[] payload = [.. BitConverter.GetBytes(3), 0, 2, 0xFF];
+        List<bool> target = [true];
+
+        _ = LiteSerializer.Fill(payload, ref target);
+
+        Assert.Equal([false, true, true], target);
+    }
+
+    [Fact]
     public void Deserialize_DateTimeOffsetListWithOutOfRangeOffset_ThrowsSerializationFailureException()
     {
         byte[] payload = new byte[sizeof(int) + 16];

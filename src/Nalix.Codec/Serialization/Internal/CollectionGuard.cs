@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Codec.Serialization.Internal;
@@ -55,6 +56,30 @@ internal static class CollectionGuard
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool HasCanonicalWireForm<T>() => typeof(T) == typeof(decimal) || typeof(T) == typeof(DateTimeOffset);
+
+    /// <summary>
+    /// Rewrites every non-zero byte of a raw-copied <see cref="bool"/> block as 1, so each element reads the way
+    /// <c>UnmanagedFormatter&lt;bool&gt;</c> and <c>DataReaderExtensions.ReadBoolean</c> read a single value.
+    /// A raw byte of 2 would otherwise build a bool that is neither true nor false for Equals, GetHashCode and
+    /// set or key lookups. Does nothing for any other <typeparamref name="T"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void NormalizeBooleans<T>(Span<T> values)
+    {
+        if (typeof(T) != typeof(bool))
+        {
+            return;
+        }
+
+        Span<byte> bytes = MemoryMarshal.CreateSpan(ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(values)), values.Length);
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] > 1)
+            {
+                bytes[i] = 1;
+            }
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryEnsureRead<T>(ref DataReader reader, int count)
