@@ -201,7 +201,7 @@ public sealed class WebSocketBatchSendTests
     }
 
     [Fact]
-    public async Task Read_PassesThroughToInnerStream()
+    public async Task Read_WithInnerStream_DelegatesReadCall()
     {
         using MemoryStream inner = new([9, 8, 7, 6]);
         await using CoalescingWriteStream stream = new(inner);

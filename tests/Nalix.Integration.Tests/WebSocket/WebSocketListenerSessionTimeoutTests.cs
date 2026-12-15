@@ -14,6 +14,7 @@ using Xunit;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Environment.Configuration;
+using Nalix.Integration.Tests.TestSupport;
 using Nalix.Network.Connections;
 using Nalix.Network.Listeners.Web;
 using Nalix.Network.Internal.Time;
@@ -21,10 +22,9 @@ using Nalix.Network.Options;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.Network.Protocols;
-using FluentAssertions;
 using Nalix.Tests.Shared;
 
-namespace Nalix.Network.Tests.Listeners.WebListener;
+namespace Nalix.Integration.Tests.WebSocket;
 
 [Collection(TestCollections.NetworkConfig)]
 public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
@@ -32,6 +32,7 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
     public WebSocketListenerSessionTimeoutTests()
     {
     }
+    private readonly NetworkConfigSnapshot _configSnapshot = new();
     private readonly string _certificatePath = Path.Combine(Path.GetTempPath(), $"nalix-ws-test-{Guid.NewGuid():N}.private");
 
     [Nalix.Abstractions.Injection.Injectable]
@@ -75,11 +76,11 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
     private static TestWebSocketListener StartTestServerRobustly(IProtocol protocol, IConnectionHub hub, out ushort port)
     {
         string lastReport = "";
-        var guard = Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<IConnectionGuard>() ?? Nalix.Framework.Injection.InstanceManager.Instance.GetOrCreateInstance<Nalix.Network.RateLimiting.ConnectionGuard>();
+        IConnectionGuard? guard = Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<IConnectionGuard>() ?? Nalix.Framework.Injection.InstanceManager.Instance.GetOrCreateInstance<Nalix.Network.RateLimiting.ConnectionGuard>();
         for (int i = 0; i < 10; i++)
         {
             port = GetFreePort();
-            var server = new TestWebSocketListener(port, "/ws/", protocol, hub, guard);
+            TestWebSocketListener server = new TestWebSocketListener(port, "/ws/", protocol, hub, guard);
             server.Activate();
             DateTime deadline = DateTime.UtcNow.AddSeconds(5);
             do
@@ -109,21 +110,21 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
         ConfigurationManager.Instance.Get<NetworkSocketOptions>().EnableTimeout = true;
 
-        var protocol = new IntegrationTestProtocol();
-        var hub = new ConnectionHub();
+        IntegrationTestProtocol protocol = new IntegrationTestProtocol();
+        ConnectionHub hub = new ConnectionHub();
 
-        using var server = StartTestServerRobustly(protocol, hub, out ushort port);
+        using TestWebSocketListener server = StartTestServerRobustly(protocol, hub, out ushort port);
 
         try
         {
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = port,
                 CompressionEnabled = false
             };
 
-            using var client = new WebSocketSession(options);
+            using WebSocketSession client = new WebSocketSession(options);
             for (int r = 0; r < 5; r++)
             {
                 try
@@ -136,7 +137,7 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
                     await Task.Delay(1000);
                 }
             }
-            client.IsConnected.Should().BeTrue();
+            Assert.True(client.IsConnected);
 
             // Wait for the connection to be fully registered in the hub and initialized (up to 10 seconds)
             bool registered = false;
@@ -149,23 +150,21 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
                 }
                 await Task.Delay(10);
             }
-            registered.Should().BeTrue("Connection should be registered in the hub within 10 seconds.");
+            Assert.True(registered, "Connection should be registered in the hub within 10 seconds.");
 
             // Verify a connection is registered in the hub and has a TimeoutTask
-            var connections = hub.ListConnections().ToArray();
-            connections.Should().ContainSingle();
-            var conn = connections[0];
-            
-            conn.Should().BeOfType<WebSocketConnection>();
-            var wsConn = (WebSocketConnection)conn;
-            
-            var timeoutTracked = (TimingWheel.ITimeoutTrackedConnection)wsConn;
-            
-            timeoutTracked.IsRegisteredInWheel.Should().BeTrue();
-            
-            var taskReference = timeoutTracked.TimeoutTask;
-            taskReference.Should().NotBeNull();
-            taskReference!.Bucket.Should().NotBeNull(); // It must be registered inside a bucket
+            IConnection[] connections = hub.ListConnections().ToArray();
+            IConnection conn = Assert.Single(connections);
+
+            WebSocketConnection wsConn = Assert.IsType<WebSocketConnection>(conn);
+
+            TimingWheel.ITimeoutTrackedConnection timeoutTracked = (TimingWheel.ITimeoutTrackedConnection)wsConn;
+
+            Assert.True(timeoutTracked.IsRegisteredInWheel);
+
+            TimingWheel.TimeoutTask? taskReference = timeoutTracked.TimeoutTask;
+            Assert.NotNull(taskReference);
+            Assert.NotNull(taskReference.Bucket); // It must be registered inside a bucket
 
             // Now disconnect client
             await client.DisconnectAsync();
@@ -184,13 +183,13 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
                 }
                 await Task.Delay(10);
             }
-            unregistered.Should().BeTrue("Connection should be unregistered from the wheel.");
+            Assert.True(unregistered, "Connection should be unregistered from the wheel.");
 
             // Check that it's no longer registered in wheel, and TimeoutTask was immediately removed from bucket!
-            timeoutTracked.IsRegisteredInWheel.Should().BeFalse();
-            timeoutTracked.TimeoutTask.Should().BeNull();
-            taskReference.Bucket.Should().BeNull(); // The task was successfully removed from the bucket!
-            taskReference.Conn.Should().BeNull(); // The task was returned to the pool (Conn was nullified)!
+            Assert.False(timeoutTracked.IsRegisteredInWheel);
+            Assert.Null(timeoutTracked.TimeoutTask);
+            Assert.Null(taskReference.Bucket); // The task was successfully removed from the bucket!
+            Assert.Null(taskReference.Conn); // The task was returned to the pool (Conn was nullified)!
         }
         finally
         {
@@ -208,7 +207,7 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkSocketOptions>().EnableTimeout = true;
 
         // Configure dynamic short timeout for TimingWheel (generous enough for slow CI runner CPUs)
-        var timingOptions = ConfigurationManager.Instance.Get<TimingWheelOptions>();
+        TimingWheelOptions timingOptions = ConfigurationManager.Instance.Get<TimingWheelOptions>();
         int oldTick = timingOptions.TickDuration;
         int oldTimeout = timingOptions.IdleTimeoutMs;
         
@@ -217,21 +216,21 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
 
         try
         {
-            var protocol = new IntegrationTestProtocol();
-            var hub = new ConnectionHub();
+            IntegrationTestProtocol protocol = new IntegrationTestProtocol();
+            ConnectionHub hub = new ConnectionHub();
 
-            using var server = StartTestServerRobustly(protocol, hub, out ushort port);
+            using TestWebSocketListener server = StartTestServerRobustly(protocol, hub, out ushort port);
 
             try
             {
-                var options = new TransportOptions
+                TransportOptions options = new TransportOptions
                 {
                     Address = "127.0.0.1",
                     Port = port,
                     CompressionEnabled = false
                 };
 
-                using var client = new WebSocketSession(options);
+                using WebSocketSession client = new WebSocketSession(options);
                 
                 for (int r = 0; r < 5; r++)
                 {
@@ -245,7 +244,7 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
                         await Task.Delay(1000);
                     }
                 }
-                client.IsConnected.Should().BeTrue();
+                Assert.True(client.IsConnected);
 
                 // Wait for the connection to be fully registered in the hub and initialized (up to 10 seconds)
                 bool registered = false;
@@ -258,9 +257,9 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
                     }
                     await Task.Delay(10);
                 }
-                registered.Should().BeTrue("Connection should be registered in the hub within 10 seconds.");
+                Assert.True(registered, "Connection should be registered in the hub within 10 seconds.");
 
-                var serverConn = hub.ListConnections().FirstOrDefault() as WebSocketConnection;
+                WebSocketConnection? serverConn = hub.ListConnections().FirstOrDefault() as WebSocketConnection;
                 if (serverConn != null)
                 {
                     // Force the idle time to be huge so it times out regardless of shared TimingWheelOptions state
@@ -280,7 +279,7 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
                     }
                     await Task.Delay(10);
                 }
-                disconnected.Should().BeTrue("TimingWheel should reap the idle WebSocket connection.");
+                Assert.True(disconnected, "TimingWheel should reap the idle WebSocket connection.");
             }
             finally
             {
@@ -299,6 +298,7 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
 
     public void Dispose()
     {
+        _configSnapshot.Dispose();
         try
         {
             if (File.Exists(_certificatePath))

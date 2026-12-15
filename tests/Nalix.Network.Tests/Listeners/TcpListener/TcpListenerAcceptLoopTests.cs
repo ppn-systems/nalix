@@ -52,17 +52,17 @@ public sealed class TcpListenerAcceptLoopTests
     [Fact]
     public async Task AcceptConnectionsAsync_WhenListenerSocketClosed_RetriesInsteadOfBreaking()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
-        using var listener = new StubTcpListener(protocol, hub, guard);
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        using StubTcpListener listener = new StubTcpListener(protocol, hub, guard);
 
         // _listener == null -> CreateConnectionAsync returns ListenerClosed on every call,
         // with no cancellation ever requested until we say so below.
         listener.KillListenerSocket();
 
-        using var cts = new CancellationTokenSource();
-        var ctx = new CountingWorkerContext(cts.Token);
+        using CancellationTokenSource cts = new CancellationTokenSource();
+        CountingWorkerContext ctx = new CountingWorkerContext(cts.Token);
 
         Task loopTask = listener.RunAcceptLoop(ctx, cts.Token);
 

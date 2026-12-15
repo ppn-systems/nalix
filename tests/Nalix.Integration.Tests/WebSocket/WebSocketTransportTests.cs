@@ -100,27 +100,27 @@ public sealed class WebSocketTransportTests : IDisposable
         // Configure Host to 127.0.0.1 so it doesn't require admin privileges on Windows
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
         
-        var protocol = new IntegrationTestProtocol();
-        var hub = new ConnectionHub(); // Real hub
-        var guard = Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<IConnectionGuard>() ?? Nalix.Framework.Injection.InstanceManager.Instance.GetOrCreateInstance<Nalix.Network.RateLimiting.ConnectionGuard>();
+        IntegrationTestProtocol protocol = new IntegrationTestProtocol();
+        ConnectionHub hub = new ConnectionHub(); // Real hub
+        IConnectionGuard? guard = Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<IConnectionGuard>() ?? Nalix.Framework.Injection.InstanceManager.Instance.GetOrCreateInstance<Nalix.Network.RateLimiting.ConnectionGuard>();
 
-        using var server = new TestWebSocketListener(port, "/ws/", protocol, hub, guard);
+        using TestWebSocketListener server = new TestWebSocketListener(port, "/ws/", protocol, hub, guard);
         server.Activate();
 
         // Wait a little for server to start
         await Task.Delay(1000);
 
         // 2. Setup Client
-        var options = new TransportOptions
+        TransportOptions options = new TransportOptions
         {
             Address = "127.0.0.1",
             Port = port,
             CompressionEnabled = false
         };
 
-        using var client = new WebSocketSession(options);
+        using WebSocketSession client = new WebSocketSession(options);
         
-        var messageReceivedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<string> messageReceivedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         client.OnMessageReceived += (s, lease) =>
         {
@@ -148,7 +148,7 @@ public sealed class WebSocketTransportTests : IDisposable
         await client.SendAsync(payload);
 
         // 5. Receive
-        var completedTask = await Task.WhenAny(messageReceivedTcs.Task, Task.Delay(5000));
+        Task completedTask = await Task.WhenAny(messageReceivedTcs.Task, Task.Delay(5000));
         Assert.Equal(messageReceivedTcs.Task, completedTask); // Should not timeout
 
         string received = await messageReceivedTcs.Task;
@@ -170,7 +170,7 @@ public sealed class WebSocketTransportTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
         EnsureCertificate();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         
         // Bind WebSocket using the fluent API
@@ -179,7 +179,7 @@ public sealed class WebSocketTransportTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(dispatch => new IntegrationTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
 
         // Wait a little for server to start
@@ -188,16 +188,16 @@ public sealed class WebSocketTransportTests : IDisposable
         try
         {
             // 2. Setup Client
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = port,
                 CompressionEnabled = false
             };
 
-            using var client = new WebSocketSession(options);
+            using WebSocketSession client = new WebSocketSession(options);
             
-            var messageReceivedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<string> messageReceivedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             client.OnMessageReceived += (s, lease) =>
             {
@@ -225,7 +225,7 @@ public sealed class WebSocketTransportTests : IDisposable
             await client.SendAsync(payload);
 
             // 5. Receive
-            var completedTask = await Task.WhenAny(messageReceivedTcs.Task, Task.Delay(5000));
+            Task completedTask = await Task.WhenAny(messageReceivedTcs.Task, Task.Delay(5000));
             Assert.Equal(messageReceivedTcs.Task, completedTask); // Should not timeout
 
             string received = await messageReceivedTcs.Task;
@@ -257,29 +257,29 @@ public sealed class WebSocketTransportTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
         EnsureCertificate();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
-        var protocol = new IntegrationTestProtocol();
+        IntegrationTestProtocol protocol = new IntegrationTestProtocol();
         builder.MapWebSocket<IntegrationTestProtocol>()
                .OnPort(port)
                .WithPath("/ws/")
                .WithFactory(_ => protocol);
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
 
         try
         {
             await app.ActivateAsync();
             await Task.Delay(1000);
 
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = port,
                 CompressionEnabled = false
             };
 
-            using var client = new WebSocketSession(options);
+            using WebSocketSession client = new WebSocketSession(options);
             TaskCompletionSource firstEcho = new(TaskCreationOptions.RunContinuationsAsynchronously);
             client.OnMessageReceived += (_, lease) =>
             {
@@ -338,28 +338,28 @@ public sealed class WebSocketTransportTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
         EnsureCertificate();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.MapWebSocket<IntegrationTestProtocol>()
                .OnPort(port)
                .WithPath("/ws/")
                .WithFactory(_ => new IntegrationTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
 
         try
         {
             await app.ActivateAsync();
             await Task.Delay(1000);
 
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = port,
                 CompressionEnabled = false
             };
 
-            using var client = new WebSocketSession(options);
+            using WebSocketSession client = new WebSocketSession(options);
             TaskCompletionSource firstEcho = new(TaskCreationOptions.RunContinuationsAsynchronously);
             client.OnMessageReceived += (_, lease) =>
             {
@@ -409,29 +409,29 @@ public sealed class WebSocketTransportTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().MaxMessageSize = 1_048_576;
 
-        var protocol = new IntegrationTestProtocol();
-        var hub = new ConnectionHub();
-        var guard = Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<IConnectionGuard>() ?? Nalix.Framework.Injection.InstanceManager.Instance.GetOrCreateInstance<Nalix.Network.RateLimiting.ConnectionGuard>();
+        IntegrationTestProtocol protocol = new IntegrationTestProtocol();
+        ConnectionHub hub = new ConnectionHub();
+        IConnectionGuard? guard = Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<IConnectionGuard>() ?? Nalix.Framework.Injection.InstanceManager.Instance.GetOrCreateInstance<Nalix.Network.RateLimiting.ConnectionGuard>();
 
-        using var server = new TestWebSocketListener(port, "/ws/", protocol, hub, guard);
+        using TestWebSocketListener server = new TestWebSocketListener(port, "/ws/", protocol, hub, guard);
         server.Activate();
         await Task.Delay(1000);
 
         try
         {
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = port,
                 CompressionEnabled = false
             };
 
-            var webSocketOptions = new WebSocketTransportOptions
+            WebSocketTransportOptions webSocketOptions = new WebSocketTransportOptions
             {
                 MaxMessageSize = 16
             };
 
-            using var client = new WebSocketSession(options, webSocketOptions);
+            using WebSocketSession client = new WebSocketSession(options, webSocketOptions);
             TaskCompletionSource<Exception> errorTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             client.OnError += (_, ex) => errorTcs.TrySetResult(ex);
 
@@ -456,24 +456,24 @@ public sealed class WebSocketTransportTests : IDisposable
         serverOptions.Host = "127.0.0.1";
         serverOptions.MaxMessageSize = 16;
 
-        var protocol = new IntegrationTestProtocol();
-        var hub = new ConnectionHub();
-        var guard = Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<IConnectionGuard>() ?? Nalix.Framework.Injection.InstanceManager.Instance.GetOrCreateInstance<Nalix.Network.RateLimiting.ConnectionGuard>();
+        IntegrationTestProtocol protocol = new IntegrationTestProtocol();
+        ConnectionHub hub = new ConnectionHub();
+        IConnectionGuard? guard = Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<IConnectionGuard>() ?? Nalix.Framework.Injection.InstanceManager.Instance.GetOrCreateInstance<Nalix.Network.RateLimiting.ConnectionGuard>();
 
-        using var server = new TestWebSocketListener(port, "/ws/", protocol, hub, guard);
+        using TestWebSocketListener server = new TestWebSocketListener(port, "/ws/", protocol, hub, guard);
         server.Activate();
         await Task.Delay(1000);
 
         try
         {
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = port,
                 CompressionEnabled = false
             };
 
-            using var client = new WebSocketSession(options);
+            using WebSocketSession client = new WebSocketSession(options);
             TaskCompletionSource<IBufferLease> messageTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<Exception> disconnectTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

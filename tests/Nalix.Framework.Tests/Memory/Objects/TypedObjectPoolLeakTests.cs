@@ -16,21 +16,21 @@ public sealed class TypedObjectPoolLeakTests
         // Clear any leftover thread-local cache for this test run
         _ = PoolThreadLocalCacheProbe.Pop<CreationThrowingPoolable>();
 
-        var manager = new ObjectPoolManager();
-        var pool = manager.GetTypedPool<CreationThrowingPoolable>();
+        ObjectPoolManager manager = new ObjectPoolManager();
+        TypedObjectPool<CreationThrowingPoolable> pool = manager.GetTypedPool<CreationThrowingPoolable>();
 
         // 1. Pre-fill the pool with 5 healthy objects
         CreationThrowingPoolable.ShouldThrowInNextAction = false;
         pool.Prealloc(5);
 
-        var info = pool.GetInfo();
+        System.Collections.Generic.IReadOnlyDictionary<string, object> info = pool.GetInfo();
         Assert.Equal(5, (int)info["AvailableCount"]);
 
         // 2. Make the next creation throw
         CreationThrowingPoolable.ShouldThrowInNextAction = true;
 
         // 3. Try to get 10 objects (5 from pool, 6th will fail)
-        var ex = Record.Exception(() => pool.GetMultiple(10));
+        Exception? ex = Record.Exception(() => _ = pool.GetMultiple(10));
         Assert.NotNull(ex);
 
         // 4. Verify that the 5 objects taken from the pool were RETURNED

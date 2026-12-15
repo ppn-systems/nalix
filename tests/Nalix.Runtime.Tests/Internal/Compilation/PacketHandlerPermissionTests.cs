@@ -40,7 +40,7 @@ public sealed class PacketHandlerPermissionTests
             (_, _) => default, null);
 
         FakeConnection connection = new() { Level = PermissionLevel.NONE };
-        var context = PacketContextFactory.Create(new SessionResume(), connection);
+        Nalix.Runtime.Dispatching.PacketContext<SessionResume> context = PacketContextFactory.Create(new SessionResume(), connection);
 
         bool allowed = handler.CanExecute(context, out _);
 

@@ -35,7 +35,7 @@ public sealed class PolicyRateLimiterTests : IDisposable
         _limiter = new PolicyRateLimiter();
         
         // Isolate the test by using a fresh, strict limiter engine instead of the shared singleton
-        var options = new TokenBucketOptions
+        TokenBucketOptions options = new TokenBucketOptions
         {
             CapacityTokens = 1,
             InitialTokens = 1,
@@ -45,24 +45,24 @@ public sealed class PolicyRateLimiterTests : IDisposable
             ShardCount = 8
         };
         
-        var field = typeof(PolicyRateLimiter).GetField("_shared", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        System.Reflection.FieldInfo? field = typeof(PolicyRateLimiter).GetField("_shared", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         field?.SetValue(_limiter, new TokenBucketLimiter(options));
     }
 
     [Fact]
     public async Task Evaluate_WithSeparatePolicies_UsesSeparateBuckets()
     {
-        using var scope = await ConnectedSocketScope.CreateAsync(NextIp());
-        using var connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync(NextIp());
+        using Connection connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
 
         ushort opA = NextOpCode();
         ushort opB = NextOpCode();
 
-        var attrA = new PacketRateLimitAttribute(1, 1) { PolicyId = "PolicyA" };
-        var contextA = new TestPacketContext(connection, opA, attrA);
+        PacketRateLimitAttribute attrA = new PacketRateLimitAttribute(1, 1) { PolicyId = "PolicyA" };
+        TestPacketContext contextA = new TestPacketContext(connection, opA, attrA);
 
-        var attrB = new PacketRateLimitAttribute(1, 1) { PolicyId = "PolicyB" };
-        var contextB = new TestPacketContext(connection, opB, attrB);
+        PacketRateLimitAttribute attrB = new PacketRateLimitAttribute(1, 1) { PolicyId = "PolicyB" };
+        TestPacketContext contextB = new TestPacketContext(connection, opB, attrB);
 
         _limiter.Evaluate(contextA).Allowed.Should().BeTrue();
         _limiter.Evaluate(contextB).Allowed.Should().BeTrue();
@@ -74,15 +74,15 @@ public sealed class PolicyRateLimiterTests : IDisposable
     [Fact]
     public async Task Evaluate_WithSameIpAndDifferentOpCodes_UsesSeparateBuckets()
     {
-        using var scope = await ConnectedSocketScope.CreateAsync(NextIp());
-        using var connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync(NextIp());
+        using Connection connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
 
         ushort op1 = NextOpCode();
         ushort op2 = NextOpCode();
 
-        var attr = new PacketRateLimitAttribute(1, 1);
-        var context1 = new TestPacketContext(connection, op1, attr);
-        var context2 = new TestPacketContext(connection, op2, attr);
+        PacketRateLimitAttribute attr = new PacketRateLimitAttribute(1, 1);
+        TestPacketContext context1 = new TestPacketContext(connection, op1, attr);
+        TestPacketContext context2 = new TestPacketContext(connection, op2, attr);
 
         _limiter.Evaluate(context1).Allowed.Should().BeTrue();
         _limiter.Evaluate(context2).Allowed.Should().BeTrue();
@@ -94,14 +94,14 @@ public sealed class PolicyRateLimiterTests : IDisposable
     [Fact]
     public async Task Evaluate_WithInvalidBurst_DeniesWithHardLockout()
     {
-        using var scope = await ConnectedSocketScope.CreateAsync(NextIp());
-        using var connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync(NextIp());
+        using Connection connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
 
         ushort op = NextOpCode();
-        var attr = new PacketRateLimitAttribute(10, 0); 
-        var context = new TestPacketContext(connection, op, attr);
+        PacketRateLimitAttribute attr = new PacketRateLimitAttribute(10, 0); 
+        TestPacketContext context = new TestPacketContext(connection, op, attr);
 
-        var decision = _limiter.Evaluate(context);
+        TokenBucketLimiter.RateLimitDecision decision = _limiter.Evaluate(context);
         decision.Allowed.Should().BeFalse();
         decision.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.HardLockout);
     }
@@ -109,13 +109,13 @@ public sealed class PolicyRateLimiterTests : IDisposable
     [Fact]
     public async Task Evaluate_WithoutRateLimitAttribute_AllowsRequest()
     {
-        using var scope = await ConnectedSocketScope.CreateAsync(NextIp());
-        using var connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync(NextIp());
+        using Connection connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
 
         ushort op = NextOpCode();
-        var context = new TestPacketContext(connection, op, null);
+        TestPacketContext context = new TestPacketContext(connection, op, null);
 
-        var decision = _limiter.Evaluate(context);
+        TokenBucketLimiter.RateLimitDecision decision = _limiter.Evaluate(context);
         decision.Allowed.Should().BeTrue();
         decision.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.None);
     }
@@ -123,12 +123,12 @@ public sealed class PolicyRateLimiterTests : IDisposable
     [Fact]
     public async Task Evaluate_WithSamePolicyIdAcrossDifferentOpCodes_SharesSingleRateLimitBucket()
     {
-        using var scope = await ConnectedSocketScope.CreateAsync(NextIp());
-        using var connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync(NextIp());
+        using Connection connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
 
-        var sharedPolicy = new PacketRateLimitAttribute(1, 1) { PolicyId = "SharedAuthPolicy" };
-        var contextA = new TestPacketContext(connection, 0x2001, sharedPolicy);
-        var contextB = new TestPacketContext(connection, 0x2002, sharedPolicy);
+        PacketRateLimitAttribute sharedPolicy = new PacketRateLimitAttribute(1, 1) { PolicyId = "SharedAuthPolicy" };
+        TestPacketContext contextA = new TestPacketContext(connection, 0x2001, sharedPolicy);
+        TestPacketContext contextB = new TestPacketContext(connection, 0x2002, sharedPolicy);
 
         _limiter.Evaluate(contextA).Allowed.Should().BeTrue("first request under SharedAuthPolicy should be allowed");
         _limiter.Evaluate(contextB).Allowed.Should().BeFalse("second request with a different OpCode but the same PolicyId must share the same rate-limit bucket");
@@ -195,7 +195,7 @@ public sealed class PolicyRateLimiterTests : IDisposable
 
         public static async Task<ConnectedSocketScope> CreateAsync(string address)
         {
-            var ip = IPAddress.Loopback;
+            IPAddress ip = IPAddress.Loopback;
             Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             listener.Bind(new IPEndPoint(ip, 0));
             listener.Listen(1);

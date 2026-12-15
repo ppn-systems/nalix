@@ -90,7 +90,7 @@ public sealed class HealthzSocketLeakTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().EnableDevOpsEndpoints = true;
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<PlainWsProtocol>()
@@ -98,7 +98,7 @@ public sealed class HealthzSocketLeakTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new PlainWsProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(300);
 
@@ -150,7 +150,7 @@ public sealed class HealthzSocketLeakTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().EnableDevOpsEndpoints = true;
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<PlainWsProtocol>()
@@ -158,7 +158,7 @@ public sealed class HealthzSocketLeakTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new PlainWsProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(300);
 
@@ -195,7 +195,7 @@ public sealed class HealthzSocketLeakTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().EnableDevOpsEndpoints = true;
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<PlainWsProtocol>()
@@ -203,7 +203,7 @@ public sealed class HealthzSocketLeakTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new PlainWsProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(300);
 

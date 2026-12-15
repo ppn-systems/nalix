@@ -109,8 +109,8 @@ public sealed class ConnectionGuardEvictionTests : IDisposable
 
         FieldInfo subnetV4Field = typeof(ConnectionGuard).GetField("_subnetMapV4", BindingFlags.Instance | BindingFlags.NonPublic)!;
         FieldInfo subnetV6Field = typeof(ConnectionGuard).GetField("_subnetMapV6", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var subnetMapV4 = (System.Collections.ICollection)subnetV4Field.GetValue(guard)!;
-        var subnetMapV6 = (System.Collections.ICollection)subnetV6Field.GetValue(guard)!;
+        System.Collections.ICollection subnetMapV4 = (System.Collections.ICollection) subnetV4Field.GetValue(guard)!;
+        System.Collections.ICollection subnetMapV6 = (System.Collections.ICollection) subnetV6Field.GetValue(guard)!;
 
         subnetMapV4.Count.Should().Be(5);
 
@@ -151,7 +151,7 @@ public sealed class ConnectionGuardEvictionTests : IDisposable
         }
 
         FieldInfo mapField = typeof(ConnectionGuard).GetField("_map", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var map = (ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry>)mapField.GetValue(guard)!;
+        ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = (ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry>) mapField.GetValue(guard)!;
 
         // Keep the first 6 entries in enumerator order active (CurrentConnections = 1),
         // and release the remaining 6 entries so CurrentConnections = 0.

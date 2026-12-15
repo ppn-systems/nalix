@@ -31,7 +31,7 @@ namespace Nalix.SDK.Tests.Transport.Internal.Ws;
 public sealed class WsFrameReaderTests
 {
     [Fact]
-    public void Reader_DoesNotHoldAFragmentAssembler()
+    public void Ctor_WhenConstructed_DoesNotHoldFragmentAssembler()
     {
         // WebSocket framing is native: the server never sends Nalix fragment chunks over WebSocket,
         // so the reader must not allocate a per-session FragmentAssembler (see WsFrameReader.PROCESS_FRAME).
@@ -54,7 +54,7 @@ public sealed class WsFrameReaderTests
     [Fact]
     public async Task ReceiveLoopAsync_MultiFragmentLargeFrame_AssemblesIntoBufferLeaseWithoutMemoryStream()
     {
-        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        using System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         listener.Start();
         ushort port = (ushort)((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
 
@@ -78,7 +78,7 @@ public sealed class WsFrameReaderTests
             await SendServerWebSocketFrameAsync(stream, fin: true, opcode: 0x08, new byte[] { 0x03, 0xE8 });
         }, TestContext.Current.CancellationToken);
 
-        using var ws = new System.Net.WebSockets.ClientWebSocket();
+        using System.Net.WebSockets.ClientWebSocket ws = new System.Net.WebSockets.ClientWebSocket();
         await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), TestContext.Current.CancellationToken);
 
         Type wsReaderType = typeof(WebSocketSession).Assembly.GetType("Nalix.SDK.Transport.Internal.Ws.WsFrameReader", throwOnError: true)!;
@@ -106,7 +106,7 @@ public sealed class WsFrameReaderTests
     [Fact]
     public async Task ReceiveLoopAsync_MidFragmentClose_ReportsWebSocketExceptionWithCloseStatus()
     {
-        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        using System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         listener.Start();
         ushort port = (ushort)((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
 
@@ -122,7 +122,7 @@ public sealed class WsFrameReaderTests
             await SendServerWebSocketFrameAsync(stream, fin: true, opcode: 0x08, new byte[] { 0x03, 0xE9 }); // 1001 GoingAway
         }, TestContext.Current.CancellationToken);
 
-        using var ws = new System.Net.WebSockets.ClientWebSocket();
+        using System.Net.WebSockets.ClientWebSocket ws = new System.Net.WebSockets.ClientWebSocket();
         await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), TestContext.Current.CancellationToken);
 
         Type wsReaderType = typeof(WebSocketSession).Assembly.GetType("Nalix.SDK.Transport.Internal.Ws.WsFrameReader", throwOnError: true)!;
@@ -140,7 +140,7 @@ public sealed class WsFrameReaderTests
         await serverTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         Exception captured = await errorTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        var wsEx = Assert.IsType<System.Net.WebSockets.WebSocketException>(captured);
+        System.Net.WebSockets.WebSocketException wsEx = Assert.IsType<System.Net.WebSockets.WebSocketException>(captured);
         Assert.Equal(System.Net.WebSockets.WebSocketError.ConnectionClosedPrematurely, wsEx.WebSocketErrorCode);
     }
 

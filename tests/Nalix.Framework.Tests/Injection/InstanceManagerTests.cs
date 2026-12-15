@@ -346,7 +346,7 @@ public sealed class InstanceManagerTests : IDisposable
         {
             ITestService? observedDisposed = null;
             using ManualResetEventSlim go = new(false);
-            var latest = new TrackedTestService($"latest-{i}");
+            TrackedTestService latest = new TrackedTestService($"latest-{i}");
 
             Task writer = Task.Run(() =>
             {

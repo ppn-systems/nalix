@@ -94,7 +94,7 @@ public sealed class Pbkdf2Tests
     }
 
     [Fact]
-    public void InternalPBKDF2_WithLargeSalt_AndStackAllocLimit_DoesNotOverflow()
+    public void DeriveKey_WithLargeSaltAboveStackAllocLimit_DoesNotOverflow()
     {
         byte[] largeSalt = new byte[4096];
         for (int i = 0; i < largeSalt.Length; i++)
@@ -103,7 +103,7 @@ public sealed class Pbkdf2Tests
         }
 
         // Salt > 256 bytes should be pooled rather than stack-allocated (preventing StackOverflowException on huge salts).
-        using var kdf = new Nalix.Codec.Security.Internal.PBKDF2(largeSalt, iterations: 2, keyLength: 32);
+        using Nalix.Codec.Security.Internal.PBKDF2 kdf = new Nalix.Codec.Security.Internal.PBKDF2(largeSalt, iterations: 2, keyLength: 32);
         byte[] derived = kdf.GenerateKey("password"u8);
         Assert.Equal(32, derived.Length);
     }
@@ -111,7 +111,7 @@ public sealed class Pbkdf2Tests
     [Fact]
     public void EncodedVerify_WhenConfiguredIterationsChangeAfterHash_StillVerifiesOldHash()
     {
-        var security = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Codec.Options.SecurityOptions>();
+        Nalix.Codec.Options.SecurityOptions security = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Codec.Options.SecurityOptions>();
         int original = security.Pbkdf2Iterations;
         try
         {
@@ -133,7 +133,7 @@ public sealed class Pbkdf2Tests
     public void InternalPBKDF2_PreAbsorbedSponge_MatchesKnownVector()
     {
         byte[] salt = [1, 2, 3, 4, 5, 6, 7, 8];
-        using var kdfShort = new Nalix.Codec.Security.Internal.PBKDF2(salt, iterations: 5, keyLength: 32);
+        using Nalix.Codec.Security.Internal.PBKDF2 kdfShort = new Nalix.Codec.Security.Internal.PBKDF2(salt, iterations: 5, keyLength: 32);
         byte[] outShort = kdfShort.GenerateKey("pw"u8);
 
         // Long password (> 136-byte Keccak256 rate) exercises the key pre-hash path.
@@ -142,7 +142,7 @@ public sealed class Pbkdf2Tests
         {
             longPw[i] = (byte)(i * 7);
         }
-        using var kdfLong = new Nalix.Codec.Security.Internal.PBKDF2(salt, iterations: 5, keyLength: 32);
+        using Nalix.Codec.Security.Internal.PBKDF2 kdfLong = new Nalix.Codec.Security.Internal.PBKDF2(salt, iterations: 5, keyLength: 32);
         byte[] outLong = kdfLong.GenerateKey(longPw);
 
         Assert.Equal(32, outShort.Length);

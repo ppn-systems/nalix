@@ -383,7 +383,7 @@ public sealed class StreamExtensionsTests
     }
 
     [Fact]
-    public async Task CollectStreamAsync_WithKeySelector_WhenAttemptTimesOut_DisposesPartialItems()
+    public async Task CollectStream_WithKeySelectorOnTimeout_DisposesPartialItems()
     {
         NullableStreamItem.DisposeCount = 0;
         int requestCount = 0;

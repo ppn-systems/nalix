@@ -103,7 +103,7 @@ public sealed class WebSocketGroupTests : IDisposable
         ConnectionHub hub = new();
         GroupIntegrationProtocol protocol = new();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<GroupIntegrationProtocol>()
@@ -111,16 +111,16 @@ public sealed class WebSocketGroupTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => protocol);
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
         try
         {
-            var options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
+            TransportOptions options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
 
-            using var client1 = new WebSocketSession(options);
-            using var client2 = new WebSocketSession(options);
+            using WebSocketSession client1 = new WebSocketSession(options);
+            using WebSocketSession client2 = new WebSocketSession(options);
 
             TaskCompletionSource<string> client1Tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<string> client2Tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -169,7 +169,7 @@ public sealed class WebSocketGroupTests : IDisposable
         GroupIntegrationProtocol protocol = new();
         InMemoryGroupStore groupStore = new();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<GroupIntegrationProtocol>()
@@ -177,16 +177,16 @@ public sealed class WebSocketGroupTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => protocol);
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
         try
         {
-            var options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
+            TransportOptions options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
 
-            using var clientInGroup = new WebSocketSession(options);
-            using var clientOutGroup = new WebSocketSession(options);
+            using WebSocketSession clientInGroup = new WebSocketSession(options);
+            using WebSocketSession clientOutGroup = new WebSocketSession(options);
 
             TaskCompletionSource<string> inGroupTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<string> outGroupTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);

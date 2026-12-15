@@ -45,7 +45,7 @@ public sealed class NetworkApplicationBuilderConfigurationTests : IDisposable
     public async Task ConfigureConnectionQuota_AfterUseSecureConnections_IsHonoured()
     {
         int port = TestUtils.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(CertPath());
         builder.Configure<ConnectionQuotaOptions>(o => o.MaxConnectionsPerIpAddress = 1234);
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
@@ -68,7 +68,7 @@ public sealed class NetworkApplicationBuilderConfigurationTests : IDisposable
     public async Task UseSecureConnections_WithoutUseSystemControl_HandshakeSucceeds()
     {
         int port = TestUtils.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(CertPath()); // deliberately no UseSystemControl()
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
 
@@ -95,13 +95,13 @@ public sealed class NetworkApplicationBuilderConfigurationTests : IDisposable
     [Fact]
     public void UseSecureConnections_WhenCombinedWithUseSystemControlInAnyOrder_DoesNotDuplicateHandlers()
     {
-        var a = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder a = NetworkApplication.CreateBuilder();
         a.UseSystemControl();
         a.UseSecureConnections(CertPath());
         a.UseSystemControl();
         using (a.Build()) { }
 
-        var b = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder b = NetworkApplication.CreateBuilder();
         b.UseSecureConnections(CertPath());
         b.UseSecureConnections(CertPath());
         b.UseSystemControl();
@@ -118,7 +118,7 @@ public sealed class NetworkApplicationBuilderConfigurationTests : IDisposable
         quota.MaxConnectionsPerWindow = defaults.MaxConnectionsPerWindow;
 
         int port = TestUtils.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
 
         await using NetworkApplication app = builder.Build();

@@ -149,7 +149,7 @@ public sealed class ObjectPoolManagerTests
     }
 
     [Fact]
-    public void ResetStatistics_RestartsTheManagerTotalsButKeepsThePerTypeCounts()
+    public void ResetStatistics_WithActivePools_ResetsTotalsAndKeepsPerTypeCounts()
     {
         using ObjectPoolManager manager = new(new ObjectPoolOptions { EnableObjectTrimming = false, DefaultPreallocate = 0 });
         for (int i = 0; i < 10; i++)
@@ -254,9 +254,9 @@ public sealed class ObjectPoolManagerTests
 
         using ObjectPoolManager manager = new(options);
 
-        var a = manager.Get<TestPoolable>();
-        var b = manager.Get<TestPoolable>();
-        var c = manager.Get<TestPoolable>();
+        TestPoolable a = manager.Get<TestPoolable>();
+        TestPoolable b = manager.Get<TestPoolable>();
+        TestPoolable c = manager.Get<TestPoolable>();
 
         Dictionary<string, object> info = manager.GetTypeInfo<TestPoolable>();
         Assert.Equal(3L, (long)info["PeakOutstanding"]);
@@ -282,15 +282,15 @@ public sealed class ObjectPoolManagerTests
         const int threadCount = 8;
         const int opsPerThread = 500;
 
-        var barrier = new Barrier(threadCount);
-        var tasks = new Task[threadCount];
+        Barrier barrier = new Barrier(threadCount);
+        Task[] tasks = new Task[threadCount];
 
-        var warmup = new List<TestPoolable>();
+        List<TestPoolable> warmup = new List<TestPoolable>();
         for (int i = 0; i < 32; i++)
         {
             warmup.Add(manager.Get<TestPoolable>());
         }
-        foreach (var o in warmup)
+        foreach (TestPoolable o in warmup)
         {
             manager.Return(o);
         }
@@ -300,7 +300,7 @@ public sealed class ObjectPoolManagerTests
             tasks[t] = Task.Run(() =>
             {
                 barrier.SignalAndWait();
-                var rented = new List<TestPoolable>();
+                List<TestPoolable> rented = new List<TestPoolable>();
 
                 for (int i = 0; i < opsPerThread; i++)
                 {
@@ -316,7 +316,7 @@ public sealed class ObjectPoolManagerTests
                     }
                 }
 
-                foreach (var o in rented)
+                foreach (TestPoolable o in rented)
                 {
                     manager.Return(o);
                 }
@@ -344,7 +344,7 @@ public sealed class ObjectPoolManagerTests
 
         using ObjectPoolManager manager = new(options);
 
-        var obj = manager.Get<TestPoolable>();
+        TestPoolable obj = manager.Get<TestPoolable>();
         manager.Return(obj);
 
         Assert.True(manager.TotalGetOperations > 0);
@@ -367,12 +367,12 @@ public sealed class ObjectPoolManagerTests
 
         using ObjectPoolManager manager = new(options);
 
-        var objs = new List<TestPoolable>();
+        List<TestPoolable> objs = new List<TestPoolable>();
         for (int i = 0; i < 5; i++)
         {
             objs.Add(manager.Get<TestPoolable>());
         }
-        foreach (var o in objs)
+        foreach (TestPoolable o in objs)
         {
             manager.Return(o);
         }
@@ -452,7 +452,7 @@ public sealed class ObjectPoolManagerTests
     /// Return writing a counter shared by every thread.
     /// </summary>
     [Fact]
-    public void GetTypeInfo_ReportsOutstandingPeakAndLastActivity()
+    public void GetTypeInfo_AfterRentAndReturn_ReportsOutstandingPeakAndLastActivity()
     {
         using ObjectPoolManager manager = new(new ObjectPoolOptions
         {

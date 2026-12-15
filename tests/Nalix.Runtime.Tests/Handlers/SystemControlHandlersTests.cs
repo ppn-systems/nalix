@@ -181,7 +181,7 @@ public sealed class SystemControlHandlersTests
         ConnectionRuntimeStateAccessor.SetHandshakeEstablished(connection, true);
 
         NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
-        var issuer = NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
+        Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer issuer = NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
         Nalix.Framework.Injection.InstanceManager.Instance.Register<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>(issuer);
 
         try
@@ -217,13 +217,13 @@ public sealed class SystemControlHandlersTests
         };
         ConnectionRuntimeStateAccessor.SetHandshakeEstablished(connection, true);
 
-        var expectedTicket = new Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo
+        Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo expectedTicket = new Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo
         {
             ConnectionId = 42,
             Port = 5555,
             ExpiresInSeconds = 30
         };
-        var issuer = NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
+        Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer issuer = NSubstitute.Substitute.For<Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer>();
         _ = NSubstitute.SubstituteExtensions.Returns(
             issuer.IssueTicket(connection, NSubstitute.Arg.Any<Action<Nalix.Abstractions.Networking.IConnection>>()),
             expectedTicket);
@@ -238,7 +238,7 @@ public sealed class SystemControlHandlersTests
             await DatagramTicketHandlers.HandleAsync(context);
 
             Assert.Single(connection.FakeTcp.SentMessages);
-            using var lease = Nalix.Environment.Memory.BufferLease.CopyFrom(connection.FakeTcp.SentMessages[0]);
+            using Nalix.Environment.Memory.BufferLease lease = Nalix.Environment.Memory.BufferLease.CopyFrom(connection.FakeTcp.SentMessages[0]);
             Nalix.Abstractions.IBufferLease current = lease;
             Assert.True(Nalix.Codec.Transforms.FramePipeline.TryProcessInbound(
                 ref current, secretBytes, CipherSuiteType.Chacha20Poly1305, out _));

@@ -146,7 +146,7 @@ public sealed class ReconnectSupervisorTests : IDisposable
 
     private static NetworkApplication BuildSecureServer(int port)
     {
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();

@@ -166,14 +166,14 @@ public sealed class EnvelopeCipherTests
     [Fact]
     public void EncryptDecrypt_WithAadAndChaCha20Poly1305_RoundTripsLength()
     {
-        var key = new byte[32];
-        var plaintext = new byte[100];
-        var aad = new byte[] { 1, 2, 3, 4 };
-        var ciphertext = new byte[1000];
+        byte[] key = new byte[32];
+        byte[] plaintext = new byte[100];
+        byte[] aad = new byte[] { 1, 2, 3, 4 };
+        byte[] ciphertext = new byte[1000];
 
         EnvelopeCipher.Encrypt(key, plaintext, ciphertext, aad, null, CipherSuiteType.Chacha20Poly1305, out int written);
 
-        var decrypted = new byte[100];
+        byte[] decrypted = new byte[100];
         EnvelopeCipher.Decrypt(key, ciphertext.AsSpan()[..written], decrypted, aad, CipherSuiteType.Chacha20Poly1305, out int decWritten, out _);
 
         Assert.Equal(100, decWritten);

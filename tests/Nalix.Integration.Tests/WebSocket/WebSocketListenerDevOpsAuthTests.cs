@@ -12,19 +12,21 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
 using Nalix.Hosting;
+using Nalix.Integration.Tests.TestSupport;
 using Nalix.Network.Connections;
 using Nalix.Network.Options;
 using Nalix.Network.Protocols;
 using Xunit;
 using Nalix.Tests.Shared;
 
-namespace Nalix.Network.Tests.Listeners.WebListener;
+namespace Nalix.Integration.Tests.WebSocket;
 
 [Collection(TestCollections.NetworkConfig)]
 public sealed class WebSocketListenerDevOpsAuthTests : IDisposable
 {
     private const string Token = "devops-test-token-0123456789";
 
+    private readonly NetworkConfigSnapshot _configSnapshot = new();
     private readonly string _certificatePath = Path.Combine(Path.GetTempPath(), $"nalix-ws-devops-{Guid.NewGuid():N}.private");
 
     public WebSocketListenerDevOpsAuthTests()
@@ -63,13 +65,13 @@ public sealed class WebSocketListenerDevOpsAuthTests : IDisposable
     private async Task<(Nalix.Hosting.NetworkApplication App, ushort Port)> StartAsync(string devOpsToken)
     {
         ushort port = (ushort)TestPorts.Next();
-        var wsOpt = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        NetworkWebSocketOptions wsOpt = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         wsOpt.Host = "127.0.0.1";
         wsOpt.EnableDevOpsEndpoints = true;
         wsOpt.DevOpsBearerToken = devOpsToken;
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<DevOpsAuthTestProtocol>()
@@ -100,7 +102,7 @@ public sealed class WebSocketListenerDevOpsAuthTests : IDisposable
         request.Append("\r\n");
         await socket.SendAsync(Encoding.ASCII.GetBytes(request.ToString()), SocketFlags.None);
 
-        var response = new StringBuilder();
+        StringBuilder response = new StringBuilder();
         byte[] buffer = new byte[4096];
         while (true)
         {
@@ -265,6 +267,7 @@ public sealed class WebSocketListenerDevOpsAuthTests : IDisposable
 
     public void Dispose()
     {
+        _configSnapshot.Dispose();
         try
         {
             if (File.Exists(_certificatePath)) File.Delete(_certificatePath);

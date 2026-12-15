@@ -93,7 +93,7 @@ public sealed class WebSocketEchoAndGroupTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<DeepTestProtocol>()
@@ -101,14 +101,14 @@ public sealed class WebSocketEchoAndGroupTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new DeepTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
         try
         {
-            var options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
-            using var client = new WebSocketSession(options);
+            TransportOptions options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
+            using WebSocketSession client = new WebSocketSession(options);
 
             TaskCompletionSource<byte[]> echoTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -155,7 +155,7 @@ public sealed class WebSocketEchoAndGroupTests : IDisposable
         ConnectionHub hub = new();
         InMemoryGroupStore groupStore = new();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<DeepTestProtocol>()
@@ -163,17 +163,17 @@ public sealed class WebSocketEchoAndGroupTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new DeepTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
         try
         {
-            var options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
+            TransportOptions options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
 
-            using var clientA = new WebSocketSession(options);
-            using var clientB = new WebSocketSession(options);
-            using var clientC = new WebSocketSession(options);
+            using WebSocketSession clientA = new WebSocketSession(options);
+            using WebSocketSession clientB = new WebSocketSession(options);
+            using WebSocketSession clientC = new WebSocketSession(options);
 
             ConcurrentBag<string> receivedA = new();
             ConcurrentBag<string> receivedB = new();
@@ -294,7 +294,7 @@ public sealed class WebSocketEchoAndGroupTests : IDisposable
         ConnectionHub hub = new();
         InMemoryGroupStore groupStore = new();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<DeepTestProtocol>()
@@ -302,14 +302,14 @@ public sealed class WebSocketEchoAndGroupTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new DeepTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
         try
         {
-            var options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
-            using var client = new WebSocketSession(options);
+            TransportOptions options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
+            using WebSocketSession client = new WebSocketSession(options);
 
             await client.ConnectAsync();
             IConnection? conn = null;

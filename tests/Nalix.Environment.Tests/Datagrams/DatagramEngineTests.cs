@@ -150,7 +150,7 @@ public sealed class DatagramEngineTests
     [Theory]
     [InlineData(DeliveryMethod.UnreliableSequenced)]
     [InlineData(DeliveryMethod.ReliableSequenced)]
-    public void Sequenced_NeverDeliversAnOlderMessageAfterANewerOne(DeliveryMethod method)
+    public void SendSequenced_WithOutOfOrderArrival_DropsOlderMessage(DeliveryMethod method)
     {
         using NetworkEmulator net = new(seed: 41) { LossRate = 0.15, Jitter = 40_000, DuplicateRate = 0.1 };
         const int count = 400;
@@ -180,7 +180,7 @@ public sealed class DatagramEngineTests
     }
 
     [Fact]
-    public void Unreliable_IsDeliveredAtMostOnce()
+    public void SendUnreliable_WithPacketLoss_DeliversAtMostOnce()
     {
         using NetworkEmulator net = new(seed: 51) { LossRate = 0.2, DuplicateRate = 0.3 };
         _ = net.RunUntil(() => net.Client.State == DatagramEngineState.Established);
@@ -232,7 +232,7 @@ public sealed class DatagramEngineTests
     }
 
     [Fact]
-    public void FlowControl_KeepsHeldBytesWithinTheAdvertisedBudget()
+    public void FlowControl_UnderBackpressure_KeepsHeldBytesWithinBudget()
     {
         DatagramEngineOptions small = new() { ReceiveBufferBytes = 1_200_000, ChannelReceiveBufferBytes = 1_200_000, MaxMessageSize = 64 * 1024 };
         using NetworkEmulator net = new(seed: 71, serverOptions: small) { LossRate = 0.2, Jitter = 50_000 };
@@ -254,7 +254,7 @@ public sealed class DatagramEngineTests
     }
 
     [Fact]
-    public async Task AckReceipt_CompletesWhenEveryFragmentIsAcknowledged()
+    public async Task AckReceipt_WhenAllFragmentsAcked_CompletesTask()
     {
         using NetworkEmulator net = new(seed: 81) { LossRate = 0.1 };
 
@@ -277,7 +277,7 @@ public sealed class DatagramEngineTests
     }
 
     [Fact]
-    public void Close_IsSignalledToThePeerWithCodeAndReason()
+    public void Close_WithCodeAndReason_SignalsPeer()
     {
         using NetworkEmulator net = new(seed: 91);
         _ = net.RunUntil(() => net.Server.State == DatagramEngineState.Established);
@@ -368,7 +368,7 @@ public sealed class DatagramEngineTests
     }
 
     [Fact]
-    public void NatRebinding_ServerValidatesTheNewAddressAndKeepsTheSession()
+    public void Receive_WhenClientAddressChanges_ValidatesAndKeepsSession()
     {
         using NetworkEmulator net = new(seed: 96);
         _ = net.RunUntil(() => net.Server.State == DatagramEngineState.Established && net.Client.State == DatagramEngineState.Established);
@@ -394,7 +394,7 @@ public sealed class DatagramEngineTests
     }
 
     [Fact]
-    public void MtuProbing_FindsTheLargestCandidateThePathCarries()
+    public void ProbeMtu_WithPathLimit_FindsLargestSupportedCandidate()
     {
         using NetworkEmulator net = new(seed: 97) { PathMtu = 1420 };
         _ = net.RunUntil(() => net.Server.State == DatagramEngineState.Established && net.Client.State == DatagramEngineState.Established);
@@ -405,7 +405,7 @@ public sealed class DatagramEngineTests
     }
 
     [Fact]
-    public void Bandwidth_IsSharedWithoutCollapse()
+    public void Send_UnderSharedBandwidth_AvoidsStarvation()
     {
         using NetworkEmulator net = new(seed: 98) { Bandwidth = 500_000, Delay = 30_000 };
         const int count = 2000;
@@ -493,8 +493,8 @@ public sealed class DatagramEngineTests
     [Fact]
     public void ReliableReceiver_UnorderedFragmentError_ReleasesHeldBytesAndChunks()
     {
-        var opts = new Nalix.Environment.Options.DatagramEngineOptions();
-        using var receiver = new Nalix.Environment.Datagrams.Reliability.ReliableReceiver(opts);
+        Nalix.Environment.Options.DatagramEngineOptions opts = new Nalix.Environment.Options.DatagramEngineOptions();
+        using Nalix.Environment.Datagrams.Reliability.ReliableReceiver receiver = new Nalix.Environment.Datagrams.Reliability.ReliableReceiver(opts);
         List<Nalix.Environment.Datagrams.Reliability.ReliableReceiver.Delivery> deliveries = [];
 
         // Hold chunk 1 with inconsistent totalChunks=2 and chunk 2 for streamId=12.
@@ -510,7 +510,7 @@ public sealed class DatagramEngineTests
 
         byte[] chunk0Good = new byte[Nalix.Environment.Fragments.FragmentHeader.WireSize + 8];
         new Nalix.Environment.Fragments.FragmentHeader(streamId: 12, chunkIndex: 0, totalChunks: 3, isLast: false).WriteTo(chunk0Good);
-        var err = receiver.OnMessage(
+        Nalix.Environment.Datagrams.DatagramCloseCode err = receiver.OnMessage(
             0, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableUnordered, 0, 0, chunk0Good, deliveries);
 
         Assert.Equal("ProtocolViolation", err.ToString());
@@ -520,13 +520,13 @@ public sealed class DatagramEngineTests
     [Fact]
     public void ReliableReceiver_DisposeWithBufferedUnorderedFragments_CleansHeldBytes()
     {
-        var opts = new Nalix.Environment.Options.DatagramEngineOptions();
-        var receiver = new Nalix.Environment.Datagrams.Reliability.ReliableReceiver(opts);
+        Nalix.Environment.Options.DatagramEngineOptions opts = new Nalix.Environment.Options.DatagramEngineOptions();
+        Nalix.Environment.Datagrams.Reliability.ReliableReceiver receiver = new Nalix.Environment.Datagrams.Reliability.ReliableReceiver(opts);
         List<Nalix.Environment.Datagrams.Reliability.ReliableReceiver.Delivery> deliveries = [];
 
         byte[] chunk1 = new byte[Nalix.Environment.Fragments.FragmentHeader.WireSize + 16];
         new Nalix.Environment.Fragments.FragmentHeader(streamId: 21, chunkIndex: 1, totalChunks: 2, isLast: true).WriteTo(chunk1);
-        var code = receiver.OnMessage(0, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableUnordered, 1, 0, chunk1, deliveries);
+        Nalix.Environment.Datagrams.DatagramCloseCode code = receiver.OnMessage(0, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableUnordered, 1, 0, chunk1, deliveries);
 
         Assert.Equal(Nalix.Environment.Datagrams.DatagramCloseCode.NoError, code);
         Assert.True(receiver.HeldBytes > 0);

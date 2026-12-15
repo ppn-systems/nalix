@@ -10,12 +10,13 @@ using System.Threading.Tasks;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
 using Nalix.Hosting;
+using Nalix.Integration.Tests.TestSupport;
 using Nalix.Network.Connections;
 using Nalix.Network.Options;
 using Xunit;
 using Nalix.Tests.Shared;
 
-namespace Nalix.Network.Tests.Listeners.WebListener;
+namespace Nalix.Integration.Tests.WebSocket;
 
 /// <summary>
 /// End-to-end CSWSH enforcement on the real WebSocket listener: a disallowed or (when configured)
@@ -26,6 +27,7 @@ public sealed class WebSocketListenerOriginEnforcementTests : IDisposable
 {
     private const string Allowed = "https://app.example.com";
 
+    private readonly NetworkConfigSnapshot _configSnapshot = new();
     private readonly string _certificatePath = Path.Combine(Path.GetTempPath(), $"nalix-ws-origin-{Guid.NewGuid():N}.private");
 
     public WebSocketListenerOriginEnforcementTests()
@@ -60,7 +62,7 @@ public sealed class WebSocketListenerOriginEnforcementTests : IDisposable
     {
         ushort port = GetFreePort();
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.Configure<NetworkWebSocketOptions>(o =>
         {
             o.Host = "127.0.0.1";
@@ -74,7 +76,7 @@ public sealed class WebSocketListenerOriginEnforcementTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new WebSocketListenerHealthCheckTests.HealthTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(300);
 
@@ -97,7 +99,7 @@ public sealed class WebSocketListenerOriginEnforcementTests : IDisposable
             await socket.SendAsync(Encoding.ASCII.GetBytes(request), SocketFlags.None);
 
             byte[] buffer = new byte[512];
-            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
             int read = await socket.ReceiveAsync(buffer, SocketFlags.None, cts.Token);
             string response = Encoding.ASCII.GetString(buffer, 0, read);
 
@@ -121,6 +123,7 @@ public sealed class WebSocketListenerOriginEnforcementTests : IDisposable
 
     public void Dispose()
     {
+        _configSnapshot.Dispose();
         NetworkWebSocketOptions options = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         options.AllowedOrigins = string.Empty;
         options.AllowMissingOrigin = true;

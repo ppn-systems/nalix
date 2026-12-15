@@ -145,7 +145,7 @@ public sealed class PacketDispatcherChurnEndToEndTests(ITestOutputHelper output)
             while (!window.IsCancellationRequested)
             {
                 using HostingScanAttributedPacket req = new() { Value = 1 };
-                var h = req.Header;
+                Nalix.Abstractions.Primitives.PacketHeader h = req.Header;
                 h.OpCode = 9999;
                 req.Header = h;
                 try

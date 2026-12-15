@@ -18,7 +18,7 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_WithNullEndpoint_ThrowsArgumentNullException()
     {
-        using var limiter = new TokenBucketLimiter(CreateOptions());
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(CreateOptions());
         Action act = () => limiter.Evaluate(null!);
         act.Should().Throw<ArgumentNullException>().WithParameterName("key");
     }
@@ -26,7 +26,7 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_WithEmptyAddress_ThrowsArgumentException()
     {
-        using var limiter = new TokenBucketLimiter(CreateOptions());
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(CreateOptions());
         Action act = () => limiter.Evaluate(new TestEndpoint(""));
         act.Should().Throw<ArgumentException>().WithMessage("*address*");
     }
@@ -34,16 +34,16 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_WithinBurstCapacity_AllowsRequestsThenDenies()
     {
-        var options = CreateOptions();
+        TokenBucketOptions options = CreateOptions();
         options.CapacityTokens = 5;
         options.InitialTokens = 5;
         options.RefillTokensPerSecond = 0.001; // Minimal refill to pass validation while staying stable
-        using var limiter = new TokenBucketLimiter(options);
-        var endpoint = new TestEndpoint("1.1.1.1");
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+        TestEndpoint endpoint = new TestEndpoint("1.1.1.1");
 
         for (int i = 0; i < 5; i++)
         {
-            var decision = limiter.Evaluate(endpoint);
+            TokenBucketLimiter.RateLimitDecision decision = limiter.Evaluate(endpoint);
             decision.Allowed.Should().BeTrue();
             decision.Credit.Should().Be((ushort)(4 - i));
         }
@@ -54,14 +54,14 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public async Task Evaluate_AfterRefillTime_AllowsNewRequests()
     {
-        var options = CreateOptions();
+        TokenBucketOptions options = CreateOptions();
         options.CapacityTokens = 1;
         options.InitialTokens = 1;
         options.RefillTokensPerSecond = 5; // Refill 1 token every 200ms
         options.TokenScale = 1000;
         
-        using var limiter = new TokenBucketLimiter(options);
-        var endpoint = new TestEndpoint("2.2.2.2");
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+        TestEndpoint endpoint = new TestEndpoint("2.2.2.2");
 
         // 1. Consume initial
         limiter.Evaluate(endpoint).Allowed.Should().BeTrue();
@@ -78,7 +78,7 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_WithRepeatedViolations_EscalatesToHardLockout()
     {
-        var options = CreateOptions();
+        TokenBucketOptions options = CreateOptions();
         options.CapacityTokens = 1;
         options.InitialTokens = 1;
         options.MaxSoftViolations = 2;
@@ -86,19 +86,19 @@ public sealed class TokenBucketLimiterTests
         options.HardLockoutSeconds = 60;
         options.RefillTokensPerSecond = 0.001; // Extremely slow refill to prevent flakiness
         
-        using var limiter = new TokenBucketLimiter(options);
-        var endpoint = new TestEndpoint("3.3.3.3");
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+        TestEndpoint endpoint = new TestEndpoint("3.3.3.3");
 
         // 1. Consume
         limiter.Evaluate(endpoint).Allowed.Should().BeTrue();
 
         // 2. First violation (soft)
-        var soft1 = limiter.Evaluate(endpoint);
+        TokenBucketLimiter.RateLimitDecision soft1 = limiter.Evaluate(endpoint);
         soft1.Allowed.Should().BeFalse();
         soft1.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.SoftThrottle);
 
         // 3. Second violation (triggers hard lockout)
-        var hard = limiter.Evaluate(endpoint);
+        TokenBucketLimiter.RateLimitDecision hard = limiter.Evaluate(endpoint);
         hard.Allowed.Should().BeFalse();
         hard.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.HardLockout);
         hard.RetryAfterMs.Should().BeInRange(59000, 61000);
@@ -107,11 +107,11 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_WithDynamicPolicy_UsesProvidedPolicy()
     {
-        using var limiter = new TokenBucketLimiter(CreateOptions());
-        var endpoint = new TestEndpoint("4.4.4.4");
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(CreateOptions());
+        TestEndpoint endpoint = new TestEndpoint("4.4.4.4");
 
         // Create a strict policy (1 token capacity, 0 refill)
-        var policy = new TokenBucketLimiter.RateLimitPolicy(
+        TokenBucketLimiter.RateLimitPolicy policy = new TokenBucketLimiter.RateLimitPolicy(
             rps: 0, // Disable refill 
             burst: 1.0, 
             tokenScale: 1000, 
@@ -121,7 +121,7 @@ public sealed class TokenBucketLimiterTests
 
         limiter.Evaluate(endpoint, policy).Allowed.Should().BeTrue();
         
-        var second = limiter.Evaluate(endpoint, policy);
+        TokenBucketLimiter.RateLimitDecision second = limiter.Evaluate(endpoint, policy);
         second.Allowed.Should().BeFalse();
         second.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.HardLockout);
     }
@@ -129,15 +129,15 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_WhenMaxTrackedEndpointsReached_RejectsNewEndpoints()
     {
-        var options = CreateOptions();
+        TokenBucketOptions options = CreateOptions();
         options.MaxTrackedEndpoints = 2;
         
-        using var limiter = new TokenBucketLimiter(options);
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
         
         limiter.Evaluate(new TestEndpoint("ip1")).Allowed.Should().BeTrue();
         limiter.Evaluate(new TestEndpoint("ip2")).Allowed.Should().BeTrue();
         
-        var third = limiter.Evaluate(new TestEndpoint("ip3"));
+        TokenBucketLimiter.RateLimitDecision third = limiter.Evaluate(new TestEndpoint("ip3"));
         third.Allowed.Should().BeFalse();
         third.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.HardLockout);
     }
@@ -148,15 +148,15 @@ public sealed class TokenBucketLimiterTests
     [InlineData(int.MaxValue)]
     public void Evaluate_WhenMaxTrackedEndpointsReachedWithLongLockout_RetryAfterDoesNotOverflow(int hardLockoutSeconds)
     {
-        var options = CreateOptions();
+        TokenBucketOptions options = CreateOptions();
         options.MaxTrackedEndpoints = 1;
         options.HardLockoutSeconds = hardLockoutSeconds;
 
-        using var limiter = new TokenBucketLimiter(options);
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
 
         limiter.Evaluate(new TestEndpoint("ip1")).Allowed.Should().BeTrue();
 
-        var rejected = limiter.Evaluate(new TestEndpoint("ip2"));
+        TokenBucketLimiter.RateLimitDecision rejected = limiter.Evaluate(new TestEndpoint("ip2"));
         rejected.Allowed.Should().BeFalse();
         rejected.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.HardLockout);
         rejected.RetryAfterMs.Should().Be(int.MaxValue, "a lockout longer than int.MaxValue milliseconds must clamp, not wrap");
@@ -165,7 +165,7 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void GenerateReport_AfterEvaluate_ReturnsFormattedString()
     {
-        using var limiter = new TokenBucketLimiter(CreateOptions());
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(CreateOptions());
         limiter.Evaluate(new TestEndpoint("report-ip"));
 
         string report = limiter.GenerateReport();
@@ -176,10 +176,10 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_AfterDispose_ReturnsHardLockout()
     {
-        var limiter = new TokenBucketLimiter(CreateOptions());
+        TokenBucketLimiter limiter = new TokenBucketLimiter(CreateOptions());
         limiter.Dispose();
 
-        var decision = limiter.Evaluate(new TestEndpoint("any"));
+        TokenBucketLimiter.RateLimitDecision decision = limiter.Evaluate(new TestEndpoint("any"));
         decision.Allowed.Should().BeFalse();
         decision.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.HardLockout);
     }
@@ -200,13 +200,13 @@ public sealed class TokenBucketLimiterTests
         const int capacity = 50;
         const int threadCount = 64; // ponytail: dedicated Threads avoid ThreadPool injection throttling under Barrier blocking; 200 Task.Run made this test take ~3min, ThreadPool has no such issue but keep count modest for CI time
 
-        var options = CreateOptions();
+        TokenBucketOptions options = CreateOptions();
         options.CapacityTokens = capacity;
         options.InitialTokens = capacity;
         options.RefillTokensPerSecond = 0.001; // minimal refill (validation floor), negligible during the race window
 
-        using var limiter = new TokenBucketLimiter(options);
-        var endpoint = new TestEndpoint("concurrent-race-ip");
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+        TestEndpoint endpoint = new TestEndpoint("concurrent-race-ip");
 
         System.Random rng = new(seed);
         int allowedCount = 0;
@@ -223,7 +223,7 @@ public sealed class TokenBucketLimiterTests
                     Thread.SpinWait(1);
                 }
                 barrier.SignalAndWait();
-                var decision = limiter.Evaluate(endpoint);
+                TokenBucketLimiter.RateLimitDecision decision = limiter.Evaluate(endpoint);
                 if (decision.Allowed)
                 {
                     Interlocked.Increment(ref allowedCount);
@@ -232,7 +232,7 @@ public sealed class TokenBucketLimiterTests
             threads[i].Start();
         }
 
-        foreach (var thread in threads)
+        foreach (Thread thread in threads)
         {
             thread.Join();
         }
@@ -269,21 +269,21 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_WithAdaptiveThrottling_ScalesRetryAfter()
     {
-        var stub = new StubTaskManager { ConcurrencyLimitRatio = 0.5 };
+        StubTaskManager stub = new StubTaskManager { ConcurrencyLimitRatio = 0.5 };
         Nalix.Framework.Injection.InstanceManager.Instance.Register<Nalix.Abstractions.Concurrency.ITaskManager>(stub);
 
         try
         {
-            var options = CreateOptions();
+            TokenBucketOptions options = CreateOptions();
             options.CapacityTokens = 10;
             options.InitialTokens = 0; // Cold-start/empty
             options.RefillTokensPerSecond = 10;
             options.AdaptiveThrottlingEnabled = true;
 
-            using var limiter = new TokenBucketLimiter(options);
-            var endpoint = new TestEndpoint("adaptive-ip");
+            using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+            TestEndpoint endpoint = new TestEndpoint("adaptive-ip");
 
-            var decision = limiter.Evaluate(endpoint);
+            TokenBucketLimiter.RateLimitDecision decision = limiter.Evaluate(endpoint);
             decision.Allowed.Should().BeFalse();
             // With scale = 0.5, retry after should be doubled: 200ms instead of 100ms
             decision.RetryAfterMs.Should().Be(200);
@@ -297,21 +297,21 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_WithAdaptiveThrottlingDisabled_DoesNotScaleRetryAfter()
     {
-        var stub = new StubTaskManager { ConcurrencyLimitRatio = 0.5 };
+        StubTaskManager stub = new StubTaskManager { ConcurrencyLimitRatio = 0.5 };
         Nalix.Framework.Injection.InstanceManager.Instance.Register<Nalix.Abstractions.Concurrency.ITaskManager>(stub);
 
         try
         {
-            var options = CreateOptions();
+            TokenBucketOptions options = CreateOptions();
             options.CapacityTokens = 10;
             options.InitialTokens = 0; // Cold-start/empty
             options.RefillTokensPerSecond = 10;
             options.AdaptiveThrottlingEnabled = false; // Disabled!
 
-            using var limiter = new TokenBucketLimiter(options);
-            var endpoint = new TestEndpoint("adaptive-disabled-ip");
+            using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+            TestEndpoint endpoint = new TestEndpoint("adaptive-disabled-ip");
 
-            var decision = limiter.Evaluate(endpoint);
+            TokenBucketLimiter.RateLimitDecision decision = limiter.Evaluate(endpoint);
             decision.Allowed.Should().BeFalse();
             // With adaptive throttling disabled, retry after should stay 100ms despite ratio being 0.5
             decision.RetryAfterMs.Should().Be(100);
@@ -325,25 +325,25 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public void Evaluate_ConcurrentFirstAccess_ReturnsLosingStateToPoolAndNeverThrowsKeyNotFound()
     {
-        var options = CreateOptions();
+        TokenBucketOptions options = CreateOptions();
         options.MaxTrackedEndpoints = 64;
         options.CapacityTokens = 10;
         options.InitialTokens = 10;
         options.RefillTokensPerSecond = 1.0;
 
-        using var limiter = new TokenBucketLimiter(options);
-        var stateType = typeof(TokenBucketLimiter).GetNestedType("EndpointState", System.Reflection.BindingFlags.NonPublic)!;
-        var getTypeInfo = typeof(Nalix.Framework.Memory.Objects.ObjectPoolManager)
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+        System.Type stateType = typeof(TokenBucketLimiter).GetNestedType("EndpointState", System.Reflection.BindingFlags.NonPublic)!;
+        System.Reflection.MethodInfo getTypeInfo = typeof(Nalix.Framework.Memory.Objects.ObjectPoolManager)
             .GetMethod(nameof(Nalix.Framework.Memory.Objects.ObjectPoolManager.GetTypeInfo), System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)!
             .MakeGenericMethod(stateType);
 
-        var before = (System.Collections.Generic.Dictionary<string, object>)getTypeInfo.Invoke(Nalix.Framework.Memory.Objects.ObjectPoolManager.Shared, null)!;
+        System.Collections.Generic.Dictionary<string, object> before = (System.Collections.Generic.Dictionary<string, object>) getTypeInfo.Invoke(Nalix.Framework.Memory.Objects.ObjectPoolManager.Shared, null)!;
         long beforeOutstanding = (long)before["TotalGets"] - (long)before["TotalReturns"];
 
         const int rounds = 20;
         for (int round = 0; round < rounds; round++)
         {
-            var ep = new TestEndpoint($"race-{round}");
+            TestEndpoint ep = new TestEndpoint($"race-{round}");
             using Barrier barrier = new(4);
             Exception? error = null;
 
@@ -368,7 +368,7 @@ public sealed class TokenBucketLimiterTests
             Assert.Null(error);
         }
 
-        var after = (System.Collections.Generic.Dictionary<string, object>)getTypeInfo.Invoke(Nalix.Framework.Memory.Objects.ObjectPoolManager.Shared, null)!;
+        System.Collections.Generic.Dictionary<string, object> after = (System.Collections.Generic.Dictionary<string, object>) getTypeInfo.Invoke(Nalix.Framework.Memory.Objects.ObjectPoolManager.Shared, null)!;
         long afterOutstanding = (long)after["TotalGets"] - (long)after["TotalReturns"];
         long netLeased = afterOutstanding - beforeOutstanding;
 
@@ -380,7 +380,7 @@ public sealed class TokenBucketLimiterTests
     {
         // With TokenScale = 1 and RefillTokensPerSecond = 2.0, each micro-token takes 500 ms.
         // Polling every 10 ms (~15.6 ms timer tick) for 1.5 s must accumulate fractional refill and allow after ~500 ms.
-        var options = CreateOptions();
+        TokenBucketOptions options = CreateOptions();
         options.CapacityTokens = 1;
         options.InitialTokens = 0;
         options.RefillTokensPerSecond = 2.0;
@@ -388,8 +388,8 @@ public sealed class TokenBucketLimiterTests
         options.MaxSoftViolations = 10_000;
         options.AdaptiveThrottlingEnabled = false;
 
-        using var limiter = new TokenBucketLimiter(options);
-        var ep = new TestEndpoint("low-rps-starve");
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+        TestEndpoint ep = new TestEndpoint("low-rps-starve");
 
         Assert.False(limiter.Evaluate(ep).Allowed);
 
@@ -411,12 +411,12 @@ public sealed class TokenBucketLimiterTests
     [Fact]
     public async Task Evaluate_WithPolicyOverload_PreservesFractionalMicroTokensAndReturnsLostAdd()
     {
-        var options = CreateOptions();
+        TokenBucketOptions options = CreateOptions();
         options.MaxTrackedEndpoints = 64;
         options.AdaptiveThrottlingEnabled = false;
-        using var limiter = new TokenBucketLimiter(options);
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
 
-        var policy = new TokenBucketLimiter.RateLimitPolicy(
+        TokenBucketLimiter.RateLimitPolicy policy = new TokenBucketLimiter.RateLimitPolicy(
             rps: 2,
             burst: 1.0,
             tokenScale: 1,
@@ -424,7 +424,7 @@ public sealed class TokenBucketLimiterTests
             hardLockoutSec: 5,
             maxSoftViolations: 10_000);
 
-        var ep = new TestEndpoint("policy-low-rps");
+        TestEndpoint ep = new TestEndpoint("policy-low-rps");
         // Policy starts full with 1 token; consume it then wait for sub-unit refills to accumulate to 1.
         Assert.True(limiter.Evaluate(ep, in policy).Allowed);
         Assert.False(limiter.Evaluate(ep, in policy).Allowed);
@@ -451,7 +451,7 @@ public sealed class TokenBucketLimiterTests
     {
         const double swFreq = 1_000_000_000d;
 
-        var policy = new TokenBucketLimiter.RateLimitPolicy(rps, 1, tokenScale, swFreq, 60, 3);
+        TokenBucketLimiter.RateLimitPolicy policy = new TokenBucketLimiter.RateLimitPolicy(rps, 1, tokenScale, swFreq, 60, 3);
 
         policy.RefillPerTick.Should().BeApproximately((double)rps * tokenScale / swFreq, 1e-12);
         policy.RefillPerSecMicro.Should().Be((long)rps * tokenScale);

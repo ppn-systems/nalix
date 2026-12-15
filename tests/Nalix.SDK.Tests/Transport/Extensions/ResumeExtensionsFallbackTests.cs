@@ -36,7 +36,7 @@ public sealed class ResumeExtensionsFallbackTests : IDisposable
     public async Task ConnectWithResumeDetailedAsync_WhenResumeIsRejected_FallsBackToHandshakeWithoutExtraEvents()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();

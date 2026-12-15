@@ -56,14 +56,14 @@ public sealed class WebSocketConnectionTimeoutTests : IDisposable
         wheel.Register(connection);
         connection.IsRegisteredInWheel.Should().BeTrue();
 
-        var originalTask = ((TimingWheel.ITimeoutTrackedConnection)connection).TimeoutTask;
+        TimingWheel.TimeoutTask? originalTask = ((TimingWheel.ITimeoutTrackedConnection)connection).TimeoutTask;
         originalTask.Should().NotBeNull();
 
         connection.UpdateIdleTimeout(5000);
 
         connection.IsRegisteredInWheel.Should().BeTrue();
         connection.IdleTimeoutMs.Should().Be(5000);
-        var updatedTask = ((TimingWheel.ITimeoutTrackedConnection)connection).TimeoutTask;
+        TimingWheel.TimeoutTask? updatedTask = ((TimingWheel.ITimeoutTrackedConnection)connection).TimeoutTask;
         updatedTask.Should().NotBeNull();
 
         wheel.Unregister(connection);

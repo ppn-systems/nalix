@@ -84,7 +84,7 @@ public sealed class HostileServerResponseTests : IDisposable
             serverSide.Shutdown(SocketShutdown.Both);
             serverSide.Close();
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (client.IsConnected && !cts.IsCancellationRequested)
             {
                 await Task.Delay(50, cts.Token);
@@ -153,7 +153,7 @@ public sealed class HostileServerResponseTests : IDisposable
 
             await SendRawFrameAsync(serverSide, payload);
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (client.IsConnected && !cts.IsCancellationRequested)
             {
                 await Task.Delay(50, cts.Token);

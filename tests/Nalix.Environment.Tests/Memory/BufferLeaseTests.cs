@@ -174,7 +174,7 @@ public sealed class BufferLeaseTests
 
             bool released = false;
             bool retained = false;
-            using var startGate = new System.Threading.ManualResetEventSlim(false);
+            using System.Threading.ManualResetEventSlim startGate = new System.Threading.ManualResetEventSlim(false);
 
             Task t1 = Task.Run(() =>
             {

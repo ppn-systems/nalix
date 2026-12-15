@@ -157,7 +157,7 @@ public sealed partial class HeaderStreamExtensionsTests
     }
 
     [Fact]
-    public async Task RequestWithStreamAsync_TwoStreams_WhenCancelledDuringSend_ThrowsOperationCanceled()
+    public async Task RequestWithStream_WithTwoStreamsCancelledDuringSend_ThrowsOperationCanceledException()
     {
         HeaderStreamRequest request = new();
         request.Header = request.Header with { SequenceId = 13 };
@@ -257,7 +257,7 @@ public sealed partial class HeaderStreamExtensionsTests
     }
 
     [Fact]
-    public async Task RequestWithStreamAsync_TwoStreams_WhenSessionDisconnects_ThrowsNetworkException()
+    public async Task RequestWithStream_WithTwoStreamsWhenDisconnected_ThrowsNetworkException()
     {
         HeaderStreamRequest request = new();
         request.Header = request.Header with { SequenceId = 14 };
@@ -280,7 +280,7 @@ public sealed partial class HeaderStreamExtensionsTests
     }
 
     [Fact]
-    public async Task RequestWithStreamAsync_ThreeStreams_WhenSessionDisconnects_ThrowsNetworkException()
+    public async Task RequestWithStream_WithThreeStreamsWhenDisconnected_ThrowsNetworkException()
     {
         HeaderStreamRequest request = new();
         request.Header = request.Header with { SequenceId = 15 };

@@ -54,10 +54,10 @@ public sealed class DatagramSessionDispatchTests
     }
 
     [Fact]
-    public void SupportsAutoReconnect_IsFalseOnDatagramSession()
+    public void SupportsAutoReconnect_OnDatagramSession_ReturnsFalse()
     {
-        using var stream = new Nalix.SDK.Tests.TestSupport.FakeSession(true);
-        using var session = new DatagramSession(stream);
+        using Nalix.SDK.Tests.TestSupport.FakeSession stream = new Nalix.SDK.Tests.TestSupport.FakeSession(true);
+        using DatagramSession session = new DatagramSession(stream);
 
         System.Reflection.PropertyInfo? prop = typeof(TransportSession).GetProperty(
             "SupportsAutoReconnect",
@@ -70,8 +70,8 @@ public sealed class DatagramSessionDispatchTests
     [Fact]
     public async Task ReceiveLoop_UnexpectedSocketException_RaisesOnErrorAndExits()
     {
-        using var stream = new Nalix.SDK.Tests.TestSupport.FakeSession(false);
-        using var session = new DatagramSession(stream);
+        using Nalix.SDK.Tests.TestSupport.FakeSession stream = new Nalix.SDK.Tests.TestSupport.FakeSession(false);
+        using DatagramSession session = new DatagramSession(stream);
 
         TaskCompletionSource<Exception> errorTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         session.OnError += (_, ex) => _ = errorTcs.TrySetResult(ex);
@@ -81,7 +81,7 @@ public sealed class DatagramSessionDispatchTests
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
         Assert.NotNull(receiveLoop);
 
-        using var socket = new System.Net.Sockets.Socket(
+        using System.Net.Sockets.Socket socket = new System.Net.Sockets.Socket(
             System.Net.Sockets.AddressFamily.InterNetwork,
             System.Net.Sockets.SocketType.Dgram,
             System.Net.Sockets.ProtocolType.Udp);
@@ -100,8 +100,8 @@ public sealed class DatagramSessionDispatchTests
     [Fact]
     public async Task DisposeAsync_CalledViaAwaitUsing_CompletesCleanly()
     {
-        using var stream = new Nalix.SDK.Tests.TestSupport.FakeSession(true);
-        await using var session = new DatagramSession(stream);
+        using Nalix.SDK.Tests.TestSupport.FakeSession stream = new Nalix.SDK.Tests.TestSupport.FakeSession(true);
+        await using DatagramSession session = new DatagramSession(stream);
         Assert.False(session.IsConnected);
     }
 
@@ -109,7 +109,7 @@ public sealed class DatagramSessionDispatchTests
     private static void Deliver(DatagramSession session, int length)
     {
         Lock engineLock = (Lock)typeof(DatagramSession).GetField("_engineLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session)!;
-        var deliveries = (List<(BufferLease Message, DeliveryMethod Method, byte Channel)>)typeof(DatagramSession)
+        List<(BufferLease Message, DeliveryMethod Method, byte Channel)> deliveries = (List<(BufferLease Message, DeliveryMethod Method, byte Channel)>)typeof(DatagramSession)
             .GetField("_deliveries", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session)!;
 
         lock (engineLock)

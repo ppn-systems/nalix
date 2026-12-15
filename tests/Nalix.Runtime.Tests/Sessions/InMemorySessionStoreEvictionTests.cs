@@ -55,7 +55,7 @@ public sealed class InMemorySessionStoreEvictionTests
 
         // Dropping capacity from 15000 -> 100 triggers bulk eviction of 14901 entries.
         store.MaxSessions = 100;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
         await store.StoreAsync(new SessionEntry(
             new SessionSnapshot { SessionToken = 99_999, CreatedAtUnixMilliseconds = now, ExpiresAtUnixMilliseconds = now + 180_000 }, 99_999));
         sw.Stop();
@@ -69,7 +69,7 @@ public sealed class InMemorySessionStoreEvictionTests
         InMemorySessionStore store = new() { MaxSessions = 3 };
         long now = Clock.UnixMillisecondsNow();
 
-        var entry1 = new SessionEntry(
+        SessionEntry entry1 = new SessionEntry(
             new SessionSnapshot { SessionToken = 10, CreatedAtUnixMilliseconds = now, ExpiresAtUnixMilliseconds = now + 60_000 }, 10);
 
         await store.StoreAsync(entry1);
@@ -77,7 +77,7 @@ public sealed class InMemorySessionStoreEvictionTests
         await store.StoreAsync(entry1);
 
         // Replacing an existing token swaps via TryUpdate and returns the old entry
-        var replacement = new SessionEntry(
+        SessionEntry replacement = new SessionEntry(
             new SessionSnapshot { SessionToken = 10, CreatedAtUnixMilliseconds = now, ExpiresAtUnixMilliseconds = now + 120_000 }, 10);
         await store.StoreAsync(replacement);
 

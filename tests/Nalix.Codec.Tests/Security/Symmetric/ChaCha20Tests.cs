@@ -478,11 +478,11 @@ public sealed class ChaCha20Tests
         byte[] nalixCipher = new byte[1024];
 
         // Nalix
-        var nalix = new ChaCha20(key, nonce, 0);
+        ChaCha20 nalix = new ChaCha20(key, nonce, 0);
         nalix.Encrypt(plaintext, nalixCipher);
 
         // BouncyCastle
-        var bc = new ChaCha7539Engine();
+        ChaCha7539Engine bc = new ChaCha7539Engine();
         bc.Init(true, new ParametersWithIV(new KeyParameter(key), nonce));
         byte[] bcCipher = new byte[1024];
         bc.ProcessBytes(plaintext, 0, plaintext.Length, bcCipher, 0);

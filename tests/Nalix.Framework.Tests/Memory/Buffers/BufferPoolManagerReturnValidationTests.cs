@@ -15,7 +15,7 @@ public sealed class BufferPoolManagerReturnValidationTests
     [Fact]
     public void RentAndReturn_WhenBufferRented_ReturnsBufferOfRequestedSize()
     {
-        var options = MemoryTestSupport.CreateBufferOptions(enableMemoryTrimming: false);
+        Nalix.Framework.Options.BufferOptions options = MemoryTestSupport.CreateBufferOptions(enableMemoryTrimming: false);
 
         using BufferPoolManager manager = new(options);
 

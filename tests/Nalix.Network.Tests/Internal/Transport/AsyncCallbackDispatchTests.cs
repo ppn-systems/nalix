@@ -79,7 +79,7 @@ public sealed class AsyncCallbackDispatchTests
             await Task.Delay(1);
         }
 
-        var stats = TransportAsyncCallback.GetStatistics();
+        Nalix.Network.Internal.Transport.AsyncCallbackMetrics stats = TransportAsyncCallback.GetStatistics();
         _ = stats.PendingProcess.Should().Be(0);
         _ = stats.Dropped.Should().Be(0);
         _ = stats.Total.Should().Be(1);
@@ -124,7 +124,7 @@ public sealed class AsyncCallbackDispatchTests
             await Task.Delay(1);
         }
 
-        var stats = TransportAsyncCallback.GetStatistics();
+        Nalix.Network.Internal.Transport.AsyncCallbackMetrics stats = TransportAsyncCallback.GetStatistics();
         _ = stats.PendingPost.Should().Be(0);
         _ = stats.Dropped.Should().Be(0);
         _ = stats.Total.Should().Be(1);

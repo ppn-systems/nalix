@@ -46,7 +46,7 @@ public sealed class HandshakeExtensionsTofuTests : IDisposable
     public async Task HandshakeAsync_WhenAllowTofuFalseAndNoServerPublicKey_ThrowsNetworkException()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -82,7 +82,7 @@ public sealed class HandshakeExtensionsTofuTests : IDisposable
     {
         TestEnvironment.SetupCertificate();
         int port = TestEnvironment.GetFreePort();
-        var builder = Nalix.Hosting.NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = Nalix.Hosting.NetworkApplication.CreateBuilder();
         _ = builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         _ = builder.UseSecureConnections();
         _ = builder.UseSystemControl();

@@ -258,14 +258,14 @@ public sealed class TcpSessionTests : IDisposable
     }
 
     [Fact]
-    public async Task ConnectAsync_IPv6Loopback_AndCustomDispatcher_MarshalsEventsAndRetainsLease()
+    public async Task Connect_OverIPv6LoopbackWithCustomDispatcher_MarshalsEventsAndRetainsLease()
     {
         if (!global::System.Net.Sockets.Socket.OSSupportsIPv6)
         {
             return;
         }
 
-        using var listener = new global::System.Net.Sockets.TcpListener(global::System.Net.IPAddress.IPv6Loopback, 0);
+        using global::System.Net.Sockets.TcpListener listener = new global::System.Net.Sockets.TcpListener(global::System.Net.IPAddress.IPv6Loopback, 0);
         listener.Start();
         ushort port = (ushort)((global::System.Net.IPEndPoint)listener.LocalEndpoint).Port;
 
@@ -354,9 +354,9 @@ public sealed class TcpSessionTests : IDisposable
     }
 
     [Fact]
-    public async Task ConnectAsync_Hostname_UsesDualModeSocket_AndConnectFailureDispatchesOnError()
+    public async Task Connect_WithHostnameAndFailure_UsesDualModeAndDispatchesOnError()
     {
-        using var listener = new global::System.Net.Sockets.TcpListener(global::System.Net.IPAddress.Loopback, 0);
+        using global::System.Net.Sockets.TcpListener listener = new global::System.Net.Sockets.TcpListener(global::System.Net.IPAddress.Loopback, 0);
         listener.Start();
         ushort port = (ushort)((global::System.Net.IPEndPoint)listener.LocalEndpoint).Port;
 
@@ -433,7 +433,7 @@ public sealed class TcpSessionTests : IDisposable
     }
 
     [Fact]
-    public async Task ConnectWithProxyAsync_SendsFullProxyProtocolV2HeaderBeforeSessionTraffic()
+    public async Task ConnectWithProxy_WithEndpoint_SendsProxyProtocolV2HeaderFirst()
     {
         int port = TestEnvironment.GetFreePort();
         TcpListener listener = new(IPAddress.Loopback, port);

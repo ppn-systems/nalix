@@ -99,8 +99,8 @@ public sealed class DefaultFrameProcessorBackpressureTests : IDisposable
     {
         try
         {
-            var config = new Nalix.Framework.Options.ObjectPoolOptions { EnableDiagnostics = false };
-            var poolManager = new Nalix.Framework.Memory.Objects.ObjectPoolManager(config);
+            Nalix.Framework.Options.ObjectPoolOptions config = new Nalix.Framework.Options.ObjectPoolOptions { EnableDiagnostics = false };
+            Nalix.Framework.Memory.Objects.ObjectPoolManager poolManager = new Nalix.Framework.Memory.Objects.ObjectPoolManager(config);
             Nalix.Framework.Memory.Objects.ObjectPoolManager.Configure(poolManager);
             Nalix.Framework.Injection.InstanceManager.Instance.Register<IObjectPoolManager>(poolManager);
             Nalix.Framework.Injection.InstanceManager.Instance.Register<Nalix.Framework.Memory.Objects.ObjectPoolManager>(poolManager);

@@ -9,12 +9,13 @@ using System.Text;
 using System.Threading.Tasks;
 using Nalix.Framework.Injection;
 using Nalix.Hosting;
+using Nalix.Integration.Tests.TestSupport;
 using Nalix.Network.Connections;
 using Nalix.Network.Options;
 using Xunit;
 using Nalix.Tests.Shared;
 
-namespace Nalix.Network.Tests.Listeners.WebListener;
+namespace Nalix.Integration.Tests.WebSocket;
 
 /// <summary>
 /// Verifies that the upgrade request path must equal the configured path or continue it with <c>/</c> or <c>?</c>.
@@ -22,6 +23,7 @@ namespace Nalix.Network.Tests.Listeners.WebListener;
 [Collection(TestCollections.NetworkConfig)]
 public sealed class WebSocketListenerPathMatchTests : IDisposable
 {
+    private readonly NetworkConfigSnapshot _configSnapshot = new();
     private readonly string _certificatePath = Path.Combine(Path.GetTempPath(), $"nalix-ws-path-{Guid.NewGuid():N}.private");
 
     public WebSocketListenerPathMatchTests()
@@ -37,7 +39,7 @@ public sealed class WebSocketListenerPathMatchTests : IDisposable
     public async Task Upgrade_WithConfiguredPathWs_AcceptsOnlyExactOrSegmentMatch(string requestPath, bool accepted)
     {
         ushort port = (ushort)TestPorts.Next();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.Configure<NetworkWebSocketOptions>(o => o.Host = "127.0.0.1");
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(new ConnectionHub());
@@ -46,7 +48,7 @@ public sealed class WebSocketListenerPathMatchTests : IDisposable
                .WithPath("/ws")
                .WithFactory(_ => new WebSocketListenerHealthCheckTests.HealthTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
 
         try
@@ -58,7 +60,7 @@ public sealed class WebSocketListenerPathMatchTests : IDisposable
             await socket.SendAsync(Encoding.ASCII.GetBytes(request), SocketFlags.None);
 
             byte[] buffer = new byte[512];
-            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
             int read;
             try
             {
@@ -105,6 +107,7 @@ public sealed class WebSocketListenerPathMatchTests : IDisposable
 
     public void Dispose()
     {
+        _configSnapshot.Dispose();
         try
         {
             if (File.Exists(_certificatePath))

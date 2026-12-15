@@ -33,7 +33,7 @@ public sealed class TunnelPipeTests
         await pipeBackend.ConnectAsync(IPAddress.Loopback, backendPort);
         using Socket outerBackend = await backendIngress.AcceptSocketAsync();
 
-        var options = new TunnelOptions
+        TunnelOptions options = new TunnelOptions
         {
             BufferSize = 65,
             MaxBytesPerSecond = 65
@@ -48,7 +48,7 @@ public sealed class TunnelPipeTests
 
         byte[] received = new byte[260];
         int totalRead = 0;
-        var sw = Stopwatch.StartNew();
+        Stopwatch sw = Stopwatch.StartNew();
         while (totalRead < received.Length)
         {
             int n = await outerBackend.ReceiveAsync(received.AsMemory(totalRead), SocketFlags.None, cts.Token);
@@ -90,7 +90,7 @@ public sealed class TunnelPipeTests
         await pipeBackend.ConnectAsync(IPAddress.Loopback, backendPort);
         using Socket outerBackend = await backendIngress.AcceptSocketAsync();
 
-        var options = new TunnelOptions
+        TunnelOptions options = new TunnelOptions
         {
             BufferSize = 4000,
             MaxBytesPerSecond = 1000
@@ -101,7 +101,7 @@ public sealed class TunnelPipeTests
 
         byte[] sent = new byte[3000];
         Random.Shared.NextBytes(sent);
-        var sw = Stopwatch.StartNew();
+        Stopwatch sw = Stopwatch.StartNew();
         _ = await outerClient.SendAsync(sent, SocketFlags.None, cts.Token);
 
         byte[] received = new byte[3000];

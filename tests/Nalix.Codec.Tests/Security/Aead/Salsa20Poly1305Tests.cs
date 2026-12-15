@@ -224,20 +224,20 @@ public sealed class Salsa20Poly1305Tests
 
         // BouncyCastle Manual Construction
         // 1. Derive PolyKey (from block 0)
-        var salsa0 = new Salsa20Engine();
+        Salsa20Engine salsa0 = new Salsa20Engine();
         salsa0.Init(true, new ParametersWithIV(new KeyParameter(key), nonce));
         byte[] polyKey = new byte[32];
         salsa0.ProcessBytes(new byte[32], 0, 32, polyKey, 0);
 
         // 2. Encrypt (from block 1 onwards)
-        var salsa1 = new Salsa20Engine();
+        Salsa20Engine salsa1 = new Salsa20Engine();
         salsa1.Init(true, new ParametersWithIV(new KeyParameter(key), nonce));
         salsa1.ProcessBytes(new byte[64], 0, 64, new byte[64], 0); // Skip block 0
         byte[] bcCipher = new byte[1024];
         salsa1.ProcessBytes(plaintext, 0, plaintext.Length, bcCipher, 0);
 
         // 3. MAC Transcript: AAD || pad16 || CT || pad16 || len(AAD) || len(CT)
-        var poly = new BCPoly1305();
+        BCPoly1305 poly = new BCPoly1305();
         poly.Init(new KeyParameter(polyKey));
         
         poly.BlockUpdate(aad, 0, aad.Length);

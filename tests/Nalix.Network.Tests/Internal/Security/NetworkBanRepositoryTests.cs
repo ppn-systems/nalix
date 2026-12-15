@@ -92,11 +92,11 @@ public sealed class NetworkBanRepositoryTests
             repo.Load(loadedMap);
 
             loadedMap.Count.Should().Be(2);
-            loadedMap.TryGetValue(sep1, out var loadedEntry1).Should().BeTrue();
+            loadedMap.TryGetValue(sep1, out ConnectionGuard.ConnectionLimitEntry? loadedEntry1).Should().BeTrue();
             loadedEntry1!.BanCount.Should().Be(3);
             loadedEntry1.BannedUntilTicks.Should().Be(entry1.BannedUntilTicks);
 
-            loadedMap.TryGetValue(sep2, out var loadedEntry2).Should().BeTrue();
+            loadedMap.TryGetValue(sep2, out ConnectionGuard.ConnectionLimitEntry? loadedEntry2).Should().BeTrue();
             loadedEntry2!.BanCount.Should().Be(1);
             loadedEntry2.BannedUntilTicks.Should().Be(entry2.BannedUntilTicks);
         }

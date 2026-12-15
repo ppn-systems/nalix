@@ -32,7 +32,7 @@ public sealed class RequestIntegrationTests : IDisposable
     public async Task RequestAsync_ControlPacket_Succeeds()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -43,20 +43,20 @@ public sealed class RequestIntegrationTests : IDisposable
 
         try
         {
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = (ushort)port
             };
 
-            using var session = new TcpSession(options);
+            using TcpSession session = new TcpSession(options);
             await session.ConnectAsync();
 #pragma warning disable CS0612
             await session.HandshakeAsync();
 #pragma warning restore CS0612
 
             // PING expects PONG (which is a TimeSync packet with same Seq)
-            var ping = new TimeSync();
+            TimeSync ping = new TimeSync();
             ping.Initialize(ControlType.PING, 1234, PacketFlags.NONE);
 
             TimeSync response = await session.RequestAsync<TimeSync>(
@@ -80,7 +80,7 @@ public sealed class RequestIntegrationTests : IDisposable
         int port = TestEnvironment.GetFreePort();
         
         // We don't start the app, so it won't respond
-        var options = new TransportOptions
+        TransportOptions options = new TransportOptions
         {
             Address = "127.0.0.1",
             Port = (ushort)port
@@ -93,10 +93,10 @@ public sealed class RequestIntegrationTests : IDisposable
 
         try
         {
-            using var session = new TcpSession(options);
+            using TcpSession session = new TcpSession(options);
             await session.ConnectAsync();
 
-            var ping = new TimeSync();
+            TimeSync ping = new TimeSync();
             ping.Initialize(ControlType.PING, 1234, PacketFlags.NONE);
 
             await Assert.ThrowsAsync<TimeoutException>(async () =>

@@ -31,7 +31,7 @@ public sealed class DisconnectIntegrationTests : IDisposable
     public async Task DisconnectGracefullyAsync_WhenConnected_Succeeds()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         
         using NetworkApplication app = builder.Build();
@@ -39,13 +39,13 @@ public sealed class DisconnectIntegrationTests : IDisposable
 
         try
         {
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = (ushort)port
             };
 
-            using var session = new TcpSession(options);
+            using TcpSession session = new TcpSession(options);
             await session.ConnectAsync();
 
             Assert.True(session.IsConnected);

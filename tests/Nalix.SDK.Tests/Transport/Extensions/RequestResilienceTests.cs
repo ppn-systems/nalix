@@ -46,7 +46,7 @@ public sealed class RequestResilienceTests : IDisposable
 
         try
         {
-            using var session = new TcpSession(new TransportOptions
+            using TcpSession session = new TcpSession(new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = (ushort)port
@@ -64,7 +64,7 @@ public sealed class RequestResilienceTests : IDisposable
             await session.ConnectAsync();
             await acceptTask;
 
-            var ping = new TimeSync();
+            TimeSync ping = new TimeSync();
             ping.Initialize(ControlType.PING, 1, PacketFlags.NONE);
 
             DateTime start = DateTime.UtcNow;
@@ -96,11 +96,11 @@ public sealed class RequestResilienceTests : IDisposable
 
         try
         {
-            using var session = new TcpSession(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
+            using TcpSession session = new TcpSession(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
             await session.ConnectAsync();
             using Socket accepted = await acceptTask;
 
-            var ping = new TimeSync();
+            TimeSync ping = new TimeSync();
             ping.Initialize(ControlType.PING, 2, PacketFlags.NONE);
 
             const int timeoutMs = 500;
@@ -124,7 +124,7 @@ public sealed class RequestResilienceTests : IDisposable
     public async Task RequestAsync_SlowResponseJustUnderTimeout_Succeeds()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSystemControl();
         builder.UseTimeSync();
@@ -134,10 +134,10 @@ public sealed class RequestResilienceTests : IDisposable
 
         try
         {
-            using var session = new TcpSession(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
+            using TcpSession session = new TcpSession(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
             await session.ConnectAsync();
 
-            var ping = new TimeSync();
+            TimeSync ping = new TimeSync();
             ping.Initialize(ControlType.PING, 3, PacketFlags.NONE);
 
             TimeSync response = await session.RequestAsync<TimeSync>(
@@ -157,7 +157,7 @@ public sealed class RequestResilienceTests : IDisposable
     public async Task RequestAsync_ConcurrentOutOfOrderResponses_EachResolvesCorrectly()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSystemControl();
         builder.UseTimeSync();
@@ -167,7 +167,7 @@ public sealed class RequestResilienceTests : IDisposable
 
         try
         {
-            using var session = new TcpSession(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
+            using TcpSession session = new TcpSession(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
             await session.ConnectAsync();
 
             const int concurrency = 32;
@@ -177,7 +177,7 @@ public sealed class RequestResilienceTests : IDisposable
                 ushort seq = i;
                 tasks.Add(Task.Run(async () =>
                 {
-                    var ping = new TimeSync();
+                    TimeSync ping = new TimeSync();
                     ping.Initialize(ControlType.PING, seq, PacketFlags.NONE);
 
                     TimeSync response = await session.RequestAsync<TimeSync>(

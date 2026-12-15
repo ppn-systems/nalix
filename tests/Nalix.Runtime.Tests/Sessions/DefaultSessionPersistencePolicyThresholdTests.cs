@@ -16,11 +16,11 @@ public sealed class DefaultSessionPersistencePolicyThresholdTests
     public void ShouldPersist_WhenHandshakeNotEstablished_ReturnsFalse()
     {
         // Arrange
-        var mockConnection = Substitute.For<IConnection>();
-        var attributes = Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object>.Rent();
+        IConnection mockConnection = Substitute.For<IConnection>();
+        Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object> attributes = Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object>.Rent();
         mockConnection.Attributes.Returns(attributes);
 
-        var policy = new DefaultSessionPersistencePolicy();
+        DefaultSessionPersistencePolicy policy = new DefaultSessionPersistencePolicy();
 
         // Act & Assert
         policy.ShouldPersist(mockConnection).Should().BeFalse();
@@ -32,10 +32,10 @@ public sealed class DefaultSessionPersistencePolicyThresholdTests
     public void ShouldPersist_WhenHandshakeEstablishedAndEnoughAttributes_ReturnsTrue()
     {
         // Arrange
-        var mockConnection = Substitute.For<IConnection>();
-        var attributes = Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object>.Rent();
+        IConnection mockConnection = Substitute.For<IConnection>();
+        Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object> attributes = Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object>.Rent();
         
-        var runtimeState = new Nalix.Runtime.Internal.RuntimeConnectionState();
+        Nalix.Runtime.Internal.RuntimeConnectionState runtimeState = new Nalix.Runtime.Internal.RuntimeConnectionState();
         runtimeState.HandshakeEstablished = true;
         attributes[ConnectionAttributes.RuntimeState] = runtimeState;
 
@@ -45,7 +45,7 @@ public sealed class DefaultSessionPersistencePolicyThresholdTests
         }
         mockConnection.Attributes.Returns(attributes);
 
-        var policy = new DefaultSessionPersistencePolicy();
+        DefaultSessionPersistencePolicy policy = new DefaultSessionPersistencePolicy();
 
         // Act & Assert
         policy.ShouldPersist(mockConnection).Should().BeTrue();
@@ -62,10 +62,10 @@ public sealed class DefaultSessionPersistencePolicyThresholdTests
     [Fact]
     public void ShouldPersist_WhenAttributeCountExactlyAtThreshold_ReturnsFalse()
     {
-        var mockConnection = Substitute.For<IConnection>();
-        var attributes = Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object>.Rent();
+        IConnection mockConnection = Substitute.For<IConnection>();
+        Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object> attributes = Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object>.Rent();
 
-        var runtimeState = new Nalix.Runtime.Internal.RuntimeConnectionState();
+        Nalix.Runtime.Internal.RuntimeConnectionState runtimeState = new Nalix.Runtime.Internal.RuntimeConnectionState();
         runtimeState.HandshakeEstablished = true;
         attributes[ConnectionAttributes.RuntimeState] = runtimeState;
 
@@ -80,7 +80,7 @@ public sealed class DefaultSessionPersistencePolicyThresholdTests
         mockConnection.Attributes.Returns(attributes);
         attributes.Count.Should().Be(threshold);
 
-        var policy = new DefaultSessionPersistencePolicy();
+        DefaultSessionPersistencePolicy policy = new DefaultSessionPersistencePolicy();
 
         policy.ShouldPersist(mockConnection).Should().BeFalse(
             $"Count <= MinAttributesForPersistence ({threshold} <= {threshold}) must reject, not just Count < MinAttributesForPersistence");

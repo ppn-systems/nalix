@@ -54,9 +54,9 @@ public sealed class SessionServiceTests
     public async Task SaveSessionAsync_StoreReturnsFaultedValueTask_CountsFailureAndReturnsEntry()
     {
         SessionEntry entry = CreateEntryWithAttributes(out IObjectMap<AttributeKey, object> attributes);
-        var store = new SynchronouslyFailingStore(() => ValueTask.FromException(new IOException("disk full")));
-        var service = new SessionService(new FixedEntryFactory(entry), store, new AcceptAllPolicy());
-        var connection = Substitute.For<IConnection>();
+        SynchronouslyFailingStore store = new SynchronouslyFailingStore(() => ValueTask.FromException(new IOException("disk full")));
+        SessionService service = new SessionService(new FixedEntryFactory(entry), store, new AcceptAllPolicy());
+        IConnection connection = Substitute.For<IConnection>();
         connection.IsDisposed.Returns(false);
 
         Func<Task> act = async () => await service.SaveSessionAsync(connection);
@@ -73,9 +73,9 @@ public sealed class SessionServiceTests
     public async Task SaveSessionAsync_StoreReturnsCanceledValueTask_CountsFailureAndReturnsEntry()
     {
         SessionEntry entry = CreateEntryWithAttributes(out IObjectMap<AttributeKey, object> attributes);
-        var store = new SynchronouslyFailingStore(() => ValueTask.FromCanceled(new CancellationToken(canceled: true)));
-        var service = new SessionService(new FixedEntryFactory(entry), store, new AcceptAllPolicy());
-        var connection = Substitute.For<IConnection>();
+        SynchronouslyFailingStore store = new SynchronouslyFailingStore(() => ValueTask.FromCanceled(new CancellationToken(canceled: true)));
+        SessionService service = new SessionService(new FixedEntryFactory(entry), store, new AcceptAllPolicy());
+        IConnection connection = Substitute.For<IConnection>();
         connection.IsDisposed.Returns(false);
 
         Func<Task> act = async () => await service.SaveSessionAsync(connection);
@@ -92,24 +92,24 @@ public sealed class SessionServiceTests
     public async Task SaveSessionAsync_WithCustomPolicy_RespectsCustomLogic()
     {
         // Arrange
-        var mockConnection = Substitute.For<IConnection>();
-        var attributes = Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object>.Rent();
+        IConnection mockConnection = Substitute.For<IConnection>();
+        Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object> attributes = Nalix.Framework.Memory.Objects.ObjectMap<AttributeKey, object>.Rent();
         mockConnection.Attributes.Returns(attributes);
         mockConnection.IsDisposed.Returns(false);
 
-        var policy = new CustomPolicy();
-        var store = new InMemorySessionStore();
-        var service = new SessionService(store: store, policy: policy);
+        CustomPolicy policy = new CustomPolicy();
+        InMemorySessionStore store = new InMemorySessionStore();
+        SessionService service = new SessionService(store: store, policy: policy);
 
         // Act & Assert (Should not persist because "should_save" is missing)
         await service.SaveSessionAsync(mockConnection);
-        var report1 = service.GenerateReport();
+        string report1 = service.GenerateReport();
         report1.Should().Contain("Total Stores Rejected   : 1");
 
         // Act & Assert (Should persist because "should_save" is present)
         attributes[AttributeKey.FromName("should_save")] = true;
         await service.SaveSessionAsync(mockConnection);
-        var report2 = service.GenerateReport();
+        string report2 = service.GenerateReport();
         report2.Should().Contain("Total Stores Succeeded  : 1");
 
         attributes.Return();
@@ -118,8 +118,8 @@ public sealed class SessionServiceTests
     [Fact]
     public async Task GenerateReport_AfterRejectedStore_ContainsCorrectMetrics()
     {
-        var store = new InMemorySessionStore();
-        var service = new SessionService(store: store);
+        InMemorySessionStore store = new InMemorySessionStore();
+        SessionService service = new SessionService(store: store);
 
         // Initial state check
         string initialReport = service.GenerateReport();
@@ -132,7 +132,7 @@ public sealed class SessionServiceTests
         initialReport.Should().Contain("Total Consumes Failed   : 0");
 
         // Store with connection disposed policy violation (rejection)
-        var connection = Substitute.For<IConnection>();
+        IConnection connection = Substitute.For<IConnection>();
         connection.IsDisposed.Returns(true);
         await service.SaveSessionAsync(connection);
 
@@ -141,8 +141,8 @@ public sealed class SessionServiceTests
         reportAfterDisposed.Should().Contain("Total Stores Rejected   : 1");
 
         // JSON report testing
-        using var ms = new System.IO.MemoryStream();
-        using (var writer = new System.Text.Json.Utf8JsonWriter(ms))
+        using System.IO.MemoryStream ms = new System.IO.MemoryStream();
+        using (System.Text.Json.Utf8JsonWriter writer = new System.Text.Json.Utf8JsonWriter(ms))
         {
             service.WriteReportData(writer);
         }

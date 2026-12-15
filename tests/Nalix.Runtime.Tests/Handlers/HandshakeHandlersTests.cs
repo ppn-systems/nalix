@@ -158,9 +158,9 @@ public sealed class HandshakeHandlersTests
 
             ConnectionRuntimeStateAccessor.GetHandshakeState(connection).Should().BeNull();
             System.Type hsType = published!.GetType();
-            var sessionKey = (Bytes32)hsType.GetField("SessionKey")!.GetValue(published)!;
-            var sharedSecret = (Bytes32)hsType.GetField("SharedSecret")!.GetValue(published)!;
-            var transcript = (Bytes32)hsType.GetField("TranscriptHash")!.GetValue(published)!;
+            Bytes32 sessionKey = (Bytes32) hsType.GetField("SessionKey")!.GetValue(published)!;
+            Bytes32 sharedSecret = (Bytes32) hsType.GetField("SharedSecret")!.GetValue(published)!;
+            Bytes32 transcript = (Bytes32) hsType.GetField("TranscriptHash")!.GetValue(published)!;
             Assert.True(sessionKey.IsZero);
             Assert.True(sharedSecret.IsZero);
             Assert.True(transcript.IsZero);

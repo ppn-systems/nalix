@@ -206,8 +206,8 @@ public sealed class X25519Tests
         bobPrivClamped[31] |= 64;
 
         // 3. Nalix Keys
-        var aliceNalix = Nalix.Codec.Security.Asymmetric.X25519.GenerateKeyFromPrivateKey(new Bytes32(alicePrivClamped));
-        var bobNalix = Nalix.Codec.Security.Asymmetric.X25519.GenerateKeyFromPrivateKey(new Bytes32(bobPrivClamped));
+        Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair aliceNalix = Nalix.Codec.Security.Asymmetric.X25519.GenerateKeyFromPrivateKey(new Bytes32(alicePrivClamped));
+        Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair bobNalix = Nalix.Codec.Security.Asymmetric.X25519.GenerateKeyFromPrivateKey(new Bytes32(bobPrivClamped));
 
         // 4. Nalix Agreement
         byte[] aliceSecret = Nalix.Codec.Security.Asymmetric.X25519.Agreement(aliceNalix.PrivateKey, bobNalix.PublicKey).ToByteArray();

@@ -134,7 +134,7 @@ public sealed class DatagramEndToEndTests : IDisposable
     }
 
     [Fact]
-    public async Task DisconnectAsync_ClosesTheServerSession()
+    public async Task Disconnect_WhenCalled_ClosesServerSession()
     {
         (ushort tcpPort, ushort udpPort) = (NextPort(), NextPort());
         await using NetworkApplication app = await this.StartServerAsync(tcpPort, udpPort);
@@ -253,7 +253,7 @@ public sealed class DatagramEndToEndTests : IDisposable
     }
 
     [Fact]
-    public async Task ServerDatagramConnection_ExposesItsStateAndSendsThroughDeliveryViews()
+    public async Task DeliveryViews_WhenInvokedOnServer_ExposeStateAndSendData()
     {
         (ushort tcpPort, ushort udpPort) = (NextPort(), NextPort());
         await using NetworkApplication app = await this.StartServerAsync(tcpPort, udpPort);
@@ -301,7 +301,7 @@ public sealed class DatagramEndToEndTests : IDisposable
 
         DatagramConnection server = hub.ListConnections().OfType<DatagramConnection>().Single();
         // The options instance the connection reads (other tests raise the shared threshold, e.g. to 2000).
-        var limits = (ConnectionGuardOptions)typeof(DatagramConnection)
+        ConnectionGuardOptions limits = (ConnectionGuardOptions) typeof(DatagramConnection)
             .GetField("s_limitOptions", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
         int threshold = limits.MaxErrorThreshold;
         int errors = 0;
@@ -383,7 +383,7 @@ public sealed class DatagramEndToEndTests : IDisposable
     }
 
     [Fact]
-    public async Task ServerDatagramConnection_ExposesItsStreamAndValidatesDeliveryViews()
+    public async Task DeliveryViews_WhenInvokedOnServer_ExposeStreamAndValidateArguments()
     {
         (ushort tcpPort, ushort udpPort) = (NextPort(), NextPort());
         await using NetworkApplication app = await this.StartServerAsync(tcpPort, udpPort);

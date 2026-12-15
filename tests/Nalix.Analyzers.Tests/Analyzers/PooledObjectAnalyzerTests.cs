@@ -36,7 +36,7 @@ public sealed class Pool
     // ── NALIX121: used after return to the pool ─────────────────────────────
 
     [Fact]
-    public Task UseAfterReturn_ReportsNalix121() => AssertAsync("""
+    public Task Analyze_UseAfterReturn_ReportsNalix121() => AssertAsync("""
 public sealed class C
 {
     public int M(Pool pool)
@@ -49,7 +49,7 @@ public sealed class C
 """, "NALIX121");
 
     [Fact]
-    public Task ReturnTwice_ReportsNalix121() => AssertAsync("""
+    public Task Analyze_ReturnTwice_ReportsNalix121() => AssertAsync("""
 public sealed class C
 {
     public void M(Pool pool)
@@ -62,7 +62,7 @@ public sealed class C
 """, "NALIX121");
 
     [Fact]
-    public Task ReturnOnOneBranchThenUse_ReportsNalix121() => AssertAsync("""
+    public Task Analyze_ReturnOnOneBranchThenUse_ReportsNalix121() => AssertAsync("""
 public sealed class C
 {
     public int M(Pool pool, bool early)
@@ -79,7 +79,7 @@ public sealed class C
 """, "NALIX121");
 
     [Fact]
-    public Task SelfReturnThenUse_ReportsNalix121() => AssertAsync("""
+    public Task Analyze_SelfReturnThenUse_ReportsNalix121() => AssertAsync("""
 public sealed class C
 {
     public int M(Item item)
@@ -91,7 +91,7 @@ public sealed class C
 """, "NALIX121");
 
     [Fact]
-    public Task ReturnThroughAliasThenUseOriginal_ReportsNalix121() => AssertAsync("""
+    public Task Analyze_ReturnThroughAliasThenUseOriginal_ReportsNalix121() => AssertAsync("""
 public sealed class C
 {
     public int M(Pool pool)
@@ -105,7 +105,7 @@ public sealed class C
 """, "NALIX121");
 
     [Fact]
-    public Task ReturnInsideLoopThenUseLoopVariable_ReportsNalix121() => AssertAsync("""
+    public Task Analyze_ReturnInsideLoopThenUseLoopVariable_ReportsNalix121() => AssertAsync("""
 public sealed class C
 {
     public int M(Pool pool, List<Item> items)
@@ -123,7 +123,7 @@ public sealed class C
 """, "NALIX121");
 
     [Fact]
-    public Task ReadThenReturn_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ReadThenReturn_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public int M(Pool pool)
@@ -137,7 +137,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ReturnInFinally_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ReturnInFinally_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public int M(Pool pool)
@@ -156,7 +156,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task RentAgainAfterReturn_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_RentAgainAfterReturn_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public int M(Pool pool)
@@ -172,7 +172,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ReturnOnEveryBranch_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ReturnOnEveryBranch_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M(Pool pool, bool early)
@@ -193,7 +193,7 @@ public sealed class C
     // ── NALIX120: ResetForPool does not reset a mutable member ──────────────
 
     [Fact]
-    public Task ResetForPoolSkipsField_ReportsNalix120() => AssertAsync("""
+    public Task Analyze_ResetForPoolSkipsField_ReportsNalix120() => AssertAsync("""
 public sealed class State : IPoolable
 {
     private object? _owner;
@@ -206,7 +206,7 @@ public sealed class State : IPoolable
 """, "NALIX120");
 
     [Fact]
-    public Task ResetForPoolResetsEveryMember_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ResetForPoolResetsEveryMember_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class State : IPoolable
 {
     private readonly object _sync = new();
@@ -221,7 +221,7 @@ public sealed class State : IPoolable
 """);
 
     [Fact]
-    public Task MemberInitializedInOnRent_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_MemberInitializedInOnRent_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class State : IPoolRentable
 {
     private int _version;
@@ -236,7 +236,7 @@ public sealed class State : IPoolRentable
 """);
 
     [Fact]
-    public Task PoolStateTrackedField_ExplicitImplementation_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_PoolStateTrackedField_ExplicitImplementationNoDiagnostic() => AssertAsync("""
 public sealed class State : IPoolStateTracked
 {
     private int _poolState;
@@ -251,7 +251,7 @@ public sealed class State : IPoolStateTracked
 """);
 
     [Fact]
-    public Task PoolStateTrackedField_ImplicitGetterBody_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_PoolStateTrackedField_ImplicitGetterBodyNoDiagnostic() => AssertAsync("""
 public sealed class State : IPoolStateTracked
 {
     private int _state;
@@ -266,7 +266,7 @@ public sealed class State : IPoolStateTracked
 """);
 
     [Fact]
-    public Task UnrelatedFieldOnPoolStateTrackedType_StillReportsNalix120() => AssertAsync("""
+    public Task Analyze_UnrelatedFieldOnPoolStateTrackedType_StillReportsNalix120() => AssertAsync("""
 public sealed class State : IPoolStateTracked
 {
     private int _poolState;
@@ -281,7 +281,7 @@ public sealed class State : IPoolStateTracked
 """, "NALIX120");
 
     [Fact]
-    public Task MemberMarkedSkipClean_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_MemberMarkedSkipClean_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class State : IPoolable
 {
     [SkipClean]

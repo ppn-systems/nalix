@@ -13,7 +13,7 @@ public sealed class BufferLeaseFormatterTests
     [InlineData(1)]
     [InlineData(32)]
     [InlineData(1024)]
-    public void RoundTrip_CopiesThePayloadIntoANewLease(int size)
+    public void Deserialize_WithSerializedLease_CopiesPayloadIntoNewLease(int size)
     {
         byte[] payload = new byte[size];
         new Random(size).NextBytes(payload);
@@ -31,7 +31,7 @@ public sealed class BufferLeaseFormatterTests
     }
 
     [Fact]
-    public void RoundTrip_PreservesNull()
+    public void Deserialize_WithNullLease_PreservesNull()
     {
         byte[] wire = LiteSerializer.Serialize<BufferLease?>(null);
 
@@ -39,7 +39,7 @@ public sealed class BufferLeaseFormatterTests
     }
 
     [Fact]
-    public void Wire_IsALengthPrefixFollowedByTheRawBytes()
+    public void Serialize_WithValidLease_WritesLengthPrefixAndRawBytes()
     {
         byte[] payload = [1, 2, 3, 4, 5];
         using BufferLease source = BufferLease.CopyFrom(payload);

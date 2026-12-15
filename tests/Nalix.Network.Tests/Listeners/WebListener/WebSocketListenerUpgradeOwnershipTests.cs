@@ -181,8 +181,8 @@ public sealed class WebSocketListenerUpgradeOwnershipTests
     [Fact]
     public void Constructor_WithoutExplicitPort_UsesWebSocketOptionsPortInsteadOfTcpPort()
     {
-        var tcpOpts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Network.Options.NetworkSocketOptions>();
-        var wsOpts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Network.Options.NetworkWebSocketOptions>();
+        Nalix.Network.Options.NetworkSocketOptions tcpOpts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Network.Options.NetworkSocketOptions>();
+        Nalix.Network.Options.NetworkWebSocketOptions wsOpts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Network.Options.NetworkWebSocketOptions>();
         ushort prevTcpPort = tcpOpts.Port;
         ushort prevWsPort = wsOpts.Port;
 

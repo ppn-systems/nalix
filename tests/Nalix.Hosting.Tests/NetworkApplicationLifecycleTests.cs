@@ -25,7 +25,7 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
     public async Task BuildRunDispose_RoundTrip_Succeeds()
     {
         int port = TestUtils.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
 
         await using NetworkApplication app = builder.Build();
@@ -43,11 +43,11 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
     public async Task Run_WhenTokenIsCancelled_ShutsDownGracefully()
     {
         int port = TestUtils.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
 
         using NetworkApplication app = builder.Build();
-        using var cts = new CancellationTokenSource();
+        using CancellationTokenSource cts = new CancellationTokenSource();
 
         Task runTask = app.RunAsync(cts.Token);
 
@@ -70,7 +70,7 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
     {
         int port = TestUtils.GetFreePort();
 
-        var builder1 = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder1 = NetworkApplication.CreateBuilder();
         builder1.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         using (NetworkApplication app1 = builder1.Build())
         {
@@ -78,7 +78,7 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
             await app1.DeactivateAsync().WaitAsync(TestUtils.Timeout);
         }
 
-        var builder2 = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder2 = NetworkApplication.CreateBuilder();
         builder2.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         using (NetworkApplication app2 = builder2.Build())
         {
@@ -99,14 +99,14 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
     {
         int port = TestUtils.GetFreePort();
 
-        var builder1 = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder1 = NetworkApplication.CreateBuilder();
         builder1.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         using NetworkApplication app1 = builder1.Build();
         await app1.ActivateAsync().WaitAsync(TestUtils.Timeout);
 
         try
         {
-            var builder2 = NetworkApplication.CreateBuilder();
+            NetworkApplicationBuilder builder2 = NetworkApplication.CreateBuilder();
             builder2.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
             using NetworkApplication app2 = builder2.Build();
 
@@ -122,7 +122,7 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
     public async Task MapTcpAndDatagram_OnSamePort_AcceptsTcpConnection()
     {
         int port = TestUtils.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         builder.MapDatagram<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
 

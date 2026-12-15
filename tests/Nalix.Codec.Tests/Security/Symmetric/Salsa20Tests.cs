@@ -207,7 +207,7 @@ public sealed class Salsa20Tests
         Salsa20.Encrypt(key, nonce, 0, plaintext, nalixCipher);
 
         // BouncyCastle
-        var bc = new Salsa20Engine();
+        Salsa20Engine bc = new Salsa20Engine();
         bc.Init(true, new ParametersWithIV(new KeyParameter(key), nonce));
         byte[] bcCipher = new byte[1024];
         bc.ProcessBytes(plaintext, 0, plaintext.Length, bcCipher, 0);

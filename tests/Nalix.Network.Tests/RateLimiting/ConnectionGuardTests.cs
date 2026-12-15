@@ -263,11 +263,11 @@ public sealed class ConnectionGuardTests
         guard.TryAccept(endpoint).Should().BeFalse();
 
         // Use Reflection to retrieve the internal ConnectionLimitEntry to verify state
-        var mapField = typeof(ConnectionGuard).GetField("_map", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        var map = (System.Collections.Concurrent.ConcurrentDictionary<Nalix.Network.Internal.Transport.SocketEndpoint, ConnectionGuard.ConnectionLimitEntry>)mapField!.GetValue(guard)!;
-        var key = Nalix.Network.Internal.Transport.SocketEndpoint.FromIpAddress(endpoint.Address);
+        System.Reflection.FieldInfo? mapField = typeof(ConnectionGuard).GetField("_map", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        System.Collections.Concurrent.ConcurrentDictionary<Nalix.Network.Internal.Transport.SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = (System.Collections.Concurrent.ConcurrentDictionary<Nalix.Network.Internal.Transport.SocketEndpoint, ConnectionGuard.ConnectionLimitEntry>) mapField!.GetValue(guard)!;
+        Nalix.Network.Internal.Transport.SocketEndpoint key = Nalix.Network.Internal.Transport.SocketEndpoint.FromIpAddress(endpoint.Address);
         
-        map.TryGetValue(key, out var entry).Should().BeTrue();
+        map.TryGetValue(key, out ConnectionGuard.ConnectionLimitEntry? entry).Should().BeTrue();
         entry!.BanCount.Should().Be(1);
         long initialBannedUntil = entry.BannedUntilTicks;
 
@@ -558,7 +558,7 @@ public sealed class ConnectionGuardTests
         using ConnectionGuard guard = new(options);
 
         // Access internal field _ewmaConnectionRate to simulate rate changes
-        var ewmaField = typeof(ConnectionGuard).GetField("_ewmaConnectionRate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        System.Reflection.FieldInfo? ewmaField = typeof(ConnectionGuard).GetField("_ewmaConnectionRate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         
         // Test Min
         ewmaField!.SetValue(guard, 5.0);
@@ -584,7 +584,7 @@ public sealed class ConnectionGuardTests
         };
         using ConnectionGuard guard = new(options);
 
-        var ewmaField = typeof(ConnectionGuard).GetField("_ewmaConnectionRate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        System.Reflection.FieldInfo? ewmaField = typeof(ConnectionGuard).GetField("_ewmaConnectionRate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         ewmaField!.SetValue(guard, 200.0); // Rate is high, but adaptive is disabled
 
         guard.CurrentDifficulty.Should().Be(15);
@@ -642,7 +642,7 @@ public sealed class ConnectionGuardTests
     [Fact]
     public void VerifySolution_WithSolvedChallenge_ReturnsTrue()
     {
-        (var nonce, var mac) = Nalix.Codec.Security.ProofOfWork.CreateChallenge(12, 822522449546468353, 189525343);
+        (Nalix.Abstractions.Primitives.Bytes32 nonce, Nalix.Abstractions.Primitives.Bytes32 mac) = Nalix.Codec.Security.ProofOfWork.CreateChallenge(12, 822522449546468353, 189525343);
         long solution = Nalix.Codec.Security.ProofOfWorkSolver.SolveChallenge(nonce.AsSpan(), 12, 189525343);
         bool verifyResult = Nalix.Codec.Security.ProofOfWork.VerifySolution(nonce.AsSpan(), 12, 189525343, 822522449546468353, mac.AsSpan(), solution);
         verifyResult.Should().BeTrue();

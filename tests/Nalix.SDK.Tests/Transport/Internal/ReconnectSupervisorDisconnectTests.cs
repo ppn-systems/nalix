@@ -71,11 +71,11 @@ public sealed class ReconnectSupervisorDisconnectTests : IDisposable
     [Fact]
     public async Task DisconnectAsync_DuringLongReconnectBackoff_CancelsImmediately()
     {
-        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        using System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         listener.Start();
         ushort port = (ushort)((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
 
-        using var session = new Nalix.SDK.Transport.TcpSession(new Nalix.SDK.Options.TransportOptions
+        using Nalix.SDK.Transport.TcpSession session = new Nalix.SDK.Transport.TcpSession(new Nalix.SDK.Options.TransportOptions
         {
             Address = "127.0.0.1",
             Port = port,
@@ -100,7 +100,7 @@ public sealed class ReconnectSupervisorDisconnectTests : IDisposable
         Assert.True(await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         await Task.Delay(50, TestContext.Current.CancellationToken);
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
+        System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
         await session.DisconnectAsync();
         sw.Stop();
 

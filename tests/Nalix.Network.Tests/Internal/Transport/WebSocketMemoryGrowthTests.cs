@@ -120,7 +120,7 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
                 throw new WebSocketException(WebSocketError.InvalidState, "Socket is not open.");
             }
 
-            if (!_receiveQueue.TryDequeue(out var item))
+            if (!_receiveQueue.TryDequeue(out (byte[] Data, bool EndOfMessage) item))
             {
                 return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
             }
@@ -139,16 +139,16 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
     public async Task HandleLargeMessage_WithSmallPayload_DoesNotRentMaxMessageSizeUpfront()
     {
         // Arrange
-        var spy = new SpyBufferPoolManager();
+        SpyBufferPoolManager spy = new SpyBufferPoolManager();
         BufferLease.ByteArrayPool.Configure(spy);
 
-        var socket = new StubWebSocket();
+        StubWebSocket socket = new StubWebSocket();
         // First fragment: 1KB. Total message is 2KB.
-        var data1 = new byte[1024];
-        var data2 = new byte[1024];
+        byte[] data1 = new byte[1024];
+        byte[] data2 = new byte[1024];
         socket.EnqueueReceive(data2, endOfMessage: true);
 
-        var wsConn = new WebSocketConnection(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
+        WebSocketConnection wsConn = new WebSocketConnection(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
         IConnection.ITransport transport = wsConn.Transport;
 
         // Act
@@ -170,17 +170,17 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
     public async Task HandleLargeMessage_WhenExceedingMaxMessageSize_ThrowsException()
     {
         // Arrange
-        var spy = new SpyBufferPoolManager();
+        SpyBufferPoolManager spy = new SpyBufferPoolManager();
         BufferLease.ByteArrayPool.Configure(spy);
 
         _options.MaxMessageSize = 2048; // Set max size to 2KB
 
-        var socket = new StubWebSocket();
-        var data1 = new byte[1500];
-        var data2 = new byte[1000]; // Total 2500 bytes (exceeds 2048)
+        StubWebSocket socket = new StubWebSocket();
+        byte[] data1 = new byte[1500];
+        byte[] data2 = new byte[1000]; // Total 2500 bytes (exceeds 2048)
         socket.EnqueueReceive(data2, endOfMessage: true);
 
-        var wsConn = new WebSocketConnection(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
+        WebSocketConnection wsConn = new WebSocketConnection(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
         IConnection.ITransport transport = wsConn.Transport;
 
         // Act
@@ -198,16 +198,16 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
     public async Task HandleLargeMessage_WhenExceptionBeforeOwnershipTransfer_ReturnsBuffer()
     {
         // Arrange
-        var spy = new SpyBufferPoolManager();
+        SpyBufferPoolManager spy = new SpyBufferPoolManager();
         BufferLease.ByteArrayPool.Configure(spy);
 
         _options.MaxMessageSize = 2000;
 
-        var socket = new StubWebSocket();
-        var data1 = new byte[1500];
+        StubWebSocket socket = new StubWebSocket();
+        byte[] data1 = new byte[1500];
         // We will make the second receive throw a WebSocketException by leaving queue empty
         // so it fails inside HANDLE_LARGE_MESSAGE_ASYNC.
-        var wsConn = new WebSocketConnection(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
+        WebSocketConnection wsConn = new WebSocketConnection(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
         IConnection.ITransport transport = wsConn.Transport;
 
         // Act
@@ -226,8 +226,8 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
     public void SequenceCounter_OnWebSocketTransport_ReturnsSameReferenceAndPersistsState()
     {
         // Arrange
-        var socket = new StubWebSocket();
-        var wsConn = new WebSocketConnection(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
+        StubWebSocket socket = new StubWebSocket();
+        WebSocketConnection wsConn = new WebSocketConnection(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
         IConnection.ITransport transport = wsConn.Transport;
 
         // Act & Assert

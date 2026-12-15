@@ -19,11 +19,11 @@ public sealed class SocketConnectionUnwrapTests
     private SocketConnection CreateConnection(out Socket originalSocket)
     {
         originalSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        var ownerMock = new Mock<IConnection>();
-        var endpointMock = new Mock<INetworkEndpoint>();
+        Mock<IConnection> ownerMock = new Mock<IConnection>();
+        Mock<INetworkEndpoint> endpointMock = new Mock<INetworkEndpoint>();
         ownerMock.Setup(m => m.NetworkEndpoint).Returns(endpointMock.Object);
 
-        var connection = new SocketConnection();
+        SocketConnection connection = new SocketConnection();
         connection.Initialize(originalSocket, ownerMock.Object);
         return connection;
     }
@@ -32,7 +32,7 @@ public sealed class SocketConnectionUnwrapTests
     public void Unwrap_WhenConnectionDisposed_KeepsSocketOpen()
     {
         // Arrange
-        var conn = CreateConnection(out var originalSocket);
+        SocketConnection conn = CreateConnection(out Socket originalSocket);
 
         // Act
         Socket unwrappedSocket = conn.Unwrap();
@@ -46,7 +46,7 @@ public sealed class SocketConnectionUnwrapTests
         // Assert - The socket should still be usable (not disposed/closed)
         // A simple way to check if a socket is disposed is to access its Handle property
         // or check if it throws ObjectDisposedException
-        var handle = unwrappedSocket.Handle;
+        IntPtr handle = unwrappedSocket.Handle;
         Assert.NotEqual(IntPtr.Zero, handle);
 
         // Clean up our detached socket

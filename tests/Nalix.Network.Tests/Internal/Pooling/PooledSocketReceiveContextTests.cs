@@ -73,7 +73,7 @@ public sealed class PooledSocketReceiveContextTests
 
         public void RunAll()
         {
-            while (_posts.TryDequeue(out var post))
+            while (_posts.TryDequeue(out (SendOrPostCallback Callback, object? State) post))
             {
                 post.Callback(post.State);
             }

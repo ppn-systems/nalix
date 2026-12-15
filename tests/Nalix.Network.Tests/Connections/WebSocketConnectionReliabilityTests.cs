@@ -80,7 +80,7 @@ public sealed class WebSocketConnectionReliabilityTests
             using WebSocketConnection connection = new(socket, new StubOpCodeExtractor(), new IPEndPoint(IPAddress.Loopback, 0));
 
             Func<Task> act = () => connection.Transport.SendAsync(Payload).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
-            var ex = await act.Should().ThrowAsync<TimeoutException>(
+            FluentAssertions.Specialized.ExceptionAssertions<TimeoutException> ex = await act.Should().ThrowAsync<TimeoutException>(
                 "WebSocketConnection must time out stuck SendAsync operations past SendTimeoutMs");
             ex.Which.Message.Should().Contain("WebSocket send");
 
@@ -177,7 +177,7 @@ public sealed class WebSocketConnectionReliabilityTests
             try
             {
                 Func<Task> lockWaitTimeout = () => lockTimeoutConn.Transport.SendAsync(Payload).AsTask();
-                var lockEx = await lockWaitTimeout.Should().ThrowAsync<TimeoutException>();
+                FluentAssertions.Specialized.ExceptionAssertions<TimeoutException> lockEx = await lockWaitTimeout.Should().ThrowAsync<TimeoutException>();
                 lockEx.Which.Message.Should().Contain("WebSocket send lock");
             }
             finally

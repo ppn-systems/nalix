@@ -40,7 +40,7 @@ public sealed class NetworkApplicationBuilderHubObserverTests : IDisposable
     {
         int port = TestUtils.GetFreePort();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseConnectionHub(new Nalix.Network.Connections.ConnectionHub());
         builder.UseGroups();
@@ -65,7 +65,7 @@ public sealed class NetworkApplicationBuilderHubObserverTests : IDisposable
     {
         int port = TestUtils.GetFreePort();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseGroups();
 
@@ -89,7 +89,7 @@ public sealed class NetworkApplicationBuilderHubObserverTests : IDisposable
     {
         int port = TestUtils.GetFreePort();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSessions();
 

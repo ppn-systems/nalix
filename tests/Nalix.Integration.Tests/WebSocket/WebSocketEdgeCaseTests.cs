@@ -66,12 +66,12 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
     public async Task Handshake_WhenUpgradeIsSlow_ClosesIncompleteSocket()
     {
         ushort port = GetFreePort();
-        var wsOptions = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        NetworkWebSocketOptions wsOptions = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         wsOptions.Host = "127.0.0.1";
         wsOptions.HandshakeTimeoutMs = 500; // 500ms short handshake timeout
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<EdgeTestProtocol>()
@@ -79,7 +79,7 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new EdgeTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
@@ -95,7 +95,7 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
             int read = 0;
             try
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 read = await socket.ReceiveAsync(buf, SocketFlags.None, cts.Token);
             }
             catch (SocketException) { }
@@ -121,7 +121,7 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
         ConfigurationManager.Instance.Get<ConnectionQuotaOptions>().ExemptLoopback = false;
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<EdgeTestProtocol>()
@@ -129,15 +129,15 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new EdgeTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
         try
         {
-            var options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
+            TransportOptions options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
 
-            using var client1 = new WebSocketSession(options);
+            using WebSocketSession client1 = new WebSocketSession(options);
             await client1.ConnectAsync();
             Assert.True(client1.IsConnected);
 
@@ -148,7 +148,7 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
             Assert.Equal(1, hub.Count);
 
             // Second client should be rejected by MaxConnections limit = 1
-            using var client2 = new WebSocketSession(options);
+            using WebSocketSession client2 = new WebSocketSession(options);
             Func<Task> connectAction = async () => await client2.ConnectAsync();
             await Assert.ThrowsAnyAsync<Exception>(connectAction);
 
@@ -171,7 +171,7 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<EdgeTestProtocol>()
@@ -179,14 +179,14 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new EdgeTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
         try
         {
-            var options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
-            using var client = new WebSocketSession(options);
+            TransportOptions options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
+            using WebSocketSession client = new WebSocketSession(options);
 
             TaskCompletionSource<bool> disconnectTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             client.OnDisconnected += (_, _) => disconnectTcs.TrySetResult(true);
@@ -200,7 +200,7 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
             }
             Assert.Equal(1, hub.Count);
 
-            var serverConn = hub.ListConnections().FirstOrDefault() as WebSocketConnection;
+            WebSocketConnection? serverConn = hub.ListConnections().FirstOrDefault() as WebSocketConnection;
             Assert.NotNull(serverConn);
 
             // Trigger error threshold

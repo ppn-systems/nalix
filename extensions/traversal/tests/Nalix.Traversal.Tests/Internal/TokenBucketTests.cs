@@ -56,7 +56,7 @@ public sealed class TokenBucketTests
     }
 
     [Fact]
-    public void TryConsume_KeepsThePartTokenEarnedBetweenRefills()
+    public void TryConsume_BetweenRefills_PreservesFractionalTokens()
     {
         // One token per second. After 1.5 s and then another 0.6 s (2.1 s in all), two tokens have been earned.
         TokenBucket bucket = new(capacity: 10, fillRate: 1);

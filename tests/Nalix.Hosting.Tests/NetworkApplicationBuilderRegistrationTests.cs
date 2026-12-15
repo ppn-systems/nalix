@@ -61,7 +61,7 @@ public sealed class NetworkApplicationBuilderRegistrationTests
     public void MapHandlers_Factory_RegistersHandlerDescriptor()
     {
         NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
-        var controller = new TestAotController();
+        TestAotController controller = new TestAotController();
 
         builder.MapHandlers(() => controller);
 
@@ -106,7 +106,7 @@ public sealed class NetworkApplicationBuilderRegistrationTests
     [Fact]
     public void CreateProtocol_WithDispatchConstructor_PassesDispatch()
     {
-        var mockDispatch = new StubPacketDispatch();
+        StubPacketDispatch mockDispatch = new StubPacketDispatch();
 
         IProtocol protocol = InvokeCreateProtocol<TestProtocolWithDispatch>(mockDispatch);
 
@@ -118,7 +118,7 @@ public sealed class NetworkApplicationBuilderRegistrationTests
     [Fact]
     public void CreateProtocol_WithDispatchAndLoggerConstructor_PassesDispatchAndLogger()
     {
-        var mockDispatch = new StubPacketDispatch();
+        StubPacketDispatch mockDispatch = new StubPacketDispatch();
 
         IProtocol protocol = InvokeCreateProtocol<TestProtocolWithDispatchAndLogger>(mockDispatch);
 
@@ -131,7 +131,7 @@ public sealed class NetworkApplicationBuilderRegistrationTests
     [Fact]
     public void CreateProtocol_WithoutDispatchConstructor_UsesParameterlessCtor()
     {
-        var mockDispatch = new StubPacketDispatch();
+        StubPacketDispatch mockDispatch = new StubPacketDispatch();
 
         IProtocol protocol = InvokeCreateProtocol<TestProtocolNoDispatch>(mockDispatch);
 

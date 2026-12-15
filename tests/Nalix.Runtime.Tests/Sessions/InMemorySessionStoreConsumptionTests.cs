@@ -68,7 +68,7 @@ public sealed class InMemorySessionStoreConsumptionTests : IDisposable
     [Fact]
     public async Task GenerateReport_AfterStoreConsumeAndExpiry_ContainsCorrectMetrics()
     {
-        var store = new InMemorySessionStore();
+        InMemorySessionStore store = new InMemorySessionStore();
         
         // Assert initial state of report
         string initialReport = store.GenerateReport();
@@ -118,8 +118,8 @@ public sealed class InMemorySessionStoreConsumptionTests : IDisposable
         Assert.Contains("Total Expired   : 1", reportAfterExpired);
         
         // JSON report testing
-        using var ms = new System.IO.MemoryStream();
-        using (var writer = new System.Text.Json.Utf8JsonWriter(ms))
+        using System.IO.MemoryStream ms = new System.IO.MemoryStream();
+        using (System.Text.Json.Utf8JsonWriter writer = new System.Text.Json.Utf8JsonWriter(ms))
         {
             store.WriteReportData(writer);
         }

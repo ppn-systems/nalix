@@ -101,11 +101,11 @@ public sealed class TcpListenerProxyProtocolTests
     [Fact]
     public async Task OnProxyReadCompleted_V2HeaderWithTlvsLongerThanInitialRead_AcceptsHeader()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
         guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(true);
-        using var listener = new RecordingProxyTcpListener(protocol, hub, guard);
+        using RecordingProxyTcpListener listener = new RecordingProxyTcpListener(protocol, hub, guard);
 
         (Socket client, Socket server) = await ConnectPairAsync();
         using (client)
@@ -132,11 +132,11 @@ public sealed class TcpListenerProxyProtocolTests
     [Fact]
     public async Task OnProxyReadCompleted_V2HeaderLongerThanReadLimit_ClosesSocket()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
         guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(true);
-        using var listener = new RecordingProxyTcpListener(protocol, hub, guard);
+        using RecordingProxyTcpListener listener = new RecordingProxyTcpListener(protocol, hub, guard);
 
         (Socket client, Socket server) = await ConnectPairAsync();
         using (client)
@@ -160,11 +160,11 @@ public sealed class TcpListenerProxyProtocolTests
     [Fact]
     public async Task OnProxyReadCompleted_ProxiedAddressRejectedByLimiter_RecordsLimiterRejection()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
         guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(false);
-        using var listener = new RecordingProxyTcpListener(protocol, hub, guard);
+        using RecordingProxyTcpListener listener = new RecordingProxyTcpListener(protocol, hub, guard);
 
         (Socket client, Socket server) = await ConnectPairAsync();
         using (client)
@@ -188,11 +188,11 @@ public sealed class TcpListenerProxyProtocolTests
     [Fact]
     public async Task OnProxyReadCompleted_WhenConnectionInitializationThrows_ClosesTheAcceptedSocket()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
         guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(true);
-        using var listener = new ThrowingProxyTcpListener(protocol, hub, guard);
+        using ThrowingProxyTcpListener listener = new ThrowingProxyTcpListener(protocol, hub, guard);
 
         using Socket acceptor = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         acceptor.Bind(new IPEndPoint(IPAddress.Loopback, 0));
@@ -217,11 +217,11 @@ public sealed class TcpListenerProxyProtocolTests
     [Fact]
     public async Task OnProxyReadCompleted_WhenSocketClosedBeforeLocalHeaderCompletes_ReleasesStateWithoutThrowing()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
         guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(true);
-        using var listener = new ThrowingProxyTcpListener(protocol, hub, guard);
+        using ThrowingProxyTcpListener listener = new ThrowingProxyTcpListener(protocol, hub, guard);
 
         using Socket acceptor = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         acceptor.Bind(new IPEndPoint(IPAddress.Loopback, 0));

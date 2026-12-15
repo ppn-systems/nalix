@@ -58,7 +58,7 @@ public sealed class LZ4CodecAdversarialTests
         System.BitConverter.GetBytes(declared).CopyTo(input, 0);
         System.BitConverter.GetBytes(input.Length).CopyTo(input, 4);
 
-        bool result = LZ4Codec.TryDecode(input, out var lease, out int bytesWritten);
+        bool result = LZ4Codec.TryDecode(input, out Nalix.Environment.Memory.BufferLease? lease, out int bytesWritten);
         Assert.False(result);
         Assert.Null(lease);
         Assert.Equal(0, bytesWritten);
@@ -78,7 +78,7 @@ public sealed class LZ4CodecAdversarialTests
         System.BitConverter.GetBytes(declaredOriginalLength).CopyTo(input, 0);
         System.BitConverter.GetBytes(input.Length).CopyTo(input, 4);
 
-        bool result = LZ4Codec.TryDecode(input, out var lease, out int bytesWritten);
+        bool result = LZ4Codec.TryDecode(input, out Nalix.Environment.Memory.BufferLease? lease, out int bytesWritten);
         Assert.False(result);
         Assert.Null(lease);
         Assert.Equal(0, bytesWritten);
@@ -139,7 +139,7 @@ public sealed class LZ4CodecAdversarialTests
 
         try
         {
-            var outHeader = System.Runtime.InteropServices.MemoryMarshal.Read<Nalix.Abstractions.Primitives.PacketHeader>(current.Span);
+            Nalix.Abstractions.Primitives.PacketHeader outHeader = System.Runtime.InteropServices.MemoryMarshal.Read<Nalix.Abstractions.Primitives.PacketHeader>(current.Span);
             Assert.False((outHeader.Flags & Nalix.Abstractions.Networking.Packets.PacketFlags.COMPRESSED) != 0);
             Assert.True((outHeader.Flags & Nalix.Abstractions.Networking.Packets.PacketFlags.ENCRYPTED) != 0);
 

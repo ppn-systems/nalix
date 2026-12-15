@@ -11,7 +11,7 @@ public sealed partial class BufferLeaseOwnershipAnalyzerTests
     // ── Flow-sensitive analysis ─────────────────────────────────────────────
 
     [Fact]
-    public Task DisposeOnOneBranchThenDisposeAfter_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_DisposeOnOneBranchThenDisposeAfter_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M(bool early)
@@ -28,7 +28,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task UseAfterReleaseOnOneBranch_ReportsNalix109() => AssertAsync("""
+    public Task Analyze_UseAfterReleaseOnOneBranch_ReportsNalix109() => AssertAsync("""
 public sealed class C
 {
     public int M(bool early)
@@ -45,7 +45,7 @@ public sealed class C
 """, "NALIX109");
 
     [Fact]
-    public Task DisposeInsideLoop_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_DisposeInsideLoop_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M(int count)
@@ -60,7 +60,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task DisposeThroughAliasThenOriginal_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_DisposeThroughAliasThenOriginal_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -74,7 +74,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task DisposeThenThrowingCallThenDisposeInCatch_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_DisposeThenThrowingCallThenDisposeInCatch_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -94,7 +94,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task AliasOfBorrowedParameterDisposed_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_AliasOfBorrowedParameterDisposed_ReportsNalix110() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease)
@@ -106,7 +106,7 @@ public sealed class C
 """, "NALIX110");
 
     [Fact]
-    public Task LocalNeverReleased_ReportsNalix039() => AssertAsync("""
+    public Task Analyze_LocalNeverReleased_ReportsNalix039() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -118,7 +118,7 @@ public sealed class C
 """, "NALIX039");
 
     [Fact]
-    public Task LocalNotReleasedOnEarlyReturn_ReportsNalix039() => AssertAsync("""
+    public Task Analyze_LocalNotReleasedOnEarlyReturn_ReportsNalix039() => AssertAsync("""
 public sealed class C
 {
     public void M(bool skip)
@@ -135,7 +135,7 @@ public sealed class C
 """, "NALIX039");
 
     [Fact]
-    public Task LocalOverwrittenWhileOwned_ReportsNalix039() => AssertAsync("""
+    public Task Analyze_LocalOverwrittenWhileOwned_ReportsNalix039() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -148,7 +148,7 @@ public sealed class C
 """, "NALIX039");
 
     [Fact]
-    public Task DisposeThroughAlias_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_DisposeThroughAlias_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public int M()
@@ -163,7 +163,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task DisposeInFinally_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_DisposeInFinally_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -183,7 +183,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ReturnOrDisposeInCatch_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ReturnOrDisposeInCatch_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public Lease M()
@@ -204,7 +204,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task EarlyReturnInsideLockThenDisposeAfter_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_EarlyReturnInsideLockThenDisposeAfter_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     private readonly object _sync = new();
@@ -227,7 +227,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task RentAndDisposeInsideLoop_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_RentAndDisposeInsideLoop_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M(int count)
@@ -245,7 +245,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task LeaseHandedToCollectionOutParameterOrCaller_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_LeaseHandedToCollectionOutParameterOrCaller_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     private readonly System.Collections.Generic.List<Lease> _queue = new();
@@ -271,7 +271,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ConditionalTransferMethodKeepsLeaseOnFailure_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ConditionalTransferMethodKeepsLeaseOnFailure_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     private Lease? _slot;
@@ -303,7 +303,7 @@ public sealed class C
     // ── Flow-sensitive analysis: language constructs ────────────────────────
 
     [Fact]
-    public Task AsyncMethodDisposesAfterAwaitOnEveryPath_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_AsyncMethodDisposesAfterAwaitOnEveryPath_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public async System.Threading.Tasks.Task M(bool wait)
@@ -327,7 +327,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task AsyncMethodUsesLeaseAfterAwaitedRelease_ReportsNalix109() => AssertAsync("""
+    public Task Analyze_AsyncMethodUsesLeaseAfterAwaitedRelease_ReportsNalix109() => AssertAsync("""
 public sealed class C
 {
     public async System.Threading.Tasks.Task<int> M()
@@ -341,7 +341,7 @@ public sealed class C
 """, "NALIX109");
 
     [Fact]
-    public Task SwitchReleasesInOneSectionThenReleasesAfter_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_SwitchReleasesInOneSectionThenReleasesAfter_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M(int kind)
@@ -365,7 +365,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task SwitchReleasesInEverySection_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_SwitchReleasesInEverySection_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M(int kind)
@@ -385,7 +385,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task NestedFinallyBlocksReleaseOnce_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_NestedFinallyBlocksReleaseOnce_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     private readonly object _sync = new();
@@ -421,7 +421,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ReleaseInFinallyThenReleaseAfter_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_ReleaseInFinallyThenReleaseAfter_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -442,7 +442,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task ReleaseThroughPatternVariableThenOriginal_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_ReleaseThroughPatternVariableThenOriginal_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -459,7 +459,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task CoalescedLeaseIsNotFollowed_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_CoalescedLeaseIsNotFollowed_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M(Lease? first)
@@ -472,7 +472,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ConstructorStoresLease_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ConstructorStoresLease_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     private readonly Lease _lease;
@@ -484,7 +484,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ConstructorDropsLease_ReportsNalix039() => AssertAsync("""
+    public Task Analyze_ConstructorDropsLease_ReportsNalix039() => AssertAsync("""
 public sealed class C
 {
     private readonly int _length;
@@ -496,7 +496,7 @@ public sealed class C
 """, "NALIX039");
 
     [Fact]
-    public Task UsingLeaseWithEarlyReturn_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_UsingLeaseWithEarlyReturn_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public int M(bool early)
@@ -513,7 +513,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task LeaseCapturedByLambdaIsNotFollowed_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_LeaseCapturedByLambdaIsNotFollowed_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public Action M()
@@ -525,7 +525,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task NullCheckedParameterDisposedOnBothPaths_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_NullCheckedParameterDisposedOnBothPaths_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M(Lease? lease, bool log)
@@ -546,7 +546,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ConditionallyChosenLeaseIsNotFollowed_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ConditionallyChosenLeaseIsNotFollowed_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M(Lease first, Lease second, bool flag)
@@ -558,7 +558,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ConditionalAccessThenConditionalDispose_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ConditionalAccessThenConditionalDispose_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public int M(bool rent)

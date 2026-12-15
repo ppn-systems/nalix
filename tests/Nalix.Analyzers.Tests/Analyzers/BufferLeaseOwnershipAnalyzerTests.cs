@@ -41,7 +41,7 @@ public static class Api
     // ── NALIX108: released twice ────────────────────────────────────────────
 
     [Fact]
-    public Task DisposeTwice_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_DisposeTwice_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -54,7 +54,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task DisposeAfterOwnershipTransfer_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_DisposeAfterOwnershipTransfer_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -67,7 +67,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task ConditionalDisposeTwice_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_ConditionalDisposeTwice_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -80,7 +80,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task ExplicitDisposeOfUsingLocal_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_ExplicitDisposeOfUsingLocal_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -92,7 +92,7 @@ public sealed class C
 """, "NALIX108");
 
     [Fact]
-    public Task TransferOfUsingLocal_ReportsNalix108() => AssertAsync("""
+    public Task Analyze_TransferOfUsingLocal_ReportsNalix108() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -106,7 +106,7 @@ public sealed class C
     // ── NALIX109: used after release ────────────────────────────────────────
 
     [Fact]
-    public Task UseAfterDispose_ReportsNalix109() => AssertAsync("""
+    public Task Analyze_UseAfterDispose_ReportsNalix109() => AssertAsync("""
 public sealed class C
 {
     public int M()
@@ -119,7 +119,7 @@ public sealed class C
 """, "NALIX109");
 
     [Fact]
-    public Task UseAfterOwnershipTransfer_ReportsNalix109() => AssertAsync("""
+    public Task Analyze_UseAfterOwnershipTransfer_ReportsNalix109() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -134,7 +134,7 @@ public sealed class C
     // ── NALIX110: borrowed lease released or stored ─────────────────────────
 
     [Fact]
-    public Task BorrowedParameterDisposed_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedParameterDisposed_ReportsNalix110() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease) => lease.Dispose();
@@ -142,7 +142,7 @@ public sealed class C
 """, "NALIX110");
 
     [Fact]
-    public Task BorrowedParameterPassedToOwner_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedParameterPassedToOwner_ReportsNalix110() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease) => Api.Take(lease);
@@ -150,7 +150,7 @@ public sealed class C
 """, "NALIX110");
 
     [Fact]
-    public Task BorrowedParameterStoredInField_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedParameterStoredInField_ReportsNalix110() => AssertAsync("""
 public sealed class C
 {
     private Lease? _lease;
@@ -160,7 +160,7 @@ public sealed class C
 """, "NALIX110");
 
     [Fact]
-    public Task BorrowedInheritedFromInterface_Disposed_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedInheritedFromInterface_DisposedReportsNalix110() => AssertAsync("""
 public interface ISink { void Handle([Borrowed] Lease lease); }
 public sealed class C : ISink
 {
@@ -169,7 +169,7 @@ public sealed class C : ISink
 """, "NALIX110");
 
     [Fact]
-    public Task BorrowedInheritedFromBaseMethod_Disposed_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedInheritedFromBaseMethod_DisposedReportsNalix110() => AssertAsync("""
 public abstract class Base { public abstract void Handle([Borrowed] Lease lease); }
 public sealed class C : Base
 {
@@ -178,7 +178,7 @@ public sealed class C : Base
 """, "NALIX110");
 
     [Fact]
-    public Task BorrowedParameterReleasedTwiceAfterOneRetain_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedParameterReleasedTwiceAfterOneRetain_ReportsNalix110() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease)
@@ -191,7 +191,7 @@ public sealed class C
 """, "NALIX110");
 
     [Fact]
-    public Task BorrowedParameterDisposedBeforeRetain_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedParameterDisposedBeforeRetain_ReportsNalix110() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease, bool reject)
@@ -209,7 +209,7 @@ public sealed class C
 """, "NALIX110");
 
     [Fact]
-    public Task BorrowedParameterReturned_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedParameterReturned_ReportsNalix110() => AssertAsync("""
 public sealed class C
 {
     public Lease M([Borrowed] Lease lease) => lease;
@@ -217,7 +217,7 @@ public sealed class C
 """, "NALIX110");
 
     [Fact]
-    public Task BorrowedParameterMemoryStoredInField_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedParameterMemoryStoredInField_ReportsNalix110() => AssertAsync("""
 public sealed class C
 {
     private ReadOnlyMemory<byte> _data;
@@ -227,7 +227,7 @@ public sealed class C
 """, "NALIX110");
 
     [Fact]
-    public Task BorrowedParameterCapturedByQueuedLambda_ReportsNalix110() => AssertAsync("""
+    public Task Analyze_BorrowedParameterCapturedByQueuedLambda_ReportsNalix110() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease)
@@ -238,7 +238,7 @@ public sealed class C
     // ── NALIX119: [Borrowed] only on the implementation ─────────────────────
 
     [Fact]
-    public Task BorrowedOnlyOnImplementation_ReportsNalix119() => AssertAsync("""
+    public Task Analyze_BorrowedOnlyOnImplementation_ReportsNalix119() => AssertAsync("""
 public interface ISink { void Handle(Lease lease); }
 public sealed class C : ISink
 {
@@ -249,7 +249,7 @@ public sealed class C : ISink
     // ── No diagnostics ─────────────────────────────────────────────────────
 
     [Fact]
-    public Task SingleDispose_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_SingleDispose_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -262,7 +262,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task BorrowedPassThenDispose_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_BorrowedPassThenDispose_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -276,7 +276,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task DisposeInBranchThenDisposeAfter_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_DisposeInBranchThenDisposeAfter_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M(bool fail)
@@ -294,7 +294,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task TryTransferThenDisposeOnFailure_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_TryTransferThenDisposeOnFailure_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -310,7 +310,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task RetainThenDisposeTwice_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_RetainThenDisposeTwice_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -324,7 +324,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task ReassignedAfterDispose_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_ReassignedAfterDispose_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -338,7 +338,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task CapturedByLambda_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_CapturedByLambda_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M()
@@ -352,7 +352,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task BorrowedParameterStoredInBorrowedField_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_BorrowedParameterStoredInBorrowedField_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     [Borrowed] private Lease? _lease;
@@ -362,7 +362,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task BorrowedParameterPassedToBorrowed_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_BorrowedParameterPassedToBorrowed_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease) => Api.Peek(lease);
@@ -370,7 +370,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task BorrowedParameterRetainedThenDisposed_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_BorrowedParameterRetainedThenDisposed_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease)
@@ -382,7 +382,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task CallerOfInheritedBorrowedParameter_KeepsOwnership_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_CallerOfInheritedBorrowedParameterKeepsOwnership_ReportsNoDiagnostic() => AssertAsync("""
 public interface ISink { void Handle([Borrowed] Lease lease); }
 public sealed class Sink : ISink
 {
@@ -400,7 +400,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task BorrowedParameterRetainedThenReleasedOnExclusiveBranches_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_BorrowedParameterRetainedThenReleasedOnExclusiveBranches_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease, bool queue)
@@ -418,7 +418,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task BorrowedParameterRetainedThenCapturedByQueuedLambda_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_BorrowedParameterRetainedThenCapturedByQueuedLambda_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public void M([Borrowed] Lease lease)
@@ -430,7 +430,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task BorrowedParameterCapturedBySynchronousLambda_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_BorrowedParameterCapturedBySynchronousLambda_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public int M([Borrowed] Lease lease)
@@ -442,7 +442,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task BorrowedParameterPassedToDelegate_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_BorrowedParameterPassedToDelegate_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public event EventHandler<Lease>? Received;
@@ -451,7 +451,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task BorrowedParameterPassedToGenericMethod_NoDiagnostic() => AssertAsync("""
+    public Task Analyze_BorrowedParameterPassedToGenericMethod_ReportsNoDiagnostic() => AssertAsync("""
 public sealed class C
 {
     public object M([Borrowed] Lease lease) => Tuple.Create(this, lease);
@@ -459,7 +459,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task OwnedParameterConditionallyDisposed_NoNalix039() => AssertAsync("""
+    public Task Analyze_OwnedParameterConditionallyDisposed_ReportsNoNalix039() => AssertAsync("""
 public sealed class C
 {
     public void M(Lease? lease) => lease?.Dispose();
@@ -467,7 +467,7 @@ public sealed class C
 """);
 
     [Fact]
-    public Task OwnedParameterStoredInField_NoNalix039() => AssertAsync("""
+    public Task Analyze_OwnedParameterStoredInField_ReportsNoNalix039() => AssertAsync("""
 public sealed class C
 {
     private Lease? _lease;

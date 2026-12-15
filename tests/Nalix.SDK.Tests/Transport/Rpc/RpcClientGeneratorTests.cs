@@ -40,9 +40,9 @@ public sealed class RpcClientGeneratorTests
     }
 
     [Fact]
-    public void GeneratedClient_ExposesExpectedMethodSignatures()
+    public void GeneratedClient_WhenCompiled_ExposesExpectedMethodSignatures()
     {
-        using var session = new FakeSession(true);
+        using FakeSession session = new FakeSession(true);
         ITestRpcService client = session.CreateRpcClient<ITestRpcService>();
         Type clientType = client.GetType();
 
@@ -59,11 +59,11 @@ public sealed class RpcClientGeneratorTests
     }
 
     [Fact]
-    public async Task GeneratedClient_ForwardsCancellationToken_AndEncrypt_ToRpcCallAndTaskMethods()
+    public async Task GeneratedClient_WithCancellationAndEncrypt_ForwardsArgumentsToSession()
     {
-        using var session = new CancellationSpySession();
+        using CancellationSpySession session = new CancellationSpySession();
         ITestRpcService client = session.CreateRpcClient<ITestRpcService>();
-        using var cts = new CancellationTokenSource();
+        using CancellationTokenSource cts = new CancellationTokenSource();
         cts.Cancel();
 
         TestRpcRequest request = Activator.CreateInstance<TestRpcRequest>();

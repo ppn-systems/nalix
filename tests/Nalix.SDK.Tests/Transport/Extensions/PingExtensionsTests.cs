@@ -29,7 +29,7 @@ public sealed class PingExtensionsTests : IDisposable
     public async Task PingAsync_WithRealServer_ReturnsPositiveRtt()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -40,7 +40,7 @@ public sealed class PingExtensionsTests : IDisposable
 
         try
         {
-            using var session = new TcpSession(new TransportOptions
+            using TcpSession session = new TcpSession(new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = (ushort)port
@@ -65,7 +65,7 @@ public sealed class PingExtensionsTests : IDisposable
     public async Task PingAsync_WhenSequenceWrapsThroughUShortMax_SkipsZeroAndSucceeds()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -76,7 +76,7 @@ public sealed class PingExtensionsTests : IDisposable
 
         try
         {
-            using var session = new TcpSession(new TransportOptions
+            using TcpSession session = new TcpSession(new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = (ushort)port
