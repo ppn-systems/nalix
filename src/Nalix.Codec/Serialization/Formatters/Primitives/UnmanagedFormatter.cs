@@ -144,7 +144,7 @@ internal sealed partial class UnmanagedFormatter<
         if (reader.BytesRemaining < size)
         {
             SerializationDiagnostics.Poison(ref reader, "Out of bounds read");
-            return default!;
+            return default;
         }
 
         if (size == sizeof(byte))
