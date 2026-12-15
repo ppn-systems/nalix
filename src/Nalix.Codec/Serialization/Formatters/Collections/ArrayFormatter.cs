@@ -26,6 +26,7 @@ internal sealed class ArrayFormatter<
         System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.NonPublicProperties)] T> : IFormatter<T[]> where T : unmanaged
 {
     private static readonly int s_elementSize = TypeMetadata.SizeOf<T>();
+    private static readonly bool s_elementwise = CollectionGuard.HasCanonicalWireForm<T>();
     private static string DebuggerDisplay => $"ArrayFormatter<{typeof(T).FullName}>";
 
     /// <summary>
@@ -47,6 +48,17 @@ internal sealed class ArrayFormatter<
 
         if (value.Length == 0)
         {
+            return;
+        }
+
+        if (s_elementwise)
+        {
+            IFormatter<T> elem = FormatterProvider.Get<T>();
+            for (int i = 0; i < value.Length; i++)
+            {
+                elem.Serialize(ref writer, value[i]);
+            }
+
             return;
         }
 
@@ -96,6 +108,22 @@ internal sealed class ArrayFormatter<
         if (!CollectionGuard.TryEnsureCan(ref reader, length, s_elementSize, out int total))
         {
             return default!;
+        }
+
+        if (s_elementwise)
+        {
+            T[] items = new T[length];
+            IFormatter<T> elem = FormatterProvider.Get<T>();
+            for (int i = 0; i < items.Length; i++)
+            {
+                items[i] = elem.Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    return null!;
+                }
+            }
+
+            return items;
         }
 
         T[] result = System.GC.AllocateUninitializedArray<T>(length);

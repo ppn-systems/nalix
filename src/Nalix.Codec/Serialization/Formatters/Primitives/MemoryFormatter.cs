@@ -17,7 +17,8 @@ namespace Nalix.Codec.Serialization.Formatters.Primitives;
 /// The wire format is:
 /// <list type="bullet">
 /// <item><description>4-byte little-endian length prefix.</description></item>
-/// <item><description>Raw element bytes copied as-is from the underlying span.</description></item>
+/// <item><description>Raw element bytes copied as-is from the underlying span. <see cref="decimal"/> and
+/// <see cref="System.DateTimeOffset"/> elements are written one by one in their single-value wire form instead.</description></item>
 /// </list>
 /// A non-positive length is treated as empty because <see cref="System.Memory{T}"/> itself
 /// does not distinguish between default and empty in a way that matters on the wire.
@@ -26,10 +27,15 @@ namespace Nalix.Codec.Serialization.Formatters.Primitives;
 [System.Diagnostics.DebuggerStepThrough]
 [System.Runtime.CompilerServices.SkipLocalsInit]
 [System.Diagnostics.DebuggerDisplay("{DebuggerDisplay,nq}")]
-internal sealed class MemoryFormatter<T> : IFormatter<System.Memory<T>>
+internal sealed class MemoryFormatter<
+    [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(
+        System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicConstructors |
+        System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicProperties |
+        System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.NonPublicProperties)] T> : IFormatter<System.Memory<T>>
     where T : unmanaged
 {
     private static readonly int s_elementSize = System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+    private static readonly bool s_elementwise = CollectionGuard.HasCanonicalWireForm<T>();
     private static string DebuggerDisplay => $"MemoryFormatter<{typeof(T).Name}>";
 
     // ------------------------------------------------------------------ //
@@ -56,6 +62,18 @@ internal sealed class MemoryFormatter<T> : IFormatter<System.Memory<T>>
         // Zero length means there is no payload to copy.
         if (length is 0)
         {
+            return;
+        }
+
+        if (s_elementwise)
+        {
+            IFormatter<T> elem = FormatterProvider.Get<T>();
+            System.ReadOnlySpan<T> items = value.Span;
+            for (int i = 0; i < items.Length; i++)
+            {
+                elem.Serialize(ref writer, items[i]);
+            }
+
             return;
         }
 
@@ -96,6 +114,22 @@ internal sealed class MemoryFormatter<T> : IFormatter<System.Memory<T>>
             return default;
         }
 
+        if (s_elementwise)
+        {
+            T[] items = new T[length];
+            IFormatter<T> elem = FormatterProvider.Get<T>();
+            for (int i = 0; i < items.Length; i++)
+            {
+                items[i] = elem.Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    return default;
+                }
+            }
+
+            return items;
+        }
+
         int byteCount = length * s_elementSize;
 
         // Allocate once and copy the raw payload block directly into the array.
@@ -127,7 +161,11 @@ internal sealed class MemoryFormatter<T> : IFormatter<System.Memory<T>>
 [System.Diagnostics.DebuggerStepThrough]
 [System.Runtime.CompilerServices.SkipLocalsInit]
 [System.Diagnostics.DebuggerDisplay("{DebuggerDisplay,nq}")]
-internal sealed class ReadOnlyMemoryFormatter<T> : IFormatter<System.ReadOnlyMemory<T>>
+internal sealed class ReadOnlyMemoryFormatter<
+    [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(
+        System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicConstructors |
+        System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicProperties |
+        System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.NonPublicProperties)] T> : IFormatter<System.ReadOnlyMemory<T>>
     where T : unmanaged
 {
     private static string DebuggerDisplay => $"ReadOnlyMemoryFormatter<{typeof(T).Name}>";
