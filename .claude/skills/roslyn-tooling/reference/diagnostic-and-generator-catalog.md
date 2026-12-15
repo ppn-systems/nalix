@@ -1,0 +1,36 @@
+# Generator & Diagnostic Catalog
+
+Reference map for `analyzers/` and `tests/Nalix.Analyzers.Tests`.
+
+## The 7 Incremental Source Generators (`analyzers/Nalix.Analyzers.Generators/`)
+
+| Generator | Trigger | Emits |
+| :--- | :--- | :--- |
+| `SerializeFormatterGenerator` | Non-abstract, non-static type with `[GenerateFormatter]` | `IFormatter<T>` (and `IFillableFormatter<T>` when poolable/fillable) plus nested enum/tuple/collection/dictionary/nullable/closed-generic formatters |
+| `PacketRegistryGenerator` | `PacketBase<TSelf>` subclass with `[Packet]` | Compile-time opcode registration hooks + duplicate `StaticOpCode` diagnostic (`NALIX068`) |
+| `PacketSchemaGenerator` | `partial` `PacketBase<TSelf>` subclass | `Length` (or `Size` for `IFixedSizeSerializable`) and default `ResetForPool()` |
+| `PacketHandlerGenerator` | Class with `[PacketHandler]` | AOT-safe handler descriptors and `[Inject]` wiring without runtime reflection |
+| `ConfigurationGenerator` | `ConfigurationLoader` subclasses / `ConfigurationManager` bindings | Reflection-free INI property binders and validation metadata |
+| `InstanceGenerator` | Types with `[Injectable]` or inheriting `SingletonBase<T>` | AOT-safe `SingletonActivatorCache` factory registrations for `InstanceManager` |
+| `RpcClientGenerator` | Interface with `[RpcService]` | Strongly typed AOT client implementation backed by `RequestAsync` / `StreamAsync` |
+
+Generated files emit under `build/obj/<Project>/<Configuration>/<TFM>/generated/Nalix.Analyzers.Generators/...` (`EmitCompilerGeneratedFiles=true`). Run `dotnet build --no-incremental` after changing generator trigger conditions so stale `.g.cs` files are cleared.
+
+## `NALIXxxx` Diagnostic Map (`DiagnosticDescriptors.cs` & `GeneratorDiagnosticDescriptors.cs`)
+
+- **`NALIX001–NALIX038`:** Handler/controller attributes, packet inheritance/CRTP, `[SerializeOrder]` missing/duplicate (`NALIX014`), configuration & `RequestOptions` encryption consistency (`NALIX029–031`), middleware order (`NALIX025`, `NALIX026` retired).
+- **`NALIX039`, `NALIX108–NALIX110`, `NALIX119`:** `IBufferLease` leak and `[Borrowed]` ownership CFG analysis (`NALIX108/109/110/119` = build errors).
+- **`NALIX040–NALIX078`:** Hosting, reserved opcodes, hot-path allocations, duplicate opcodes (`NALIX068`), crypto/logging/pooling/AOT rules (`NALIX043` retired).
+- **`NALIX106`:** Duplicate opcode registration in `RegisterPacket<T>()` chains.
+- **`NALIX107`, `NALIX120`, `NALIX121`:** `ResetForPool()` completeness on `PacketBase<T>` (`107`) and all `IPoolable` types (`120`), plus post-`Return` use (`121`).
+- **`NALIX111–NALIX114` (`NalixUsageAnalyzer.HandlerPolicy.cs`):** Missing `[PacketPermission]`, invalid `[PacketRateLimit]`/`[PacketTimeout]`, or policy attribute without matching middleware.
+- **`NALIX115–NALIX116` (`NalixUsageAnalyzer.SdkUsage.cs`):** Retrying a packet without `[PacketIdempotent]`; discarding `On`/`OnExact`/`SubscribeTemp` `IDisposable`.
+- **`NALIX117` (`NalixUsageAnalyzer.SecretComparison.cs`):** Non-constant-time `SequenceEqual` on secret-named byte data.
+- **`NALIX118` (`NalixUsageAnalyzer.ConfigurationValidation.cs`):** Validation attributes mismatched to `ConfigurationLoader` property types.
+
+## `Nalix.Analyzers.Tests` Harness Gotcha
+
+- The analyzer test compilation references the full trusted-platform assembly list, **which includes the real compiled `Nalix.Abstractions` assembly**.
+- If a test defines a local stub for a Nalix attribute/interface, the stub shadows the real type; any Nalix type **not** stubbed in that test source still resolves to the real `Nalix.Abstractions` symbol!
+- Therefore, adding a new analyzer rule keyed on a real `Nalix.Abstractions` attribute (for example `[PacketPermission]`) will also fire inside older test fixtures whose minimal handler snippets omitted that attribute — either isolate new-rule stubs (`PolicyTestSources`) or update affected fixtures deliberately.
+- Info-level diagnostics do not print to standard `dotnet build` console output; pass `-p:ErrorLog=out.sarif` when inspecting `DiagnosticSeverity.Info` rules from CLI builds.
