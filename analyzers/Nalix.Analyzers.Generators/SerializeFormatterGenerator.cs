@@ -311,9 +311,14 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             // ValueTuple — use IsTupleType for reliable detection
             if (named.IsTupleType)
             {
+                // A tuple member that is not all-unmanaged (a string item, for example) is written
+                // through FormatterProvider, so it needs a registered tuple formatter even when it
+                // holds no enum or complex type. FormatterProvider only pre-builds a few shapes.
                 if (named.TypeArguments.Length <= 5 &&
                     !ContainsTypeParameter(named) &&
-                    (named.TypeArguments.Any(ContainsEnumType) || named.TypeArguments.Any(ContainsComplexOrNestedType)))
+                    (named.TypeArguments.Any(ContainsEnumType) ||
+                     named.TypeArguments.Any(ContainsComplexOrNestedType) ||
+                     !named.IsUnmanagedType))
                 {
                     _ = meta.TupleTypes.Add(named);
                 }
