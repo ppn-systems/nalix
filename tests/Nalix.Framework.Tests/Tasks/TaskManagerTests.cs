@@ -838,6 +838,36 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task SetGroupConcurrencyLimit_ThenScheduleWithConfiguredGroupLimit_RunsWorker()
+    {
+        using TaskManager manager = this.CreateManager();
+
+        // A worker created the group's gate with its configured limit of 2 and is kept for diagnostics.
+        IWorkerHandle first = manager.ScheduleWorker(
+            "limit.first",
+            "group-runtime-limit",
+            (_, _) => ValueTask.CompletedTask,
+            new WorkerOptions { GroupConcurrencyLimit = 2, RetainFor = TimeSpan.FromMinutes(1) });
+        await TaskManagerTestHost.WaitUntilAsync(() => !first.IsRunning && first.TotalRuns == 1, TimeSpan.FromSeconds(10));
+
+        // The limit is raised at runtime; the group's workers keep the options they were declared with.
+        manager.SetGroupConcurrencyLimit("group-runtime-limit", 4);
+
+        TaskCompletionSource ran = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = manager.ScheduleWorker(
+            "limit.second",
+            "group-runtime-limit",
+            (_, _) =>
+            {
+                _ = ran.TrySetResult();
+                return ValueTask.CompletedTask;
+            },
+            new WorkerOptions { GroupConcurrencyLimit = 2, RetainFor = TimeSpan.Zero });
+
+        await ran.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task SetGroupConcurrencyLimit_WhenShrinkingWhileWorkersActive_ConsumesDeficiencyOnRelease()
     {
         using TaskManager manager = this.CreateManager(new TaskManagerOptions
