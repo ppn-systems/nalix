@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 
 using Nalix.Abstractions.Networking.Protocols;
@@ -152,6 +153,29 @@ public sealed class PacketRegistryTests : IDisposable
 
         InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => PacketRegistry.Deserialize(buf));
         Assert.StartsWith("Cannot deserialize packet: OpCode 65535 is not registered", ex.Message);
+    }
+
+    [Fact]
+    public void Deserialize_WhenRegisteredPacketHasTrailingBytes_ThrowsSerializationFailureException()
+    {
+        Control original = new();
+        original.Initialize(ControlType.PING, 1, PacketFlags.SYSTEM, ProtocolReason.NONE);
+        byte[] bytes = [.. original.Serialize(), 0x00];
+
+        Assert.False(PacketRegistry.TryDeserialize(bytes, out _));
+        _ = Assert.Throws<SerializationFailureException>(() => PacketRegistry.Deserialize(bytes));
+    }
+
+    [Fact]
+    public void Deserialize_WhenRegisteredPacketIsTruncated_ThrowsSerializationFailureException()
+    {
+        Control original = new();
+        original.Initialize(ControlType.PING, 1, PacketFlags.SYSTEM, ProtocolReason.NONE);
+        byte[] bytes = original.Serialize();
+        byte[] truncated = bytes[..(bytes.Length - 1)];
+
+        Assert.False(PacketRegistry.TryDeserialize(truncated, out _));
+        _ = Assert.Throws<SerializationFailureException>(() => PacketRegistry.Deserialize(truncated));
     }
 
     [Fact]
