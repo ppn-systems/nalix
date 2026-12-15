@@ -51,9 +51,19 @@ internal static partial class TypeMetadata
     public static bool IsUnmanaged(Type type)
         => type is not null &&
            type.IsValueType &&
-           type != typeof(decimal) &&
-           type != typeof(DateTimeOffset) &&
+           !HasCanonicalWireForm(type) &&
            !IsReferenceOrContainsReferences(type);
+
+    /// <summary>
+    /// Whether <paramref name="type"/> is <see cref="decimal"/> or <see cref="DateTimeOffset"/>, or a nullable of either.
+    /// Their formatters write a canonical form that differs from the in-memory layout and reject payloads
+    /// that would build an invalid value, so they must never take the raw-copy path.
+    /// </summary>
+    private static bool HasCanonicalWireForm(Type type)
+    {
+        Type underlying = Nullable.GetUnderlyingType(type) ?? type;
+        return underlying == typeof(decimal) || underlying == typeof(DateTimeOffset);
+    }
 
     /// <summary>
     /// Determines whether the specified type is nullable.
