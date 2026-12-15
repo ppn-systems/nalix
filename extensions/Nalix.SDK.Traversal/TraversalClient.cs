@@ -47,7 +47,9 @@ public sealed class TraversalClient
 
         using IDisposable signalSub = _controlSession.On<PeerSignal>(p =>
         {
-            if (p.TargetPeerId == targetPeerId && p.Type == SignalType.CandidateOffer)
+            // The server relays the peer's own Request to us as a CandidateOffer without an address (port 0): that
+            // means the peer is connecting to us too, not that it sent its candidate, so keep waiting for the real one.
+            if (p.TargetPeerId == targetPeerId && p.Type == SignalType.CandidateOffer && p.Port != 0)
             {
                 _ = signalTcs.TrySetResult((p.AddressHigh, p.AddressLow, p.Port));
             }
