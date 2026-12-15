@@ -38,11 +38,28 @@ public static class ConnectionUserExtensions
         ArgumentException.ThrowIfNullOrEmpty(userId);
         ArgumentNullException.ThrowIfNull(connection);
 
+        // A connection belongs to one user at a time: leave the previous user's group first,
+        // or packets sent to that user would keep reaching this connection.
+        string? previousUserId = connection.UserId;
+
         // Optional: Cache the UserId on the connection for fast local access
         connection.UserId = userId;
 
         string groupName = GetUserGroupName(userId);
-        return registry.AddToGroupAsync(groupName, connection, cancellationToken);
+        if (string.IsNullOrEmpty(previousUserId) || string.Equals(previousUserId, userId, StringComparison.Ordinal))
+        {
+            return registry.AddToGroupAsync(groupName, connection, cancellationToken);
+        }
+
+        return RemapAsync(registry, GetUserGroupName(previousUserId), groupName, connection, cancellationToken);
+    }
+
+    private static async Task RemapAsync(
+        IConnectionGroupRegistry registry, string previousGroupName, string groupName,
+        IConnection connection, CancellationToken cancellationToken)
+    {
+        await registry.RemoveFromGroupAsync(previousGroupName, connection, cancellationToken).ConfigureAwait(false);
+        await registry.AddToGroupAsync(groupName, connection, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
