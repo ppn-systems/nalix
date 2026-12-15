@@ -18,8 +18,8 @@ Nalix.Traversal provides NAT traversal, STUN signaling, and UDP hole punching ca
 
 	</PropertyGroup>
 
-	<Import Project="..\..\src\Nalix.Build.props" />
-	<Import Project="..\..\src\Package.Build.props" />
+	<Import Project="..\..\..\..\src\Nalix.Build.props" />
+	<Import Project="..\..\..\..\src\Package.Build.props" />
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Nalix.Traversal.Tests" Condition="'$(NalixInternalsVisibleTo)' != 'false'" />
@@ -27,12 +27,12 @@ Nalix.Traversal provides NAT traversal, STUN signaling, and UDP hole punching ca
 
 	<ItemGroup>
 		<ProjectReference Include="..\Nalix.Traversal.Contracts\Nalix.Traversal.Contracts.csproj" />
-		<ProjectReference Include="..\..\src\Nalix.Hosting\Nalix.Hosting.csproj" />
-		<ProjectReference Include="..\..\src\Nalix.Runtime\Nalix.Runtime.csproj" />
+		<ProjectReference Include="..\..\..\..\src\Nalix.Hosting\Nalix.Hosting.csproj" />
+		<ProjectReference Include="..\..\..\..\src\Nalix.Runtime\Nalix.Runtime.csproj" />
 	</ItemGroup>
 	<!-- Source generator for [PacketHandler] handler registration -->
 	<ItemGroup>
-		<ProjectReference Include="..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
+		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 	</ItemGroup>
 
 </Project>

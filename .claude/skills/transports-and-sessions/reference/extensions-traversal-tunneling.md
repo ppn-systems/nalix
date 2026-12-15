@@ -1,6 +1,6 @@
 # Extensions: Traversal, Tunneling & Observability
 
-Invariants for the four extension solutions under `extensions/` (tested by `extensions/tests/Nalix.*.Tests`).
+Invariants for the three extension modules under `extensions/` (`observability/`, `traversal/`, `tunneling/`, each containing `src/`, `tests/`, and `Nalix.<Module>.sln`).
 
 ## Packaging Split
 

@@ -18,8 +18,8 @@ Match validation strictly to what changed (`AGENTS.md` forbids running builds/te
 | :--- | :--- | :--- |
 | Docs (`*.md`), `.claude/skills/*`, workflows, repo metadata only | **None** (for workflows, validate YAML / `actionlint`) | **None** |
 | Single core project under `src/Nalix.<Area>/` or `analyzers/` | `dotnet build src/Nalix.sln -c Release` (catches `net10.0` + `net11.0`, analyzers, and `RS0016`/`RS0017`) | Touching test project(s) in **both `Debug` and `Release`**, then affected `tests/Nalix.Tests.sln` suites in `Release` |
-| Extension under `extensions/Nalix.<Ext>*/` | `dotnet build extensions/Nalix.<Ext>.sln -c Release` | `dotnet test extensions/Nalix.<Ext>.sln -c Debug` and `-c Release` |
-| Shared build files (`*.props`, `*.targets`, `.editorconfig`) or cross-layer `Abstractions`/`Codec` change | `src/Nalix.sln` **and** all `extensions/*.sln` in `Release` | `tests/Nalix.Tests.sln` and `extensions/*.sln` tests in `Release` |
+| Extension under `extensions/<module>/` | `dotnet build extensions/<module>/Nalix.<Ext>.sln -c Release` | `dotnet test extensions/<module>/Nalix.<Ext>.sln -c Debug` and `-c Release` |
+| Shared build files (`*.props`, `*.targets`, `.editorconfig`) or cross-layer `Abstractions`/`Codec` change | `src/Nalix.sln` **and** all `extensions/*/*.sln` in `Release` | `tests/Nalix.Tests.sln` and `extensions/*/*.sln` tests in `Release` |
 
 - Note how CI (`ci.yml`) splits work: test shards compile for `net10.0` only with `RunAnalyzers=false` and `DisableNalixAnalyzers=true`; `net11.0` compilation, Roslyn analyzers, and `PublicApiAnalyzers` are enforced in the `build` shard! Always run a `Release` build with analyzers on before pushing C# changes.
 - Test builds must remain **unsigned** (`SignAssembly!=true`); strong-name signing disables `InternalsVisibleTo` (`CS0122` / `CS1726`).

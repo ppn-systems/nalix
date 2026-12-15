@@ -3,9 +3,9 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 18
 VisualStudioVersion = 18.6.11819.183
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Tunneling.Contracts", "Nalix.Tunneling.Contracts\Nalix.Tunneling.Contracts.csproj", "{45D1FA76-6536-6C26-AFE4-BBFC8A7523F1}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Tunneling.Contracts", "src\Nalix.Tunneling.Contracts\Nalix.Tunneling.Contracts.csproj", "{45D1FA76-6536-6C26-AFE4-BBFC8A7523F1}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Tunneling", "Nalix.Tunneling\Nalix.Tunneling.csproj", "{4EB8803D-C2E9-5795-6A29-F035259D8794}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Tunneling", "src\Nalix.Tunneling\Nalix.Tunneling.csproj", "{4EB8803D-C2E9-5795-6A29-F035259D8794}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Tunneling.Tests", "tests\Nalix.Tunneling.Tests\Nalix.Tunneling.Tests.csproj", "{B28F4B03-4BAB-4EA1-ABA4-4F3BD647BB6A}"
 EndProject

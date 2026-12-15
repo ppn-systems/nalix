@@ -58,9 +58,9 @@ are defined in `.github/scripts/ci_plan.py`:
 | Shard | OS | What it does |
 | :--- | :--- | :--- |
 | `base`, `network`, `hosting`, `sdk`, `analyzers` | Linux | Groups of the test projects in `tests/` (with coverage, except `analyzers`) |
-| `extensions` | Linux | The test projects in `extensions/tests/` |
+| `extensions` | Linux | The test projects in `extensions/*/tests/` |
 | `windows-client` | Windows | Client-side projects only: SDK, Codec, Environment, Abstractions |
-| `build` | Linux | `src/Nalix.sln` and `extensions/*.sln` for every target framework, analyzers on |
+| `build` | Linux | `src/Nalix.sln` and `extensions/*/*.sln` for every target framework, analyzers on |
 | `lint` | Linux | `actionlint` over the workflows |
 
 A test shard builds its test projects and what they reference for `net10.0` only, without analyzers; the `build`
@@ -86,10 +86,10 @@ grant `InternalsVisibleTo` by simple name), so CI does not decode the signing ke
 
 ## Extension tests
 
-Tests for the extensions under `extensions/` live in `extensions/tests/`, one project per extension
+Tests for the extensions under `extensions/<module>/` live in `extensions/<module>/tests/`, alongside `src/`
 (`Nalix.Observability.Tests`, `Nalix.Tunneling.Tests`, `Nalix.Traversal.Tests`, `Nalix.SDK.Traversal.Tests`). Each
-project is listed in its extension's solution, so `dotnet test extensions/Nalix.<Extension>.sln -c Release` runs it.
-They follow the same conventions as the core suite, and `extensions/tests/Directory.Build.props` supplies the same
+project is listed in its module's solution, so `dotnet test extensions/<module>/Nalix.<Extension>.sln -c Release` runs it.
+They follow the same conventions as the core suite, and `extensions/Directory.Build.props` supplies the shared
 test packages. Internal members are reached through `InternalsVisibleTo` in the extension project.
 
 ## Writing a test

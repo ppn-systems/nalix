@@ -3,9 +3,9 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 18
 VisualStudioVersion = 18.6.11819.183 stable
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Observability.Contracts", "Nalix.Observability.Contracts\Nalix.Observability.Contracts.csproj", "{172E1E22-70B9-7CB7-BF69-781B8C923499}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Observability.Contracts", "src\Nalix.Observability.Contracts\Nalix.Observability.Contracts.csproj", "{172E1E22-70B9-7CB7-BF69-781B8C923499}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Observability", "Nalix.Observability\Nalix.Observability.csproj", "{51EA18FC-AB76-18FF-F194-0F4BB8304B1A}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Observability", "src\Nalix.Observability\Nalix.Observability.csproj", "{51EA18FC-AB76-18FF-F194-0F4BB8304B1A}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Observability.Tests", "tests\Nalix.Observability.Tests\Nalix.Observability.Tests.csproj", "{034FD593-2743-4F59-81EE-9C1551C4F3F7}"
 EndProject
