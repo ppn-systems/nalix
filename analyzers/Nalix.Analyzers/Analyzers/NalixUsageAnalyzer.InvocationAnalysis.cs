@@ -29,7 +29,7 @@ public sealed partial class NalixUsageAnalyzer
             return;
         }
 
-        if (IsSymbol(targetMethod.ContainingType, symbols.NetworkApplicationBuilderType))
+        if (IsNetworkApplicationBuilder(targetMethod.ContainingType, symbols.NetworkApplicationBuilderType))
         {
             if (targetMethod.Name == "Build")
             {
@@ -354,7 +354,8 @@ public sealed partial class NalixUsageAnalyzer
 
         bool hasConnectionHub = ContainsInvocation(invocation.Instance, "UseConnectionHub");
         bool hasBufferPoolManager = ContainsInvocation(invocation.Instance, "UseBufferPoolManager");
-        bool hasTcpBinding = ContainsInvocation(invocation.Instance, "ListenTcp");
+        // MapTcp is the TCP binding; ListenTcp is its obsolete alias.
+        bool hasTcpBinding = ContainsInvocation(invocation.Instance, "MapTcp") || ContainsInvocation(invocation.Instance, "ListenTcp");
         bool hasDatagramBinding = ContainsInvocation(invocation.Instance, "MapDatagram");
 
         if (!hasBufferPoolManager)
