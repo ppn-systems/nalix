@@ -190,6 +190,10 @@ public sealed partial class NalixUsageAnalyzer
                 return namedReturnType.TypeArguments.Length == 1
                     && HasSupportedReturnType(namedReturnType.TypeArguments[0], symbols);
             }
+
+            // Streaming handlers: the dispatcher sends every packet an IAsyncEnumerable<IPacket> yields.
+            return namedReturnType.ConstructedFrom.ToDisplayString() == "System.Collections.Generic.IAsyncEnumerable<T>"
+                && Implements(namedReturnType.TypeArguments[0], symbols.PacketInterface);
         }
 
         return false;

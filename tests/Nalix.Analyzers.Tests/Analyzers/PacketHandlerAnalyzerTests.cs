@@ -244,6 +244,133 @@ public sealed class ControllerA
     }
 
     [Fact]
+    public async Task Analyze_HandlerReturningAsyncEnumerableOfPackets_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using System.Collections.Generic;
+using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[PacketHandler]
+public sealed class ControllerA
+{
+    [PacketOpcode(0x1242)]
+    [PacketPermission]
+    public async IAsyncEnumerable<DemoPacket> Handle(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        yield return context.Packet;
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
+
+    [Fact]
+    public async Task Analyze_AsyncEnumerableHandlerWithoutPermission_ReportsNalix111()
+    {
+        const string source = """
+namespace Demo;
+using System.Collections.Generic;
+using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[PacketHandler]
+public sealed class ControllerA
+{
+    [PacketOpcode(0x1242)]
+    public async IAsyncEnumerable<DemoPacket> Handle(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        yield return context.Packet;
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX111");
+    }
+
+    [Fact]
+    public async Task Analyze_HandlerReturningAsyncEnumerableOfNonPackets_ReportsNalix048()
+    {
+        const string source = """
+namespace Demo;
+using System.Collections.Generic;
+using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[PacketHandler]
+public sealed class ControllerA
+{
+    [PacketOpcode(0x1242)]
+    [PacketPermission]
+    public async IAsyncEnumerable<int> Handle(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        yield return 1;
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX048");
+    }
+
+    [Fact]
+    public async Task Analyze_HandlerReturningOtherGenericType_ReportsNalix048()
+    {
+        const string source = """
+namespace Demo;
+using System.Collections.Generic;
+using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[PacketHandler]
+public sealed class ControllerA
+{
+    [PacketOpcode(0x1242)]
+    [PacketPermission]
+    public List<DemoPacket> Handle(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context) => [];
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX048");
+    }
+
+    [Fact]
     public async Task Analyze_DuplicatePacketHandlerName_ReportsNalix054()
     {
         const string source = """
