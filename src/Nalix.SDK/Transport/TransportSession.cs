@@ -11,6 +11,7 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
 using Nalix.Environment.Extensions;
+using Nalix.Environment.Memory;
 using Nalix.SDK.Options;
 
 namespace Nalix.SDK.Transport;
@@ -497,6 +498,27 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
         else
         {
             handler.Invoke(this, lease);
+        }
+    }
+
+    /// <summary>
+    /// Serializes <paramref name="packet"/> into a newly rented lease. If serialization throws, the lease is returned to
+    /// the pool before the exception propagates, since no sender ever took ownership of it.
+    /// </summary>
+    /// <param name="packet">The packet to serialize.</param>
+    /// <returns>A lease holding the serialized packet; the caller owns it.</returns>
+    internal static BufferLease SerializeToLease(IPacket packet)
+    {
+        BufferLease lease = BufferLease.Rent(packet.Length);
+        try
+        {
+            lease.CommitLength(packet.Serialize(lease.SpanFull));
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
         }
     }
 
