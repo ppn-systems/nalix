@@ -749,13 +749,19 @@ public sealed class DatagramSession : TransportSession
         engine?.Dispose();
         cts?.Dispose();
 
-        if (raiseDisconnected && socket is not null)
+        if (socket is not null)
         {
             NetworkException error = reason is null
                 ? new("The datagram session was disconnected.")
                 : new("The datagram session was disconnected.", reason);
+
+            // A torn-down engine can no longer answer anything, so fail in-flight requests even when the public
+            // event is not raised (a reconnect over a live session), as the TCP and WebSocket sessions do.
             this.DispatchPendingDisconnect(error);
-            this.RaiseDisconnected(this.OnDisconnected, error);
+            if (raiseDisconnected)
+            {
+                this.RaiseDisconnected(this.OnDisconnected, error);
+            }
         }
     }
 
