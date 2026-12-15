@@ -133,6 +133,8 @@ public sealed partial class NalixUsageAnalyzer
             }
             else
             {
+                // A lowercase letter, or one without case (CJK, Thai, ...): take it, so the scan always moves on.
+                i++;
                 while (i < name.Length && char.IsLower(name[i]))
                 {
                     i++;
