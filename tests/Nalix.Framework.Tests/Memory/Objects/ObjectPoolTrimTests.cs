@@ -57,6 +57,27 @@ public sealed class ObjectPoolTrimTests
     }
 
     [Fact]
+    public void Trim_WhenThePercentageTargetIsBelowTheSafetyFloor_KeepsTheFloor()
+    {
+        using ObjectPoolManager manager = new(new ObjectPoolOptions
+        {
+            EnableObjectTrimming = false,
+            DefaultPreallocate = 0,
+            TrimDecayFactor = 1.0
+        });
+
+        // A working set of 800 objects went out (all misses), so the floor is 1.5 x 800 = 1200 objects.
+        Release(manager, Rent(manager, 800));
+        _ = manager.Prealloc<TestPoolable>(DefaultCapacity - 800);
+        Assert.Equal(DefaultCapacity, Available(manager));
+
+        // The window's hit rate is 0 %, so the cycle picks an aggressive 50 % (1024 objects): below the floor.
+        Trim(manager);
+
+        Assert.InRange(Available(manager), 1200, DefaultCapacity);
+    }
+
+    [Fact]
     public void Trim_AfterAWorkingSetWasOut_KeepsMostOfItThenShedsItWhenIdle()
     {
         using ObjectPoolManager manager = Create();
