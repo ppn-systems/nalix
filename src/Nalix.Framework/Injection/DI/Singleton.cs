@@ -273,11 +273,17 @@ public static class Singleton
         if (s_factories.TryGetValue(
             type, out Func<object>? factory))
         {
+            // As on the type-mapping path below: a service registered but not created yet is not created by a
+            // Resolve that asked not to create (createIfNotExists: false), so its factory does not run.
+            if (!createIfNotExists)
+            {
+                return null;
+            }
+
             Lazy<object> lazyInstance = new(
                 () => factory(), LazyThreadSafetyMode.ExecutionAndPublication);
 
-            _ = s_services.TryAdd(type, lazyInstance);
-            return (TClass)lazyInstance.Value;
+            return (TClass)s_services.GetOrAdd(type, lazyInstance).Value;
         }
 
         if (s_typeMapping.TryGetValue(

@@ -57,6 +57,27 @@ public sealed class SingletonTests : IDisposable
     }
 
     [Fact]
+    public void Resolve_WhenFactoryRegisteredAndCreateDisabled_DoesNotRunFactory()
+    {
+        int created = 0;
+        Singleton.Register<IService, Service>(() =>
+        {
+            created++;
+            return new Service("factory");
+        });
+
+        IService? peeked = Singleton.Resolve<IService>(createIfNotExists: false);
+
+        Assert.Null(peeked);
+        Assert.Equal(0, created);
+
+        IService? resolved = Singleton.Resolve<IService>();
+        Assert.Equal("factory", resolved!.Name);
+        Assert.Same(resolved, Singleton.Resolve<IService>(createIfNotExists: false));
+        Assert.Equal(1, created);
+    }
+
+    [Fact]
     public void Resolve_WhenFactoryCreatesDefaultImplementation_ReturnsImplementation()
     {
         Singleton.Register<IService, DefaultService>(() => new DefaultService());
