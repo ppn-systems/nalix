@@ -71,6 +71,28 @@ public sealed class ConfigurationGeneratorTests
     }
 
     [Fact]
+    public void Generate_ConfigInGlobalNamespace_OmitsNamespaceDeclaration()
+    {
+        const string source = """
+            using Nalix.Environment.Configuration.Binding;
+
+            public sealed partial class GlobalConfig : ConfigurationLoader
+            {
+                public int Port { get; set; } = 8080;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.DoesNotContain("namespace", generated.Text);
+        Assert.Contains("partial class GlobalConfig", generated.Text);
+    }
+
+    [Fact]
     public void Generate_NumericPropertyDefault_WritesWithInvariantCulture()
     {
         const string source = """

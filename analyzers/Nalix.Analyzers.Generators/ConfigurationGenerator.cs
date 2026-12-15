@@ -176,7 +176,8 @@ public class ConfigurationGenerator : IIncrementalGenerator
             return default;
         }
 
-        string ns = symbol.ContainingNamespace.ToString();
+        // The global namespace displays as "<global namespace>", which is not a declarable name.
+        string ns = symbol.ContainingNamespace.IsGlobalNamespace ? "" : symbol.ContainingNamespace.ToString();
         string name = symbol.Name;
         string hintName = symbol.ToDisplayString().Replace(".", "_").Replace("<", "_").Replace(">", "_");
 
@@ -387,8 +388,11 @@ public class ConfigurationGenerator : IIncrementalGenerator
         _ = sb.AppendLine("using System;");
         _ = sb.AppendLine($"using {KnownNames.ConfigurationBindingNamespace};");
         _ = sb.AppendLine();
-        _ = sb.AppendLine($"namespace {model.Namespace};");
-        _ = sb.AppendLine();
+        if (model.Namespace.Length > 0)
+        {
+            _ = sb.AppendLine($"namespace {model.Namespace};");
+            _ = sb.AppendLine();
+        }
 
         string indent = "";
         foreach (string opener in model.NestingOpeners)
