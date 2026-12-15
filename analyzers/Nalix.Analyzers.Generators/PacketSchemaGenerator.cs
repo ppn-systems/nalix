@@ -411,6 +411,20 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
                 break;
         }
 
+        // BCL numeric structs whose real fields are hidden in reference assemblies,
+        // so the field walk below would size them from a placeholder field.
+        if (named.ContainingNamespace?.ToDisplayString() == "System")
+        {
+            switch (named.Name)
+            {
+                case "Half": return 2;
+                case "Int128":
+                case "UInt128": return 16;
+                default:
+                    break;
+            }
+        }
+
         // Generic unmanaged struct: walk fields and sum up
         // (covers user-defined structs that carry only blittable fields)
         if (named.TypeKind == TypeKind.Struct && IS_UNMANAGED_STRUCT(named))
