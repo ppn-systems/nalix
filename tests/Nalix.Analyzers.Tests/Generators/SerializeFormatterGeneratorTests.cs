@@ -440,6 +440,56 @@ public sealed class SerializeFormatterGeneratorTests
     }
 
     [Fact]
+    public void Generate_StructNestedInGenericClass_DeclaresContainerTypeParametersAndCompiles()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            public static class Envelope<TKey> where TKey : unmanaged
+            {
+                [GenerateFormatter]
+                public struct Entry
+                {
+                    [SerializeOrder(0)]
+                    public TKey Key;
+
+                    [SerializeOrder(1)]
+                    public int Count;
+                }
+            }
+
+            [GenerateFormatter]
+            public struct EnvelopeHolder<TKey> where TKey : unmanaged
+            {
+                [SerializeOrder(0)]
+                public Envelope<TKey>.Entry Open;
+            }
+
+            [GenerateFormatter]
+            public struct ClosedEnvelopeHolder
+            {
+                [SerializeOrder(0)]
+                public Envelope<long>.Entry Closed;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string _, string entryText) = result.GeneratedSources.Single(static s => s.HintName.Contains("Envelope_1_EntryFormatter"));
+        Assert.Contains("class GenHarness_Formatter_Envelope_1_EntryFormatter<TKey> : ", entryText);
+        Assert.Contains("where TKey : unmanaged", entryText);
+
+        (string _, string bootstrap) = result.GeneratedSources.Single(static s => s.HintName == "SerializeFormatterGenerated.cs");
+        Assert.Contains("GenHarness_Formatter_Envelope_1_EntryFormatter<long>()", bootstrap);
+        Assert.DoesNotContain("EntryFormatter<TKey>()", bootstrap);
+    }
+
+    [Fact]
     public void Generate_ClassWithIndexer_SkipsIndexerAndCompiles()
     {
         const string source = """

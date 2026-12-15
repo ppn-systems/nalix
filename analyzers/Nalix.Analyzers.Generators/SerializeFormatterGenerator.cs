@@ -282,7 +282,8 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
             return ContainsTypeParameter(arr.ElementType);
         }
 
-        if (type is INamedTypeSymbol named && !named.TypeArguments.IsDefaultOrEmpty)
+        // A type nested in a generic class carries its container's type arguments too.
+        for (INamedTypeSymbol? named = type as INamedTypeSymbol; named is not null; named = named.ContainingType)
         {
             foreach (ITypeSymbol arg in named.TypeArguments)
             {
@@ -411,7 +412,7 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
             {
                 string dtoNs = SourceGenNamespaces.Get(dto.OriginalDefinition);
                 string fmtBase = $"{GetFormatterName(dto.OriginalDefinition)}Formatter";
-                string args = string.Join(", ", dto.TypeArguments.Select(static a => a.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+                string args = string.Join(", ", GetAllTypeArguments(dto).Select(static a => a.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
                 string fmtExpr = $"global::{dtoNs}.{KnownNames.FormatterName}.{fmtBase}<{args}>";
                 return new ClosedGenericRegistration(dto.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), fmtExpr, dto.IsReferenceType);
             })

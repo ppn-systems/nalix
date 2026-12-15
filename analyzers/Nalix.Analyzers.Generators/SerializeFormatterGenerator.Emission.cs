@@ -113,12 +113,37 @@ public sealed partial class SerializeFormatterGenerator
     private static string GetTypeName(ITypeSymbol type) => type.ToDisplayString(s_fullyQualifiedNullableFormat);
 
     private static string GetTypeParametersDecl(INamedTypeSymbol symbol)
-        => $"<{string.Join(", ", symbol.TypeParameters.Select(static tp => tp.Name))}>";
+        => $"<{string.Join(", ", GetAllTypeParameters(symbol).Select(static tp => tp.Name))}>";
+
+    /// <summary>
+    /// Returns the type parameters of <paramref name="symbol"/> and of every type it is nested in, outermost first:
+    /// a type nested in a generic class is generic through its container, so its formatter must declare those too.
+    /// </summary>
+    private static IEnumerable<ITypeParameterSymbol> GetAllTypeParameters(INamedTypeSymbol symbol)
+        => GetContainingChain(symbol).SelectMany(static t => t.TypeParameters);
+
+    /// <summary>
+    /// Returns the type arguments of <paramref name="symbol"/> and of every type it is nested in, outermost first,
+    /// in the same order as <see cref="GetAllTypeParameters"/>.
+    /// </summary>
+    private static IEnumerable<ITypeSymbol> GetAllTypeArguments(INamedTypeSymbol symbol)
+        => GetContainingChain(symbol).SelectMany(static t => t.TypeArguments);
+
+    private static Stack<INamedTypeSymbol> GetContainingChain(INamedTypeSymbol symbol)
+    {
+        Stack<INamedTypeSymbol> chain = new();
+        for (INamedTypeSymbol? current = symbol; current is not null; current = current.ContainingType)
+        {
+            chain.Push(current);
+        }
+
+        return chain;
+    }
 
     private static string GetTypeParameterConstraints(INamedTypeSymbol symbol)
     {
         StringBuilder sb = new();
-        foreach (ITypeParameterSymbol tp in symbol.TypeParameters)
+        foreach (ITypeParameterSymbol tp in GetAllTypeParameters(symbol))
         {
             List<string> parts = [];
             if (tp.HasReferenceTypeConstraint)
