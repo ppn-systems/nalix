@@ -159,6 +159,91 @@ public sealed class RpcClientGeneratorTests
     }
 
     [Fact]
+    public void Generate_KeywordMethodNames_EmitsVerbatimIdentifiers()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Networking.Rpc;
+
+            namespace GenHarness.Rpc.KeywordMethods;
+
+            public sealed class EventReq : Nalix.Codec.DataFrames.PacketBase<EventReq>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0511;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            public sealed class EventReply : Nalix.Codec.DataFrames.PacketBase<EventReply>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0512;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            [RpcService]
+            public interface IKeywordService
+            {
+                ValueTask @event(EventReq request);
+                Task<EventReply> @class(EventReq request);
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
+        Assert.Contains("ValueTask @event(global::GenHarness.Rpc.KeywordMethods.EventReq request)", generated.Text);
+        Assert.Contains(" @class(global::GenHarness.Rpc.KeywordMethods.EventReq request)", generated.Text);
+    }
+
+    [Fact]
+    public void Generate_SameNamedInterfacesNestedInDifferentTypes_EmitDistinctClients()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.Abstractions.Networking.Packets;
+
+            namespace GenHarness.Rpc.NestedTwins;
+
+            public sealed class TwinReq : Nalix.Codec.DataFrames.PacketBase<TwinReq>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0521;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            public static class LobbyContracts
+            {
+                [RpcService]
+                public interface IChatService
+                {
+                    ValueTask SendAsync(TwinReq request);
+                }
+            }
+
+            public static class GuildContracts
+            {
+                [RpcService]
+                public interface IChatService
+                {
+                    ValueTask SendAsync(TwinReq request);
+                }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        Assert.Equal(2, result.GeneratedSources.Length);
+        Assert.Contains(result.GeneratedSources, static s => s.Text.Contains("class LobbyContracts_ChatService_RpcClient : global::GenHarness.Rpc.NestedTwins.LobbyContracts.IChatService"));
+        Assert.Contains(result.GeneratedSources, static s => s.Text.Contains("class GuildContracts_ChatService_RpcClient : global::GenHarness.Rpc.NestedTwins.GuildContracts.IChatService"));
+    }
+
+    [Fact]
     public void Generate_UnsupportedReturnType_ReportsNalix066()
     {
         const string source = """
@@ -244,7 +329,7 @@ public sealed class RpcClientGeneratorTests
         Assert.Empty(result.GeneratorDiagnostics);
         GeneratorDriverHarness.AssertNoCompileErrors(result);
         (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
-        Assert.Contains("class ChatService_RpcClient : global::GenHarness.Rpc.Nested.ChatContracts.IChatService", generated.Text);
+        Assert.Contains("class ChatContracts_ChatService_RpcClient : global::GenHarness.Rpc.Nested.ChatContracts.IChatService", generated.Text);
     }
 
     [Fact]
