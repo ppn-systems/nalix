@@ -69,15 +69,15 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
                 // Build and every activation call this, but the callback may not be idempotent
                 // (o.X += n), so run it once per loaded state: again only after the instance was
                 // replaced or re-bound from the INI file (which discards the earlier changes).
-                if (ReferenceEquals(options, appliedTo) && options.LastInitializationTime == appliedToLoadTime)
+                if (!ReferenceEquals(options, appliedTo) || options.LastInitializationTime != appliedToLoadTime)
                 {
-                    return;
+                    configure(options);
+                    appliedTo = options;
+                    appliedToLoadTime = options.LastInitializationTime;
                 }
 
-                configure(options);
-                appliedTo = options;
-                appliedToLoadTime = options.LastInitializationTime;
-
+                // Validate on every call, not only after the callback ran: if an earlier Build or activation
+                // threw here, the same invalid values must be rejected again instead of being accepted.
                 if (options is IValidatableConfiguration validatable)
                 {
                     validatable.Validate();
