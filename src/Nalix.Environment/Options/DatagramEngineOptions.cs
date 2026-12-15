@@ -94,12 +94,13 @@ public sealed partial class DatagramEngineOptions : ConfigurationLoader, IValida
         this.ValidateDataAnnotations();
 
         // A fragmented message is released by the peer only once it is complete, so one must fit in a channel
-        // budget together with its fragment headers and per-message overhead.
-        long largestMessageCost = this.MaxMessageSize + 65_536L;
+        // budget together with its fragment headers and per-message overhead. Use the sender's own cost, which
+        // grows with the chunk count: a fixed allowance is too small for messages near 1 MiB and above.
+        long largestMessageCost = Datagrams.Reliability.ReliableSender.ReceiveBudgetCost(this.MaxMessageSize);
         if (this.ChannelReceiveBufferBytes < largestMessageCost)
         {
             throw new ValidationException(
-                $"ChannelReceiveBufferBytes={this.ChannelReceiveBufferBytes} must be at least MaxMessageSize + 65536 ({largestMessageCost}).");
+                $"ChannelReceiveBufferBytes={this.ChannelReceiveBufferBytes} must be at least {largestMessageCost}: MaxMessageSize={this.MaxMessageSize} plus its fragment headers and per-message overhead.");
         }
 
         if (this.ReceiveBufferBytes < this.ChannelReceiveBufferBytes)
