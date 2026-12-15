@@ -28,7 +28,7 @@ internal sealed class SerializeOrderAllocator(INamedTypeSymbol serializeOrderAtt
         {
             foreach (AttributeData attribute in current.GetMembers().SelectMany(static sibling => sibling.GetAttributes()))
             {
-                if (TryGetOrder(attribute, out int order))
+                if (this.TryGetOrder(attribute, out int order))
                 {
                     _ = usedOrders.Add(order);
                 }

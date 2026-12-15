@@ -659,8 +659,10 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             // Reached by a class with Create() whose members are not all settable: build it with Create(), never default (null).
             string structAssign = GenerateAssignmentBody(members, "instance", fieldRegistry, isFillContext: false, includeInitOnly: false);
             string newInstance = hasStaticCreate ? $"{typeName}.Create()" : "default";
+            string defaultReturn = isClass ? "null!" : "default";
             deserializeBody =
-                $"        if (!FormatterProvider.EnterReadDepth(ref reader)) return default;\r\n" +
+                (isClass ? "        if (reader.IsFailed) return null!;\r\n" : string.Empty) +
+                $"        if (!FormatterProvider.EnterReadDepth(ref reader)) return {defaultReturn};\r\n" +
                 $"        try\r\n" +
                 $"        {{\r\n" +
                 $"            {typeName} instance = {newInstance};\r\n" +
