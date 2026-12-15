@@ -158,6 +158,34 @@ public sealed class TcpListenerProxyProtocolTests
     }
 
     [Fact]
+    public async Task OnProxyReadCompleted_ProxiedAddressRejectedByLimiter_RecordsLimiterRejection()
+    {
+        var protocol = Substitute.For<IProtocol>();
+        var hub = Substitute.For<IConnectionHub>();
+        var guard = Substitute.For<IConnectionGuard>();
+        guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(false);
+        using var listener = new RecordingProxyTcpListener(protocol, hub, guard);
+
+        (Socket client, Socket server) = await ConnectPairAsync();
+        using (client)
+        using (server)
+        {
+            byte[] header = BuildV2Ipv4HeaderWithNoopTlv(noopValueLength: 0);
+
+            listener.BeginProxyHeaderRead(server);
+            _ = await client.SendAsync(header, SocketFlags.None);
+
+            Task<int> closed = client.ReceiveAsync(new byte[1], SocketFlags.None);
+            Task completed = await Task.WhenAny(listener.Accepted.Task, closed, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            completed.Should().BeSameAs(closed, "a proxied address the limiter rejects must close the socket");
+            listener.Accepted.Task.IsCompleted.Should().BeFalse();
+            listener.Metrics.TotalLimiterRejections.Should().Be(1);
+            listener.Metrics.TotalRejected.Should().Be(1);
+        }
+    }
+
+    [Fact]
     public async Task OnProxyReadCompleted_WhenConnectionInitializationThrows_ClosesTheAcceptedSocket()
     {
         var protocol = Substitute.For<IProtocol>();
