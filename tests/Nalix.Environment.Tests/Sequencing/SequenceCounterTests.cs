@@ -295,7 +295,7 @@ public sealed class SequenceCounterTests
             threads[t].Start();
         }
 
-        foreach (var thread in threads)
+        foreach (Thread thread in threads)
         {
             thread.Join();
         }

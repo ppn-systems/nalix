@@ -33,7 +33,7 @@ public sealed class InMemoryGroupStoreTests
     }
 
     [Fact]
-    public async Task GenerateReport_AndWriteReportData_WithMembers_ReportAccurateCounts()
+    public async Task GenerateReport_WithMembers_ReportsAccurateCounts()
     {
         InMemoryGroupStore store = new();
         using FakeConnection conn1 = new();

@@ -93,7 +93,7 @@ public sealed class ConnectionHubSessionTests
         _ = hub.GetConnection(s!.ConnectionId).Should().NotBeNull();
 
         // Unregister connection1 (this will dispose it and wipe its secret)
-        var expectedSecret = connection1.Secret;
+        Nalix.Abstractions.Primitives.Bytes32 expectedSecret = connection1.Secret;
         hub.UnregisterConnection(connection1);
 
         // Resume should now succeed

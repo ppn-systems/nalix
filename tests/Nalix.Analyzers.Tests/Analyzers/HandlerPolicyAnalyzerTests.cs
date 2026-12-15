@@ -19,7 +19,7 @@ public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
     // ─── NALIX111 ────────────────────────────────────────────────────────────
 
     [Fact]
-    public async Task Analyze_HandlerWithoutPermission_ReportsNalix111()
+    public async Task Analyze_Analyze_HandlerWithoutPermissionReportsNalix111()
     {
         const string source = """
 namespace Demo;
@@ -36,7 +36,7 @@ public sealed class LoginController
     }
 
     [Fact]
-    public async Task Analyze_InternalHandlerWithoutPermission_ReportsNalix111()
+    public async Task Analyze_Analyze_InternalHandlerWithoutPermissionReportsNalix111()
     {
         const string source = """
 namespace Demo;
@@ -74,7 +74,7 @@ public sealed class LoginController
     }
 
     [Fact]
-    public async Task Analyze_NonHandlerMethodWithoutPermission_ReportsNoDiagnostic()
+    public async Task Analyze_Analyze_NonHandlerMethodWithoutPermissionReportsNoDiagnostic()
     {
         const string source = """
 namespace Demo;
@@ -96,7 +96,7 @@ public sealed class LoginController
     }
 
     [Fact]
-    public async Task Analyze_OpcodeMethodOutsidePacketHandlerType_DoesNotReportNalix111()
+    public async Task Analyze_Analyze_OpcodeMethodOutsidePacketHandlerTypeDoesNotReportNalix111()
     {
         const string source = """
 namespace Demo;
@@ -213,7 +213,7 @@ public sealed class SlowController
 """;
 
     [Fact]
-    public async Task Analyze_RateLimitWithoutMiddlewareInHostProject_ReportsNalix114()
+    public async Task Analyze_Analyze_RateLimitWithoutMiddlewareInHostProjectReportsNalix114()
     {
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(
             [RateLimitedHandler + "\n" + Packet, HostWithoutMiddleware, PolicyTestSources.Stubs],
@@ -221,7 +221,7 @@ public sealed class SlowController
     }
 
     [Fact]
-    public async Task Analyze_TimeoutWithoutMiddlewareInHostProject_ReportsNalix114()
+    public async Task Analyze_Analyze_TimeoutWithoutMiddlewareInHostProjectReportsNalix114()
     {
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(
             [TimeoutHandler + "\n" + Packet, HostWithoutMiddleware, PolicyTestSources.Stubs],
@@ -229,7 +229,7 @@ public sealed class SlowController
     }
 
     [Fact]
-    public async Task Analyze_PolicyAttributesWithoutHost_ReportsNoDiagnostic()
+    public async Task Analyze_Analyze_PolicyAttributesWithoutHostReportsNoDiagnostic()
     {
         // A handler library cannot see the middleware its host registers.
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(
@@ -237,7 +237,7 @@ public sealed class SlowController
     }
 
     [Fact]
-    public async Task Analyze_RateLimitWithMiddlewareRegistered_ReportsNoDiagnostic()
+    public async Task Analyze_Analyze_RateLimitWithMiddlewareRegisteredReportsNoDiagnostic()
     {
         const string registration = """
 namespace Demo;
@@ -255,7 +255,7 @@ public static class Registration
     }
 
     [Fact]
-    public async Task Analyze_RateLimitWithDerivedMiddlewareRegistered_ReportsNoDiagnostic()
+    public async Task Analyze_Analyze_RateLimitWithDerivedMiddlewareRegisteredReportsNoDiagnostic()
     {
         const string registration = """
 namespace Demo;
@@ -276,7 +276,7 @@ public static class Registration
     }
 
     [Fact]
-    public async Task Analyze_OnlyTheMissingMiddlewareIsReported()
+    public async Task Analyze_WhenOnePolicyMiddlewareIsMissing_ReportsOnlyMissingMiddleware()
     {
         const string registration = """
 namespace Demo;

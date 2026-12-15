@@ -14,7 +14,7 @@ internal static class PoolThreadLocalCacheProbe
     {
         try
         {
-            var type = typeof(Nalix.Framework.Memory.Objects.ObjectPoolManager).Assembly
+            System.Type? type = typeof(Nalix.Framework.Memory.Objects.ObjectPoolManager).Assembly
                 .GetType("Nalix.Framework.Memory.Internal.PoolTypes.ThreadLocalCache`1")
                 ?.MakeGenericType(typeof(T));
             FieldInfo? valueField = type?.GetField("t_value", BindingFlags.NonPublic | BindingFlags.Static);

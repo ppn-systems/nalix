@@ -17,7 +17,7 @@ public sealed class TypePoolTests
     public void TryPushAndTryPop_WhenObjectPushed_ReturnsSameObject()
     {
         TypePool pool = new(maxCapacity: 16);
-        var obj = new TestPoolable { Value = 42 };
+        TestPoolable obj = new TestPoolable { Value = 42 };
 
         Assert.True(pool.TryPush(obj));
         Assert.Equal(1, pool.AvailableCount);
@@ -42,9 +42,9 @@ public sealed class TypePoolTests
     public void TryPushAndTryPop_WithMultipleObjects_RoundTrips()
     {
         TypePool pool = new(maxCapacity: 8);
-        var obj1 = new TestPoolable { Value = 1 };
-        var obj2 = new TestPoolable { Value = 2 };
-        var obj3 = new TestPoolable { Value = 3 };
+        TestPoolable obj1 = new TestPoolable { Value = 1 };
+        TestPoolable obj2 = new TestPoolable { Value = 2 };
+        TestPoolable obj3 = new TestPoolable { Value = 3 };
 
         Assert.True(pool.TryPush(obj1));
         Assert.True(pool.TryPush(obj2));
@@ -217,8 +217,8 @@ public sealed class TypePoolTests
     {
         TypePool pool = new(maxCapacity: 8);
 
-        var obj1 = new TestPoolable { Value = 10 };
-        var obj2 = new TestPoolable { Value = 20 };
+        TestPoolable obj1 = new TestPoolable { Value = 10 };
+        TestPoolable obj2 = new TestPoolable { Value = 20 };
         pool.TryPush(obj1);
         pool.TryPush(obj2);
 
@@ -247,18 +247,18 @@ public sealed class TypePoolTests
         const int opsPerThread = 1000;
 
         TypePool pool = new(maxCapacity: capacity);
-        var pushed = new ConcurrentBag<TestPoolable>();
-        var popped = new ConcurrentBag<IPoolable>();
+        ConcurrentBag<TestPoolable> pushed = new ConcurrentBag<TestPoolable>();
+        ConcurrentBag<IPoolable> popped = new ConcurrentBag<IPoolable>();
 
         for (int i = 0; i < capacity / 2; i++)
         {
-            var obj = new TestPoolable { Value = i };
+            TestPoolable obj = new TestPoolable { Value = i };
             pool.TryPush(obj);
             pushed.Add(obj);
         }
 
-        var barrier = new Barrier(threadCount);
-        var tasks = new Task[threadCount];
+        Barrier barrier = new Barrier(threadCount);
+        Task[] tasks = new Task[threadCount];
 
         for (int t = 0; t < threadCount; t++)
         {
@@ -266,14 +266,14 @@ public sealed class TypePoolTests
             tasks[t] = Task.Run(() =>
             {
                 barrier.SignalAndWait();
-                var localPushed = new List<TestPoolable>();
-                var localPopped = new List<IPoolable>();
+                List<TestPoolable> localPushed = new List<TestPoolable>();
+                List<IPoolable> localPopped = new List<IPoolable>();
 
                 for (int i = 0; i < opsPerThread; i++)
                 {
                     if (i % 2 == 0)
                     {
-                        var obj = new TestPoolable { Value = threadIdx * opsPerThread + i };
+                        TestPoolable obj = new TestPoolable { Value = threadIdx * opsPerThread + i };
                         if (pool.TryPush(obj))
                         {
                             localPushed.Add(obj);
@@ -288,12 +288,12 @@ public sealed class TypePoolTests
                     }
                 }
 
-                foreach (var p in localPushed)
+                foreach (TestPoolable p in localPushed)
                 {
                     pushed.Add(p);
                 }
 
-                foreach (var p in localPopped)
+                foreach (IPoolable p in localPopped)
                 {
                     popped.Add(p);
                 }
@@ -302,13 +302,13 @@ public sealed class TypePoolTests
 
         Task.WaitAll(tasks);
 
-        var pushedSet = new HashSet<TestPoolable>(pushed);
+        HashSet<TestPoolable> pushedSet = new HashSet<TestPoolable>(pushed);
         foreach (IPoolable obj in popped)
         {
             Assert.True(pushedSet.Contains((TestPoolable)obj), "Popped object was never pushed or was duplicated.");
         }
 
-        var poppedSet = new HashSet<IPoolable>(ReferenceEqualityComparer.Instance);
+        HashSet<IPoolable> poppedSet = new HashSet<IPoolable>(ReferenceEqualityComparer.Instance);
         foreach (IPoolable obj in popped)
         {
             Assert.True(poppedSet.Add(obj), "Object was popped more than once (duplication).");
@@ -323,8 +323,8 @@ public sealed class TypePoolTests
         const int opsPerThread = 2000;
 
         TypePool pool = new(maxCapacity: capacity);
-        var barrier = new Barrier(threadCount);
-        var tasks = new Task[threadCount];
+        Barrier barrier = new Barrier(threadCount);
+        Task[] tasks = new Task[threadCount];
 
         for (int t = 0; t < threadCount; t++)
         {
@@ -360,8 +360,8 @@ public sealed class TypePoolTests
 
         TypePool pool = new(maxCapacity: capacity);
         int successCount = 0;
-        var barrier = new Barrier(threadCount);
-        var tasks = new Task[threadCount];
+        Barrier barrier = new Barrier(threadCount);
+        Task[] tasks = new Task[threadCount];
         int pushesPerThread = capacity / threadCount;
 
         for (int t = 0; t < threadCount; t++)
@@ -399,8 +399,8 @@ public sealed class TypePoolTests
         }
 
         int popCount = 0;
-        var barrier = new Barrier(threadCount);
-        var tasks = new Task[threadCount];
+        Barrier barrier = new Barrier(threadCount);
+        Task[] tasks = new Task[threadCount];
 
         for (int t = 0; t < threadCount; t++)
         {
@@ -426,23 +426,23 @@ public sealed class TypePoolTests
     {
         const int capacity = 16;
         TypePool pool = new(maxCapacity: capacity);
-        var objects = new List<TestPoolable>();
+        List<TestPoolable> objects = new List<TestPoolable>();
 
         for (int i = 0; i < capacity; i++)
         {
-            var obj = new TestPoolable { Value = i };
+            TestPoolable obj = new TestPoolable { Value = i };
             objects.Add(obj);
             Assert.True(pool.TryPush(obj));
         }
 
-        var popped = new List<IPoolable>();
+        List<IPoolable> popped = new List<IPoolable>();
         for (int i = 0; i < capacity; i++)
         {
             Assert.True(pool.TryPop(out IPoolable? obj));
             popped.Add(obj!);
         }
 
-        var pushedSet = new HashSet<TestPoolable>(objects, ReferenceEqualityComparer.Instance);
+        HashSet<TestPoolable> pushedSet = new HashSet<TestPoolable>(objects, ReferenceEqualityComparer.Instance);
         foreach (IPoolable p in popped)
         {
             Assert.True(pushedSet.Remove((TestPoolable)p), "Unexpected or duplicate popped object.");
@@ -455,15 +455,15 @@ public sealed class TypePoolTests
     {
         TypePool pool = new(maxCapacity: 2);
 
-        var obj1 = new TestPoolable { Value = 1 };
-        var obj2 = new TestPoolable { Value = 2 };
-        var obj3 = new TestPoolable { Value = 3 };
+        TestPoolable obj1 = new TestPoolable { Value = 1 };
+        TestPoolable obj2 = new TestPoolable { Value = 2 };
+        TestPoolable obj3 = new TestPoolable { Value = 3 };
 
         Assert.True(pool.TryPush(obj1));
         Assert.True(pool.TryPush(obj2));
         Assert.False(pool.TryPush(obj3));
 
-        var popped = new HashSet<IPoolable>(ReferenceEqualityComparer.Instance);
+        HashSet<IPoolable> popped = new HashSet<IPoolable>(ReferenceEqualityComparer.Instance);
         while (pool.TryPop(out IPoolable? o))
         {
             Assert.True(popped.Add(o!), "Duplication detected.");
@@ -502,7 +502,7 @@ public sealed class TypePoolTests
 
         for (int cycle = 0; cycle < 100; cycle++)
         {
-            var obj = new TestPoolable { Value = cycle };
+            TestPoolable obj = new TestPoolable { Value = cycle };
             Assert.True(pool.TryPush(obj));
             Assert.True(pool.TryPop(out IPoolable? popped));
             Assert.Same(obj, popped);
@@ -612,7 +612,7 @@ public sealed class TypePoolTests
         {
             const int initialCap = 32;
             TypePool pool = new(maxCapacity: initialCap);
-            var popped = new ConcurrentBag<IPoolable>();
+            ConcurrentBag<IPoolable> popped = new ConcurrentBag<IPoolable>();
 
             for (int i = 0; i < initialCap; i++)
             {
@@ -645,7 +645,7 @@ public sealed class TypePoolTests
             go.Set();
             Task.WaitAll([.. poppers, grower]);
 
-            var distinct = new HashSet<IPoolable>(ReferenceEqualityComparer.Instance);
+            HashSet<IPoolable> distinct = new HashSet<IPoolable>(ReferenceEqualityComparer.Instance);
             foreach (IPoolable obj in popped)
             {
                 Assert.True(distinct.Add(obj), $"TypePool.GrowSlots duplicated pooled instance in round {round}.");

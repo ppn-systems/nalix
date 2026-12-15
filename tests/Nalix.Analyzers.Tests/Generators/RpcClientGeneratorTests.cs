@@ -212,7 +212,7 @@ public sealed class RpcClientGeneratorTests
         GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
 
         Assert.Empty(result.GeneratorDiagnostics);
-        var generated = Assert.Single(result.GeneratedSources);
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
 
         Assert.Contains("_session.SendAsync(request, encrypt: encrypt, ct: ct)", generated.Text);
         Assert.Contains("WithEncrypt(__encrypt)", generated.Text);

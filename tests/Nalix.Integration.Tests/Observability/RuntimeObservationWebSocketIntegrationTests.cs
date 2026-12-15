@@ -77,7 +77,7 @@ public sealed class RuntimeObservationWebSocketIntegrationTests : IDisposable
 
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
 
         builder.UseSecureConnections(_certificatePath);
         builder.UseSystemControl();
@@ -113,7 +113,7 @@ public sealed class RuntimeObservationWebSocketIntegrationTests : IDisposable
         try
         {
             // -- 2. Client connects via real WebSocket path --
-            var transportOptions = new TransportOptions
+            TransportOptions transportOptions = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = port,
@@ -121,7 +121,7 @@ public sealed class RuntimeObservationWebSocketIntegrationTests : IDisposable
                 ConnectTimeoutMillis = TimeoutMs
             };
 
-            var wsOptions = new WebSocketTransportOptions { Path = "/ws/" };
+            WebSocketTransportOptions wsOptions = new WebSocketTransportOptions { Path = "/ws/" };
 
             using WebSocketSession client = new(transportOptions, wsOptions);
 

@@ -278,11 +278,11 @@ public sealed class RuntimeObservationHandlersTests
         ReportRegistry.Instance.Register<IReportable>(CoreTelemetryTarget.ConcurrencyGate, new ArrayReportable(items: 40, itemChars: 100));
         ReportRegistry.Instance.Register<IReportable>(CoreTelemetryTarget.TokenBucketLimiter, new ArrayReportable(items: 40, itemChars: 100));
 
-        var tracker = new TrackingBufferPoolManager();
-        var prevPoolField = typeof(Nalix.Environment.Memory.BufferLease.ByteArrayPool).GetField("s_rentFunc", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
-        var prevRetField = typeof(Nalix.Environment.Memory.BufferLease.ByteArrayPool).GetField("s_returnFunc", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
-        var origRent = (Func<int, byte[]>)prevPoolField.GetValue(null)!;
-        var origReturn = (Action<byte[], bool>)prevRetField.GetValue(null)!;
+        TrackingBufferPoolManager tracker = new TrackingBufferPoolManager();
+        System.Reflection.FieldInfo prevPoolField = typeof(Nalix.Environment.Memory.BufferLease.ByteArrayPool).GetField("s_rentFunc", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        System.Reflection.FieldInfo prevRetField = typeof(Nalix.Environment.Memory.BufferLease.ByteArrayPool).GetField("s_returnFunc", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        Func<int, byte[]> origRent = (Func<int, byte[]>) prevPoolField.GetValue(null)!;
+        Action<byte[], bool> origReturn = (Action<byte[], bool>) prevRetField.GetValue(null)!;
 
         try
         {

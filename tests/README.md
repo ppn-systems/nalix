@@ -9,8 +9,8 @@ are in [AGENTS.md](AGENTS.md); this guide covers how to run and extend the suite
 | :--- | :--- |
 | `Nalix.Abstractions.Tests` | Contracts, primitives, attribute keys |
 | `Nalix.Environment.Tests` | Configuration, memory leases, fragments, sequencing, random |
-| `Nalix.Codec.Tests` | Serialization, packets, LZ4, transforms |
-| `Nalix.Framework.Tests` | Cryptography, pools, tasks, identifiers, injection |
+| `Nalix.Codec.Tests` | Serialization, packets, cryptography, LZ4, transforms |
+| `Nalix.Framework.Tests` | Pools, buffers, tasks, identifiers, injection, options |
 | `Nalix.Runtime.Tests` | Dispatch, middleware, handler compilation, throttling |
 | `Nalix.Network.Tests` | Listeners, connections, guards, transports, timing wheel |
 | `Nalix.SDK.Tests` | Client sessions, request/response, reconnect, resume |

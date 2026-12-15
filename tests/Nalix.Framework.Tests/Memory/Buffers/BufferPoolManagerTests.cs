@@ -72,7 +72,7 @@ public sealed class BufferPoolManagerTests
         // ByteArrayPool delegates.  The original code called
         // BufferLease.ByteArrayPool.Configure(manager) which left a disposed
         // delegate target in the global static field after this method returned.
-        using var manager = new BufferPoolManager();
+        using BufferPoolManager manager = new BufferPoolManager();
         byte[] arr = manager.Rent(2114);
         try
         {

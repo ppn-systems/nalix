@@ -25,7 +25,7 @@ public sealed class DatagramPrimitivesTests
     [InlineData((1UL << 30) - 1, 4)]
     [InlineData(1UL << 30, 8)]
     [InlineData((1UL << 62) - 1, 8)]
-    public void VarInt_RoundTripsWithTheRfc9000Sizes(ulong value, int size)
+    public void VarInt_WithRfc9000Sizes_RoundTripsValues(ulong value, int size)
     {
         Span<byte> buffer = stackalloc byte[8];
 
@@ -37,7 +37,7 @@ public sealed class DatagramPrimitivesTests
     }
 
     [Fact]
-    public void VarInt_DecodesTheRfc9000Example()
+    public void VarInt_WithRfc9000Vector_DecodesExpectedValue()
     {
         // RFC 9000 §A.1: 0x9d7f3e7d decodes to 494878333.
         Assert.True(VarInt.TryRead([0x9d, 0x7f, 0x3e, 0x7d], out ulong value, out _));
@@ -53,7 +53,7 @@ public sealed class DatagramPrimitivesTests
         => Assert.Equal(expected, DatagramHeader.DecodePacketNumber(truncated, largest));
 
     [Fact]
-    public void Header_RejectsUnknownVersionAndReservedBits()
+    public void Header_WithUnknownVersionOrReservedBits_ReturnsFalse()
     {
         Span<byte> buffer = stackalloc byte[DatagramHeader.Size];
         new DatagramHeader(true, 42, 7).WriteTo(buffer);
@@ -71,7 +71,7 @@ public sealed class DatagramPrimitivesTests
     }
 
     [Fact]
-    public void ReplayWindow_RejectsDuplicatesAndPacketsOlderThanTheWindow()
+    public void ReplayWindow_WithDuplicateOrStalePacket_RejectsPacket()
     {
         ReplayWindow window = new();
 
@@ -91,7 +91,7 @@ public sealed class DatagramPrimitivesTests
     }
 
     [Fact]
-    public void AckTracker_EncodesRangesThatDecodeToTheReceivedPackets()
+    public void AckTracker_WithReceivedPackets_EncodesDecodableRanges()
     {
         AckTracker tracker = new();
         HashSet<ulong> received = [0, 1, 2, 5, 6, 9, 20, 21, 22, 23];
@@ -117,7 +117,7 @@ public sealed class DatagramPrimitivesTests
     }
 
     [Fact]
-    public void AckTracker_AcknowledgesAtOnceOnAGapAndShortlyAfterTwoPackets()
+    public void AckTracker_WithGapOrTwoPackets_SchedulesImmediateAck()
     {
         AckTracker tracker = new();
 
@@ -215,7 +215,7 @@ public sealed class DatagramPrimitivesTests
     }
 
     [Fact]
-    public void LossRecovery_DetectLost_WhenAPacketBetweenLostOnesWasAcked_IsNotContiguous()
+    public void DetectLost_WhenPacketBetweenLostOnesAcked_IsNotContiguous()
     {
         LossRecovery recovery = new();
         for (ulong pn = 0; pn <= 5; pn++)
@@ -236,7 +236,7 @@ public sealed class DatagramPrimitivesTests
     }
 
     [Fact]
-    public void LossRecovery_DetectLost_WhenLostPacketsAreConsecutive_IsContiguous()
+    public void DetectLost_WhenLostPacketsAreConsecutive_IsContiguous()
     {
         LossRecovery recovery = new();
         for (ulong pn = 0; pn <= 4; pn++)
@@ -258,7 +258,7 @@ public sealed class DatagramPrimitivesTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void LossRecovery_OnAckFrame_WhenALaterRangeIsMalformed_KeepsEveryPacketTracked(bool truncated)
+    public void OnAckFrame_WhenLaterRangeIsMalformed_KeepsEveryPacketTracked(bool truncated)
     {
         LossRecovery recovery = new();
         for (ulong pn = 0; pn <= 3; pn++)

@@ -57,7 +57,7 @@ public sealed class DatagramNetworkScenarioTests
     }
 
     [Fact]
-    public void RttEstimate_TracksThePathDelayAndFollowsItWhenItChanges()
+    public void RttEstimator_WhenPathDelayChanges_TracksUpdatedRtt()
     {
         using NetworkEmulator net = new(seed: 210) { Delay = 40 * Ms, Jitter = 4 * Ms };
         Feed(net, int.MaxValue, size: 100, DeliveryMethod.ReliableOrdered, interval: 20 * Ms);
@@ -142,7 +142,7 @@ public sealed class DatagramNetworkScenarioTests
     }
 
     [Fact]
-    public void Pacing_SpreadsALargeWindowOverTheRoundTrip()
+    public void Pacing_WithLargeWindow_SpreadsPacketsAcrossRoundTrip()
     {
         using NetworkEmulator net = new(seed: 214) { Delay = 50 * Ms };
         int sent = 0;

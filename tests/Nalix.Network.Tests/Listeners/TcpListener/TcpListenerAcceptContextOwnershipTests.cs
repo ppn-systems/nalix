@@ -25,13 +25,13 @@ public sealed class TcpListenerAcceptContextOwnershipTests
     [Fact]
     public void InitializeConnection_WhenSocketOptionsFail_DoesNotReturnContextToPool()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
-        using var listener = new StubTcpListener(protocol, hub, guard);
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        using StubTcpListener listener = new StubTcpListener(protocol, hub, guard);
 
         // A disposed socket makes InitializeOptions fail with ObjectDisposedException (peer reset race).
-        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         socket.Dispose();
 
         // A context created outside the pool can only ever appear in the pool if InitializeConnection returned it.

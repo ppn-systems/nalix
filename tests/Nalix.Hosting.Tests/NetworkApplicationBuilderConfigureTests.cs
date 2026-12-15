@@ -39,7 +39,7 @@ public sealed class NetworkApplicationBuilderConfigureTests : IDisposable
         int calls = 0;
 
         int port = TestUtils.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.Configure<ConnectionQuotaOptions>(o =>
         {
             calls++;
@@ -65,7 +65,7 @@ public sealed class NetworkApplicationBuilderConfigureTests : IDisposable
         int calls = 0;
 
         int port = TestUtils.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.Configure<ConnectionQuotaOptions>(o =>
         {
             calls++;
@@ -92,7 +92,7 @@ public sealed class NetworkApplicationBuilderConfigureTests : IDisposable
     {
         int calls = 0;
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.Configure<ConnectionQuotaOptions>(o =>
         {
             calls++;

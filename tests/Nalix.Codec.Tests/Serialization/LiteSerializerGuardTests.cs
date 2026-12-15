@@ -25,7 +25,7 @@ public sealed class LiteSerializerGuardTests
     }
 
     [Fact]
-    public void ExtendedPrimitivesAndReadOnlyCollections_RoundTripCorrectly()
+    public void RoundTrip_WithExtendedPrimitivesAndReadOnlyCollections_PreservesValues()
     {
         Half expectedHalf = (Half)12.5f;
         Half actualHalf = LiteSerializer.Deserialize<Half>(LiteSerializer.Serialize(in expectedHalf), out _);
@@ -171,19 +171,19 @@ public sealed class LiteSerializerGuardTests
     private static void VerifyFill<T>(T source, T destination)
     {
         byte[] bytes = LiteSerializer.Serialize(in source);
-        var reader = new Nalix.Environment.Memory.DataReader(bytes);
-        var fillable = (Nalix.Codec.Serialization.IFillableFormatter<T>)Nalix.Codec.Serialization.FormatterProvider.Get<T>();
+        Nalix.Environment.Memory.DataReader reader = new Nalix.Environment.Memory.DataReader(bytes);
+        Nalix.Codec.Serialization.IFillableFormatter<T> fillable = (Nalix.Codec.Serialization.IFillableFormatter<T>) Nalix.Codec.Serialization.FormatterProvider.Get<T>();
         fillable.Fill(ref reader, destination);
         Assert.False(reader.IsFailed);
 
         // Also cover Fill with empty & null payloads
         byte[] emptyBytes = LiteSerializer.Serialize(Activator.CreateInstance<T>());
-        var emptyReader = new Nalix.Environment.Memory.DataReader(emptyBytes);
+        Nalix.Environment.Memory.DataReader emptyReader = new Nalix.Environment.Memory.DataReader(emptyBytes);
         fillable.Fill(ref emptyReader, destination);
 
         T? nullSource = default;
         byte[] nullBytes = LiteSerializer.Serialize(in nullSource);
-        var nullReader = new Nalix.Environment.Memory.DataReader(nullBytes);
+        Nalix.Environment.Memory.DataReader nullReader = new Nalix.Environment.Memory.DataReader(nullBytes);
         fillable.Fill(ref nullReader, destination);
     }
 
@@ -194,7 +194,7 @@ public sealed class LiteSerializerGuardTests
 
         if (Nalix.Codec.Serialization.FormatterProvider.Get<T>() is Nalix.Codec.Serialization.IFillableFormatter<T> fillable)
         {
-            var r = new Nalix.Environment.Memory.DataReader(crafted);
+            Nalix.Environment.Memory.DataReader r = new Nalix.Environment.Memory.DataReader(crafted);
             try
             {
                 fillable.Fill(ref r, Activator.CreateInstance<T>());
@@ -209,7 +209,7 @@ public sealed class LiteSerializerGuardTests
 
     private static void VerifyMaxDepthBlocked<T>(byte[] payload, T? existing)
     {
-        var probe = new Nalix.Environment.Memory.DataReader(payload);
+        Nalix.Environment.Memory.DataReader probe = new Nalix.Environment.Memory.DataReader(payload);
         int entered = 0;
         try
         {
@@ -218,14 +218,14 @@ public sealed class LiteSerializerGuardTests
                 entered++;
             }
 
-            var reader = new Nalix.Environment.Memory.DataReader(payload);
+            Nalix.Environment.Memory.DataReader reader = new Nalix.Environment.Memory.DataReader(payload);
             _ = Nalix.Codec.Serialization.FormatterProvider.Get<T>().Deserialize(ref reader);
             Assert.True(reader.IsFailed);
 
             if (existing is not null &&
                 Nalix.Codec.Serialization.FormatterProvider.Get<T>() is Nalix.Codec.Serialization.IFillableFormatter<T> fillable)
             {
-                var fillReader = new Nalix.Environment.Memory.DataReader(payload);
+                Nalix.Environment.Memory.DataReader fillReader = new Nalix.Environment.Memory.DataReader(payload);
                 fillable.Fill(ref fillReader, existing);
                 Assert.True(fillReader.IsFailed);
             }
@@ -309,12 +309,12 @@ public sealed class LiteSerializerGuardTests
     }
 
     [Fact]
-    public void Decimal_TopLevelSerialize_MatchesFormatterWireFormat_AndInvalidFlagsPoisonReader()
+    public void Serialize_WithDecimalAndInvalidFlags_MatchesWireFormatAndPoisonsReader()
     {
         decimal sample = -123456.78901234m;
         byte[] topLevelBytes = LiteSerializer.Serialize(in sample);
 
-        var writer = new Nalix.Environment.Memory.DataWriter(32);
+        Nalix.Environment.Memory.DataWriter writer = new Nalix.Environment.Memory.DataWriter(32);
         Nalix.Codec.Serialization.FormatterProvider.Get<decimal>().Serialize(ref writer, in sample);
         byte[] formatterBytes = writer.ToArray();
 
@@ -348,7 +348,7 @@ public sealed class LiteSerializerGuardTests
     public void Serialize_TopLevelNullableDecimal_MatchesFormatterWireFormat()
     {
         decimal? sample = -123456.78901234m;
-        var writer = new Nalix.Environment.Memory.DataWriter(32);
+        Nalix.Environment.Memory.DataWriter writer = new Nalix.Environment.Memory.DataWriter(32);
         Nalix.Codec.Serialization.FormatterProvider.Get<decimal?>().Serialize(ref writer, in sample);
         byte[] formatterBytes = writer.ToArray();
         writer.Dispose();
@@ -364,7 +364,7 @@ public sealed class LiteSerializerGuardTests
     public void Serialize_TopLevelNullableDateTimeOffset_MatchesFormatterWireFormat()
     {
         DateTimeOffset? sample = new DateTimeOffset(2026, 6, 15, 10, 30, 45, TimeSpan.FromHours(7));
-        var writer = new Nalix.Environment.Memory.DataWriter(32);
+        Nalix.Environment.Memory.DataWriter writer = new Nalix.Environment.Memory.DataWriter(32);
         Nalix.Codec.Serialization.FormatterProvider.Get<DateTimeOffset?>().Serialize(ref writer, in sample);
         byte[] formatterBytes = writer.ToArray();
         writer.Dispose();
@@ -403,7 +403,7 @@ public sealed class LiteSerializerGuardTests
         Nalix.Codec.Serialization.FormatterProvider.RegisterAllFormatters<Nalix.Abstractions.Primitives.Bytes32>();
 
         Vec3Struct vec = new() { X = 1.5f, Y = -2.25f, Z = 9.75f };
-        var w1 = new Nalix.Environment.Memory.DataWriter(16);
+        Nalix.Environment.Memory.DataWriter w1 = new Nalix.Environment.Memory.DataWriter(16);
         Nalix.Codec.Serialization.FormatterProvider.Get<Vec3Struct>().Serialize(ref w1, in vec);
         Vec3Struct roundVec = LiteSerializer.Deserialize<Vec3Struct>(w1.ToArray(), out _);
         Assert.Equal(vec.X, roundVec.X);
@@ -416,7 +416,7 @@ public sealed class LiteSerializerGuardTests
             raw[i] = (byte)(i + 10);
         }
         Nalix.Abstractions.Primitives.Bytes32 key = new(raw);
-        var w2 = new Nalix.Environment.Memory.DataWriter(32);
+        Nalix.Environment.Memory.DataWriter w2 = new Nalix.Environment.Memory.DataWriter(32);
         Nalix.Codec.Serialization.FormatterProvider.Get<Nalix.Abstractions.Primitives.Bytes32>().Serialize(ref w2, in key);
         Nalix.Abstractions.Primitives.Bytes32 roundKey = LiteSerializer.Deserialize<Nalix.Abstractions.Primitives.Bytes32>(w2.ToArray(), out _);
         Assert.Equal(key, roundKey);
@@ -434,8 +434,8 @@ public sealed class LiteSerializerGuardTests
         _ = Assert.Throws<Nalix.Abstractions.Exceptions.SerializationFailureException>(
             () => LiteSerializer.Deserialize<System.Collections.Generic.Dictionary<string, string>>(crafted, out _));
 
-        var reader = new Nalix.Environment.Memory.DataReader(crafted);
-        var dict = new System.Collections.Generic.Dictionary<string, string>();
+        Nalix.Environment.Memory.DataReader reader = new Nalix.Environment.Memory.DataReader(crafted);
+        System.Collections.Generic.Dictionary<string, string> dict = new System.Collections.Generic.Dictionary<string, string>();
         ((Nalix.Codec.Serialization.IFillableFormatter<System.Collections.Generic.Dictionary<string, string>>)
             Nalix.Codec.Serialization.FormatterProvider.Get<System.Collections.Generic.Dictionary<string, string>>())
             .Fill(ref reader, dict);
@@ -460,16 +460,16 @@ public sealed class LiteSerializerGuardTests
     [Fact]
     public void ValueTupleFormatter_Arities2To5_RoundTripAndRejectEveryTruncationBoundary()
     {
-        var t2 = (10, 20);
+        (int, int) t2 = (10, 20);
         Assert.Equal(t2, LiteSerializer.Deserialize<(int, int)>(LiteSerializer.Serialize(in t2), out _));
 
-        var t3 = (10, 20, 30);
+        (int, int, int) t3 = (10, 20, 30);
         Assert.Equal(t3, LiteSerializer.Deserialize<(int, int, int)>(LiteSerializer.Serialize(in t3), out _));
 
-        var t4 = (10, 20, 30, 40);
+        (int, int, int, int) t4 = (10, 20, 30, 40);
         Assert.Equal(t4, LiteSerializer.Deserialize<(int, int, int, int)>(LiteSerializer.Serialize(in t4), out _));
 
-        var t5 = (10, 20, 30, 40, 50);
+        (int, int, int, int, int) t5 = (10, 20, 30, 40, 50);
         Assert.Equal(t5, LiteSerializer.Deserialize<(int, int, int, int, int)>(LiteSerializer.Serialize(in t5), out _));
 
         // Cover every intermediate element truncation boundary for arities 2..5
@@ -493,13 +493,13 @@ public sealed class LiteSerializerGuardTests
     }
 
     [Fact]
-    public void NullableValueListFormatter_RoundTripFillAndCorruptPayloads()
+    public void RoundTrip_WithNullableValueListAndCorruptPayloads_BehavesAsExpected()
     {
-        var mixed = new System.Collections.Generic.List<int?> { 11, null, 22 };
+        System.Collections.Generic.List<int?> mixed = new System.Collections.Generic.List<int?> { 11, null, 22 };
         byte[] bytes = LiteSerializer.Serialize(in mixed);
         Assert.Equal(mixed, LiteSerializer.Deserialize<System.Collections.Generic.List<int?>>(bytes, out _));
 
-        var dest = new System.Collections.Generic.List<int?> { 99 };
+        System.Collections.Generic.List<int?> dest = new System.Collections.Generic.List<int?> { 99 };
         VerifyFill(mixed, dest);
         Assert.Equal(mixed, LiteSerializer.Deserialize<System.Collections.Generic.List<int?>>(bytes, out _));
 

@@ -74,7 +74,7 @@ public sealed class WebSocketIdleTimeoutTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
         ConfigurationManager.Instance.Get<NetworkSocketOptions>().EnableTimeout = true;
 
-        var timingOptions = ConfigurationManager.Instance.Get<TimingWheelOptions>();
+        TimingWheelOptions timingOptions = ConfigurationManager.Instance.Get<TimingWheelOptions>();
         int oldTick = timingOptions.TickDuration;
         int oldTimeout = timingOptions.IdleTimeoutMs;
 
@@ -83,7 +83,7 @@ public sealed class WebSocketIdleTimeoutTests : IDisposable
 
         ConnectionHub hub = new();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<TimeoutTestProtocol>()
@@ -91,14 +91,14 @@ public sealed class WebSocketIdleTimeoutTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new TimeoutTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(1000);
 
         try
         {
-            var options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
-            using var client = new WebSocketSession(options);
+            TransportOptions options = new TransportOptions { Address = "127.0.0.1", Port = port, CompressionEnabled = false };
+            using WebSocketSession client = new WebSocketSession(options);
 
             TaskCompletionSource<bool> disconnectTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             client.OnDisconnected += (_, _) => disconnectTcs.TrySetResult(true);
@@ -132,7 +132,7 @@ public sealed class WebSocketIdleTimeoutTests : IDisposable
             Assert.True(registered);
 
             // Disconnect from server side (simulating idle timeout eviction)
-            var serverConn = hub.ListConnections().FirstOrDefault() as WebSocketConnection;
+            WebSocketConnection? serverConn = hub.ListConnections().FirstOrDefault() as WebSocketConnection;
             Assert.NotNull(serverConn);
             serverConn!.Disconnect("Server idle eviction");
 

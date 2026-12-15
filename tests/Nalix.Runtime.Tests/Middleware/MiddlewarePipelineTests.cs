@@ -64,12 +64,12 @@ public sealed class MiddlewarePipelineTests
     public void ExecuteAsync_WithMiddlewareRegisteredOutOfOrder_RunsInDeclaredOrder()
     {
         List<string> order = [];
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new OrderC_Middleware(order));
         pipeline.Use(new OrderA_Middleware(order));
         pipeline.Use(new OrderB_Middleware(order));
-        var ctx = CreateContext();
+        PacketContext<IPacket> ctx = CreateContext();
         pipeline.ExecuteAsync(ctx, dispatch, CreateNoopHandler(), CancellationToken.None).GetAwaiter().GetResult();
         order.Should().Equal("A", "B", "C");
     }
@@ -78,15 +78,15 @@ public sealed class MiddlewarePipelineTests
     public void ExecuteAsync_WhenMiddlewareShortCircuits_SkipsRemainingChainAndHandler()
     {
         List<string> order = [];
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         // Order: A(100) -> ShortCircuit(200) -> C(300). ShortCircuit stops C and handler.
         pipeline.Use(new OrderA_Middleware(order));
         pipeline.Use(new ShortCircuitMiddleware());
         pipeline.Use(new OrderC_Middleware(order));
-        var ctx = CreateContext();
+        PacketContext<IPacket> ctx = CreateContext();
         bool handlerCalled = false;
-        var handler = CreateHandler(_ => { handlerCalled = true; return default; });
+        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; return default; });
         pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
         order.Should().Equal("A");
         handlerCalled.Should().BeFalse();
@@ -95,10 +95,10 @@ public sealed class MiddlewarePipelineTests
     [Fact]
     public void ExecuteAsync_WhenMiddlewareThrows_PropagatesException()
     {
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new ThrowingMiddleware());
-        var ctx = CreateContext();
+        PacketContext<IPacket> ctx = CreateContext();
         Action act = () => pipeline.ExecuteAsync(ctx, dispatch, CreateNoopHandler(), CancellationToken.None).GetAwaiter().GetResult();
         act.Should().Throw<InvalidOperationException>().WithMessage("*test-exception*");
     }
@@ -106,12 +106,12 @@ public sealed class MiddlewarePipelineTests
     [Fact]
     public void ExecuteAsync_WithCancellationToken_InvokesHandler()
     {
-        using var cts = new CancellationTokenSource();
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        using CancellationTokenSource cts = new CancellationTokenSource();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         bool handlerExecuted = false;
-        var handler = CreateHandler(_ => { handlerExecuted = true; return default; });
-        var ctx = CreateContext();
+        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerExecuted = true; return default; });
+        PacketContext<IPacket> ctx = CreateContext();
         pipeline.ExecuteAsync(ctx, dispatch, handler, cts.Token).GetAwaiter().GetResult();
         handlerExecuted.Should().BeTrue("the pipeline should execute the handler");
     }
@@ -120,13 +120,13 @@ public sealed class MiddlewarePipelineTests
     public async Task ExecuteAsync_WithYieldingAsyncMiddleware_CompletesChainAndHandler()
     {
         List<string> order = [];
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new AsyncYieldingMiddleware(order));
         pipeline.Use(new OrderB_Middleware(order));
-        var ctx = CreateContext();
+        PacketContext<IPacket> ctx = CreateContext();
         bool handlerCalled = false;
-        var handler = CreateHandler(_ => { handlerCalled = true; return default; });
+        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; return default; });
         await pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None);
         order.Should().Contain("Async1");
         handlerCalled.Should().BeTrue();
@@ -135,11 +135,11 @@ public sealed class MiddlewarePipelineTests
     [Fact]
     public void ExecuteAsync_WithNoMiddleware_InvokesHandlerDirectly()
     {
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         bool handlerCalled = false;
-        var handler = CreateHandler(_ => { handlerCalled = true; return default; });
-        var ctx = CreateContext();
+        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; return default; });
+        PacketContext<IPacket> ctx = CreateContext();
         pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
         handlerCalled.Should().BeTrue();
     }
@@ -148,15 +148,15 @@ public sealed class MiddlewarePipelineTests
     public void ExecuteAsync_WithMultipleMiddleware_RunsAllThenHandlerInOrder()
     {
         List<string> order = [];
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new OrderA_Middleware(order));
         pipeline.Use(new OrderB_Middleware(order));
         pipeline.Use(new OrderC_Middleware(order));
         pipeline.Use(new OrderD_Middleware(order));
         bool handlerCalled = false;
-        var handler = CreateHandler(_ => { handlerCalled = true; order.Add("Handler"); return default; });
-        var ctx = CreateContext();
+        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; order.Add("Handler"); return default; });
+        PacketContext<IPacket> ctx = CreateContext();
         pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
         order.Should().Equal("A", "B", "C", "D", "Handler");
         handlerCalled.Should().BeTrue();
@@ -170,15 +170,15 @@ public sealed class MiddlewarePipelineTests
         //
         // We compare pipeline allocation vs baseline (context get/dispose only).
         // The delta should be near zero, proving the pipeline itself is allocation-free.
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new NoOpMiddleware());
-        var handler = CreateNoopHandler();
+        PacketHandler<IPacket> handler = CreateNoopHandler();
 
         // Warmup both paths
         for (int i = 0; i < 200; i++)
         {
-            var ctx = CreateContext();
+            PacketContext<IPacket> ctx = CreateContext();
             pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
             ctx.Dispose();
         }
@@ -191,7 +191,7 @@ public sealed class MiddlewarePipelineTests
         long baselineBefore = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 10_000; i++)
         {
-            var ctx = CreateContext();
+            PacketContext<IPacket> ctx = CreateContext();
             ctx.Dispose();
         }
         long baselineAfter = GC.GetAllocatedBytesForCurrentThread();
@@ -205,7 +205,7 @@ public sealed class MiddlewarePipelineTests
         long pipelineBefore = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 10_000; i++)
         {
-            var ctx = CreateContext();
+            PacketContext<IPacket> ctx = CreateContext();
             pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
             ctx.Dispose();
         }
@@ -228,15 +228,15 @@ public sealed class MiddlewarePipelineTests
     public async Task ExecuteAsync_ContinueOnErrorAndMiddlewareThrowsBeforeNext_RunsDownstreamOnce(bool failAsynchronously)
     {
         List<string> log = [];
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new FailingContinueMiddleware(log, failAsynchronously, throwAfterNext: false));
         pipeline.Use(new ContinueInboundMiddleware(log));
         pipeline.Use(new ContinueOutboundAlwaysMiddleware(log));
         pipeline.Use(new ContinueOutboundMiddleware(log));
         pipeline.Use(new ContinueLastOutboundMiddleware(log));
         pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
-        var handler = CreateHandler(_ => { log.Add("Handler"); return default; });
+        PacketHandler<IPacket> handler = CreateHandler(_ => { log.Add("Handler"); return default; });
 
         await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
 
@@ -250,15 +250,15 @@ public sealed class MiddlewarePipelineTests
     public async Task ExecuteAsync_ContinueOnErrorAndMiddlewareThrowsAfterNext_RunsDownstreamOnce(bool failAsynchronously)
     {
         List<string> log = [];
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new FailingContinueMiddleware(log, failAsynchronously, throwAfterNext: true));
         pipeline.Use(new ContinueInboundMiddleware(log));
         pipeline.Use(new ContinueOutboundAlwaysMiddleware(log));
         pipeline.Use(new ContinueOutboundMiddleware(log));
         pipeline.Use(new ContinueLastOutboundMiddleware(log));
         pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
-        var handler = CreateHandler(_ => { log.Add("Handler"); return default; });
+        PacketHandler<IPacket> handler = CreateHandler(_ => { log.Add("Handler"); return default; });
 
         await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
 
@@ -272,8 +272,8 @@ public sealed class MiddlewarePipelineTests
     public async Task ExecuteAsync_WhenMiddlewareFails_CountsOneErrorForTheFailingMiddleware(bool failAsynchronously)
     {
         List<string> log = [];
-        var pipeline = CreatePipeline();
-        var dispatch = CreateDispatch();
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new AsyncYieldingMiddleware(log));
         pipeline.Use(failAsynchronously ? new AsyncThrowingMiddleware() : new ThrowingMiddleware());
 

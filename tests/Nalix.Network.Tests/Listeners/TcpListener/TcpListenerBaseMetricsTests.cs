@@ -30,10 +30,10 @@ public sealed class TcpListenerBaseMetricsTests
     [Fact]
     public void TcpMetrics_AfterRecordCalls_ReflectsIncrements()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
-        using var listener = new StubTcpListener(protocol, hub, guard);
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        using StubTcpListener listener = new StubTcpListener(protocol, hub, guard);
 
         listener.Metrics.TotalAccepted.Should().Be(0);
         listener.Metrics.TotalRejected.Should().Be(0);
@@ -63,10 +63,10 @@ public sealed class TcpListenerBaseMetricsTests
     [Fact]
     public void TcpGenerateReport_AfterRecordCalls_ContainsNewMetricsWithoutStaticFields()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
-        using var listener = new StubTcpListener(protocol, hub, guard);
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        using StubTcpListener listener = new StubTcpListener(protocol, hub, guard);
 
         listener.Metrics.RECORD_PROXY_ERROR();
         listener.Metrics.RECORD_QUEUE_FULL_REJECTION();
@@ -86,24 +86,24 @@ public sealed class TcpListenerBaseMetricsTests
     [Fact]
     public void TcpWriteReportData_AfterRecordCalls_SerializesNewMetricsWithoutStaticFields()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
-        using var listener = new StubTcpListener(protocol, hub, guard);
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        using StubTcpListener listener = new StubTcpListener(protocol, hub, guard);
 
         listener.Metrics.RECORD_PROXY_ERROR();
         listener.Metrics.RECORD_QUEUE_FULL_REJECTION();
         listener.Metrics.RECORD_LIMITER_REJECTION();
 
-        using var ms = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(ms))
+        using MemoryStream ms = new MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(ms))
         {
             listener.WriteReportData(writer);
         }
 
         string json = Encoding.UTF8.GetString(ms.ToArray());
-        using var doc = JsonDocument.Parse(json);
-        var metricsElement = doc.RootElement.GetProperty("Metrics");
+        using JsonDocument doc = JsonDocument.Parse(json);
+        JsonElement metricsElement = doc.RootElement.GetProperty("Metrics");
 
         metricsElement.GetProperty("QueueFullRejections").GetInt64().Should().Be(1);
         metricsElement.GetProperty("LimiterRejections").GetInt64().Should().Be(1);
@@ -119,10 +119,10 @@ public sealed class TcpListenerBaseMetricsTests
     [Fact]
     public void WebSocketMetrics_AfterRecordCalls_ReflectsIncrements()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
-        using var listener = new StubWebSocketListener(protocol, hub, guard);
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        using StubWebSocketListener listener = new StubWebSocketListener(protocol, hub, guard);
 
         listener.Metrics.TotalAccepted.Should().Be(0);
         listener.Metrics.TotalRejected.Should().Be(0);
@@ -150,10 +150,10 @@ public sealed class TcpListenerBaseMetricsTests
     [Fact]
     public void WebSocketGenerateReport_AfterRecordCalls_ContainsNewMetrics()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
-        using var listener = new StubWebSocketListener(protocol, hub, guard);
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        using StubWebSocketListener listener = new StubWebSocketListener(protocol, hub, guard);
 
         listener.Metrics.RECORD_QUEUE_FULL_REJECTION();
         listener.Metrics.RECORD_LIMITER_REJECTION();
@@ -174,23 +174,23 @@ public sealed class TcpListenerBaseMetricsTests
     [Fact]
     public void WebSocketWriteReportData_AfterRecordCalls_SerializesNewMetrics()
     {
-        var protocol = Substitute.For<IProtocol>();
-        var hub = Substitute.For<IConnectionHub>();
-        var guard = Substitute.For<IConnectionGuard>();
-        using var listener = new StubWebSocketListener(protocol, hub, guard);
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        using StubWebSocketListener listener = new StubWebSocketListener(protocol, hub, guard);
 
         listener.Metrics.RECORD_QUEUE_FULL_REJECTION();
         listener.Metrics.RECORD_LIMITER_REJECTION();
 
-        using var ms = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(ms))
+        using MemoryStream ms = new MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(ms))
         {
             listener.WriteReportData(writer);
         }
 
         string json = Encoding.UTF8.GetString(ms.ToArray());
-        using var doc = JsonDocument.Parse(json);
-        var metricsElement = doc.RootElement.GetProperty("Metrics");
+        using JsonDocument doc = JsonDocument.Parse(json);
+        JsonElement metricsElement = doc.RootElement.GetProperty("Metrics");
 
         metricsElement.GetProperty("TotalAccepted").GetInt64().Should().Be(0);
         metricsElement.GetProperty("TotalRejected").GetInt64().Should().Be(2);
@@ -199,7 +199,7 @@ public sealed class TcpListenerBaseMetricsTests
         metricsElement.GetProperty("TotalErrors").GetInt64().Should().Be(0);
         metricsElement.GetProperty("AcceptQueueDepth").GetInt64().Should().Be(0);
 
-        var wsElement = doc.RootElement.GetProperty("WebSocket");
+        JsonElement wsElement = doc.RootElement.GetProperty("WebSocket");
         wsElement.GetProperty("Path").GetString().Should().Be("/ws");
         wsElement.GetProperty("LiveConnections").GetInt32().Should().Be(0);
         wsElement.GetProperty("PendingUpgrades").GetInt32().Should().Be(0);

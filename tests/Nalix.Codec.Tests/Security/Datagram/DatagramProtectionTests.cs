@@ -23,7 +23,7 @@ public sealed class DatagramProtectionTests
     private static readonly byte[] s_payload = "hello, datagram"u8.ToArray();
 
     [Fact]
-    public void Expand_MatchesHandshakeRekeyDerivation()
+    public void Expand_WithKnownSecretAndNonce_MatchesHandshakeRekeyDerivation()
     {
         Bytes32 secret = new(Sequence(7, 32));
 
@@ -42,7 +42,7 @@ public sealed class DatagramProtectionTests
     }
 
     [Fact]
-    public void KeySchedule_KnownAnswer()
+    public void DeriveKeys_WithKnownVector_MatchesExpectedMaterial()
     {
         DatagramKeySchedule.DeriveDirectionSecrets(s_sessionSecret, ConnectionId, s_ticketNonce, out Bytes32 c2s, out Bytes32 s2c);
         Span<byte> iv = stackalloc byte[DatagramKeySchedule.IvSize];
@@ -56,7 +56,7 @@ public sealed class DatagramProtectionTests
     }
 
     [Fact]
-    public void Seal_KnownAnswer()
+    public void Seal_WithKnownVector_MatchesExpectedCiphertextAndTag()
     {
         using ChaCha20Poly1305DatagramProtection client = ChaCha20Poly1305DatagramProtection.Create(s_sessionSecret, ConnectionId, s_ticketNonce, isServer: false);
         byte[] sealedPayload = new byte[s_payload.Length + client.TagSize];
@@ -67,7 +67,7 @@ public sealed class DatagramProtectionTests
     }
 
     [Fact]
-    public void BuildNonce_XorsPacketNumberIntoLastEightBytes()
+    public void BuildNonce_WithPacketNumber_XorsIntoLastEightBytes()
     {
         byte[] iv = Sequence(0, 12);
         Span<byte> nonce = stackalloc byte[12];
@@ -78,7 +78,7 @@ public sealed class DatagramProtectionTests
     }
 
     [Fact]
-    public void SealOpen_RoundTripsInBothDirections()
+    public void SealAndOpen_WithBothDirections_RoundTripsPayload()
     {
         (ChaCha20Poly1305DatagramProtection client, ChaCha20Poly1305DatagramProtection server) = CreatePair();
         using (client)
@@ -128,7 +128,7 @@ public sealed class DatagramProtectionTests
     }
 
     [Fact]
-    public void KeyUpdate_ReceiverFollowsPhaseAndKeepsPreviousKeyForLatePackets()
+    public void KeyUpdate_WithPhaseTransition_KeepsPreviousKeyForLatePackets()
     {
         (ChaCha20Poly1305DatagramProtection client, ChaCha20Poly1305DatagramProtection server) = CreatePair();
         using (client)
@@ -175,10 +175,10 @@ public sealed class DatagramProtectionTests
     }
 
     [Fact]
-    public void Factory_CreatesMatchingSides()
+    public void Create_WithMatchingInputs_ProducesCompatibleProtections()
     {
-        using var client = (ChaCha20Poly1305DatagramProtection)ChaCha20Poly1305DatagramProtectionFactory.Instance.Create(s_sessionSecret, ConnectionId, s_ticketNonce, isServer: false);
-        using var server = (ChaCha20Poly1305DatagramProtection)ChaCha20Poly1305DatagramProtectionFactory.Instance.Create(s_sessionSecret, ConnectionId, s_ticketNonce, isServer: true);
+        using ChaCha20Poly1305DatagramProtection client = (ChaCha20Poly1305DatagramProtection) ChaCha20Poly1305DatagramProtectionFactory.Instance.Create(s_sessionSecret, ConnectionId, s_ticketNonce, isServer: false);
+        using ChaCha20Poly1305DatagramProtection server = (ChaCha20Poly1305DatagramProtection) ChaCha20Poly1305DatagramProtectionFactory.Instance.Create(s_sessionSecret, ConnectionId, s_ticketNonce, isServer: true);
 
         Assert.Equal(s_payload, RoundTrip(client, server, 1));
     }

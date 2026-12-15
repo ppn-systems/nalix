@@ -104,13 +104,13 @@ public sealed class TcpDispatchLoopStallTests : IDisposable
         ConfigurationManager.Instance.Get<ConnectionQuotaOptions>().MaxConnectionsPerIpAddress = 200;
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseConnectionHub(hub);
         builder.MapTcp<PlainDefaultProtocol>()
                .OnPort(port)
                .WithFactory(_ => new PlainDefaultProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(300);
 
@@ -119,7 +119,7 @@ public sealed class TcpDispatchLoopStallTests : IDisposable
         // by design, not because anything is wrong.
         await Task.Delay(TimeSpan.FromSeconds(2));
 
-        var worker = InstanceManager.Instance
+        Nalix.Abstractions.Concurrency.IWorkerHandle? worker = InstanceManager.Instance
             .GetOrCreateInstance<Nalix.Framework.Tasks.TaskManager>()
             .GetWorkers(runningOnly: true, group: $"net/tcp/{port}")
             .FirstOrDefault(w => w.Name.Contains("dispatch", StringComparison.OrdinalIgnoreCase));
@@ -168,7 +168,7 @@ public sealed class TcpDispatchLoopStallTests : IDisposable
         ConfigurationManager.Instance.Get<ConnectionQuotaOptions>().MaxConnectionsPerIpAddress = 200;
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<PlainDefaultProtocol>()
@@ -176,13 +176,13 @@ public sealed class TcpDispatchLoopStallTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new PlainDefaultProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(300);
 
         await Task.Delay(TimeSpan.FromSeconds(2));
 
-        var worker = InstanceManager.Instance
+        Nalix.Abstractions.Concurrency.IWorkerHandle? worker = InstanceManager.Instance
             .GetOrCreateInstance<Nalix.Framework.Tasks.TaskManager>()
             .GetWorkers(runningOnly: true, group: $"net/tcp/{port}")
             .FirstOrDefault(w => w.Name.Contains("dispatch", StringComparison.OrdinalIgnoreCase));

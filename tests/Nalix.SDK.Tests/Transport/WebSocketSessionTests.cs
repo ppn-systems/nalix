@@ -21,7 +21,7 @@ public sealed class WebSocketSessionTests
     [Fact]
     public async Task ConnectReceiveSendAndOnMessageAsync_WithDispatcher_CoversLifecycleAndErrors()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        using TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
 
@@ -46,7 +46,7 @@ public sealed class WebSocketSessionTests
         }, TestContext.Current.CancellationToken);
 
         TestDispatcher dispatcher = new();
-        await using var session = new WebSocketSession(
+        await using WebSocketSession session = new WebSocketSession(
             new TransportOptions
             {
                 Address = "127.0.0.1",
@@ -111,12 +111,12 @@ public sealed class WebSocketSessionTests
     [Fact]
     public async Task ConnectAsync_ToClosedPort_DispatchesOnErrorAndThrowsNetworkException()
     {
-        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        using TcpListener probe = new TcpListener(IPAddress.Loopback, 0);
         probe.Start();
         ushort unusedPort = (ushort)((IPEndPoint)probe.LocalEndpoint).Port;
         probe.Stop();
 
-        await using var session = new WebSocketSession(
+        await using WebSocketSession session = new WebSocketSession(
             new TransportOptions
             {
                 Address = "127.0.0.1",
@@ -139,7 +139,7 @@ public sealed class WebSocketSessionTests
     [Fact]
     public async Task SendAsync_WhenTheCallerHasCancelled_ThrowsOperationCanceledException()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        using TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -152,7 +152,7 @@ public sealed class WebSocketSessionTests
             await release.Task;
         }, TestContext.Current.CancellationToken);
 
-        await using var session = new WebSocketSession(
+        await using WebSocketSession session = new WebSocketSession(
             new TransportOptions { Address = "127.0.0.1", Port = port, AutoReconnectEnabled = false },
             new WebSocketTransportOptions { SubProtocol = string.Empty });
 
@@ -178,7 +178,7 @@ public sealed class WebSocketSessionTests
     [Fact]
     public async Task ConnectAsync_WithIPv6LoopbackLiteral_UsesBracketedHostInsteadOfUriFormatException()
     {
-        using var listener = new TcpListener(IPAddress.IPv6Loopback, 0);
+        using TcpListener listener = new TcpListener(IPAddress.IPv6Loopback, 0);
         listener.Start();
         ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
 
@@ -198,7 +198,7 @@ public sealed class WebSocketSessionTests
             }
         }, TestContext.Current.CancellationToken);
 
-        await using var session = new WebSocketSession(
+        await using WebSocketSession session = new WebSocketSession(
             new TransportOptions
             {
                 Address = "::1",

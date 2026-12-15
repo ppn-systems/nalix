@@ -98,7 +98,7 @@ public sealed class PacketSenderTests
     }
 
     [Fact]
-    public async Task SendAsync_WithBatch_OnDefaultInterfaceImplementation_SendsOneByOne()
+    public async Task SendBatch_OnDefaultInterfaceImplementation_SendsIndividually()
     {
         LoopingSender sender = new();
 
@@ -143,7 +143,7 @@ public sealed class PacketSenderTests
     }
 
     [Fact]
-    public async Task SendAsync_WithBatch_WhenPacketFailsToSerialize_SendsNothingAndNeverTakesLock()
+    public async Task SendBatch_WhenPacketFailsToSerialize_SendsNothingWithoutLocking()
     {
         FakeConnection connection = new();
         PacketSender sender = new();
@@ -158,7 +158,7 @@ public sealed class PacketSenderTests
     }
 
     [Fact]
-    public async Task SendAsync_WithBatch_WhenPacketIsNull_Throws()
+    public async Task SendBatch_WhenPacketIsNull_ThrowsArgumentNullException()
     {
         FakeConnection connection = new();
         PacketSender sender = new();
@@ -172,7 +172,7 @@ public sealed class PacketSenderTests
     }
 
     [Fact]
-    public async Task SendAsync_WithBatch_WhenTransformFailsMidBatch_SendsEarlierFramesThenThrowsAndReleasesLock()
+    public async Task SendBatch_WhenTransformFailsMidBatch_SendsEarlierFramesAndReleasesLock()
     {
         FakeConnection connection = CreateEncryptedConnection();
         // The cipher is read once per frame: the third frame finds none configured.
@@ -188,7 +188,7 @@ public sealed class PacketSenderTests
     }
 
     [Fact]
-    public async Task SendAsync_WithBatch_WhenSequenceApproachesOverflow_SendsPreparedFramesAndDisconnects()
+    public async Task SendBatch_WhenSequenceApproachesOverflow_SendsPreparedAndDisconnects()
     {
         FakeConnection connection = CreateEncryptedConnection();
         ((FakeSequenceCounter)connection.FakeTcp.SendSequence).OverflowAfter = 2;

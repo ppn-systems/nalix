@@ -37,7 +37,7 @@ public sealed class PacketDispatchOptionsDrainConfigurationTests
     }
 
     [Fact]
-    public void WithDispatchLoopCount_DoesNotChangeConfiguredPacketDrainOptions()
+    public void WithDispatchLoopCount_WithDrainConfigured_PreservesDrainOptions()
     {
         PacketDrainOptions configured = ConfigurationManager.Instance.Get<PacketDrainOptions>();
         int originalCount = configured.Count;

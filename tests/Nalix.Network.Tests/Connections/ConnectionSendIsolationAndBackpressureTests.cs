@@ -107,7 +107,7 @@ public sealed class ConnectionSendIsolationAndBackpressureTests : IDisposable
             {
                 byte[] payload = [9, 10, 11, 12];
                 Func<Task> act = () => connection.Transport.SendAsync(payload).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
-                var ex = await act.Should().ThrowAsync<TimeoutException>(
+                FluentAssertions.Specialized.ExceptionAssertions<TimeoutException> ex = await act.Should().ThrowAsync<TimeoutException>(
                     "SendAsync must not wait indefinitely when the send lock is held beyond SendTimeoutMs");
                 ex.Which.Message.Should().Contain("TCP send");
             }
@@ -142,7 +142,7 @@ public sealed class ConnectionSendIsolationAndBackpressureTests : IDisposable
                 byte[] payload = [13, 14, 15, 16];
                 Action act = () => connection.Transport.Send(payload);
                 Func<Task> sendTask = () => Task.Run(act).WaitAsync(TimeSpan.FromSeconds(2));
-                var ex = await sendTask.Should().ThrowAsync<TimeoutException>(
+                FluentAssertions.Specialized.ExceptionAssertions<TimeoutException> ex = await sendTask.Should().ThrowAsync<TimeoutException>(
                     "sync Send must fail with TimeoutException when the send lock is held beyond SendTimeoutMs");
                 ex.Which.Message.Should().Contain("TCP send");
             }
@@ -191,7 +191,7 @@ public sealed class ConnectionSendIsolationAndBackpressureTests : IDisposable
     }
 
     [Fact]
-    public async Task Send_AndSendAsync_WithZeroTimeoutAndCancelableToken_CoverFastContendedAndLinkedCtsPaths()
+    public async Task Send_WithZeroTimeoutAndCancelableToken_CoversContendedAndLinkedPaths()
     {
         NetworkSocketOptions options = ConfigurationManager.Instance.Get<NetworkSocketOptions>();
         int originalMax = options.MaxPendingSends;

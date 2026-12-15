@@ -410,7 +410,7 @@ public sealed class Poly1305Tests
         byte[] nalixTag = Nalix.Codec.Security.Hashing.Poly1305.Compute(key, message);
 
         // BouncyCastle
-        var bc = new BCPoly1305();
+        BCPoly1305 bc = new BCPoly1305();
         bc.Init(new KeyParameter(key));
         bc.BlockUpdate(message, 0, message.Length);
         byte[] bcTag = new byte[16];

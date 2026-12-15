@@ -191,7 +191,7 @@ public sealed class ObjectPoolManagerDiagnosticsTests
     {
         ObjectPoolOptions config = ConfigurationManager.Instance.Get<ObjectPoolOptions>();
         bool originalDiagnostics = config.EnableDiagnostics;
-        var originalThreshold = config.SuspiciousThresholdSeconds;
+        int originalThreshold = config.SuspiciousThresholdSeconds;
         config.EnableDiagnostics = true;
         config.SuspiciousThresholdSeconds = 0; // Trigger immediately for test
 

@@ -54,7 +54,7 @@ public sealed class Bytes32WipeTests
     }
 
     [Fact]
-    public void Wipe_IsMarkedNoInliningToResistDeadStoreElimination()
+    public void Wipe_MethodMetadata_HasNoInliningAttribute()
     {
         System.Reflection.MethodInfo? wipe = typeof(Bytes32).GetMethod(
             nameof(Bytes32.Wipe),

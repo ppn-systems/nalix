@@ -88,7 +88,7 @@ public sealed class WebSocketStalledHandshakeSweepTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().HandshakeTimeoutMs = 800;
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<StallTestProtocol>()
@@ -96,7 +96,7 @@ public sealed class WebSocketStalledHandshakeSweepTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new StallTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
@@ -122,7 +122,7 @@ public sealed class WebSocketStalledHandshakeSweepTests : IDisposable
             // 3. Hammer /healthz and /ping concurrently. Each request opens its own TCP
             // connection (no keep-alive assumptions) and must get a prompt reply.
             const int probeCount = 40;
-            var probeTasks = Enumerable.Range(0, probeCount).Select(i => ProbeAsync(port, i % 2 == 0 ? "/healthz" : "/ping"));
+            IEnumerable<Task> probeTasks = Enumerable.Range(0, probeCount).Select(i => ProbeAsync(port, i % 2 == 0 ? "/healthz" : "/ping"));
 
             Task allProbes = Task.WhenAll(probeTasks);
             Task completed = await Task.WhenAny(allProbes, Task.Delay(TimeSpan.FromSeconds(10)));

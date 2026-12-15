@@ -71,7 +71,7 @@ public sealed class DatagramNetworkConditionsTests : IDisposable
     }
 
     [Fact]
-    public async Task Requests_OverWiFiLikeBurstLoss_IncludingFragmentedOnes_AllSucceed()
+    public async Task Request_OverWiFiBurstLossIncludingFragments_SucceedsForAll()
     {
         await using Harness h = await this.StartAsync(seed: 2);
         h.Proxy.BurstStart = 0.04;
@@ -140,7 +140,7 @@ public sealed class DatagramNetworkConditionsTests : IDisposable
     }
 
     [Fact]
-    public async Task MtuBlackHole_LargeRequestsStillGetThrough()
+    public async Task Request_UnderMtuBlackHole_DeliversLargePayloads()
     {
         await using Harness h = await this.StartAsync(seed: 5);
 

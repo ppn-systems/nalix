@@ -55,7 +55,7 @@ public sealed class ConnectionSendLockScopeTests : IDisposable
     [Theory]
     [InlineData(typeof(Connection))]
     [InlineData(typeof(WebSocketConnection))]
-    public void Connection_IsNotIAsyncDisposable(Type connectionType)
+    public void Connection_TypeCheck_DoesNotImplementIAsyncDisposable(Type connectionType)
     {
         // Regression: when the connection itself was the send-lock scope, `await using` (and any disposer that prefers
         // DisposeAsync, such as PacketScope) only released the lock, so the connection, its socket and its pooled state leaked.
@@ -64,7 +64,7 @@ public sealed class ConnectionSendLockScopeTests : IDisposable
     }
 
     [Fact]
-    public async Task AcquireSendLockAsync_ReturnsAScopeThatIsNotTheConnection()
+    public async Task AcquireSendLock_WhenCalled_ReturnsDistinctLockScope()
     {
         Connection connection = CreateConnection();
 

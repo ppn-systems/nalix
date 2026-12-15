@@ -35,7 +35,7 @@ public sealed class HandshakeIntegrationTests : IDisposable
     public async Task HandshakeAsync_FullFlow_Succeeds()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -73,7 +73,7 @@ public sealed class HandshakeIntegrationTests : IDisposable
     public async Task ConnectWithResumeAsync_FullCycle_Succeeds()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.Configure<Nalix.Runtime.Options.SessionStoreOptions>(opt =>
         {
             opt.MinAttributesForPersistence = 0;
@@ -153,7 +153,7 @@ public sealed class HandshakeIntegrationTests : IDisposable
         int port = TestEnvironment.GetFreePort();
         InstanceManager.Instance.Register<IProofOfWorkPolicy>(new MockUnderAttackPolicy());
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();

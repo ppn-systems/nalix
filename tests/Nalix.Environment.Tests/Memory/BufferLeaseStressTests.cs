@@ -19,7 +19,7 @@ public sealed class BufferLeaseStressTests
         // Run for 3 seconds to stress test the thread cache and shared pool under heavy hopping
         DateTime endTime = DateTime.UtcNow.AddSeconds(3);
         int tasksCount = 32;
-        var tasks = new Task[tasksCount];
+        Task[] tasks = new Task[tasksCount];
 
         for (int i = 0; i < tasksCount; i++)
         {

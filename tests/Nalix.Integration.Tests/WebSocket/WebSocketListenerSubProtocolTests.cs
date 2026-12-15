@@ -10,12 +10,13 @@ using System.Threading.Tasks;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
 using Nalix.Hosting;
+using Nalix.Integration.Tests.TestSupport;
 using Nalix.Network.Connections;
 using Nalix.Network.Options;
 using Xunit;
 using Nalix.Tests.Shared;
 
-namespace Nalix.Network.Tests.Listeners.WebListener;
+namespace Nalix.Integration.Tests.WebSocket;
 
 /// <summary>
 /// Verifies the 101 handshake response carries the negotiated subprotocol, whatever its length.
@@ -23,6 +24,7 @@ namespace Nalix.Network.Tests.Listeners.WebListener;
 [Collection(TestCollections.NetworkConfig)]
 public sealed class WebSocketListenerSubProtocolTests : IDisposable
 {
+    private readonly NetworkConfigSnapshot _configSnapshot = new();
     private readonly string _certificatePath = Path.Combine(Path.GetTempPath(), $"nalix-ws-subprotocol-{Guid.NewGuid():N}.private");
 
     public WebSocketListenerSubProtocolTests()
@@ -41,7 +43,7 @@ public sealed class WebSocketListenerSubProtocolTests : IDisposable
         try
         {
             ushort port = (ushort)TestPorts.Next();
-            var builder = NetworkApplication.CreateBuilder();
+            NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
             builder.Configure<NetworkWebSocketOptions>(o =>
             {
                 o.Host = "127.0.0.1";
@@ -54,7 +56,7 @@ public sealed class WebSocketListenerSubProtocolTests : IDisposable
                    .WithPath("/ws")
                    .WithFactory(_ => new WebSocketListenerHealthCheckTests.HealthTestProtocol());
 
-            using var app = builder.Build();
+            using NetworkApplication app = builder.Build();
             await app.ActivateAsync();
 
             try
@@ -87,7 +89,7 @@ public sealed class WebSocketListenerSubProtocolTests : IDisposable
     {
         byte[] buffer = new byte[4096];
         int total = 0;
-        using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         while (total < buffer.Length)
         {
@@ -137,6 +139,7 @@ public sealed class WebSocketListenerSubProtocolTests : IDisposable
 
     public void Dispose()
     {
+        _configSnapshot.Dispose();
         try
         {
             if (File.Exists(_certificatePath))

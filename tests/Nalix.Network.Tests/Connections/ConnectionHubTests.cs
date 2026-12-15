@@ -15,7 +15,6 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Concurrency;
-using Nalix.Hosting.Internal;
 using Nalix.Network.Connections;
 using Nalix.Runtime.Sessions;
 using NSubstitute;
@@ -129,7 +128,7 @@ public sealed class ConnectionHubTests
     [Fact]
     public async Task UnregisterConnection_WhenSessionStoreFails_ReclaimsSessionSnapshot()
     {
-        var testPolicy = NSubstitute.Substitute.For<ISessionPersistencePolicy>();
+        ISessionPersistencePolicy testPolicy = NSubstitute.Substitute.For<ISessionPersistencePolicy>();
         testPolicy.ShouldPersist(NSubstitute.Arg.Any<IConnection>()).Returns(true);
 
         using FailingSessionStore failingStore = new();

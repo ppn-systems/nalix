@@ -213,7 +213,7 @@ TestEnvironment.SetupCertificate();
 
         try
         {
-            var attrs = Nalix.Framework.Memory.Objects.ObjectMap<Nalix.Abstractions.AttributeKey, object>.Rent();
+            Nalix.Framework.Memory.Objects.ObjectMap<Nalix.Abstractions.AttributeKey, object> attrs = Nalix.Framework.Memory.Objects.ObjectMap<Nalix.Abstractions.AttributeKey, object>.Rent();
             attrs[ConnectionAttributes.SequenceState] = new ConnectionSequenceState
             {
                 TcpSendSequence = 50,
@@ -318,7 +318,7 @@ TestEnvironment.SetupCertificate();
     [Fact]
     public async Task ResumeSessionAsync_WhenResponseProofUsesAdjacentTimeWindow_AcceptsResponse()
     {
-        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        using System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
 

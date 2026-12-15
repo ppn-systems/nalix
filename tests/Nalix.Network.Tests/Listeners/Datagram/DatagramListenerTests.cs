@@ -148,7 +148,7 @@ public sealed class DatagramListenerTests
     [InlineData(1)]
     [InlineData(8)]
     [InlineData(19)]
-    public void SendBatch_DeliversEveryDatagramInOrder(int count)
+    public void SendBatch_WithMultipleDatagrams_DeliversAllInOrder(int count)
     {
         // One sendmmsg per 8 datagrams on Linux; one SendTo per datagram elsewhere (Windows has no equivalent).
         using DatagramListener listener = CreateListener(0);
@@ -227,7 +227,7 @@ public sealed class DatagramListenerTests
     }
 
     [Fact]
-    public void BatchSender_IsUsedOnlyOn64BitLinux()
+    public void BatchSender_ByPlatform_IsUsedOnlyOn64BitLinux()
         => Assert.Equal(OperatingSystem.IsLinux() && IntPtr.Size == 8, Nalix.Network.Internal.Datagram.DatagramBatchSender.IsSupported);
 
     [Fact]

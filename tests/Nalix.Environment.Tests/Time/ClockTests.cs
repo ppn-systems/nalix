@@ -75,7 +75,7 @@ public sealed class ClockTests
     }
 
     [Fact]
-    public void SynchronizationApi_UpdatesOffset_TimeProvider_AndResetsCleanly()
+    public void SynchronizeTime_WithCustomTimeProvider_UpdatesOffsetAndResetsCleanly()
     {
         try
         {

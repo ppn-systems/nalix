@@ -20,11 +20,11 @@ public sealed class PacketFactoryLeakTests
     public void Deserialize_WhenInstanceIsRented_KeepsRentedInstance()
     {
         // 1. Setup
-        var poolManager = InstanceManager.Instance.GetOrCreateInstance<ObjectPoolManager>();
+        ObjectPoolManager poolManager = InstanceManager.Instance.GetOrCreateInstance<ObjectPoolManager>();
 
         // Ensure Control is registered in the pool
-        using var initialLease = PacketFactory<Control>.Acquire();
-        var initialInstance = initialLease.Value;
+        using PacketScope<Control> initialLease = PacketFactory<Control>.Acquire();
+        Control? initialInstance = initialLease.Value;
 
         // Create a dummy buffer for Handshake
         byte[] buffer = new byte[256];
@@ -35,12 +35,12 @@ public sealed class PacketFactoryLeakTests
         int length = LiteSerializer.Serialize(initialInstance, buffer);
 
         // 2. The Test
-        using var testLease = PacketFactory<Control>.Acquire();
-        var testInstance = testLease.Value;
-        var originalReference = testInstance;
+        using PacketScope<Control> testLease = PacketFactory<Control>.Acquire();
+        Control? testInstance = testLease.Value;
+        Control? originalReference = testInstance;
 
         // This is what PacketBase.Deserialize does:
-        var refToInstance = testInstance;
+        Control? refToInstance = testInstance;
         int bytesRead = LiteSerializer.Deserialize(buffer.AsSpan(0, length), ref refToInstance);
 
         // 3. Verification

@@ -41,7 +41,7 @@ public sealed class NetworkApplicationBuilderHandlersTests : IDisposable
         HandlerScanController.ReceivedCount = 0;
         int port = TestUtils.GetFreePort();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         builder.MapHandlers<HandlerScanController>();
 
@@ -54,13 +54,13 @@ public sealed class NetworkApplicationBuilderHandlersTests : IDisposable
             await client.ConnectAsync().WaitAsync(TestUtils.Timeout);
 
             using HandlerScanPacket pkt = new() { Value = 1 };
-            var h = pkt.Header;
+            Nalix.Abstractions.Primitives.PacketHeader h = pkt.Header;
             h.OpCode = 8888;
             pkt.Header = h;
 
             await client.SendAsync(pkt, ct: default);
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (HandlerScanController.ReceivedCount < 1 && !cts.IsCancellationRequested)
             {
                 await Task.Delay(50, cts.Token);
@@ -80,7 +80,7 @@ public sealed class NetworkApplicationBuilderHandlersTests : IDisposable
         HandlerScanController.ReceivedCount = 0;
         int port = TestUtils.GetFreePort();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         builder.MapHandlers<HandlerScanController>();
         builder.MapHandlers<HandlerScanController>();
@@ -94,12 +94,12 @@ public sealed class NetworkApplicationBuilderHandlersTests : IDisposable
             await client.ConnectAsync().WaitAsync(TestUtils.Timeout);
 
             using HandlerScanPacket pkt = new() { Value = 1 };
-            var h = pkt.Header;
+            Nalix.Abstractions.Primitives.PacketHeader h = pkt.Header;
             h.OpCode = 8888;
             pkt.Header = h;
             await client.SendAsync(pkt, ct: default);
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (HandlerScanController.ReceivedCount < 1 && !cts.IsCancellationRequested)
             {
                 await Task.Delay(50, cts.Token);
@@ -140,7 +140,7 @@ public sealed class NetworkApplicationBuilderHandlersTests : IDisposable
         // rather than silently overwriting ("last wins"). See
         // PacketDispatchOptions<TPacket>.RegisterHandler in
         // src/Nalix.Runtime/Dispatching/Options/PacketDispatchOptions.PublicMethods.cs (~line 262).
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapHandlers<DupHandlerA>();
 
         _ = Assert.Throws<InternalErrorException>(() => builder.MapHandlers<DupHandlerB>());
@@ -154,7 +154,7 @@ public sealed class NetworkApplicationBuilderHandlersTests : IDisposable
     [Fact]
     public void MapHandlers_TypeWithNoValidHandlerMethod_ThrowsClearError()
     {
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
 
         // Not annotated with [PacketHandler] / no source-generated registrar -> must fail
         // clearly, not silently register zero handlers.

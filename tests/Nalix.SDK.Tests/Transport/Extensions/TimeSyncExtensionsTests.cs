@@ -32,7 +32,7 @@ public sealed class TimeSyncExtensionsTests : IDisposable
     public async Task SyncTimeAsync_WhenSuccessful_ReturnsRttAndAdjusted()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -43,14 +43,14 @@ public sealed class TimeSyncExtensionsTests : IDisposable
 
         try
         {
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = (ushort)port,
                 TimeSyncEnabled = true
             };
 
-            using var session = new TcpSession(options);
+            using TcpSession session = new TcpSession(options);
             await session.ConnectAsync();
 #pragma warning disable CS0612
             await session.HandshakeAsync();

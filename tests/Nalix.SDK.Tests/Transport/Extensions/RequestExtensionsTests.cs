@@ -36,7 +36,7 @@ public sealed class RequestExtensionsTests : IDisposable
     public async Task TryRequestAsync_WhenServerResponds_ReturnsOk()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -108,7 +108,7 @@ public sealed class RequestExtensionsTests : IDisposable
     public async Task RequestAsync_WithoutPredicate_CorrelatesBySequenceId()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSystemControl();
         builder.UseTimeSync();

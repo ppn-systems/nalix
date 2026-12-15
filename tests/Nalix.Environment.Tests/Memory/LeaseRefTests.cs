@@ -9,7 +9,7 @@ namespace Nalix.Environment.Tests.Memory;
 public sealed class LeaseRefTests
 {
     [Fact]
-    public void AsRef_ExposesPayloadWithoutTakingAReference()
+    public void AsRef_WithValidLease_ExposesPayloadWithoutRetaining()
     {
         using BufferLease lease = BufferLease.CopyFrom([1, 2, 3]);
         lease.EncryptedOnWire = true;
@@ -57,7 +57,7 @@ public sealed class LeaseRefTests
     }
 
     [Fact]
-    public void Retain_ReturnsAnOwnedReferenceThatKeepsTheBufferAlive()
+    public void Retain_WithValidLease_KeepsBufferAliveUntilDisposed()
     {
         BufferLease lease = BufferLease.CopyFrom([7, 8]);
 
@@ -72,7 +72,7 @@ public sealed class LeaseRefTests
     }
 
     [Fact]
-    public void DefaultView_IsNotAliveAndThrowsOnAccess()
+    public void DefaultView_WhenUninitialized_IsNotAliveAndThrows()
     {
         Assert.True(default(LeaseRef).IsDefault);
         Assert.False(default(LeaseRef).IsAlive);

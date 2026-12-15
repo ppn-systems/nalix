@@ -35,7 +35,7 @@ public sealed class ReconnectStressTests : IDisposable
     public async Task ConnectDisconnect_50Cycles_NoLeakNoPortExhaustion()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
 
         using NetworkApplication app = builder.Build();
@@ -68,7 +68,7 @@ public sealed class ReconnectStressTests : IDisposable
     public async Task ReconnectWhilePending_OldRequestFailsCleanly_NewConnectionWorks()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSystemControl();
         builder.UseTimeSync();
@@ -81,7 +81,7 @@ public sealed class ReconnectStressTests : IDisposable
             using TcpSession session = new(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
             await session.ConnectAsync();
 
-            var ping = new Nalix.Codec.ProtocolFrames.TimeSync();
+            Nalix.Codec.ProtocolFrames.TimeSync ping = new Nalix.Codec.ProtocolFrames.TimeSync();
             ping.Initialize(Nalix.Abstractions.Networking.Protocols.ControlType.PING, 42, Nalix.Abstractions.Networking.Packets.PacketFlags.NONE);
 
             // Keep the request pending so disconnect owns completion.
@@ -93,7 +93,7 @@ public sealed class ReconnectStressTests : IDisposable
             await session.DisconnectAsync();
 
             // The pending call must fail/cancel cleanly (not hang forever).
-            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
             Task completed = await Task.WhenAny(pendingRequest, Task.Delay(Timeout.Infinite, cts.Token));
             Assert.Same(pendingRequest, completed);
             _ = await Assert.ThrowsAnyAsync<Exception>(() => pendingRequest);
@@ -102,7 +102,7 @@ public sealed class ReconnectStressTests : IDisposable
             await session.ConnectAsync();
             Assert.True(session.IsConnected);
 
-            var ping2 = new Nalix.Codec.ProtocolFrames.TimeSync();
+            Nalix.Codec.ProtocolFrames.TimeSync ping2 = new Nalix.Codec.ProtocolFrames.TimeSync();
             ping2.Initialize(Nalix.Abstractions.Networking.Protocols.ControlType.PING, 43, Nalix.Abstractions.Networking.Packets.PacketFlags.NONE);
 
             Nalix.Codec.ProtocolFrames.TimeSync response = await session.RequestAsync<Nalix.Codec.ProtocolFrames.TimeSync>(
@@ -165,7 +165,7 @@ public sealed class ReconnectStressTests : IDisposable
                 // is about.
                 await session.WaitUntilReadyAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
-                var ping = new Nalix.Codec.ProtocolFrames.TimeSync();
+                Nalix.Codec.ProtocolFrames.TimeSync ping = new Nalix.Codec.ProtocolFrames.TimeSync();
                 ping.Initialize(Nalix.Abstractions.Networking.Protocols.ControlType.PING, 99, Nalix.Abstractions.Networking.Packets.PacketFlags.NONE);
 
                 Nalix.Codec.ProtocolFrames.TimeSync response = await session.RequestAsync<Nalix.Codec.ProtocolFrames.TimeSync>(
@@ -234,7 +234,7 @@ public sealed class ReconnectStressTests : IDisposable
 
     private static NetworkApplication BuildSecureServer(int port)
     {
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -257,7 +257,7 @@ public sealed class ReconnectStressTests : IDisposable
     {
         int port = TestEnvironment.GetFreePort();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         using NetworkApplication app = builder.Build();
         await app.ActivateAsync();

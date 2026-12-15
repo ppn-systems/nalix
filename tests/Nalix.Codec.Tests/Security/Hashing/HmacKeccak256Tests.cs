@@ -169,8 +169,8 @@ public sealed class HmacKeccak256Tests
         HmacKeccak256.Compute(key, data, nalixTag);
 
         // BouncyCastle
-        var digest = new KeccakDigest(256);
-        var hmac = new HMac(digest);
+        KeccakDigest digest = new KeccakDigest(256);
+        HMac hmac = new HMac(digest);
         hmac.Init(new KeyParameter(key));
         hmac.BlockUpdate(data, 0, data.Length);
         byte[] bcTag = new byte[32];

@@ -18,7 +18,7 @@ internal static class ProbeDispatch
     {
         int port = TestUtils.GetFreePort();
 
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
         builder.MapHandlers<THandler>();
 
@@ -31,7 +31,7 @@ internal static class ProbeDispatch
             await client.ConnectAsync().WaitAsync(TestUtils.Timeout);
 
             using ProbePacket packet = new() { Value = 1 };
-            var header = packet.Header;
+            Nalix.Abstractions.Primitives.PacketHeader header = packet.Header;
             header.OpCode = opcode;
             packet.Header = header;
 

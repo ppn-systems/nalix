@@ -12,17 +12,19 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
 using Nalix.Hosting;
+using Nalix.Integration.Tests.TestSupport;
 using Nalix.Network.Connections;
 using Nalix.Network.Options;
 using Nalix.Network.Protocols;
 using Xunit;
 using Nalix.Tests.Shared;
 
-namespace Nalix.Network.Tests.Listeners.WebListener;
+namespace Nalix.Integration.Tests.WebSocket;
 
 [Collection(TestCollections.NetworkConfig)]
 public sealed class WebSocketListenerHealthCheckTests : IDisposable
 {
+    private readonly NetworkConfigSnapshot _configSnapshot = new();
     private readonly string _certificatePath = Path.Combine(Path.GetTempPath(), $"nalix-ws-health-{Guid.NewGuid():N}.private");
 
     public WebSocketListenerHealthCheckTests()
@@ -70,7 +72,7 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<HealthTestProtocol>()
@@ -78,7 +80,7 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new HealthTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
@@ -107,13 +109,13 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
     public async Task VersionEndpoint_WithConfiguredVersion_ReturnsConfiguredVersion()
     {
         ushort port = GetFreePort();
-        var wsOpt = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        NetworkWebSocketOptions wsOpt = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         wsOpt.Host = "127.0.0.1";
         wsOpt.ServerVersion = "2.5.0-release";
         wsOpt.DevOpsBearerToken = "health-test-token-0123456789";
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<HealthTestProtocol>()
@@ -121,7 +123,7 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new HealthTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
@@ -151,12 +153,12 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
     public async Task MetricsEndpoint_WhenRequested_ReturnsPrometheusFormattedMetrics()
     {
         ushort port = GetFreePort();
-        var wsOpt = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        NetworkWebSocketOptions wsOpt = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         wsOpt.Host = "127.0.0.1";
         wsOpt.DevOpsBearerToken = "health-test-token-0123456789";
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<HealthTestProtocol>()
@@ -164,7 +166,7 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
                .WithPath("/ws/")
                .WithFactory(_ => new HealthTestProtocol());
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
@@ -196,7 +198,7 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<HealthTestProtocol>()
@@ -219,7 +221,7 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
                    res.Write("custom_game_rooms 42\n"u8);
                });
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
@@ -344,7 +346,7 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
         ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
 
         ConnectionHub hub = new();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
         builder.UseConnectionHub(hub);
         builder.MapWebSocket<HealthTestProtocol>()
@@ -357,7 +359,7 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
                    res.Write("ignored"u8);
                });
 
-        using var app = builder.Build();
+        using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
         await Task.Delay(500);
 
@@ -412,14 +414,14 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
             MaxSubnetConnectionsPerWindow = 2000
         };
 
-        var wsOpt = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        NetworkWebSocketOptions wsOpt = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         wsOpt.Host = "127.0.0.1";
         wsOpt.SubProtocol = "nalix.v1";
 
-        using var guard = new Nalix.Network.RateLimiting.ConnectionGuard(localQuota);
-        using var hub = new ConnectionHub();
-        using var protocol = new HealthTestProtocol();
-        using var listener = new IsolatedWebSocketListener(port, "/ws/", protocol, hub, guard);
+        using Nalix.Network.RateLimiting.ConnectionGuard guard = new Nalix.Network.RateLimiting.ConnectionGuard(localQuota);
+        using ConnectionHub hub = new ConnectionHub();
+        using HealthTestProtocol protocol = new HealthTestProtocol();
+        using IsolatedWebSocketListener listener = new IsolatedWebSocketListener(port, "/ws/", protocol, hub, guard);
 
         listener.Activate();
         await Task.Delay(300);
@@ -473,6 +475,7 @@ public sealed class WebSocketListenerHealthCheckTests : IDisposable
 
     public void Dispose()
     {
+        _configSnapshot.Dispose();
         try
         {
             if (File.Exists(_certificatePath)) File.Delete(_certificatePath);

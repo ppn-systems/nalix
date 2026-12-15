@@ -36,7 +36,7 @@ public sealed class CipherExtensionsTests : IDisposable
     public async Task UpdateCipherAsync_WhenSuccessful_SwitchesAlgorithm()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -47,7 +47,7 @@ public sealed class CipherExtensionsTests : IDisposable
 
         try
         {
-            var options = new TransportOptions
+            TransportOptions options = new TransportOptions
             {
                 Address = "127.0.0.1",
                 Port = (ushort)port,
@@ -55,7 +55,7 @@ public sealed class CipherExtensionsTests : IDisposable
                 ServerPublicKey = TestEnvironment.GetServerPublicKey()
             };
 
-            using var session = new TcpSession(options);
+            using TcpSession session = new TcpSession(options);
             await session.ConnectAsync();
 #pragma warning disable CS0612
             await session.HandshakeAsync();
@@ -75,7 +75,7 @@ public sealed class CipherExtensionsTests : IDisposable
     }
 
     [Fact]
-    public async Task UpdateCipherAsync_SwitchesAlgorithmBeforeSendAsyncReturnsToCaller()
+    public async Task UpdateCipher_WhenAwaited_SwitchesAlgorithmBeforeReturning()
     {
         ImmediateAckSession session = new();
         session.Options.Algorithm = CipherSuiteType.Chacha20Poly1305;
@@ -89,8 +89,8 @@ public sealed class CipherExtensionsTests : IDisposable
     [Fact]
     public async Task UpdateCipherAsync_OnDatagramSession_ThrowsWithoutMutatingStreamAlgorithm()
     {
-        using var tcp = new TcpSession(new TransportOptions { Algorithm = CipherSuiteType.Chacha20Poly1305 });
-        using var udp = new DatagramSession(tcp);
+        using TcpSession tcp = new TcpSession(new TransportOptions { Algorithm = CipherSuiteType.Chacha20Poly1305 });
+        using DatagramSession udp = new DatagramSession(tcp);
 
         _ = await Assert.ThrowsAsync<NotSupportedException>(async () =>
             await udp.UpdateCipherAsync(CipherSuiteType.Salsa20Poly1305, timeoutMs: 200));
@@ -148,7 +148,7 @@ public sealed class CipherExtensionsTests : IDisposable
             ack.Initialize(ControlType.CIPHER_UPDATE_ACK, request.SequenceId, PacketFlags.SYSTEM, ProtocolReason.NONE);
 
             byte[] raw = ack.Serialize();
-            using var lease = Nalix.Environment.Memory.BufferLease.CopyFrom(raw);
+            using Nalix.Environment.Memory.BufferLease lease = Nalix.Environment.Memory.BufferLease.CopyFrom(raw);
             this.DispatchPendingMessage(lease);
         }
 

@@ -16,7 +16,7 @@ public sealed class ObjectPoolManagerPacketLifecycleTests : IDisposable
     private readonly ObjectPoolManager _manager;
     public ObjectPoolManagerPacketLifecycleTests()
     {
-        var config = new ObjectPoolOptions { EnableDiagnostics = true };
+        ObjectPoolOptions config = new ObjectPoolOptions { EnableDiagnostics = true };
         _manager = new ObjectPoolManager(config);
         PacketRegistry.Configure(_manager);
     }
@@ -36,7 +36,7 @@ public sealed class ObjectPoolManagerPacketLifecycleTests : IDisposable
         Assert.Equal(1L, (long)_manager.GetTypeInfo<Control>()["Outstanding"]);
 
         // Create a lease
-        using (var lease = new PacketScope<Control>(packet))
+        using (PacketScope<Control> lease = new PacketScope<Control>(packet))
         {
             Assert.Same(packet, lease.Value);
         }

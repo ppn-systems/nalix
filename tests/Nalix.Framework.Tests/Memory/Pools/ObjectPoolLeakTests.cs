@@ -16,7 +16,7 @@ public sealed class ObjectPoolLeakTests
         // Clear any leftover thread-local cache for this test run
         _ = PoolThreadLocalCacheProbe.Pop<CreationThrowingPoolable>();
 
-        var pool = new ObjectPool(10);
+        ObjectPool pool = new ObjectPool(10);
 
         // 1. Pre-fill the pool with 5 healthy objects
         CreationThrowingPoolable.ShouldThrowInNextAction = false;
@@ -28,7 +28,7 @@ public sealed class ObjectPoolLeakTests
         CreationThrowingPoolable.ShouldThrowInNextAction = true;
 
         // 3. Try to get 10 objects (5 from pool, 6th will fail)
-        var ex = Record.Exception(() => pool.GetMultiple<CreationThrowingPoolable>(10));
+        Exception? ex = Record.Exception(() => pool.GetMultiple<CreationThrowingPoolable>(10));
         Assert.NotNull(ex);
 
         // 4. Verify that the 5 objects taken from the pool were RETURNED

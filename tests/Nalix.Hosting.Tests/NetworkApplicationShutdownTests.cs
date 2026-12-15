@@ -68,7 +68,7 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
     }
 
     [Fact]
-    public async Task DeactivateAsync_DisposesPacketDispatch()
+    public async Task Deactivate_WhenCalled_DisposesPacketDispatch()
     {
         DisposablePacketDispatch dispatch = new();
         using NetworkApplication app = new(
@@ -119,7 +119,7 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
     }
 
     [Fact]
-    public async Task DeactivateAsync_DisconnectsActiveHubConnectionsDuringGracefulDrain()
+    public async Task Deactivate_WithActiveHubConnections_DisconnectsDuringGracefulDrain()
     {
         ConnectionHub hub = new();
         InstanceManager.Instance.Register<IConnectionHub>(hub);
@@ -215,7 +215,7 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
     }
 
     [Fact]
-    public async Task DeactivateAsync_WithZeroShutdownTimeout_AndThrowingDisconnect_CompletesCleanly()
+    public async Task Deactivate_WithZeroShutdownTimeoutAndThrowingDisconnect_CompletesCleanly()
     {
         HostingOptions hostingOpts = ConfigurationManager.Instance.Get<HostingOptions>();
         int origTimeout = hostingOpts.ShutdownTimeoutMs;

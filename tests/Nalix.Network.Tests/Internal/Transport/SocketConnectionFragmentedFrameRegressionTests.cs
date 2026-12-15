@@ -98,7 +98,7 @@ public sealed class SocketConnectionFragmentedFrameRegressionTests
             // Inspect the internal AccumLease before chunk 1 completes reassembly
             FragmentAssembler assembler = (FragmentAssembler)assemblerField.GetValue(socketConn)!;
             FieldInfo streamsField = typeof(FragmentAssembler).GetField("_streams", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var streams = (System.Collections.IDictionary)streamsField.GetValue(assembler)!;
+            System.Collections.IDictionary streams = (System.Collections.IDictionary) streamsField.GetValue(assembler)!;
             object streamState = streams[(ushort)1]!;
             FieldInfo accumLeaseField = streamState.GetType().GetField("AccumLease", BindingFlags.Instance | BindingFlags.NonPublic)!;
             BufferLease accumLease = (BufferLease)accumLeaseField.GetValue(streamState)!;

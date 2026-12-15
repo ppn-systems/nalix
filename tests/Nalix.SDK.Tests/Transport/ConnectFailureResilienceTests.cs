@@ -88,7 +88,7 @@ public sealed class ConnectFailureResilienceTests : IDisposable
     public async Task HandshakeAsync_WhenServerPublicKeyMismatches_FailsInsteadOfHanging()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -111,7 +111,7 @@ public sealed class ConnectFailureResilienceTests : IDisposable
 
             await session.ConnectAsync();
 
-            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
             await Assert.ThrowsAnyAsync<Exception>(() => session.HandshakeAsync(cts.Token).AsTask());
         }
         finally
@@ -179,7 +179,7 @@ public sealed class ConnectFailureResilienceTests : IDisposable
     public async Task HandshakeAsync_WhenServerPublicKeyMismatches_PreservesConfiguredAlgorithm()
     {
         int port = TestEnvironment.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
@@ -202,7 +202,7 @@ public sealed class ConnectFailureResilienceTests : IDisposable
 
             await session.ConnectAsync();
 
-            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
             _ = await Assert.ThrowsAnyAsync<Exception>(() => session.HandshakeAsync(cts.Token).AsTask());
 
             Assert.Equal(Nalix.Abstractions.Security.CipherSuiteType.Salsa20Poly1305, session.Options.Algorithm);

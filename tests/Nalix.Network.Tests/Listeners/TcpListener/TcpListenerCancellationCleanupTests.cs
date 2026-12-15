@@ -20,7 +20,6 @@ using Nalix.Network.Listeners.Datagram;
 using Nalix.Network.Listeners.Tcp;
 using Nalix.Network.Listeners.Web;
 using Nalix.Network.Options;
-using Nalix.Runtime;
 using Nalix.Tests.Shared;
 using NSubstitute;
 using Xunit;

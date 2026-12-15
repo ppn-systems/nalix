@@ -17,7 +17,7 @@ public sealed class DatagramTimingWheelTests
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(5);
 
     [Fact]
-    public async Task Schedule_FiresTheTargetAtItsDeadline()
+    public async Task Schedule_WithValidDeadline_FiresTargetAtDeadline()
     {
         DatagramTimingWheel wheel = new("test.dgram.timers");
         wheel.Activate(CancellationToken.None);

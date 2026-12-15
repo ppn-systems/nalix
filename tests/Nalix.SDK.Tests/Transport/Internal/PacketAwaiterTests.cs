@@ -22,7 +22,7 @@ public sealed class PacketAwaiterTests
         if (!PacketRegistry.IsBuilt)
             Nalix.Codec.DataFrames.PacketRegistry.Build();
         Nalix.Codec.ProtocolFrames.Control packet = new();
-        var header = packet.Header;
+        Nalix.Abstractions.Primitives.PacketHeader header = packet.Header;
         header.OpCode = Nalix.Codec.ProtocolFrames.Control.StaticOpCode;
         packet.Header = header;
         byte[] data = packet.Serialize();

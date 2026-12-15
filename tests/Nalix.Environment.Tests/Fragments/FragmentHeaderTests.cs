@@ -50,7 +50,7 @@ public sealed class FragmentHeaderTests
     }
 
     [Fact]
-    public void WriteTo_WritesPacketHeaderWithOnlyFragmentedFlag()
+    public void WriteTo_WithValidHeader_SetsOnlyFragmentedFlag()
     {
         byte[] buffer = new byte[FragmentHeader.WireSize];
 

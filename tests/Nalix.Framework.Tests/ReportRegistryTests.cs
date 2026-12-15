@@ -34,34 +34,34 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void Get_AfterRegister_ReturnsInstanceForKeyAndType()
     {
-        var fake = new FakeReportable("telemetry data");
+        FakeReportable fake = new FakeReportable("telemetry data");
         _registry.Register<IReportable>(NetworkTransport.TCP, fake);
 
-        var resolved = _registry.Get<IReportable>(NetworkTransport.TCP);
+        IReportable? resolved = _registry.Get<IReportable>(NetworkTransport.TCP);
         Assert.Same(fake, resolved);
 
-        var resolvedUdp = _registry.Get<IReportable>(NetworkTransport.DATAGRAM);
+        IReportable? resolvedUdp = _registry.Get<IReportable>(NetworkTransport.DATAGRAM);
         Assert.Null(resolvedUdp);
     }
 
     [Fact]
     public void Unregister_WhenInstanceRegistered_RemovesInstance()
     {
-        var fake = new FakeReportable("telemetry data");
+        FakeReportable fake = new FakeReportable("telemetry data");
         _registry.Register<IReportable>(NetworkTransport.TCP, fake);
 
-        var removed = _registry.Unregister<IReportable>(NetworkTransport.TCP);
+        bool removed = _registry.Unregister<IReportable>(NetworkTransport.TCP);
         Assert.True(removed);
 
-        var resolved = _registry.Get<IReportable>(NetworkTransport.TCP);
+        IReportable? resolved = _registry.Get<IReportable>(NetworkTransport.TCP);
         Assert.Null(resolved);
     }
 
     [Fact]
     public void Clear_WhenRegistrationsExist_EmptiesAllRegistrations()
     {
-        var fake1 = new FakeReportable("1");
-        var fake2 = new FakeReportable("2");
+        FakeReportable fake1 = new FakeReportable("1");
+        FakeReportable fake2 = new FakeReportable("2");
 
         _registry.Register<IReportable>(NetworkTransport.TCP, fake1);
         _registry.Register<IReportable>(NetworkTransport.DATAGRAM, fake2);
@@ -75,15 +75,15 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void GenerateReport_WhenInstanceRegistered_FormatsTextAndJson()
     {
-        var fake = new FakeReportable("metrics content");
+        FakeReportable fake = new FakeReportable("metrics content");
         _registry.Register<IReportable>(NetworkTransport.TCP, fake);
 
         string textReport = _registry.GenerateReport();
         Assert.Contains("NetworkTransport.TCP", textReport);
         Assert.Contains(nameof(FakeReportable), textReport);
 
-        using var ms = new System.IO.MemoryStream();
-        using (var writer = new Utf8JsonWriter(ms))
+        using System.IO.MemoryStream ms = new System.IO.MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(ms))
         {
             _registry.WriteReportData(writer);
         }
@@ -97,14 +97,14 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void AutoIndex_WhenTaskManagerRegistered_IndexesItByTelemetryTarget()
     {
-        var manager = new InstanceManager();
-        var taskManager = new Nalix.Framework.Tasks.TaskManager();
+        InstanceManager manager = new InstanceManager();
+        Nalix.Framework.Tasks.TaskManager taskManager = new Nalix.Framework.Tasks.TaskManager();
 
         try
         {
             manager.Register<ITaskManager>(taskManager);
 
-            var resolved = _registry.Get<ITaskManager>(CoreTelemetryTarget.Tasks);
+            ITaskManager? resolved = _registry.Get<ITaskManager>(CoreTelemetryTarget.Tasks);
             Assert.Same(taskManager, resolved);
         }
         finally
@@ -117,14 +117,14 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void AutoIndex_WhenBufferPoolManagerRegistered_IndexesItByTelemetryTarget()
     {
-        var manager = new InstanceManager();
-        var bufferManager = new Nalix.Framework.Memory.Buffers.BufferPoolManager();
+        InstanceManager manager = new InstanceManager();
+        Nalix.Framework.Memory.Buffers.BufferPoolManager bufferManager = new Nalix.Framework.Memory.Buffers.BufferPoolManager();
 
         try
         {
             manager.Register<Nalix.Framework.Memory.Buffers.BufferPoolManager>(bufferManager);
 
-            var resolved = _registry.Get<IBufferPoolManager>(CoreTelemetryTarget.Buffers);
+            IBufferPoolManager? resolved = _registry.Get<IBufferPoolManager>(CoreTelemetryTarget.Buffers);
             Assert.Same(bufferManager, resolved);
         }
         finally
@@ -137,14 +137,14 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void AutoIndex_WhenObjectPoolManagerRegistered_IndexesItByTelemetryTarget()
     {
-        var manager = new InstanceManager();
-        var objectManager = new Nalix.Framework.Memory.Objects.ObjectPoolManager();
+        InstanceManager manager = new InstanceManager();
+        Nalix.Framework.Memory.Objects.ObjectPoolManager objectManager = new Nalix.Framework.Memory.Objects.ObjectPoolManager();
 
         try
         {
             manager.Register<Nalix.Framework.Memory.Objects.ObjectPoolManager>(objectManager);
 
-            var resolved = _registry.Get<IObjectPoolManager>(CoreTelemetryTarget.ObjectPools);
+            IObjectPoolManager? resolved = _registry.Get<IObjectPoolManager>(CoreTelemetryTarget.ObjectPools);
             Assert.Same(objectManager, resolved);
         }
         finally
@@ -157,10 +157,10 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void AutoIndex_WhenRateLimitersRegistered_IndexesWithoutCollision()
     {
-        var manager = new InstanceManager();
-        var gateMock = new ConcurrencyGate();
-        var policyMock = new PolicyRateLimiter();
-        var tokenMock = new TokenBucketLimiter();
+        InstanceManager manager = new InstanceManager();
+        ConcurrencyGate gateMock = new ConcurrencyGate();
+        PolicyRateLimiter policyMock = new PolicyRateLimiter();
+        TokenBucketLimiter tokenMock = new TokenBucketLimiter();
 
         try
         {
@@ -168,9 +168,9 @@ public sealed class ReportRegistryTests : IDisposable
             manager.Register<IReportable>(policyMock);
             manager.Register<IReportable>(tokenMock);
 
-            var resolvedGate = _registry.Get<IReportable>(CoreTelemetryTarget.ConcurrencyGate);
-            var resolvedPolicy = _registry.Get<IReportable>(CoreTelemetryTarget.PolicyRateLimiter);
-            var resolvedToken = _registry.Get<IReportable>(CoreTelemetryTarget.TokenBucketLimiter);
+            IReportable? resolvedGate = _registry.Get<IReportable>(CoreTelemetryTarget.ConcurrencyGate);
+            IReportable? resolvedPolicy = _registry.Get<IReportable>(CoreTelemetryTarget.PolicyRateLimiter);
+            IReportable? resolvedToken = _registry.Get<IReportable>(CoreTelemetryTarget.TokenBucketLimiter);
 
             Assert.Same(gateMock, resolvedGate);
             Assert.Same(policyMock, resolvedPolicy);
@@ -203,14 +203,14 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void WriteReportData_WhenFilteredByType_SerializesOnlyThatType()
     {
-        var listener = new FakeTestListener("listener metrics");
-        var protocol = new FakeTestProtocol("protocol metrics");
+        FakeTestListener listener = new FakeTestListener("listener metrics");
+        FakeTestProtocol protocol = new FakeTestProtocol("protocol metrics");
 
         _registry.Register<ITestListener>(NetworkTransport.TCP, listener);
         _registry.Register<ITestProtocol>(NetworkTransport.DATAGRAM, protocol);
 
-        using var ms = new System.IO.MemoryStream();
-        using (var writer = new Utf8JsonWriter(ms))
+        using System.IO.MemoryStream ms = new System.IO.MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(ms))
         {
             _registry.WriteReportData<ITestListener>(writer);
         }
@@ -223,7 +223,7 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void GenerateReport_WhenSubInterfaceRegistered_DeduplicatesEntries()
     {
-        var listener = new FakeTestListener("dedup metrics");
+        FakeTestListener listener = new FakeTestListener("dedup metrics");
         _registry.Register<ITestListener>(NetworkTransport.TCP, listener);
 
         string textReport = _registry.GenerateReport();
@@ -232,8 +232,8 @@ public sealed class ReportRegistryTests : IDisposable
             .Count(line => line.Contains(nameof(FakeTestListener), StringComparison.Ordinal));
         Assert.Equal(1, matchingLines);
 
-        using var ms = new System.IO.MemoryStream();
-        using (var writer = new Utf8JsonWriter(ms))
+        using System.IO.MemoryStream ms = new System.IO.MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(ms))
         {
             _registry.WriteReportData(writer);
         }
@@ -245,8 +245,8 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void Unregister_WhenAnotherInstanceSharesKey_KeepsItsSharedSlot()
     {
-        var listener = new FakeTestListener("listener metrics");
-        var protocol = new FakeTestProtocol("protocol metrics");
+        FakeTestListener listener = new FakeTestListener("listener metrics");
+        FakeTestProtocol protocol = new FakeTestProtocol("protocol metrics");
         _registry.Register<ITestListener>(NetworkTransport.TCP, listener);
         _registry.Register<ITestProtocol>(NetworkTransport.TCP, protocol);
 
@@ -261,7 +261,7 @@ public sealed class ReportRegistryTests : IDisposable
     [Fact]
     public void Unregister_WhenInstanceRegistered_RemovesItsOwnAliases()
     {
-        var listener = new FakeTestListener("listener metrics");
+        FakeTestListener listener = new FakeTestListener("listener metrics");
         _registry.Register<ITestListener>(NetworkTransport.TCP, listener);
 
         _ = _registry.Unregister<ITestListener>(NetworkTransport.TCP);

@@ -96,7 +96,7 @@ public sealed class HistoryRecorderTests : IDisposable
         string keyPath = Path.Combine(_directory.FullPath, "obs-test.key");
         File.WriteAllText(keyPath, new string('1', 64));
 
-        var builder = Nalix.Hosting.NetworkApplication.CreateBuilder()
+        Nalix.Hosting.INetworkApplicationBuilder builder = Nalix.Hosting.NetworkApplication.CreateBuilder()
             .UseObservability(o =>
             {
                 o.PrivateKeyPath = keyPath;
@@ -108,11 +108,11 @@ public sealed class HistoryRecorderTests : IDisposable
         // Must NOT eagerly start recording before Build() / ActivateAsync().
         Assert.Null(HistoryRecorder.Current);
 
-        await using (var app = builder.Build())
+        await using (Nalix.Hosting.NetworkApplication app = builder.Build())
         {
-            var listenersField = typeof(Nalix.Hosting.NetworkApplication)
+            System.Reflection.FieldInfo listenersField = typeof(Nalix.Hosting.NetworkApplication)
                 .GetField("_listeners", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-            var listeners = (System.Collections.Generic.List<Nalix.Abstractions.Networking.IListener>)listenersField.GetValue(app)!;
+            System.Collections.Generic.List<Nalix.Abstractions.Networking.IListener> listeners = (System.Collections.Generic.List<Nalix.Abstractions.Networking.IListener>) listenersField.GetValue(app)!;
 
             await app.ActivateAsync();
             Assert.NotNull(HistoryRecorder.Current);
@@ -120,9 +120,9 @@ public sealed class HistoryRecorderTests : IDisposable
             Nalix.Abstractions.Networking.IListener recorderListener = Assert.Single(listeners);
             Assert.Contains("active", recorderListener.GenerateReport(), StringComparison.OrdinalIgnoreCase);
 
-            using (var ms = new MemoryStream())
+            using (MemoryStream ms = new MemoryStream())
             {
-                using (var writer = new Utf8JsonWriter(ms))
+                using (Utf8JsonWriter writer = new Utf8JsonWriter(ms))
                 {
                     recorderListener.WriteReportData(writer);
                 }
@@ -135,9 +135,9 @@ public sealed class HistoryRecorderTests : IDisposable
             Assert.Null(HistoryRecorder.Current);
             Assert.Contains("inactive", recorderListener.GenerateReport(), StringComparison.OrdinalIgnoreCase);
 
-            using (var ms = new MemoryStream())
+            using (MemoryStream ms = new MemoryStream())
             {
-                using (var writer = new Utf8JsonWriter(ms))
+                using (Utf8JsonWriter writer = new Utf8JsonWriter(ms))
                 {
                     recorderListener.WriteReportData(writer);
                 }

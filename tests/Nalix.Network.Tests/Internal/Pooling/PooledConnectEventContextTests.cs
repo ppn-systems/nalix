@@ -33,7 +33,7 @@ public sealed class PooledConnectEventContextTests
         PooledConnectEventContext context = new();
 
         // Simulate a connection acquiring and initializing the context
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
         context.LocalOwner = fakeOwner;
         context.Initialize(
             static (_, _) => { },
@@ -60,7 +60,7 @@ public sealed class PooledConnectEventContextTests
         // Arrange
         PooledConnectEventContext context = new();
 
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
         context.LocalOwner = fakeOwner;
         context.ReleasePendingPacketOnCompletion = true;
 
@@ -86,7 +86,7 @@ public sealed class PooledConnectEventContextTests
     {
         // Arrange
         PooledConnectEventContext context = new();
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
         context.LocalOwner = fakeOwner;
         context.Initialize(
             static (_, _) => { },
@@ -116,7 +116,7 @@ public sealed class PooledConnectEventContextTests
     {
         // Arrange
         PooledConnectEventContext context = new();
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
         context.LocalOwner = fakeOwner;
         context.Initialize(
             static (_, _) => { },
@@ -124,7 +124,7 @@ public sealed class PooledConnectEventContextTests
             args: new FakeConnectEventArgs(),
             releasePendingPacketOnCompletion: false);
 
-        var counter = new InvocationCounter();
+        InvocationCounter counter = new InvocationCounter();
         Action<object> countingInvoker = counter.CreateInvoker();
 
         context.SetThreadPoolInvoker(countingInvoker);
@@ -141,7 +141,7 @@ public sealed class PooledConnectEventContextTests
     {
         // Arrange: do NOT set an invoker.
         PooledConnectEventContext context = new();
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
         context.LocalOwner = fakeOwner;
         context.Initialize(
             static (_, _) => { },
@@ -170,7 +170,7 @@ public sealed class PooledConnectEventContextTests
     {
         // Arrange
         PooledConnectEventContext context = new();
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
         context.LocalOwner = fakeOwner;
         context.Initialize(
             static (_, _) => { },
@@ -182,7 +182,7 @@ public sealed class PooledConnectEventContextTests
         context.ResetForPool();
 
         // Assert: after reset, Execute with null invoker should not invoke anything.
-        var counter = new InvocationCounter();
+        InvocationCounter counter = new InvocationCounter();
         // Re-initialize with a tracking invoker to prove the old one was cleared.
         context.LocalOwner = fakeOwner;
         context.Initialize(
@@ -227,7 +227,7 @@ public sealed class PooledConnectEventContextTests
         // and verify they all complete without leaks or crashes.
         const int iterations = 5000;
         int completedCount = 0;
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
 
         for (int i = 0; i < iterations; i++)
         {
@@ -274,7 +274,7 @@ public sealed class PooledConnectEventContextTests
         // the invoker runs (simulating AsyncCallback.s_invokeProcess behavior).
         bool invokerRan = false;
         PooledConnectEventContext context = new();
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
         context.LocalOwner = fakeOwner;
         context.Initialize(
             static (_, _) => { },
@@ -307,7 +307,7 @@ public sealed class PooledConnectEventContextTests
         // the invoker runs (simulating AsyncCallback.s_invokePost behavior).
         bool invokerRan = false;
         PooledConnectEventContext context = new();
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
         context.LocalOwner = fakeOwner;
         context.Initialize(
             static (_, _) => { },
@@ -339,7 +339,7 @@ public sealed class PooledConnectEventContextTests
         // Verify that when ThreadPool.UnsafeQueueUserWorkItem fails (throws),
         // the context is still returned to the pool exactly once.
         PooledConnectEventContext context = new();
-        var fakeOwner = new FakeConnectContextPool();
+        FakeConnectContextPool fakeOwner = new FakeConnectContextPool();
         context.LocalOwner = fakeOwner;
         context.Initialize(
             static (_, _) => { },

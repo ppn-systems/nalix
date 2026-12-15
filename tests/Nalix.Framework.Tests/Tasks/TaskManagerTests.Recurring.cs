@@ -269,7 +269,7 @@ public sealed partial class TaskManagerTests
             Assert.Contains("priority=normal", log.Message);
             Assert.Contains("tag=batch-test", log.Message);
 
-            var startedLogs = events.Where(ev => ev.Key == DiagnosticsEvents.Tasks.Started).ToList();
+            List<KeyValuePair<string, object?>> startedLogs = events.Where(ev => ev.Key == DiagnosticsEvents.Tasks.Started).ToList();
             Assert.Empty(startedLogs);
         }
 
@@ -324,18 +324,18 @@ public sealed partial class TaskManagerTests
 
         lock (events)
         {
-            var startedLogs = events
+            List<DiagnosticLog> startedLogs = events
                 .Where(ev => ev.Key == DiagnosticsEvents.Tasks.Started)
                 .Select(ev => (DiagnosticLog)ev.Value!)
                 .Where(log => log.Message.Contains("group-batch-test"))
                 .ToList();
             Assert.Equal(4, startedLogs.Count);
-            foreach (var log in startedLogs)
+            foreach (DiagnosticLog log in startedLogs)
             {
                 Assert.Contains("worker-start", log.Message);
             }
 
-            var batchLog = events.FirstOrDefault(ev => ev.Key == DiagnosticsEvents.Tasks.Dispatcher && ev.Value is DiagnosticLog log && log.Message.Contains("workers-started") && log.Message.Contains("group-batch-test"));
+            KeyValuePair<string, object?> batchLog = events.FirstOrDefault(ev => ev.Key == DiagnosticsEvents.Tasks.Dispatcher && ev.Value is DiagnosticLog log && log.Message.Contains("workers-started") && log.Message.Contains("group-batch-test"));
             Assert.Null(batchLog.Value);
         }
 

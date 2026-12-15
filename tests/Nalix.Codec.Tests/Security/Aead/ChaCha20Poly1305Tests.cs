@@ -373,7 +373,7 @@ public sealed class ChaCha20Poly1305Tests
         Nalix.Codec.Security.Aead.ChaCha20Poly1305.Encrypt(key, nonce, plaintext, aad, nalixCipher, nalixTag);
 
         // BouncyCastle
-        var engine = new Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305();
+        Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305 engine = new Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305();
         engine.Init(true, new AeadParameters(new KeyParameter(key), 128, nonce, aad));
         byte[] bcOutput = new byte[plaintext.Length + 16];
         int len = engine.ProcessBytes(plaintext, 0, plaintext.Length, bcOutput, 0);
@@ -414,7 +414,7 @@ public sealed class ChaCha20Poly1305Tests
         byte[] tag = new byte[16];
         _ = Nalix.Codec.Security.Aead.ChaCha20Poly1305.Encrypt(key, nonce, plaintext, aad, cipher, tag);
 
-        var engine = new Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305();
+        Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305 engine = new Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305();
         engine.Init(true, new AeadParameters(new KeyParameter(key), 128, nonce, aad));
         byte[] expected = new byte[length + 16];
         int written = engine.ProcessBytes(plaintext, 0, length, expected, 0);

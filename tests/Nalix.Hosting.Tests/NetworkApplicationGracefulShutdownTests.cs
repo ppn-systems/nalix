@@ -24,7 +24,7 @@ public sealed class NetworkApplicationGracefulShutdownTests : IDisposable
     public async Task Deactivate_WithActiveConnections_CompletesWithinBoundedTime()
     {
         int port = TestUtils.GetFreePort();
-        var builder = NetworkApplication.CreateBuilder();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
 
         using NetworkApplication app = builder.Build();
@@ -45,7 +45,7 @@ public sealed class NetworkApplicationGracefulShutdownTests : IDisposable
                 Assert.True(c.IsConnected);
             }
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             Task deactivate = app.DeactivateAsync(cts.Token);
             Task completed = await Task.WhenAny(deactivate, Task.Delay(TimeSpan.FromSeconds(15)));
 

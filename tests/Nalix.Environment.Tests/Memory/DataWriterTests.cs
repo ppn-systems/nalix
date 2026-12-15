@@ -40,7 +40,7 @@ public sealed class DataWriterTests
     [Fact]
     public void Expand_WhenDoubledExceedsLimitButNeededFits_ClampsToMaxWriterCapacity()
     {
-        var opts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Environment.Options.MemoryOptions>();
+        Nalix.Environment.Options.MemoryOptions opts = Nalix.Environment.Configuration.ConfigurationManager.Instance.Get<Nalix.Environment.Options.MemoryOptions>();
         int originalLimit = opts.MaxWriterCapacity;
         opts.MaxWriterCapacity = 3000;
         try
