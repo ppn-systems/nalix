@@ -49,6 +49,8 @@ public interface ITestRpcService
     ValueTask PingAsync(TestRpcRequest request);
     ValueTask PingWithEncryptAsync(TestRpcRequest request, bool? encrypt);
     ValueTask PingWithCtAsync(TestRpcRequest request, CancellationToken ct);
+    ValueTask PingWithOptionsAsync(TestRpcRequest request, RequestOptions? options);
+    Task TaskPingWithOptionsAsync(TestRpcRequest request, RequestOptions? options, bool? encrypt = null);
 
     RpcCall<TestRpcResponse> RequestAsync(TestRpcRequest request);
     RpcCall<TestRpcResponse> RequestWithOptionsAsync(TestRpcRequest request, RequestOptions? options);

@@ -416,13 +416,19 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
             ? $"({encryptArg} is bool __encrypt ? ({optPass} ?? RequestOptions.Default).WithEncrypt(__encrypt) : {optPass})"
             : optPass;
 
+        // A send-only call has no request to carry the options, so their Encrypt setting is forwarded
+        // directly; an explicit bool? encrypt argument still wins, as it does for request calls.
+        string sendEncryptPass = optionsArg is null
+            ? encryptPass
+            : (encryptArg is null ? $"{optionsArg}?.Encrypt" : $"{encryptArg} ?? {optionsArg}?.Encrypt");
+
         if (isValueTask)
         {
-            _ = sb.AppendLine($"            return new ValueTask(_session.SendAsync({packetArg}, encrypt: {encryptPass}, ct: {ctPass}));");
+            _ = sb.AppendLine($"            return new ValueTask(_session.SendAsync({packetArg}, encrypt: {sendEncryptPass}, ct: {ctPass}));");
         }
         else if (isTask)
         {
-            _ = sb.AppendLine($"            return _session.SendAsync({packetArg}, encrypt: {encryptPass}, ct: {ctPass});");
+            _ = sb.AppendLine($"            return _session.SendAsync({packetArg}, encrypt: {sendEncryptPass}, ct: {ctPass});");
         }
         else if (isGenericValueTask)
         {
