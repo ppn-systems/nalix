@@ -265,7 +265,7 @@ Nalix is a **layered package stack**. Each package depends only on lower levels 
 - Never invent crypto — reuse primitives in `Nalix.Codec.Security`.
 - Do not add NuGet dependencies unless explicitly requested.
 
-See [`CLAUDE.md`](CLAUDE.md) for the full dependency graph and per-package rules.
+See [`AGENTS.md`](AGENTS.md) for the full dependency graph and per-package rules.
 
 ---
 

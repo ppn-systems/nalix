@@ -1,6 +1,6 @@
 # Nalix Tests — Agent Instructions
 
-Apply the rules in `../AGENTS.md`, `../CLAUDE.md` and this file. This file is the single source of truth for how
+Apply the rules in `../AGENTS.md` and this file. This file is the single source of truth for how
 tests are organized, named and written. If a rule here conflicts with the style of an existing test, the rule wins.
 
 ## Projects
