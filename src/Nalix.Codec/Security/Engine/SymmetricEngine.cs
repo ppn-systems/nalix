@@ -47,6 +47,9 @@ public static class SymmetricEngine
     /// <param name="dst">Destination buffer; must be the same length as <paramref name="src"/>.</param>
     /// <param name="written">Number of bytes written.</param>
     /// <exception cref="System.NotSupportedException">Thrown when the algorithm is not supported for raw keystream use.</exception>
+    /// <exception cref="Nalix.Abstractions.Exceptions.CipherException">
+    /// Thrown when <paramref name="type"/> is ChaCha20 and <paramref name="counter"/> does not fit in 32 bits.
+    /// </exception>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public static void Encrypt(
@@ -66,6 +69,14 @@ public static class SymmetricEngine
                 // Raw keystream mode is just XOR with the selected stream cipher.
                 // We construct the cipher here so the caller only needs to know the
                 // algorithm type, not the underlying implementation details.
+                // ChaCha20 (RFC 8439) has a 32-bit block counter. Truncating a larger value would silently
+                // restart the keystream at a lower counter and reuse it, so refuse it instead.
+                if (counter > uint.MaxValue)
+                {
+                    throw new Nalix.Abstractions.Exceptions.CipherException(
+                        $"ChaCha20 block counter must fit in 32 bits. Actual: {counter}.");
+                }
+
                 ChaCha20 chacha = new(key, nonce, (uint)counter);
                 try
                 {
