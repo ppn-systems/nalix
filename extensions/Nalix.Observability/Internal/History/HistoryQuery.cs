@@ -193,6 +193,10 @@ internal static class HistoryQuery
     /// <summary>Writes the requested metrics folded into buckets (average and maximum per bucket).</summary>
     public static BufferLease Series(HistoryRecorder recorder, long from, long to, int points, List<string> metrics)
     {
+        // A name asked for twice would map only its last slot to the column (leaving the first all nulls) and
+        // write the same JSON key twice, so each metric is answered once.
+        HashSet<string> seen = new(metrics.Count, StringComparer.Ordinal);
+        metrics = metrics.FindAll(seen.Add);
         int metricCount = metrics.Count;
         long step = Math.Max(1, (to - from + points - 1) / points);
         int buckets = (int)Math.Min(points, ((to - from) / step) + 1);
