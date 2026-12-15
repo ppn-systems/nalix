@@ -38,18 +38,27 @@ public sealed partial class ConnectionHub : IConnectionBroadcaster
         Task[]? tasks = null;
         IConnection[]? owners = null;
         int taskCount = 0;
+        int batchSize = _options.BroadcastBatchSize;
 
         try
         {
-            ReadOnlySpan<IConnection> span = snapshot.Span;
-            for (int i = 0; i < span.Length; i++)
+            for (int i = 0; i < connectionCount; i++)
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
                     break;
                 }
 
-                QueueSendGeneric(span[i], connectionCount, ref state, ref sender, cancellationToken, ref tasks, ref owners, ref taskCount);
+                QueueSendGeneric(snapshot[i], connectionCount, ref state, ref sender, cancellationToken, ref tasks, ref owners, ref taskCount);
+
+                // Same batching as the buffer overload: at most BroadcastBatchSize sends are awaited together.
+                if (batchSize > 0 && taskCount >= batchSize && tasks is not null && owners is not null)
+                {
+                    await AwaitTasksAsync(tasks, owners, taskCount, cancellationToken, nameof(BroadcastAsync)).ConfigureAwait(false);
+                    Array.Clear(tasks, 0, taskCount);
+                    Array.Clear(owners, 0, taskCount);
+                    taskCount = 0;
+                }
             }
 
             if (taskCount == 0 || tasks is null || owners is null)
