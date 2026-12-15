@@ -118,23 +118,33 @@ internal sealed class OptionsConfiguration
     public Type OptionsType { get; }
 
     /// <summary>
-    /// Gets the AOT-safe delegate that loads, configures, and validates the options instance.
+    /// Gets the AOT-safe delegate that loads and configures the options instance.
     /// The delegate was captured at generic registration time, so the closed generic type
     /// is known to the compiler and does not require runtime <c>MakeGenericMethod</c>.
     /// </summary>
     public Action Apply { get; }
 
     /// <summary>
-    /// Initialises a new <see cref="OptionsConfiguration"/> with a pre-captured typed delegate.
+    /// Gets the AOT-safe delegate that validates the options instance. It runs after the
+    /// <see cref="Apply"/> delegates of every configuration, so the whole configuration is validated.
+    /// </summary>
+    public Action Validate { get; }
+
+    /// <summary>
+    /// Initialises a new <see cref="OptionsConfiguration"/> with pre-captured typed delegates.
     /// </summary>
     /// <param name="optionsType">The options type (for diagnostics).</param>
     /// <param name="apply">
-    /// A delegate that loads, configures, and validates the options instance.
+    /// A delegate that loads and configures the options instance.
     /// </param>
-    public OptionsConfiguration(Type optionsType, Action apply)
+    /// <param name="validate">
+    /// A delegate that validates the options instance once every configuration has been applied.
+    /// </param>
+    public OptionsConfiguration(Type optionsType, Action apply, Action validate)
     {
         this.OptionsType = optionsType;
         this.Apply = apply;
+        this.Validate = validate;
     }
 }
 

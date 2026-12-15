@@ -6,6 +6,7 @@ using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
 using Nalix.Hosting.Tests.TestSupport;
 using Nalix.Network.Options;
+using Nalix.Runtime.Options;
 
 namespace Nalix.Hosting.Tests;
 
@@ -85,6 +86,40 @@ public sealed class NetworkApplicationBuilderConfigureTests : IDisposable
 
         Assert.Equal(2, calls);
         Assert.Equal(reloaded + 10, quota.MaxConnectionsPerIpAddress);
+    }
+
+    [Fact]
+    public void Configure_WhenCallbacksAreValidOnlyTogether_ValidatesAfterAllCallbacksRun()
+    {
+        DispatchOptions dispatch = ConfigurationManager.Instance.Get<DispatchOptions>();
+        int savedMin = dispatch.MinBucketCount;
+        int savedMax = dispatch.MaxBucketCount;
+        dispatch.MinBucketCount = 256;
+        dispatch.MaxBucketCount = 16384;
+
+        try
+        {
+            NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
+
+            // Raising the minimum above the current maximum is valid once the second callback raises the maximum.
+            builder.Configure<DispatchOptions>(o => o.MinBucketCount = 32768);
+            builder.Configure<DispatchOptions>(o => o.MaxBucketCount = 65536);
+            builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)TestUtils.GetFreePort());
+
+            Exception? error = Record.Exception(() =>
+            {
+                using NetworkApplication app = builder.Build();
+            });
+
+            Assert.Null(error);
+            Assert.Equal(32768, dispatch.MinBucketCount);
+            Assert.Equal(65536, dispatch.MaxBucketCount);
+        }
+        finally
+        {
+            dispatch.MinBucketCount = savedMin;
+            dispatch.MaxBucketCount = savedMax;
+        }
     }
 
     [Fact]

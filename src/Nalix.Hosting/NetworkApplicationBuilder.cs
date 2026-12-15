@@ -75,6 +75,10 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
                     appliedTo = options;
                     appliedToLoadTime = options.LastInitializationTime;
                 }
+            },
+            validate: static () =>
+            {
+                TOptions options = ConfigurationManager.Instance.Get<TOptions>();
 
                 // Validate on every call, not only after the callback ran: if an earlier Build or activation
                 // threw here, the same invalid values must be rejected again instead of being accepted.
@@ -631,6 +635,13 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
         for (int i = 0; i < state.Options.Count; i++)
         {
             state.Options[i].Apply();
+        }
+
+        // Validate only once every callback has run: several Configure<TOptions> calls for the same type can be
+        // valid together (one raises a maximum, another a minimum) while the state between them is not.
+        for (int i = 0; i < state.Options.Count; i++)
+        {
+            state.Options[i].Validate();
         }
     }
 
