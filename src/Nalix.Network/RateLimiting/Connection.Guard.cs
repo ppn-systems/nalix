@@ -658,6 +658,28 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 
     #endregion Public API
 
+    /// <summary>
+    /// Returns whether <see cref="TryAccept(IPEndPoint)"/> would refuse <paramref name="address"/> because it is
+    /// blacklisted or under an active ban. Takes no slot and records no attempt.
+    /// </summary>
+    internal bool IsBannedOrBlacklisted(IPAddress address)
+    {
+        if (_accessList.IsBlacklisted(address))
+        {
+            return true;
+        }
+
+        // Loopback (when exempt) and trusted proxies are not held to bans, as in TryAccept.
+        SocketEndpoint key = SocketEndpoint.FromIpAddress(address);
+        if (this.IS_SUBNET_QUOTA_EXEMPT(key))
+        {
+            return false;
+        }
+
+        return _map.TryGetValue(key, out ConnectionLimitEntry? entry)
+            && Interlocked.Read(ref entry.BannedUntilTicks) > Clock.NowUtc().Ticks;
+    }
+
     #region IDisposable & IAsyncDisposable
 
     /// <inheritdoc />

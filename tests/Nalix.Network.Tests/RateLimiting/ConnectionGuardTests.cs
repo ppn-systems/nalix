@@ -375,6 +375,41 @@ public sealed class ConnectionGuardTests
     }
 
     [Fact]
+    public void IsBannedOrBlacklisted_WhenBanned_ReturnsTrueWithoutRecordingAnAttempt()
+    {
+        using ConnectionGuard guard = new(new ConnectionQuotaOptions { MaxConnectionsPerIpAddress = 10 });
+        IPAddress address = GetUniqueIp();
+        guard.BanEndpoint(address, TimeSpan.FromHours(1));
+        (long attemptsBefore, long rejectionsBefore) = ReadAttemptCounters(guard);
+
+        guard.IsBannedOrBlacklisted(address).Should().BeTrue();
+
+        ReadAttemptCounters(guard).Should().Be((attemptsBefore, rejectionsBefore), "the check must not count as a connection attempt");
+    }
+
+    [Fact]
+    public void IsBannedOrBlacklisted_AfterBanLifted_ReturnsFalse()
+    {
+        using ConnectionGuard guard = new(new ConnectionQuotaOptions { MaxConnectionsPerIpAddress = 10 });
+        IPAddress address = GetUniqueIp();
+        guard.BanEndpoint(address, TimeSpan.FromHours(1));
+        guard.BanEndpoint(address, TimeSpan.Zero);
+
+        guard.IsBannedOrBlacklisted(address).Should().BeFalse();
+    }
+
+    [Fact]
+    public void IsBannedOrBlacklisted_ForExemptLoopbackWithBan_ReturnsFalseLikeTryAccept()
+    {
+        using ConnectionGuard guard = new(new ConnectionQuotaOptions { MaxConnectionsPerIpAddress = 10, ExemptLoopback = true });
+        IPAddress address = IPAddress.Parse("127.0.0.42");
+        guard.BanEndpoint(address, TimeSpan.FromHours(1));
+
+        guard.IsBannedOrBlacklisted(address).Should().BeFalse();
+        guard.TryAccept(new IPEndPoint(address, 12345)).Should().BeTrue("an exempt loopback address is not held to bans");
+    }
+
+    [Fact]
     public void TryAccept_WhenIpBlacklistedInFile_ReturnsFalse()
     {
         using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
