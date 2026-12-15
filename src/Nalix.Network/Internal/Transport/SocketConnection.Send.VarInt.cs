@@ -257,6 +257,11 @@ internal sealed partial class SocketConnection
             {
                 return SendResult.Aborted;
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Let the caller tell its own cancellation apart from the send timeout, and both from a failure.
+                throw;
+            }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
                 return SendResult.Failed;
