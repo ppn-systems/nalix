@@ -23,6 +23,9 @@ public sealed partial class InstanceManager
         public readonly RuntimeTypeHandle P4;
         public readonly RuntimeTypeHandle Target;
 
+        // Types of the arguments after the fifth; null when there are five or fewer.
+        private readonly RuntimeTypeHandle[]? _rest;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public ActivatorKey(Type t, object?[]? args)
         {
@@ -30,6 +33,7 @@ public sealed partial class InstanceManager
             Arity = args?.Length ?? 0;
 
             P0 = default; P1 = default; P2 = default; P3 = default; P4 = default;
+            _rest = null;
             if (Arity > 0)
             {
                 P0 = (args![0]?.GetType() ?? typeof(object)).TypeHandle;
@@ -54,6 +58,15 @@ public sealed partial class InstanceManager
             {
                 P4 = (args![4]?.GetType() ?? typeof(object)).TypeHandle;
             }
+
+            if (Arity > 5)
+            {
+                _rest = new RuntimeTypeHandle[Arity - 5];
+                for (int i = 0; i < _rest.Length; i++)
+                {
+                    _rest[i] = (args![i + 5]?.GetType() ?? typeof(object)).TypeHandle;
+                }
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -64,7 +77,31 @@ public sealed partial class InstanceManager
                && P2.Equals(other.P2)
                && P3.Equals(other.P3)
                && P4.Equals(other.P4)
-               && Arity == other.Arity;
+               && Arity == other.Arity
+               && REST_EQUALS(_rest, other._rest);
+
+        private static bool REST_EQUALS(RuntimeTypeHandle[]? a, RuntimeTypeHandle[]? b)
+        {
+            if (ReferenceEquals(a, b))
+            {
+                return true;
+            }
+
+            if (a is null || b is null || a.Length != b.Length)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (!a[i].Equals(b[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
 
         public override bool Equals(object? obj)
             => obj is ActivatorKey k && this.Equals(k);
@@ -80,6 +117,14 @@ public sealed partial class InstanceManager
             hc.Add(P2);
             hc.Add(P3);
             hc.Add(P4);
+            if (_rest is not null)
+            {
+                foreach (RuntimeTypeHandle handle in _rest)
+                {
+                    hc.Add(handle);
+                }
+            }
+
             return hc.ToHashCode();
         }
     }
