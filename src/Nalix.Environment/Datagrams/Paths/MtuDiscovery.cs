@@ -83,6 +83,14 @@ internal sealed class MtuDiscovery
 
     public void OnProbeLost(long now, long smoothedRtt)
     {
+        // Only the probe of the current search counts. One sent before a black-hole fallback (which cleared
+        // _inFlight) is usually declared lost after it: counted, it overrode the raise delay with a probe at once,
+        // and during the blackout three such losses stopped the search, capping the MTU for the rest of the session.
+        if (!_inFlight)
+        {
+            return;
+        }
+
         _inFlight = false;
         if (++_attempts >= MaxProbeAttempts)
         {
