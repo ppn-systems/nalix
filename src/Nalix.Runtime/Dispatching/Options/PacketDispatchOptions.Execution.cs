@@ -439,8 +439,13 @@ public sealed partial class PacketDispatchOptions<TPacket>
         PacketContext<TPacket> context, Exception exception)
     {
         // Connection teardown is expected during shutdown or remote disconnect, so do not
-        // spam logs or send protocol failures for those paths.
-        bool teardownException = IsConnectionTeardownException(exception);
+        // spam logs or send protocol failures for those paths. A cancelled dispatch token never
+        // reaches this method (the callers rethrow it), so an OperationCanceledException here was
+        // raised by the handler itself: it only means teardown once the connection has closed.
+        // Otherwise it is a handler failure, and the client must get its FAIL (TIMEOUT) reply.
+        bool teardownException = exception is OperationCanceledException
+            ? context.Connection.IsDisposed
+            : IsConnectionTeardownException(exception);
         if (teardownException)
         {
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))

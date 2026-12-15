@@ -8,7 +8,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
+using Nalix.Codec.ProtocolFrames;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
 using Nalix.Runtime.Tests.TestSupport;
@@ -157,6 +159,71 @@ public sealed class PacketDispatchOptionsTests
         {
             connection.Dispose();
         }
+    }
+
+    /// <summary>
+    /// An <see cref="OperationCanceledException"/> the handler raises on its own (for example an inner operation
+    /// that timed out) while neither the dispatch nor the connection is shutting down is a handler failure, not a
+    /// teardown: the client must get the TIMEOUT FAIL reply instead of waiting for its own request timeout.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerThrowsOwnCancellation_SendsTimeoutFailReply(bool handlerFailsAsynchronously)
+    {
+        Exception? observedException = null;
+        PacketDispatchOptions<TestPacket> options = new PacketDispatchOptions<TestPacket>()
+            .WithErrorHandling((ex, _) => observedException = ex);
+
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(async (_, _) =>
+        {
+            if (handlerFailsAsynchronously)
+            {
+                await Task.Yield();
+            }
+
+            throw new OperationCanceledException("inner operation timed out");
+        });
+
+        FakeConnection connection = new();
+        try
+        {
+            using CancellationTokenSource dispatchCts = new();
+            await options.ExecuteResolvedHandlerAsync(
+                descriptor, new TestPacket(), connection, encryptedOnWire: false, dispatchCts.Token).AsTask();
+
+            observedException.Should().BeOfType<OperationCanceledException>();
+            connection.FakeTcp.SentMessages.Should().ContainSingle(
+                "a cancellation raised by the handler itself must still produce the FAIL reply the client is waiting for");
+            Directive reply = Directive.Deserialize(connection.FakeTcp.SentMessages[0]);
+            reply.Reason.Should().Be(ProtocolReason.TIMEOUT);
+        }
+        finally
+        {
+            connection.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A cancellation raised once the connection is already disposed is part of the connection's teardown, so no
+    /// FAIL reply is attempted for it.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerCancelsAfterConnectionDisposed_SendsNoReply()
+    {
+        FakeConnection connection = new();
+        PacketDispatchOptions<TestPacket> options = new();
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(async (_, _) =>
+        {
+            await Task.Yield();
+            connection.Dispose();
+            throw new OperationCanceledException("connection closed");
+        });
+
+        await options.ExecuteResolvedHandlerAsync(
+            descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+        connection.FakeTcp.SentMessages.Should().BeEmpty();
     }
 
     /// <summary>
