@@ -121,6 +121,37 @@ public sealed partial class PacketBaseLengthTests
     }
 
     [Fact]
+    public void Deserialize_WhenPacketContainsHalf_ReturnsTheSerializedValue()
+    {
+        HalfPacket packet = new() { Value = (Half)1.5 };
+
+        byte[] bytes = packet.Serialize();
+        HalfPacket result = HalfPacket.Deserialize(bytes);
+
+        Assert.Equal(bytes.Length, packet.Length);
+        Assert.NotNull(result);
+        Assert.Equal((Half)1.5, result.Value);
+    }
+
+    [Fact]
+    public void Length_WhenPacketContainsInt128AndUInt128_MatchesSerializedByteCount()
+    {
+        WideIntegerPacket packet = new() { Signed = Int128.MinValue, Unsigned = UInt128.MaxValue };
+
+        byte[] bytes = packet.Serialize();
+        Assert.Equal(bytes.Length, packet.Length);
+
+        byte[] buffer = new byte[packet.Length];
+        int written = packet.Serialize(buffer);
+        Assert.Equal(packet.Length, written);
+
+        WideIntegerPacket result = WideIntegerPacket.Deserialize(buffer);
+        Assert.NotNull(result);
+        Assert.Equal(Int128.MinValue, result.Signed);
+        Assert.Equal(UInt128.MaxValue, result.Unsigned);
+    }
+
+    [Fact]
     public void Length_WhenPacketContainsList_MatchesSerializedByteCount()
     {
         ListPacket packet = new()
@@ -319,6 +350,25 @@ public sealed partial class PacketBaseLengthTests
         public static ushort StaticOpCode => 9999;
         [SerializeDynamicSize(64)]
         public string Message { get; set; } = string.Empty;
+    }
+
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Sequential)]
+    internal sealed partial class HalfPacket : PacketBase<HalfPacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 9999;
+        public Half Value { get; set; }
+    }
+
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Sequential)]
+    internal sealed partial class WideIntegerPacket : PacketBase<WideIntegerPacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 9999;
+        [SerializeOrder(0)]
+        public Int128 Signed { get; set; }
+        [SerializeOrder(1)]
+        public UInt128 Unsigned { get; set; }
     }
 }
 
