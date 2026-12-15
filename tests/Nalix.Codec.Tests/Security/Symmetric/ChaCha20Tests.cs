@@ -135,6 +135,36 @@ public sealed class ChaCha20Tests
         _ = Assert.ThrowsAny<CipherException>(() => cipher.GenerateKeyBlock(block));
     }
 
+    [Fact]
+    public void GenerateKeyBlock_AfterCounterOverflow_KeepsThrowingCipherException()
+    {
+        byte[] key = SequentialBytes(ChaCha20.KeySize);
+        byte[] nonce = SequentialBytes(ChaCha20.NonceSize);
+        byte[] block = new byte[ChaCha20.BlockSize];
+
+        ChaCha20 cipher = new(key, nonce, uint.MaxValue);
+
+        _ = Assert.ThrowsAny<CipherException>(() => cipher.GenerateKeyBlock(block));
+
+        // A wrapped counter would hand out the keystream of block 0 again (key/nonce reuse).
+        _ = Assert.ThrowsAny<CipherException>(() => cipher.GenerateKeyBlock(block));
+    }
+
+    [Fact]
+    public void Encrypt_AfterCounterOverflow_KeepsThrowingCipherException()
+    {
+        byte[] key = SequentialBytes(ChaCha20.KeySize);
+        byte[] nonce = SequentialBytes(ChaCha20.NonceSize);
+        byte[] plaintext = new byte[ChaCha20.BlockSize];
+        byte[] ciphertext = new byte[plaintext.Length];
+
+        ChaCha20 cipher = new(key, nonce, uint.MaxValue);
+
+        _ = Assert.ThrowsAny<CipherException>(() => cipher.Encrypt(plaintext, ciphertext));
+        _ = Assert.ThrowsAny<CipherException>(() => cipher.Encrypt(plaintext, ciphertext));
+        Assert.All(ciphertext, b => Assert.Equal(0, b));
+    }
+
     /// <summary>
     /// RFC 8439 Appendix A.1, Test Vector #1: all-zero key/nonce, block counter 0.
     /// </summary>
