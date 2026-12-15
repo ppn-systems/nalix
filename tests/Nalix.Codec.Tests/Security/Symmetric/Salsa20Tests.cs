@@ -169,6 +169,36 @@ public sealed class Salsa20Tests
     }
 
     [Fact]
+    public void Encrypt_WhenBlockCounterWouldWrap_ThrowsCipherException()
+    {
+        byte[] key = SequentialBytes(32);
+        byte[] nonce = SequentialBytes(Salsa20.NonceSize);
+        byte[] plaintext = new byte[65];
+        byte[] ciphertext = new byte[plaintext.Length];
+
+        // The second block would run at counter 0 again and reuse its keystream.
+        _ = Assert.Throws<CipherException>(() => Salsa20.Encrypt(key, nonce, ulong.MaxValue, plaintext, ciphertext));
+        Assert.All(ciphertext, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Encrypt_WhenLastBlockUsesMaxCounter_Succeeds()
+    {
+        byte[] key = SequentialBytes(32);
+        byte[] nonce = SequentialBytes(Salsa20.NonceSize);
+        byte[] plaintext = new byte[64];
+        byte[] ciphertext = new byte[plaintext.Length];
+        byte[] previous = new byte[128];
+        byte[] previousCiphertext = new byte[previous.Length];
+
+        int written = Salsa20.Encrypt(key, nonce, ulong.MaxValue, plaintext, ciphertext);
+        _ = Salsa20.Encrypt(key, nonce, ulong.MaxValue - 1, previous, previousCiphertext);
+
+        Assert.Equal(plaintext.Length, written);
+        Assert.Equal(previousCiphertext.AsSpan(64).ToArray(), ciphertext);
+    }
+
+    [Fact]
     public void Decrypt_WhenDestinationIsTooSmall_ThrowsArgumentException()
     {
         byte[] key = SequentialBytes(32);

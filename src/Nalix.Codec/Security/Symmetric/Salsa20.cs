@@ -119,6 +119,15 @@ public static class Salsa20
         System.Span<byte> output)
     {
         int blockCount = (input.Length + 63) / 64;
+
+        // The 64-bit block counter must not wrap inside one call: the block after 2^64 - 1 would reuse the
+        // keystream of block 0 for the same key and nonce.
+        if (blockCount > 0 && (ulong)(blockCount - 1) > ulong.MaxValue - counter)
+        {
+            throw new Nalix.Abstractions.Exceptions.CipherException(
+                $"Salsa20 block counter overflow: {blockCount} blocks starting at counter {counter} exceed the 64-bit counter.");
+        }
+
         System.Span<byte> keystream = stackalloc byte[64];
 
         for (int i = 0; i < blockCount; i++)
