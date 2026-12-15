@@ -46,6 +46,37 @@ public sealed class TraversalClientReflectorBindingTests
         Assert.Equal(OwnToken, token);
     }
 
+    [Fact]
+    public async Task ConnectAsync_WhenNoSocketCanBeOpenedForTheCandidate_FallsBackToTheReflector()
+    {
+        using UdpClient reflector = new(new IPEndPoint(IPAddress.Loopback, 0));
+        FakeTraversalSession session = new();
+        TraversalClient client = new(session);
+
+        session.OnSend = packet =>
+        {
+            switch (packet)
+            {
+                case PeerSignal request when request.Type == SignalType.Request:
+                    // A link-local IPv6 address carries no scope id here, so the client cannot open a socket to it:
+                    // a host without IPv6 cannot create the socket, and one with IPv6 refuses to connect it.
+                    session.Deliver(CreateCandidateOffer(request.TargetPeerId, IPAddress.Parse("fe80::1"), 9));
+                    break;
+
+                case ReflectorInit init:
+                    session.Deliver(new ReflectorAllocated { ReflectorToken = OwnToken, Success = true, PeerId = TargetPeerId, RequestNonce = init.RequestNonce });
+                    break;
+            }
+        };
+
+        using TraversalSocket socket = await client.ConnectAsync(
+            TargetPeerId,
+            (IPEndPoint)reflector.Client.LocalEndPoint!,
+            TimeSpan.FromSeconds(30));
+
+        Assert.True(socket.IsReflected);
+    }
+
     /// <summary>
     /// Runs ConnectAsync through the reflector fallback. <paramref name="answersFor"/> receives the ReflectorInit the client
     /// sent and returns the inbound allocations delivered, in order, before the client's wait completes.
@@ -87,13 +118,13 @@ public sealed class TraversalClientReflectorBindingTests
     }
 
     private static PeerSignal CreateCandidateOffer(ulong targetPeerId, UdpClient candidate)
+        // An IPv4-mapped IPv6 address (::ffff:127.0.0.1).
+        => CreateCandidateOffer(targetPeerId, IPAddress.Loopback.MapToIPv6(), (ushort)((IPEndPoint)candidate.Client.LocalEndPoint!).Port);
+
+    private static PeerSignal CreateCandidateOffer(ulong targetPeerId, IPAddress ipv6, ushort port)
     {
-        // An IPv4-mapped IPv6 address (::ffff:127.0.0.1), split into the two halves PeerSignal carries.
-        byte[] address = new byte[16];
-        address[10] = 0xFF;
-        address[11] = 0xFF;
-        address[12] = 127;
-        address[15] = 1;
+        // The address split into the two halves PeerSignal carries.
+        byte[] address = ipv6.GetAddressBytes();
 
         return new PeerSignal
         {
@@ -101,7 +132,7 @@ public sealed class TraversalClientReflectorBindingTests
             TargetPeerId = targetPeerId,
             AddressLow = BinaryPrimitives.ReadUInt64LittleEndian(address),
             AddressHigh = BinaryPrimitives.ReadUInt64LittleEndian(address.AsSpan(8)),
-            Port = (ushort)((IPEndPoint)candidate.Client.LocalEndPoint!).Port,
+            Port = port,
         };
     }
 }
