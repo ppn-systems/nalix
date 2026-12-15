@@ -101,6 +101,24 @@ public sealed class RpcClientGeneratorTests
         });
     }
 
+    [Fact]
+    public async Task GeneratedClient_SendWithEncryptingOptions_ForwardsEncryptToSendAsync()
+    {
+        using var session = new CancellationSpySession();
+        ITestRpcService client = session.CreateRpcClient<ITestRpcService>();
+        TestRpcRequest request = Activator.CreateInstance<TestRpcRequest>();
+        Nalix.SDK.Options.RequestOptions encrypting = Nalix.SDK.Options.RequestOptions.Default.WithEncrypt();
+
+        await client.PingWithOptionsAsync(request, encrypting);
+        Assert.True(session.LastEncrypt);
+
+        await client.TaskPingWithOptionsAsync(request, encrypting);
+        Assert.True(session.LastEncrypt);
+
+        await client.TaskPingWithOptionsAsync(request, encrypting, encrypt: false);
+        Assert.False(session.LastEncrypt);
+    }
+
     private sealed class CancellationSpySession : TransportSession
     {
         public CancellationToken LastCancellationToken { get; private set; }

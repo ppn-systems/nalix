@@ -277,4 +277,39 @@ public sealed class RpcClientGeneratorTests
         GeneratorDriverHarness.AssertNoCompileErrors(result);
         Assert.Equal(2, result.GeneratedSources.Length);
     }
+
+    [Fact]
+    public void Generate_SendOnlyMethodWithRequestOptions_ForwardsOptionsEncrypt()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.SDK.Options;
+
+            namespace GenHarness.Rpc.SendOptions;
+
+            public sealed class NoticeReq : Nalix.Codec.DataFrames.PacketBase<NoticeReq>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0401;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            [RpcService]
+            public interface INoticeService
+            {
+                ValueTask NotifyAsync(NoticeReq request, RequestOptions? options);
+                Task NotifyOverrideAsync(NoticeReq request, RequestOptions? options, bool? encrypt = null);
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
+        Assert.Contains("return new ValueTask(_session.SendAsync(request, encrypt: options?.Encrypt, ct: default));", generated.Text);
+        Assert.Contains("return _session.SendAsync(request, encrypt: encrypt ?? options?.Encrypt, ct: default);", generated.Text);
+    }
 }
