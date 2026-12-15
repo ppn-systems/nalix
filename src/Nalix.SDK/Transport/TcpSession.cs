@@ -548,7 +548,7 @@ public class TcpSession : TransportSession
     /// <inheritdoc/>
     private protected override async Task FaultFromKeepAliveAsync(Exception ex)
     {
-        this.OnError?.Invoke(this, ex);
+        this.DispatchEvent(this.OnError, ex);
         await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true).ConfigureAwait(false);
     }
 

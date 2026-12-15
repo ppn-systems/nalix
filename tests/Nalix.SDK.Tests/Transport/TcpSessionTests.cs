@@ -189,6 +189,50 @@ public sealed class TcpSessionTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task KeepAlive_WhenFaultedWithDispatcher_RaisesOnErrorThroughDispatcherAndDisconnects()
+    {
+        int port = TestEnvironment.GetFreePort();
+        TcpListener listener = new(IPAddress.Loopback, port);
+        listener.Start();
+
+        try
+        {
+            AsyncCaptureDispatcher dispatcher = new();
+            using TcpSession session = new(new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = (ushort)port,
+                KeepAliveIntervalMillis = 100,
+                KeepAliveTimeoutMillis = 100,
+                KeepAliveMissThreshold = 1,
+                Dispatcher = dispatcher
+            });
+
+            // A handler that only works on the dispatcher's thread (a UI handler, for example) throws when it is
+            // called anywhere else; the keepalive fault must still tear the connection down.
+            session.OnError += (_, _) => throw new InvalidOperationException("handler-error");
+
+            TaskCompletionSource<Exception> disconnectedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.OnDisconnected += (_, ex) => disconnectedTcs.TrySetResult(ex);
+
+            Task<Socket> acceptTask = listener.AcceptSocketAsync(TestContext.Current.CancellationToken).AsTask();
+            await session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+            using Socket blackholeServer = await acceptTask;
+
+            Exception ex = await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.NotNull(ex);
+            Assert.False(session.IsConnected);
+
+            await dispatcher.DrainAsync();
+            Assert.Contains(dispatcher.Errors, e => e.Message == "handler-error");
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
     private static async Task<ushort> ReadSequenceIdAsync(Socket socket)
     {
         byte[] lengthBuf = new byte[2];
