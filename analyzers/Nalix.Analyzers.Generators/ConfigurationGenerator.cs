@@ -405,6 +405,9 @@ public class ConfigurationGenerator : IIncrementalGenerator
         // ── CopyPropertiesTo ──
         _ = sb.AppendLine($"{i}protected override void CopyPropertiesTo(global::{KnownNames.ConfigurationBindingNamespace}.{KnownNames.ConfigurationLoader} other)");
         _ = sb.AppendLine($"{i}{{");
+        // Only this class's own properties are listed here; an inherited configuration class binds, copies and
+        // validates its own, so chain to it (ConfigurationLoader's versions are empty).
+        _ = sb.AppendLine($"{i}    base.CopyPropertiesTo(other);");
         _ = sb.AppendLine($"{i}    if (other is {model.Name} t)");
         _ = sb.AppendLine($"{i}    {{");
         foreach (ConfigPropertyModel p in model.Properties)
@@ -418,6 +421,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
         // ── BindProperties ──
         _ = sb.AppendLine($"{i}protected override void BindProperties(global::{KnownNames.ConfigurationBindingNamespace}.IniConfig configFile, string section)");
         _ = sb.AppendLine($"{i}{{");
+        _ = sb.AppendLine($"{i}    base.BindProperties(configFile, section);");
 
         if (!string.IsNullOrEmpty(model.SectionComment))
         {
@@ -480,6 +484,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
         _ = sb.AppendLine($"{i}/// </summary>");
         _ = sb.AppendLine($"{i}protected override void ValidateDataAnnotations()");
         _ = sb.AppendLine($"{i}{{");
+        _ = sb.AppendLine($"{i}    base.ValidateDataAnnotations();");
         foreach (ConfigPropertyModel p in model.Properties)
         {
             foreach (string snippet in p.ValidationSnippets)
