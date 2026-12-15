@@ -384,14 +384,20 @@ public sealed partial class DatagramConnection :
         if (pending > s_callbackOptions.MaxPerConnectionPendingPackets)
         {
             _ = Interlocked.Decrement(ref backing.PendingProcessCallbacks);
-            lease.Dispose();
             this.IncrementPacketsDropped();
 
             if (s_callbackOptions.OverflowPolicy == NetworkOverflowPolicy.Disconnect)
             {
                 this.Disconnect("Exceeded MaxPerConnectionPendingPackets threshold.");
             }
+            else
+            {
+                // As the stream connections do: let the protocol answer the dropped request instead of the
+                // client waiting for a reply that never comes (the engine has already acknowledged the datagram).
+                Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
+            }
 
+            lease.Dispose();
             return;
         }
 
@@ -403,6 +409,7 @@ public sealed partial class DatagramConnection :
             ((IPooledConnectContextPool)this).ReleasePendingPacket();
             _ = args.ExchangeLease(null);
             args.Dispose();
+            Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
             lease.Dispose();
         }
     }

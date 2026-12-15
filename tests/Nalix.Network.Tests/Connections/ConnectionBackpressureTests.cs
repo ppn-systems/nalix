@@ -10,14 +10,20 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Abstractions.Primitives;
+using Nalix.Abstractions.Security;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Memory;
+using Nalix.Environment.Options;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Memory.Buffers;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Network.Connections;
+using Nalix.Network.Listeners.Datagram;
 using Nalix.Network.Options;
+using NSubstitute;
 using TransportAsyncCallback = Nalix.Network.Internal.Transport.AsyncCallback;
 
 namespace Nalix.Network.Tests.Connections;
@@ -108,6 +114,68 @@ public sealed class ConnectionBackpressureTests
     }
 
     [Fact]
+    public void OnEngineMessage_WhenPerConnectionBudgetIsFull_ReportsRejectedFrame()
+    {
+        EnsureRegistered();
+        NetworkCallbackOptions options = ConfigurationManager.Instance.Get<NetworkCallbackOptions>();
+
+        using ConnectionHub hub = new();
+        using DatagramListener listener = new(0, Substitute.For<IProtocol>(), hub, Substitute.For<IDatagramProtectionFactory>());
+        using DatagramConnection connection = NewDatagramConnection(listener);
+        using BlockingProcessor processor = new();
+        connection.MessageProcessing += processor.ProcessFrame;
+
+        for (int i = 0; i < options.MaxPerConnectionPendingPackets; i++)
+        {
+            connection.OnEngineMessage(BufferLease.CopyFrom([0, 0]));
+        }
+
+        connection.OnEngineMessage(BufferLease.CopyFrom([5, 4, 3]));
+
+        _ = processor.Rejected.Should().ContainSingle().Which.Should().Equal(5, 4, 3);
+    }
+
+    [Fact]
+    public async Task OnEngineMessage_WhenPerAddressBudgetIsFull_ReportsRejectedFrame()
+    {
+        EnsureRegistered();
+        NetworkCallbackOptions options = ConfigurationManager.Instance.Get<NetworkCallbackOptions>();
+
+        // Callbacks a previous test queued still hold their address's slots until they run.
+        await WaitForIdleDispatcherAsync();
+
+        int previousPerIp = options.MaxPendingPerIp;
+        int previousPerConnection = options.MaxPerConnectionPendingPackets;
+        options.MaxPendingPerIp = 1;
+        options.MaxPerConnectionPendingPackets = 1024;
+
+        try
+        {
+            using ConnectionHub hub = new();
+            using DatagramListener listener = new(0, Substitute.For<IProtocol>(), hub, Substitute.For<IDatagramProtectionFactory>());
+            using DatagramConnection connection = NewDatagramConnection(listener);
+            using BlockingProcessor processor = new();
+            connection.MessageProcessing += processor.ProcessFrame;
+
+            List<byte[]> sent = [];
+            for (int i = 0; i < 1000 && processor.Rejected.Count == 0; i++)
+            {
+                byte[] frame = BitConverter.GetBytes(i);
+                sent.Add(frame);
+                connection.OnEngineMessage(BufferLease.CopyFrom(frame));
+            }
+
+            _ = processor.Rejected.Should().ContainSingle("the per-address budget must fill while callbacks are queued")
+                .Which.Should().Equal(sent[^1]);
+        }
+        finally
+        {
+            options.MaxPendingPerIp = previousPerIp;
+            options.MaxPerConnectionPendingPackets = previousPerConnection;
+        }
+    }
+
+    [Fact]
     public void TriggerProcessEvent_WhenPerConnectionBudgetIsFull_ReportsRejectedFrame()
     {
         EnsureRegistered();
@@ -126,6 +194,12 @@ public sealed class ConnectionBackpressureTests
         connection.TriggerProcessEvent(BufferLease.CopyFrom([3, 2, 1]));
 
         _ = processor.Rejected.Should().ContainSingle().Which.Should().Equal(3, 2, 1);
+    }
+
+    private static DatagramConnection NewDatagramConnection(DatagramListener listener)
+    {
+        DatagramIdentity identity = new("u1", PermissionLevel.ESTABLISHED, CipherSuiteType.Chacha20Poly1305, Bytes32.Zero, 1UL);
+        return new DatagramConnection(listener, 99UL, Substitute.For<IDatagramProtection>(), new DatagramEngineOptions(), s_extractor, in identity);
     }
 
     private static async Task WaitForIdleDispatcherAsync()
