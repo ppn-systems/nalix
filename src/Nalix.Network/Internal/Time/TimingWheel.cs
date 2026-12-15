@@ -917,6 +917,30 @@ internal sealed class TimingWheel : IActivatable
     /// pool-reset (<c>Conn != null</c>) back to the pool.
     /// Called on <see cref="Deactivate"/> after the loop has been cancelled.
     /// </summary>
+    /// <summary>
+    /// Clears the wheel state of a connection whose task is being drained, as <see cref="Unregister"/> would.
+    /// The connection may stay open (a listener can stop without closing its connections): it must not keep
+    /// pointing at a task that is going back to the pool, or a later <see cref="Unregister"/> would remove
+    /// whichever connection re-rented that task, and <see cref="Register"/> would treat it as still monitored.
+    /// </summary>
+    private void RELEASE_DRAINED_REGISTRATION(ITimeoutTrackedConnection conn, TimeoutTask task)
+    {
+        Lock syncLock = _connectionLocks[conn.ConnectionId.GetHashCode() & 255];
+        lock (syncLock)
+        {
+            if (!conn.IsRegisteredInWheel || !ReferenceEquals(conn.TimeoutTask, task))
+            {
+                return;
+            }
+
+            conn.IsRegisteredInWheel = false;
+            conn.TimeoutTask = null;
+            conn.TimeoutVersion++;
+            conn.ConnectionClosed -= this.OnConnectionClosed;
+            _ = Interlocked.Decrement(ref _registeredCount);
+        }
+    }
+
     private void DRAIN_AND_RELEASE_ALL_BUCKETS()
     {
         for (int i = 0; i < _wheel.Length; i++)
@@ -929,8 +953,9 @@ internal sealed class TimingWheel : IActivatable
                 // Only return tasks that still own a live connection reference.
                 // Tasks already returned by the loop or a concurrent path have Conn
                 // cleared, so they should be ignored here.
-                if (task.Conn is not null)
+                if (task.Conn is ITimeoutTrackedConnection conn)
                 {
+                    this.RELEASE_DRAINED_REGISTRATION(conn, task);
                     s_pool.Return(task);
                 }
 
