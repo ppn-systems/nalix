@@ -60,7 +60,18 @@ public sealed class TunnelSession : IAsyncDisposable
         }
 
         Socket consumerSocket = consumerSocketTransport.Unwrap();
-        Socket providerSocket = providerSocketTransport.Unwrap();
+        Socket providerSocket;
+
+        try
+        {
+            providerSocket = providerSocketTransport.Unwrap();
+        }
+        catch
+        {
+            // The consumer socket is detached from its connection now, so disposing the connection would not close it.
+            consumerSocket.Dispose();
+            throw;
+        }
 
         // Start bi-directional piping and recover stolen data
         _pipeTask = this.StartTunnelAndCleanupAsync(consumerSocket, providerSocket, providerDataConnection);
