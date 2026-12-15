@@ -507,11 +507,11 @@ public sealed partial class PacketHandlerGenerator
 
         foreach (string container in controller.ContainingTypes)
         {
-            _ = sb.AppendLine($"    partial class {container}");
+            _ = sb.AppendLine($"    partial {container}");
             _ = sb.AppendLine("    {");
         }
 
-        _ = sb.AppendLine($"    partial class {controller.Name}");
+        _ = sb.AppendLine($"    partial {controller.Keyword} {controller.Name}");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
         _ = sb.AppendLine("        internal static void __InitializeDependencies()");

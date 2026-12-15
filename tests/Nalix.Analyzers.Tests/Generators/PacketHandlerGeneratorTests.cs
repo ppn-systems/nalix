@@ -125,6 +125,41 @@ public sealed class PacketHandlerGeneratorTests
             text);
     }
 
+    [Theory]
+    [InlineData("public partial struct Outer\n{", "partial struct Outer")]
+    [InlineData("public partial record Outer\n{", "partial record Outer")]
+    [InlineData("public partial record struct Outer\n{", "partial record struct Outer")]
+    [InlineData("public partial interface IOuter\n{", "partial interface IOuter")]
+    public void Generate_InjectedControllerNestedInNonClassType_ReopensWithMatchingKeyword(string containerOpen, string expectedOpener)
+    {
+        string text = GeneratedInjectPartial(InjectedController("namespace GenHarness.Handlers;", containerOpen, "}"));
+
+        Assert.Contains(expectedOpener, text);
+    }
+
+    [Fact]
+    public void Generate_InjectedRecordController_ReopensAsRecord()
+    {
+        string source = InjectedController("namespace GenHarness.Handlers;", "", "")
+            .Replace("public sealed partial class InjectedHandlers", "public sealed partial record InjectedHandlers", System.StringComparison.Ordinal);
+
+        string text = GeneratedInjectPartial(source);
+
+        Assert.Contains("partial record InjectedHandlers", text);
+    }
+
+    [Fact]
+    public void ControllerModel_DifferentKeywordOrContainerKind_IsNotEqual()
+    {
+        static PacketHandlerGenerator.ControllerModel Model(string keyword, string container) => new(
+            "global::GenHarness.Outer.Handlers", "Handlers", keyword, false, "GenHarness", "GenHarness",
+            [container], true, [], [], []);
+
+        Assert.Equal(Model("class", "struct Outer"), Model("class", "struct Outer"));
+        Assert.NotEqual(Model("record", "struct Outer"), Model("class", "struct Outer"));
+        Assert.NotEqual(Model("class", "class Outer"), Model("class", "struct Outer"));
+    }
+
     private static string Handler(string attributes) => $$"""
         using System.Threading.Tasks;
         using Nalix.Abstractions.Networking.Packets;
