@@ -158,6 +158,16 @@ public class ConfigurationGenerator : IIncrementalGenerator
             return default;
         }
 
+        // Every part of a partial class that has a base list reaches here. Build the model from the first such part
+        // only: a second, identical model would add the same hint name again, which throws and discards everything
+        // this generator produced for the compilation.
+        SyntaxReference firstPartWithBaseList = symbol.DeclaringSyntaxReferences
+            .First(static r => ((ClassDeclarationSyntax)r.GetSyntax()).BaseList != null);
+        if (!classDecl.GetLocation().Equals(Location.Create(firstPartWithBaseList.SyntaxTree, firstPartWithBaseList.Span)))
+        {
+            return default;
+        }
+
         bool isConfigLoader = false;
         INamedTypeSymbol? baseType = symbol.BaseType;
         while (baseType != null)

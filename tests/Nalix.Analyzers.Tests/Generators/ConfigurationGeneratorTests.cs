@@ -71,6 +71,41 @@ public sealed class ConfigurationGeneratorTests
     }
 
     [Fact]
+    public void Generate_ConfigSplitAcrossPartsWithBaseLists_EmitsBindingOnce()
+    {
+        const string source = """
+            using System;
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.Split;
+
+            public sealed partial class SplitConfig
+            {
+                public string Name { get; set; } = "split";
+            }
+
+            public sealed partial class SplitConfig : ConfigurationLoader
+            {
+                public int Port { get; set; } = 8080;
+            }
+
+            public sealed partial class SplitConfig : IComparable<SplitConfig>
+            {
+                public int CompareTo(SplitConfig? other) => 0;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains("this.Port = _v_Port.Value;", generated.Text);
+        Assert.Contains("this.Name = _v_Name;", generated.Text);
+    }
+
+    [Fact]
     public void Generate_ConfigInGlobalNamespace_OmitsNamespaceDeclaration()
     {
         const string source = """
