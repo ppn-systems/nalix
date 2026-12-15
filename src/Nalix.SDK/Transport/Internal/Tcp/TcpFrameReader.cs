@@ -90,7 +90,10 @@ internal sealed class TcpFrameReader : IDisposable
                         {
                             ushort totalLen = BinaryPrimitives.ReadUInt16LittleEndian(
                                 readBuffer.AsSpan(bufferedOffset, TcpSession.HeaderSize));
-                            if ((uint)totalLen < TcpSession.HeaderSize || totalLen > _options.BufferSize)
+                            // The read buffer always holds a whole frame (it is at least 64 KiB and the length
+                            // prefix is a ushort), so only the lower bound needs checking. BufferSize is the
+                            // socket buffer size, not a frame size limit.
+                            if (totalLen < TcpSession.HeaderSize)
                             {
                                 throw s_frameSizeExceeded;
                             }
