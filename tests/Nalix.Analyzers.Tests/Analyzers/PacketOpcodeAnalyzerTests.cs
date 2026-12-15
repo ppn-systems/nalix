@@ -221,6 +221,40 @@ public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
     }
 
     [Fact]
+    public async Task Analyze_InternalHandlersWithDuplicateOpcodes_ReportsNalix001()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+[PacketHandler]
+public sealed class DemoController
+{
+    [PacketOpcode(0x1201)]
+    [PacketPermission]
+    internal void HandleA(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context) { }
+
+    [PacketOpcode(0x1201)]
+    [PacketPermission]
+    internal void HandleB(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context) { }
+
+    private void Helper(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context) { }
+}
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX001", "NALIX001");
+    }
+
+    [Fact]
     public async Task Analyze_HandlerMissingPacketOpcode_ReportsNalix002()
     {
         const string source = """
