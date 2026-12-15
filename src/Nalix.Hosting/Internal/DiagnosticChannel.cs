@@ -67,6 +67,7 @@ internal sealed class DiagnosticChannel :
         [Environment.DiagnosticsEvents.Configuration.Failure] = LogLevel.Warning,
         [Environment.DiagnosticsEvents.Configuration.Reload] = LogLevel.Information,
         [Environment.DiagnosticsEvents.Configuration.PathChanged] = LogLevel.Information,
+        [Environment.DiagnosticsEvents.Configuration.ManualOverrideOverwritten] = LogLevel.Warning,
 
         // Environment.IO
         [Environment.DiagnosticsEvents.IO.Cleanup] = LogLevel.Debug,
