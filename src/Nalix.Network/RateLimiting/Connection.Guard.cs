@@ -268,7 +268,12 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 
         SocketEndpoint key = SocketEndpoint.FromIpAddress(address);
         long nowTicks = Clock.NowUtc().Ticks;
-        long banUntilTicks = nowTicks + duration.Ticks;
+
+        // Saturate at DateTime.MaxValue: an "effectively permanent" duration such as TimeSpan.MaxValue
+        // must not overflow into the past and silently lift the ban instead of applying it.
+        long banUntilTicks = duration.Ticks > DateTime.MaxValue.Ticks - nowTicks
+            ? DateTime.MaxValue.Ticks
+            : nowTicks + duration.Ticks;
 
         // Get the entry or create a new one if the IP address has never connected.
         ConnectionLimitEntry entry = _map.GetOrAdd(key, static _ => new ConnectionLimitEntry());

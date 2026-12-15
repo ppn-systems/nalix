@@ -362,6 +362,19 @@ public sealed class ConnectionGuardTests
     }
 
     [Fact]
+    public void BanEndpoint_WithMaxDuration_BansTheEndpoint()
+    {
+        ConnectionQuotaOptions options = new() { MaxConnectionsPerIpAddress = 10 };
+        using ConnectionGuard guard = new(options);
+        IPAddress address = GetUniqueIp();
+        IPEndPoint endpoint = new(address, 12345);
+
+        guard.BanEndpoint(address, TimeSpan.MaxValue);
+
+        guard.TryAccept(endpoint).Should().BeFalse("a TimeSpan.MaxValue ban is effectively permanent and must not overflow into the past");
+    }
+
+    [Fact]
     public void TryAccept_WhenIpBlacklistedInFile_ReturnsFalse()
     {
         using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
