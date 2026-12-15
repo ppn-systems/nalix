@@ -136,8 +136,10 @@ public sealed class WebSocketSessionTests
         Assert.NotNull(reported);
     }
 
-    [Fact]
-    public async Task SendAsync_WhenTheCallerHasCancelled_ThrowsOperationCanceledException()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SendAsync_WhenTheCallerHasCancelled_ThrowsOperationCanceledException(bool thenSwitch)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -164,8 +166,11 @@ public sealed class WebSocketSessionTests
             await cts.CancelAsync();
 
             // The caller's own cancellation is not a network failure: it surfaces as OperationCanceledException.
-            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => session.SendAsync(new Nalix.Codec.ProtocolFrames.Control(), cts.Token));
+            bool switched = false;
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => thenSwitch
+                ? session.SendThenSwitchAsync(new Nalix.Codec.ProtocolFrames.Control(), () => switched = true, cts.Token)
+                : session.SendAsync(new Nalix.Codec.ProtocolFrames.Control(), cts.Token));
+            Assert.False(switched);
             Assert.True(session.IsConnected);
         }
         finally

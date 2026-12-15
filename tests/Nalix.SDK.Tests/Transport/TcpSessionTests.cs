@@ -64,8 +64,10 @@ public sealed class TcpSessionTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task SendAsync_WhenTheCallerHasCancelled_ThrowsOperationCanceledException()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SendAsync_WhenTheCallerHasCancelled_ThrowsOperationCanceledException(bool thenSwitch)
     {
         int port = TestEnvironment.GetFreePort();
         TcpListener listener = new(IPAddress.Loopback, port);
@@ -83,7 +85,11 @@ public sealed class TcpSessionTests : IDisposable
 
             // The caller's own cancellation is not a network failure: it surfaces as OperationCanceledException,
             // and the connection, which nothing was written to, stays up.
-            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.SendAsync(new TimeSync(), cts.Token));
+            bool switched = false;
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => thenSwitch
+                ? client.SendThenSwitchAsync(new TimeSync(), () => switched = true, cts.Token)
+                : client.SendAsync(new TimeSync(), cts.Token));
+            Assert.False(switched);
             Assert.True(client.IsConnected);
         }
         finally
