@@ -108,6 +108,48 @@ public sealed class PacketHandlerGeneratorTests
         Assert.Contains("PacketRateLimitAttribute(5, 2) { PolicyId = \"auth\", HardLockoutSeconds = 900, MaxSoftViolations = 2 }", text);
     }
 
+    [Theory]
+    [InlineData("private InjectedService @event = null!;", "Instance.@event = ")]
+    [InlineData("private static InjectedService @class = null!;", "            @class = ")]
+    public void Generate_KeywordNamedInjectMember_EscapesIdentifier(string member, string expectedAssignment)
+    {
+        string source = $$"""
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Injection;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Handlers;
+
+            public sealed class InjectedService
+            {
+            }
+
+            [Packet]
+            public sealed partial class InjectPacket : PacketBase<InjectPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x00FD;
+            }
+
+            [PacketHandler("Harness")]
+            public sealed partial class InjectedHandlers
+            {
+                [Inject]
+                {{member}}
+
+                [PacketOpcode(0x00FE)]
+                public ValueTask<InjectPacket> HandleAsync(IPacketContext<InjectPacket> context) => default;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(
+            [new PacketHandlerGenerator(), new PacketSchemaGenerator(), new PacketRegistryGenerator()], source);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string text = Assert.Single(result.GeneratedSources.Where(static s => s.HintName.EndsWith("_Inject.g.cs", System.StringComparison.Ordinal))).Text;
+        Assert.Contains(expectedAssignment, text);
+    }
+
     [Fact]
     public void Generate_RateLimitFractionalBurst_IsInvariantCultureUnderCommaLocale()
     {

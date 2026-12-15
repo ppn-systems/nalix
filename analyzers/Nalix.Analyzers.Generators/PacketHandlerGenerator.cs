@@ -64,7 +64,7 @@ public sealed partial class PacketHandlerGenerator : IIncrementalGenerator
                 _ => ""
             };
             string prefix = member.IsStatic ? "" : "Instance.";
-            injectedAssignments.Add($"            {prefix}{member.Name} = global::Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<{typeName}>()!;");
+            injectedAssignments.Add($"            {prefix}{SerializationMember.AccessName(member)} = global::Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<{typeName}>()!;");
         }
 
         ImmutableArray<HandlerMethodModel>.Builder methods = ImmutableArray.CreateBuilder<HandlerMethodModel>();
