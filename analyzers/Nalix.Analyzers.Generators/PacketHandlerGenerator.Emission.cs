@@ -641,9 +641,10 @@ public sealed partial class PacketHandlerGenerator
 
         if (constant.Kind == TypedConstantKind.Array)
         {
-            string elementType = ((IArrayTypeSymbol)constant.Type!).ElementType.ToDisplayString();
+            // The fully qualified form keeps built-in types as keywords: "global::string" would not compile.
+            string elementType = ((IArrayTypeSymbol)constant.Type!).ElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             IEnumerable<string> elements = constant.Values.Select(RenderTypedConstant);
-            return $"new global::{elementType}[] {{ {string.Join(", ", elements)} }}";
+            return $"new {elementType}[] {{ {string.Join(", ", elements)} }}";
         }
 
         if (constant.Kind == TypedConstantKind.Enum)
@@ -653,7 +654,7 @@ public sealed partial class PacketHandlerGenerator
 
         if (constant.Kind == TypedConstantKind.Type)
         {
-            return $"typeof(global::{((ITypeSymbol)constant.Value!).ToDisplayString()})";
+            return $"typeof({((ITypeSymbol)constant.Value!).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})";
         }
 
         if (constant.Value is string s)
