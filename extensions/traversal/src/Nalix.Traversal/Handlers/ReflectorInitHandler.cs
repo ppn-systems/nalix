@@ -35,6 +35,27 @@ public sealed class ReflectorInitHandler
         ulong peerAId = context.Connection.ConnectionId;
         ulong peerBId = context.Packet.TargetPeerId;
 
+        // 1. The target must be another peer connected to this server. A session nobody else can join is
+        // never allocated, the same rule PeerSignalHandler applies before it relays a signal.
+        IConnection? targetConnection = peerBId == peerAId
+            ? null
+            : context.Connection.GetHub()?.GetConnection(peerBId);
+
+        if (targetConnection is null)
+        {
+            using PacketScope<ReflectorAllocated> failureScope = PacketFactory<ReflectorAllocated>.Acquire();
+            ReflectorAllocated failure = failureScope.Value;
+
+            failure.ReflectorToken = 0;
+            failure.Success = false;
+            failure.PeerId = peerBId;
+            failure.RequestNonce = context.Packet.RequestNonce;
+            failure.SequenceId = context.Packet.SequenceId;
+
+            await context.Sender.SendAsync(failure).ConfigureAwait(false);
+            return;
+        }
+
         // 2. Create Reflector Session (Bind lifecycle to requester's connection)
         ulong token = _manager.CreateSession(peerAId, peerBId, context.Connection);
 
@@ -52,27 +73,19 @@ public sealed class ReflectorInitHandler
         await context.Sender.SendAsync(response).ConfigureAwait(false);
 
         // 4. Notify PeerB (TargetPeerId) so they also know the ReflectorToken
-        IConnectionHub? hub = context.Connection.GetHub();
-        if (hub != null)
-        {
-            IConnection? targetConnection = hub.GetConnection(peerBId);
-            if (targetConnection != null)
-            {
-                using PacketScope<ReflectorAllocated> peerBScope = PacketFactory<ReflectorAllocated>.Acquire();
-                ReflectorAllocated peerBNotification = peerBScope.Value;
+        using PacketScope<ReflectorAllocated> peerBScope = PacketFactory<ReflectorAllocated>.Acquire();
+        ReflectorAllocated peerBNotification = peerBScope.Value;
 
-                peerBNotification.ReflectorToken = token;
-                peerBNotification.Success = true;
-                peerBNotification.PeerId = peerAId;
-                peerBNotification.RequestNonce = 0; // Server-initiated message, not an answer to a request
-                peerBNotification.SequenceId = 0; // Server-initiated message, no request sequence to match
+        peerBNotification.ReflectorToken = token;
+        peerBNotification.Success = true;
+        peerBNotification.PeerId = peerAId;
+        peerBNotification.RequestNonce = 0; // Server-initiated message, not an answer to a request
+        peerBNotification.SequenceId = 0; // Server-initiated message, no request sequence to match
 
-                await targetConnection.SendAsync(
-                    peerBNotification,
-                    enableEncrypt: true,
-                    context.CancellationToken).ConfigureAwait(false);
-            }
-        }
+        await targetConnection.SendAsync(
+            peerBNotification,
+            enableEncrypt: true,
+            context.CancellationToken).ConfigureAwait(false);
     }
 }
 

@@ -115,6 +115,11 @@ public sealed class ReflectorManager
 
     private readonly ConcurrentDictionary<ulong, ReflectorSession> _sessions = new();
 
+    /// <summary>
+    /// Gets the number of active sessions.
+    /// </summary>
+    internal int Count => _sessions.Count;
+
     public ulong CreateSession(ulong peerA, ulong peerB, IConnection requester)
     {
         ulong token;
