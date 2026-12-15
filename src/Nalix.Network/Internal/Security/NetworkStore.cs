@@ -46,8 +46,16 @@ internal static class NetworkStore
                         break;
                     }
 
+                    // '#' starts a comment anywhere on the line: the generated header's own examples carry
+                    // trailing comments ("10.0.0.0/8   # Matches ..."), and no IP or CIDR contains '#'.
+                    int commentStart = line.IndexOf('#', StringComparison.Ordinal);
+                    if (commentStart >= 0)
+                    {
+                        line = line[..commentStart];
+                    }
+
                     line = line.Trim();
-                    if (string.IsNullOrEmpty(line) || line.AsSpan().StartsWith('#'))
+                    if (line.Length == 0)
                     {
                         continue;
                     }
@@ -113,7 +121,7 @@ internal static class NetworkStore
                 writer.WriteLine($"# Nalix Connection Guard - {listDescription}");
                 writer.WriteLine($"# Generated at {DateTime.UtcNow:u}");
                 writer.WriteLine("# Each non-empty line must be a valid IP address or CIDR range.");
-                writer.WriteLine("# Empty lines and lines starting with '#' are ignored.");
+                writer.WriteLine("# Empty lines are ignored, and '#' starts a comment that runs to the end of the line.");
                 writer.WriteLine("#");
                 writer.WriteLine("# Format examples:");
                 writer.WriteLine("# ------------------------------------------------------------------------------");
