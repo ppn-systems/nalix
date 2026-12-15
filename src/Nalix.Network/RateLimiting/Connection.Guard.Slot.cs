@@ -215,7 +215,9 @@ public sealed partial class ConnectionGuard
                             entry.LastBanTimeTicks = nowTicks;
 
                             TimeSpan banDuration = this.CALCULATE_PROGRESSIVE_BAN_DURATION(entry.BanCount);
-                            long newBanUntilTicks = nowTicks + banDuration.Ticks;
+
+                            // Escalation only ever extends the ban: a longer ban already in force (manual or persisted) is kept.
+                            long newBanUntilTicks = Math.Max(Interlocked.Read(ref entry.BannedUntilTicks), nowTicks + banDuration.Ticks);
                             _ = Interlocked.Exchange(ref entry.BannedUntilTicks, newBanUntilTicks);
                             bannedUntil = newBanUntilTicks;
                             _banRepository.MarkDirty();
@@ -586,7 +588,9 @@ public sealed partial class ConnectionGuard
                             entry.LastBanTimeTicks = nowTicks;
 
                             TimeSpan banDuration = this.CALCULATE_PROGRESSIVE_BAN_DURATION(entry.BanCount);
-                            long newBanUntilTicks = nowTicks + banDuration.Ticks;
+
+                            // Escalation only ever extends the ban: a longer ban already in force (manual or persisted) is kept.
+                            long newBanUntilTicks = Math.Max(Interlocked.Read(ref entry.BannedUntilTicks), nowTicks + banDuration.Ticks);
                             _ = Interlocked.Exchange(ref entry.BannedUntilTicks, newBanUntilTicks);
                             bannedUntil = newBanUntilTicks; // Update local variable for the log call below
                             _banRepository.MarkDirty();

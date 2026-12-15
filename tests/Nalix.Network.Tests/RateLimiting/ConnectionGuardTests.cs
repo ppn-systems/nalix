@@ -284,6 +284,43 @@ public sealed class ConnectionGuardTests
         entry.BannedUntilTicks.Should().BeGreaterThan(initialBannedUntil);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryAccept_WhenSpammingDuringLongerManualBan_KeepsTheManualBan(bool viaSocketEndpoint)
+    {
+        ConnectionQuotaOptions options = new()
+        {
+            MaxConnectionsPerIpAddress = 10,
+            MaxConnectionsPerWindow = 2,
+            ConnectionRateWindow = TimeSpan.FromSeconds(5)
+        };
+        using ConnectionGuard guard = new(options);
+        IPAddress address = GetUniqueIp();
+        IPEndPoint endpoint = new(address, 12345);
+        Nalix.Network.Internal.Transport.SocketEndpoint key = Nalix.Network.Internal.Transport.SocketEndpoint.FromIpAddress(address);
+
+        guard.BanEndpoint(address, TimeSpan.FromDays(30));
+
+        System.Reflection.FieldInfo? mapField = typeof(ConnectionGuard).GetField("_map", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        System.Collections.Concurrent.ConcurrentDictionary<Nalix.Network.Internal.Transport.SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = (System.Collections.Concurrent.ConcurrentDictionary<Nalix.Network.Internal.Transport.SocketEndpoint, ConnectionGuard.ConnectionLimitEntry>)mapField!.GetValue(guard)!;
+        map.TryGetValue(key, out ConnectionGuard.ConnectionLimitEntry? entry).Should().BeTrue();
+        long manualBannedUntil = entry!.BannedUntilTicks;
+
+        // Move the manual ban outside the escalation throttle window so spamming escalates the tier.
+        entry.LastBanTimeTicks -= TimeSpan.FromSeconds(6).Ticks;
+
+        for (int i = 0; i < 3; i++)
+        {
+            bool accepted = viaSocketEndpoint ? guard.TryAccept(key) : guard.TryAccept(endpoint);
+            accepted.Should().BeFalse();
+        }
+
+        entry.BanCount.Should().Be(1, "spamming during the ban escalates the progressive tier");
+        entry.BannedUntilTicks.Should().BeGreaterThanOrEqualTo(manualBannedUntil,
+            "escalating to the 1 minute tier must not shorten the 30 day ban already in force");
+    }
+
     [Fact]
     public void BanEndpoint_WithZeroDurationAfterPersistedBan_DoesNotRestoreBanAfterRestart()
     {
