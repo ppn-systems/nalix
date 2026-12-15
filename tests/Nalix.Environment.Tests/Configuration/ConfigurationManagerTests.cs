@@ -472,6 +472,51 @@ public sealed partial class ConfigurationManagerTests : IDisposable
     }
 
     [Fact]
+    public void Get_AfterInvalidFileIsFixed_ReturnsConfigurationInsteadOfTheEarlierFailure()
+    {
+        string filePath = this.WriteConfigFile(
+            "invalid-then-fixed.ini",
+            """
+            [ValidatedSample]
+            Number = 0
+            """);
+
+        using ConfigurationManager manager = this.CreateManager(filePath);
+
+        _ = Assert.Throws<ValidationException>(() => manager.Get<ValidatedSampleConfig>());
+
+        File.WriteAllText(
+            filePath,
+            """
+            [ValidatedSample]
+            Number = 8
+            """.ReplaceLineEndings(System.Environment.NewLine));
+        manager.ReloadAll();
+
+        ValidatedSampleConfig configuration = manager.Get<ValidatedSampleConfig>();
+
+        Assert.Equal(8, configuration.Number);
+        Assert.True(manager.IsLoaded<ValidatedSampleConfig>());
+    }
+
+    [Fact]
+    public void Get_WhenInitializationFails_DoesNotReportTheTypeAsLoaded()
+    {
+        string filePath = this.WriteConfigFile(
+            "invalid.ini",
+            """
+            [ValidatedSample]
+            Number = 0
+            """);
+
+        using ConfigurationManager manager = this.CreateManager(filePath);
+
+        _ = Assert.Throws<ValidationException>(() => manager.Get<ValidatedSampleConfig>());
+
+        Assert.False(manager.IsLoaded<ValidatedSampleConfig>());
+    }
+
+    [Fact]
     public void Remove_WhenConfigurationWasLoaded_RemovesItFromCache()
     {
         string filePath = this.WriteConfigFile(
@@ -724,6 +769,19 @@ public sealed partial class ConfigurationManagerTests : IDisposable
         /// Gets or sets the text value used by the test configuration.
         /// </summary>
         public string Message { get; set; } = string.Empty;
+    }
+
+    public sealed partial class ValidatedSampleConfig : ConfigurationLoader, IValidatableConfiguration
+    {
+        public int Number { get; set; } = 1;
+
+        public void Validate()
+        {
+            if (this.Number < 1)
+            {
+                throw new ValidationException("Number must be at least 1.");
+            }
+        }
     }
 
     /// <summary>

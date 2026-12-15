@@ -357,7 +357,17 @@ public sealed class ConfigurationManager : IDisposable
             }, LazyThreadSafetyMode.ExecutionAndPublication)
         );
 
-        return (TClass)lazy.Value;
+        try
+        {
+            return (TClass)lazy.Value;
+        }
+        catch
+        {
+            // An ExecutionAndPublication Lazy caches its factory's exception. Drop this entry so the next call
+            // retries (for example after the file was fixed) instead of rethrowing the same failure forever.
+            _ = context.ContainerDict.TryRemove(new System.Collections.Generic.KeyValuePair<Type, Lazy<ConfigurationLoader>>(typeof(TClass), lazy));
+            throw;
+        }
     }
 
     /// <summary>
