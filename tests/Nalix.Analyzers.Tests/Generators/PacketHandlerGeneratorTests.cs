@@ -136,6 +136,51 @@ public sealed class PacketHandlerGeneratorTests
     }
 
     [Fact]
+    public void Generate_CustomAttributeNegativeEnumArgument_ParenthesizesValue()
+    {
+        const string source = """
+            using System;
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Handlers;
+
+            public enum Priority
+            {
+                Low = -1,
+                High = 1,
+            }
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class HandlerPriorityAttribute : Attribute
+            {
+                public HandlerPriorityAttribute(Priority value) { }
+
+                public Priority Fallback { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class TestPacket : PacketBase<TestPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x00FD;
+            }
+
+            [PacketHandler("Harness")]
+            public sealed class HarnessHandlers
+            {
+                [HandlerPriority(Priority.Low, Fallback = Priority.High)]
+                [PacketOpcode(0x00FE)]
+                public static ValueTask<TestPacket> HandleAsync(IPacketContext<TestPacket> context) => default;
+            }
+            """;
+
+        string text = GeneratedHandler(source);
+
+        Assert.Contains("HandlerPriorityAttribute((global::GenHarness.Handlers.Priority)(-1)) { Fallback = (global::GenHarness.Handlers.Priority)1 }", text);
+    }
+
+    [Fact]
     public void Generate_EncryptionAlgorithmType_IsForwarded()
     {
         string text = GeneratedHandler(Handler("[PacketEncryption(true, CipherSuiteType.Chacha20Poly1305)]"));
