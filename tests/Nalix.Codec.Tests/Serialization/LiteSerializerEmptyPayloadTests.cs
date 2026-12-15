@@ -34,7 +34,7 @@ public sealed class LiteSerializerEmptyPayloadTests
     {
         byte[] bytes = LiteSerializer.Serialize(EmptyPayloadObject.Create());
 
-        EmptyPayloadObject output = LiteSerializer.Deserialize<EmptyPayloadObject>(bytes, out int read);
+        EmptyPayloadObject? output = LiteSerializer.Deserialize<EmptyPayloadObject>(bytes, out int read);
 
         Assert.Equal(0, read);
         Assert.NotNull(output);
@@ -47,7 +47,7 @@ public sealed class LiteSerializerEmptyPayloadTests
         EmptyPayloadObject byRef = null!;
 
         int readByRef = LiteSerializer.Deserialize(bytes, ref byRef);
-        EmptyPayloadObject byOut = LiteSerializer.Deserialize<EmptyPayloadObject>(bytes, out int readByOut);
+        EmptyPayloadObject? byOut = LiteSerializer.Deserialize<EmptyPayloadObject>(bytes, out int readByOut);
 
         Assert.Equal(0, readByRef);
         Assert.NotNull(byRef);
@@ -62,7 +62,7 @@ public sealed class LiteSerializerEmptyPayloadTests
         EmptyPayloadObject byRef = null!;
 
         int readByRef = LiteSerializer.Deserialize((ReadOnlySpan<byte>)bytes, ref byRef);
-        EmptyPayloadObject byOut = LiteSerializer.Deserialize<EmptyPayloadObject>((ReadOnlySpan<byte>)bytes, out int readByOut);
+        EmptyPayloadObject? byOut = LiteSerializer.Deserialize<EmptyPayloadObject>((ReadOnlySpan<byte>)bytes, out int readByOut);
 
         Assert.Equal(0, readByRef);
         Assert.NotNull(byRef);

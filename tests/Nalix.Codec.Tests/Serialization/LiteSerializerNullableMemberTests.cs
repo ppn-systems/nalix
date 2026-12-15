@@ -13,8 +13,9 @@ public sealed partial class LiteSerializerNullableMemberTests
     {
         NullableStructHolder input = new() { Maybe = new GeneratedPoint { X = 1, Y = 2 } };
 
-        NullableStructHolder output = LiteSerializer.Deserialize<NullableStructHolder>(LiteSerializer.Serialize(input), out _);
+        NullableStructHolder? output = LiteSerializer.Deserialize<NullableStructHolder>(LiteSerializer.Serialize(input), out _);
 
+        Assert.NotNull(output);
         Assert.NotNull(output.Maybe);
         Assert.Equal(1, output.Maybe.Value.X);
         Assert.Equal(2, output.Maybe.Value.Y);
@@ -25,8 +26,9 @@ public sealed partial class LiteSerializerNullableMemberTests
     {
         NullableStructHolder input = new() { Maybe = null };
 
-        NullableStructHolder output = LiteSerializer.Deserialize<NullableStructHolder>(LiteSerializer.Serialize(input), out _);
+        NullableStructHolder? output = LiteSerializer.Deserialize<NullableStructHolder>(LiteSerializer.Serialize(input), out _);
 
+        Assert.NotNull(output);
         Assert.Null(output.Maybe);
     }
 
@@ -35,8 +37,9 @@ public sealed partial class LiteSerializerNullableMemberTests
     {
         NullableTupleHolder input = new() { Pair = (7, "abc") };
 
-        NullableTupleHolder output = LiteSerializer.Deserialize<NullableTupleHolder>(LiteSerializer.Serialize(input), out _);
+        NullableTupleHolder? output = LiteSerializer.Deserialize<NullableTupleHolder>(LiteSerializer.Serialize(input), out _);
 
+        Assert.NotNull(output);
         Assert.Equal((7, "abc"), output.Pair);
     }
 

@@ -117,15 +117,8 @@ public sealed class TcpFrameReaderTests
             session.State,
             lease =>
             {
-                try
-                {
-                    _ = Interlocked.Increment(ref delivered);
-                    _ = deliveredTcs.TrySetResult(true);
-                }
-                finally
-                {
-                    lease.Dispose();
-                }
+                _ = Interlocked.Increment(ref delivered);
+                _ = deliveredTcs.TrySetResult(true);
             },
             (ex, _) => fatalError = ex);
 

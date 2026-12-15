@@ -47,7 +47,16 @@ public sealed class PendingRequestTests
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await aTask);
         a.Return(wasAwaited: true);
 
+        // The pool is shared across the process and FIFO, so rent until A comes back.
+        List<PendingRequest<Control>> others = [];
         PendingRequest<Control> b = PendingRequest<Control>.Rent(session, _ => false);
+        while (!ReferenceEquals(a, b) && others.Count < 10_000)
+        {
+            others.Add(b);
+            b = PendingRequest<Control>.Rent(session, _ => false);
+        }
+
+        others.ForEach(static other => other.Return(wasAwaited: false));
         b.Subscribe();
         ValueTask<Control> bTask = b.WaitAsync(0, CancellationToken.None);
 

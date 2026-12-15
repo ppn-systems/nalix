@@ -13,7 +13,13 @@ public static class TestCollections
 {
     /// <summary>Tests that read or mutate the shared network option instances in ConfigurationManager.</summary>
     public const string NetworkConfig = "NetworkConfigTests";
+
+    /// <summary>Dispatch busy-spin regression tests that need the whole machine to themselves.</summary>
+    public const string DispatchChurn = "Dispatch churn serial";
 }
 
 [CollectionDefinition(TestCollections.NetworkConfig)]
 public sealed class NetworkConfigCollection;
+
+[CollectionDefinition(TestCollections.DispatchChurn, DisableParallelization = true)]
+public sealed class DispatchChurnCollection;

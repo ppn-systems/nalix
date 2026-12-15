@@ -13,8 +13,9 @@ public sealed partial class LiteSerializerTupleMemberTests
     {
         StringTupleHolder input = new() { Triple = (1, 2.5, "x"), Quad = ("a", 2L, "b", 'c') };
 
-        StringTupleHolder output = LiteSerializer.Deserialize<StringTupleHolder>(LiteSerializer.Serialize(input), out _);
+        StringTupleHolder? output = LiteSerializer.Deserialize<StringTupleHolder>(LiteSerializer.Serialize(input), out _);
 
+        Assert.NotNull(output);
         Assert.Equal((1, 2.5, "x"), output.Triple);
         Assert.Equal(("a", 2L, "b", 'c'), output.Quad);
     }
@@ -24,8 +25,9 @@ public sealed partial class LiteSerializerTupleMemberTests
     {
         StringTupleHolder input = new() { Triple = (1, 2.5, null!), Quad = (null!, 0L, "b", 'c') };
 
-        StringTupleHolder output = LiteSerializer.Deserialize<StringTupleHolder>(LiteSerializer.Serialize(input), out _);
+        StringTupleHolder? output = LiteSerializer.Deserialize<StringTupleHolder>(LiteSerializer.Serialize(input), out _);
 
+        Assert.NotNull(output);
         Assert.Null(output.Triple.Item3);
         Assert.Null(output.Quad.Item1);
         Assert.Equal("b", output.Quad.Item3);
