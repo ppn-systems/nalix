@@ -26,5 +26,17 @@ public sealed class WorkerOptionsTests
         Assert.False(options.CancellationToken.CanBeCanceled);
         Assert.Null(options.OnCompleted);
         Assert.Null(options.OnFailed);
+        Assert.Null(options.ExecutionTimeout);
+    }
+
+    [Fact]
+    public void ExecutionTimeout_WhenSet_ReturnsAssignedValue()
+    {
+        WorkerOptions options = new()
+        {
+            ExecutionTimeout = TimeSpan.FromSeconds(3)
+        };
+
+        Assert.Equal(TimeSpan.FromSeconds(3), options.ExecutionTimeout);
     }
 }

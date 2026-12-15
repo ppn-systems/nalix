@@ -499,6 +499,32 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task ScheduleWorker_WhenExecutionTimeoutElapses_CancelsWorkAndReportsFailure()
+    {
+        using TaskManager manager = this.CreateManager();
+        TaskCompletionSource<Exception> failed = TaskManagerTestHost.CreateCompletionSource<Exception>();
+        int completedCalls = 0;
+
+        IWorkerHandle handle = manager.ScheduleWorker(
+            "worker.execution.timeout",
+            "group-timeout",
+            async (_, ct) => await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false),
+            new WorkerOptions
+            {
+                RetainFor = TimeSpan.FromMinutes(1),
+                ExecutionTimeout = TimeSpan.FromMilliseconds(100),
+                OnCompleted = _ => Interlocked.Increment(ref completedCalls),
+                OnFailed = (_, ex) => failed.TrySetResult(ex)
+            });
+
+        Exception failure = await failed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        _ = Assert.IsAssignableFrom<OperationCanceledException>(failure);
+        await TaskManagerTestHost.WaitUntilAsync(() => !handle.IsRunning, TimeSpan.FromSeconds(15));
+        Assert.Equal(0, Volatile.Read(ref completedCalls));
+    }
+
+    [Fact]
     public async Task ScheduleWorker_WhenGroupFullAndTryAcquireSlotImmediately_DoesNotRunWorkOrInvokeOnCompleted()
     {
         using TaskManager manager = this.CreateManager(new TaskManagerOptions
