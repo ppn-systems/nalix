@@ -175,6 +175,10 @@ public sealed class DatagramSession : TransportSession
                 ChannelReceiveBufferBytes = ticket.ChannelReceiveBufferBytes,
             };
 
+            // The engine requires one channel's send queue to hold a whole message. The server may allow messages
+            // above the default queue size (its own options size its queue for them), so grow the queue to match.
+            options.SendQueueBytesPerChannel = Math.Max(options.SendQueueBytesPerChannel, ticket.MaxMessageSize);
+
             TaskCompletionSource established = new(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (_engineLock)
             {
