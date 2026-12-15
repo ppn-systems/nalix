@@ -345,6 +345,27 @@ public class WebSocketSession : TransportSession
             invoker = Interlocked.Exchange(ref _connectInvoker, null);
         }
 
+        // Send the close frame before stopping the receive loop: cancelling a pending ClientWebSocket.ReceiveAsync
+        // aborts the socket, after which no close frame can be sent and the server only sees the TCP connection drop.
+        if (socket is not null)
+        {
+            try
+            {
+                if (socket.State == WebSocketState.Open || socket.State == WebSocketState.CloseReceived)
+                {
+                    using CancellationTokenSource cts = new(TimeSpan.FromSeconds(2));
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Client disconnected", cts.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    this.DispatchEvent(this.OnError, ex);
+                }
+            }
+        }
+
         try
         {
 #pragma warning disable CA1849
@@ -365,22 +386,6 @@ public class WebSocketSession : TransportSession
 
         if (socket is not null)
         {
-            try
-            {
-                if (socket.State == WebSocketState.Open || socket.State == WebSocketState.CloseReceived)
-                {
-                    using CancellationTokenSource cts = new(TimeSpan.FromSeconds(2));
-                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Client disconnected", cts.Token).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-            {
-                if (Volatile.Read(ref _disposed) == 0)
-                {
-                    this.DispatchEvent(this.OnError, ex);
-                }
-            }
-
             socket.Dispose();
             this.StopKeepAlive();
 
