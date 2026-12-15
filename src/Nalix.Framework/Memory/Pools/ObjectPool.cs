@@ -63,6 +63,10 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
     private readonly bool _countTraffic = true;
     private long _totalDropped;
     private long _totalRejectedReturns;
+
+    // Objects still rented when the statistics were last reset: the rent and return counts start again from zero,
+    // but those objects are still out and will be returned later.
+    private long _activeRentalsAtReset;
     private readonly System.Diagnostics.Stopwatch _uptime = System.Diagnostics.Stopwatch.StartNew();
 
     /// <summary>
@@ -432,7 +436,7 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             ["TotalReturnedCount"] = this.TotalReturnedCount,
             ["TotalDroppedCount"] = this.TotalDroppedCount,
             ["TotalRejectedReturnCount"] = this.TotalRejectedReturnCount,
-            ["ActiveRentals"] = this.TotalRentedCount - this.TotalReturnedCount,
+            ["ActiveRentals"] = Interlocked.Read(ref _activeRentalsAtReset) + this.TotalRentedCount - this.TotalReturnedCount,
             ["UptimeMs"] = this.UptimeMs,
             ["DefaultMaxItemsPerType"] = _defaultMaxItemsPerType
         };
@@ -528,6 +532,9 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public void ResetStatistics()
     {
+        // Carry the objects still rented over the reset, or their later returns would push ActiveRentals below zero.
+        long active = Interlocked.Read(ref _activeRentalsAtReset) + this.TotalRentedCount - this.TotalReturnedCount;
+        _ = Interlocked.Exchange(ref _activeRentalsAtReset, Math.Max(0, active));
         _ = Interlocked.Exchange(ref _totalCreated, 0);
         for (int i = 0; i < _traffic.Length; i++)
         {

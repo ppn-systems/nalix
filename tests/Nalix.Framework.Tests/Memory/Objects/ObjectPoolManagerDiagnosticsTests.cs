@@ -115,6 +115,35 @@ public sealed class ObjectPoolManagerDiagnosticsTests
     }
 
     [Fact]
+    public void ResetMetrics_WhileObjectsAreOutstanding_KeepsOutstandingCount()
+    {
+        ObjectPoolOptions config = new() { EnableObjectTrimming = false, DefaultPreallocate = 0 };
+        using ObjectPoolManager manager = new(config);
+
+        TestPoolable[] items = [manager.Get<TestPoolable>(), manager.Get<TestPoolable>(), manager.Get<TestPoolable>()];
+
+        manager.ResetMetrics();
+        Assert.Equal(0L, (long)manager.GetTypeInfo<TestPoolable>()["TotalGets"]);
+        Assert.Equal(3L, (long)manager.GetTypeInfo<TestPoolable>()["Outstanding"]);
+
+        foreach (TestPoolable item in items)
+        {
+            manager.Return(item);
+        }
+
+        Assert.Equal(0L, (long)manager.GetTypeInfo<TestPoolable>()["Outstanding"]);
+
+        // The three returns must not hide objects rented afterwards.
+        TestPoolable[] again = [manager.Get<TestPoolable>(), manager.Get<TestPoolable>()];
+        Assert.Equal(2L, (long)manager.GetTypeInfo<TestPoolable>()["Outstanding"]);
+
+        foreach (TestPoolable item in again)
+        {
+            manager.Return(item);
+        }
+    }
+
+    [Fact]
     public void ResetMetrics_WithDiagnostics_ClearsPeakAndLifetimeFigures()
     {
         ObjectPoolOptions config = new() { EnableDiagnostics = true, EnableObjectTrimming = false };
