@@ -483,6 +483,9 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     {
         foreach (PoolMetrics metrics in _metricsDict.Values)
         {
+            // Objects checked out now stay out across the reset: keep them in the outstanding count (and its peak).
+            long outstanding = metrics.Outstanding;
+            _ = Interlocked.Exchange(ref metrics.OutstandingAtReset, outstanding);
             metrics.Reset(StatField.Returns);
             metrics.Reset(StatField.Hits);
             metrics.Reset(StatField.Misses);
@@ -497,7 +500,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             _ = Interlocked.Exchange(ref metrics.LastHealthPeakOutstanding, 0);
             _ = Interlocked.Exchange(ref metrics.LastPoolFailureLogUtcTicks, 0);
             _ = Interlocked.Exchange(ref metrics.LastPoolFailureSeverity, 0);
-            _ = Interlocked.Exchange(ref metrics.PeakOutstanding, 0);
+            _ = Interlocked.Exchange(ref metrics.PeakOutstanding, outstanding);
             _ = Interlocked.Exchange(ref metrics.TrimCount, 0);
             _ = Interlocked.Exchange(ref metrics.LastTrimGets, 0);
             _ = Interlocked.Exchange(ref metrics.LastTrimHits, 0);

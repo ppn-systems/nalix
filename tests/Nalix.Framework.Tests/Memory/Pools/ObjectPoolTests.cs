@@ -192,6 +192,25 @@ public sealed class ObjectPoolTests
     }
 
     [Fact]
+    public void ResetStatistics_WhileObjectsAreRented_KeepsActiveRentals()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 16);
+        List<TestPoolable> rented = pool.GetMultiple<TestPoolable>(3);
+
+        pool.ResetStatistics();
+        Assert.Equal(0L, pool.TotalRentedCount);
+        Assert.Equal(0L, pool.TotalReturnedCount);
+        Assert.Equal(3L, pool.GetStatistics()["ActiveRentals"]);
+
+        pool.Return(rented[0]);
+        Assert.Equal(2L, pool.GetStatistics()["ActiveRentals"]);
+
+        pool.Return(rented[1]);
+        pool.Return(rented[2]);
+        Assert.Equal(0L, pool.GetStatistics()["ActiveRentals"]);
+    }
+
+    [Fact]
     public void Return_WhenPoolIsFull_CountsReturnAndDrop()
     {
         ObjectPool pool = new(defaultMaxItemsPerType: 1);

@@ -102,7 +102,13 @@ public sealed partial class ObjectPoolManager
         /// Gets the number of objects currently checked out (Get without Return): the gets minus the returns, both
         /// summed from the per-processor counts, so nothing on the Get or Return path writes a shared counter.
         /// </summary>
-        public long Outstanding => System.Math.Max(0, this.TotalGets - this.TotalReturns);
+        public long Outstanding => System.Math.Max(0, System.Threading.Interlocked.Read(ref this.OutstandingAtReset) + this.TotalGets - this.TotalReturns);
+
+        /// <summary>
+        /// Objects still checked out when the per-type counts were last reset (see <c>ResetMetrics</c>). The gets and
+        /// returns start again from zero, but those objects are still out and their returns are counted later.
+        /// </summary>
+        public long OutstandingAtReset;
 
         /// <summary>
         /// Maximum outstanding objects observed. Sampled with <see cref="SamplePeak"/> when the pool misses (the only
