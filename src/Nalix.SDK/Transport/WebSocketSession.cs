@@ -446,6 +446,9 @@ public class WebSocketSession : TransportSession
 
         if (!sent)
         {
+            // The sender reports a send the caller cancelled as "not sent"; that is the caller's cancellation, not a
+            // network failure.
+            ct.ThrowIfCancellationRequested();
             throw new NetworkException("Failed to send WebSocket packet: the frame was not delivered to the socket.");
         }
     }
@@ -465,6 +468,7 @@ public class WebSocketSession : TransportSession
         lease.CommitLength(packet.Serialize(lease.SpanFull));
         if (!await _sender.SendThenAsync(lease, this.State.EncryptionEnabled, afterWrite, ct).ConfigureAwait(false))
         {
+            ct.ThrowIfCancellationRequested();
             throw new NetworkException("Failed to send WebSocket packet: the frame was not delivered to the socket.");
         }
     }
