@@ -1,0 +1,17 @@
+# Require security maintainer review for cryptography, handshake, CI workflows, and build props.
+/src/Nalix.Codec/Security/ @phcnguyen
+/src/Nalix.Runtime/Handlers/HandshakeHandlers.cs @phcnguyen
+/src/Nalix.Runtime/Handlers/ProofOfWorkHandlers.cs @phcnguyen
+/src/Nalix.Runtime/Handlers/SessionHandlers.cs @phcnguyen
+/src/Nalix.SDK/Transport/Extensions/HandshakeExtensions.cs @phcnguyen
+/src/Nalix.SDK/Transport/Extensions/RekeyExtensions.cs @phcnguyen
+/.github/workflows/ @phcnguyen
+/.github/CODEOWNERS @phcnguyen
+/*.props @phcnguyen
+/*.targets @phcnguyen
+/src/*.props @phcnguyen
+/analyzers/*.props @phcnguyen
+/tests/*.props @phcnguyen
+/extensions/*.props @phcnguyen
+/SECURITY.md @phcnguyen
+/docs/security/ @phcnguyen

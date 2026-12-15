@@ -13,7 +13,7 @@
 
 ## 1. Overview & Design Goals
 
-Nalix uses a custom, zero-allocation binary handshake and per-packet authenticated encryption protocol over TCP, WebSocket, and the Nalix Datagram Protocol (NDP v1). Unlike TLS, it does not rely on X.509 certificates or ASN.1 parsing; instead, it uses a Noise-inspired authenticated X25519 (`EE + SE`) key exchange with out-of-band server public key pinning (or optional explicit Trust-On-First-Use).
+Nalix uses a custom, zero-allocation binary handshake and per-packet authenticated encryption protocol over TCP, WebSocket, and the Nalix Datagram Protocol (NDP v1). Unlike TLS, it does not rely on X.509 certificates or ASN.1 parsing; instead, it uses an authenticated X25519 (`EE + SE`) key exchange modeled closely after **`Noise_NK`** (`<- s` pre-message server static key, `-> e, es`, `<- e, ee`), with out-of-band server public key pinning (or optional explicit Trust-On-First-Use).
 
 Design goals:
 - **Forward secrecy** via fresh ephemeral X25519 key pairs (`e_C`, `e_S`) per handshake.
@@ -35,6 +35,16 @@ Design goals:
 | CSPRNG | OS CSPRNG (`RandomNumberGenerator`) | Used for ephemeral keys, 32-byte nonces, PoW keys, and AEAD nonces | [`Csprng.cs`](../../src/Nalix.Environment/Random/Csprng.cs) |
 | Constant-Time Equality | `Bytes32.Equals` / `BitwiseOperations.FixedTimeEquals` | AVX2/SSE4.1 `TestZ(Xor)` with scalar XOR/OR fallback for `Bytes32`; fixed-time comparison for PoW MACs | [`Bytes32.cs`](../../src/Nalix.Abstractions/Primitives/Bytes32.cs), [`ProofOfWork.cs`](../../src/Nalix.Codec/Security/ProofOfWork.cs) |
 | Memory Scrubbing | `Bytes32.Wipe`, `X25519KeyPair.Wipe`, `MemorySecurity.ZeroMemory` | Annotated `[MethodImpl(MethodImplOptions.NoInlining \| MethodImplOptions.NoOptimization)]` to defeat JIT dead-store elimination; `HandshakeContext.ResetForPool()` scrubs pooled state | [`HandshakeHandlers.cs`](../../src/Nalix.Runtime/Handlers/HandshakeHandlers.cs) |
+
+### 2.1 Cryptographic Rationale: Custom Managed Primitives & Keccak-256 vs. FIPS 202 SHA3-256
+
+1. **Why managed `Span<T>` primitives instead of OS/native libraries:**
+   - Nalix implements `X25519`, `ChaCha20`, `Poly1305`, `Keccak256`, `HmacKeccak256`, and `HkdfKeccak256` directly in managed C# (`Nalix.Codec.Security`) so client and server packages run identically on **Blazor WebAssembly** (where OS CNG/OpenSSL/libsodium are unavailable), stay **Native AOT / trimming compatible**, and operate with zero heap allocations on hot paths.
+   - Because all primitives are custom managed implementations, their constant-time properties and edge cases are verified in CI via **Google Wycheproof** test vectors ([`X25519WycheproofTests`](../../tests/Nalix.Codec.Tests/Security/Asymmetric/X25519WycheproofTests.cs), [`ChaCha20Poly1305WycheproofTests`](../../tests/Nalix.Codec.Tests/Security/Aead/ChaCha20Poly1305WycheproofTests.cs)) and **`dudect`-style Welch's t-test** timing checks ([`ConstantTimeTimingTests`](../../tests/Nalix.Codec.Tests/Security/ConstantTimeTimingTests.cs)).
+2. **Why original Keccak-256 (`0x01`) rather than FIPS 202 SHA3-256 (`0x06`):**
+   - [`Keccak256`](../../src/Nalix.Codec/Security/Hashing/Keccak256.cs) uses the **original Keccak sponge padding (`0x01 … 0x80`)** (the Ethereum/Web3 variant) rather than **FIPS 202 SHA3-256 (`0x06 … 0x80`)**, and `HmacKeccak256` / `HkdfKeccak256` build on top of it.
+   - Both variants share the same 1600-bit Keccak-f[1600] permutation, 1088-bit rate, and 512-bit capacity; only the domain separation byte differs (`0x01` vs. `0x06`).
+   - Retaining `Keccak256` preserves wire compatibility across the current major protocol version. Migrating to FIPS 202 `SHA3-256` or `KMAC256` is breaking on the wire and is deferred to a future major version.
 
 ---
 
@@ -122,6 +132,8 @@ transcript_hash = Keccak256(transcript)   // 32 bytes
 ```
 
 ### 4.2 Handshake Key Derivation (`HandshakeX25519`)
+
+Compared to standard `Noise_NK` (which updates a running chaining key `ck` via `MixKey` and `EncryptAndHash`), Nalix derives a single `master_secret` from `EE || SE` and binds the transcript via explicit HKDF-Keccak256 key-confirmation proofs (`server_proof`, `client_proof`, `server_finish`):
 
 Let:
 - `e_C`, `C_epk`: client ephemeral X25519 private/public key pair
@@ -242,3 +254,10 @@ sequenceDiagram
 - **Stream-only control:** `HandshakeHandlers`, `ProofOfWorkHandlers`, `SessionHandlers`, and pre-auth `SystemControlHandlers` ignore datagram transports (`IDatagramTransport`).
 - **Rejection & disconnect:** Any failed key agreement (`InvalidOperationException` or `IsZero`), invalid proof, or state violation sends `CONTROL(ERROR, reason)` (`DECRYPTION_FAILED`, `SIGNATURE_INVALID`, `STATE_VIOLATION`, `POW_INVALID`, `SESSION_EXPIRED`, `MALFORMED_PACKET`) and disconnects the connection while scrubbing all secrets in `finally`.
 - **Sequence overflow protection:** `SequenceCounter.Next()` refuses to wrap past `uint.MaxValue` and throws `CipherException`, forcing a key rotation (`RekeyAsync`) rather than ever reusing a sequence number/nonce pair.
+
+---
+
+## 7. Formal Verification & Audit Roadmap
+
+- **Symbolic protocol modeling:** Formalize the `Noise_NK`-derived handshake (`SESSION_INIT` / `SESSION_CHALLENGE` / `SESSION_PROOF` / `SESSION_ESTABLISHED`), `SESSION_REKEY`, and `SessionResume` state machines in **Tamarin** or **ProVerif** to machine-check secrecy, key-confirmation, and replay-resistance properties.
+- **Independent cryptographic audit (Primitives + Protocol):** Because Nalix implements its own cryptographic primitives (`X25519`, `ChaCha20`, `Poly1305`, `Keccak256`, `HmacKeccak256`, `HkdfKeccak256`) in managed C# in addition to the handshake/session protocol, any third-party cryptographic audit **MUST** scope **both the low-level primitives in `Nalix.Codec.Security` and the protocol handlers/state machines**.

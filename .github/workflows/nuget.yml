@@ -35,6 +35,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify allowed release ref
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" != "refs/heads/master" && "$REF" != refs/tags/v* ]]; then
+            echo "::error::Publishing is only permitted from 'master' or 'v*' tags (got '$REF' on '$EVENT_NAME')."
+            exit 1
+          fi
+
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -59,8 +71,8 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Restore dependencies
-        run: dotnet restore ./src/Nalix.sln
+      - name: Restore dependencies (locked mode)
+        run: dotnet restore ./src/Nalix.sln --locked-mode
 
       # Strong-naming (.snk) provides .NET assembly identity only, not cryptographic package authenticity.
       # Package authenticity and provenance are provided by Sigstore attestations, Cosign bundles, and optional
@@ -74,10 +86,14 @@ jobs:
       # The packed assemblies are the strong-named, version-stamped ones.
       # NalixInternalsVisibleTo=false keeps the test/benchmark assembly names out of the shipped assemblies.
       - name: Build
-        run: dotnet build ./src/Nalix.sln --configuration Release --no-restore /p:Version=${{ steps.version.outputs.version }} /p:NalixInternalsVisibleTo=false
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: dotnet build ./src/Nalix.sln --configuration Release --no-restore /p:Version="$VERSION" /p:NalixInternalsVisibleTo=false
 
       - name: Pack
-        run: dotnet pack ./src/Nalix.sln --configuration Release --no-build --output ./out /p:Version=${{ steps.version.outputs.version }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: dotnet pack ./src/Nalix.sln --configuration Release --no-build --output ./out /p:Version="$VERSION"
 
       - name: Remove strong-name key
         if: always()
@@ -93,23 +109,39 @@ jobs:
           echo "Found $count package(s):"
           ls ./out/*.nupkg ./out/*.snupkg 2>/dev/null
 
-      - name: Generate SPDX SBOM
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          path: ./build/obj
-          format: spdx-json
-          output-file: ./out/nalix-${{ steps.version.outputs.version }}.spdx.json
-          upload-artifact: false
+      - name: Generate and validate SPDX 2.2 SBOM (microsoft/sbom-tool)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          SBOM_TOOL_VERSION="4.1.5"
+          SBOM_TOOL_SHA256="bf5d4f99bc98c119d549d08fc02ae92598a7a42772f17317c01031a92632e05b"
+          curl -sSfL "https://github.com/microsoft/sbom-tool/releases/download/v${SBOM_TOOL_VERSION}/sbom-tool-linux-x64" -o sbom-tool
+          echo "${SBOM_TOOL_SHA256}  sbom-tool" | sha256sum -c -
+          chmod +x sbom-tool
+          ./sbom-tool generate \
+            -b ./out \
+            -bc ./build/obj \
+            -pn "Nalix" \
+            -pv "$VERSION" \
+            -ps "PPN Systems" \
+            -nsb "https://github.com/ppn-systems/nalix" \
+            -m ./sbom-out \
+            -V Information
+          cp ./sbom-out/_manifest/spdx_2.2/manifest.spdx.json "./out/nalix-${VERSION}.spdx.json"
+          python3 - "$VERSION" <<'PY'
+          import json, pathlib, sys
+          sbom_path = pathlib.Path(f"./out/nalix-{sys.argv[1]}.spdx.json")
+          data = json.loads(sbom_path.read_text(encoding="utf-8"))
+          pkgs = data.get("packages", [])
+          files = data.get("files", [])
+          print(f"SBOM validated: spdxVersion={data.get('spdxVersion')} packages={len(pkgs)} files={len(files)}")
+          if len(pkgs) < 2 or len(files) < 1:
+              raise SystemExit(f"SBOM appears empty or incomplete (packages={len(pkgs)}, files={len(files)})")
+          PY
 
-      - name: Generate CycloneDX SBOM
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          path: ./build/obj
-          format: cyclonedx-json
-          output-file: ./out/nalix-${{ steps.version.outputs.version }}.cdx.json
-          upload-artifact: false
-
-      - name: Upload packages and SBOMs
+      - name: Upload packages and SBOM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuget-packages
@@ -117,7 +149,6 @@ jobs:
             ./out/*.nupkg
             ./out/*.snupkg
             ./out/*.spdx.json
-            ./out/*.cdx.json
           if-no-files-found: error
           retention-days: 7
 
@@ -130,13 +161,13 @@ jobs:
     timeout-minutes: 15
     environment: production
     permissions:
-      contents: write     # attach SBOM, checksums, and Sigstore bundle to GitHub Release
+      contents: write     # attach .nupkg, .snupkg, SBOM, checksums, and Sigstore bundle to GitHub Release
       id-token: write     # OIDC token for NuGet trusted publishing, GitHub Artifact Attestations, and Cosign
       attestations: write # SLSA Build Provenance + SBOM attestations
       packages: write     # GitHub Packages push with GITHUB_TOKEN
 
     steps:
-      - name: Download packages and SBOMs
+      - name: Download packages and SBOM
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nuget-packages
@@ -174,7 +205,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (cd ./out && sha256sum *.nupkg *.snupkg *.spdx.json *.cdx.json > SHA256SUMS.txt)
+          (cd ./out && sha256sum *.nupkg *.snupkg *.spdx.json > SHA256SUMS.txt)
           cat ./out/SHA256SUMS.txt
 
       - name: Install Cosign
@@ -212,21 +243,26 @@ jobs:
 
       # Pushing the .nupkg also pushes the matching .snupkg next to it.
       - name: Push to NuGet.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           dotnet nuget push ./out/*.nupkg \
-            --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" \
+            --api-key "$NUGET_API_KEY" \
             --source https://api.nuget.org/v3/index.json \
             --skip-duplicate
 
       - name: Push to GitHub Packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
           dotnet nuget push ./out/*.nupkg \
-            --api-key "${{ secrets.GITHUB_TOKEN }}" \
-            --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" \
+            --api-key "$GITHUB_TOKEN" \
+            --source "https://nuget.pkg.github.com/${REPO_OWNER}/index.json" \
             --skip-duplicate \
             --no-symbols
 
-      - name: Attach SBOM, checksums, and Sigstore bundle to GitHub Release
+      - name: Attach packages, SBOM, checksums, and Sigstore bundle to GitHub Release
         if: github.event_name == 'release'
         shell: bash
         env:
@@ -235,8 +271,9 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$RELEASE_TAG" \
+            ./out/*.nupkg \
+            ./out/*.snupkg \
             ./out/nalix-*.spdx.json \
-            ./out/nalix-*.cdx.json \
             ./out/SHA256SUMS.txt \
             ./out/SHA256SUMS.txt.sigstore.json \
             --clobber

@@ -15,12 +15,30 @@ jobs:
   build-and-upload:
     name: Build & Upload Extensions
     runs-on: ubuntu-latest
+    environment: production
     permissions:
       contents: write
       id-token: write
       attestations: write
 
     steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify allowed release ref
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" != "refs/heads/master" && "$REF" != refs/tags/v* ]]; then
+            echo "::error::Extension releases are only permitted from 'master' or 'v*' tags (got '$REF' on '$EVENT_NAME')."
+            exit 1
+          fi
+
       - name: Resolve target release tag
         id: release
         shell: bash
@@ -43,11 +61,6 @@ jobs:
 
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Using release tag: $tag"
-
-      - name: Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -97,7 +110,37 @@ jobs:
           zip -r ../Nalix.Tunneling.zip ./*
           cd ../..
 
-          (cd release_assets && sha256sum Nalix.*.zip > SHA256SUMS.extensions.txt)
+      - name: Generate and validate SPDX 2.2 SBOM (microsoft/sbom-tool)
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          SBOM_TOOL_VERSION="4.1.5"
+          SBOM_TOOL_SHA256="bf5d4f99bc98c119d549d08fc02ae92598a7a42772f17317c01031a92632e05b"
+          curl -sSfL "https://github.com/microsoft/sbom-tool/releases/download/v${SBOM_TOOL_VERSION}/sbom-tool-linux-x64" -o sbom-tool
+          echo "${SBOM_TOOL_SHA256}  sbom-tool" | sha256sum -c -
+          chmod +x sbom-tool
+          ./sbom-tool generate \
+            -b ./release_assets \
+            -bc ./build/obj \
+            -pn "Nalix.Extensions" \
+            -pv "$RELEASE_TAG" \
+            -ps "PPN Systems" \
+            -nsb "https://github.com/ppn-systems/nalix" \
+            -m ./sbom-ext-out \
+            -V Information
+          cp ./sbom-ext-out/_manifest/spdx_2.2/manifest.spdx.json ./release_assets/Nalix.Extensions.spdx.json
+          python3 - <<'PY'
+          import json, pathlib
+          data = json.loads(pathlib.Path("./release_assets/Nalix.Extensions.spdx.json").read_text(encoding="utf-8"))
+          pkgs = data.get("packages", [])
+          files = data.get("files", [])
+          print(f"Extensions SBOM validated: spdxVersion={data.get('spdxVersion')} packages={len(pkgs)} files={len(files)}")
+          if len(pkgs) < 2 or len(files) < 1:
+              raise SystemExit(f"Extensions SBOM appears empty or incomplete (packages={len(pkgs)}, files={len(files)})")
+          PY
+          (cd release_assets && sha256sum Nalix.*.zip Nalix.Extensions.spdx.json > SHA256SUMS.extensions.txt)
           cat release_assets/SHA256SUMS.extensions.txt
 
       - name: Install Cosign
@@ -117,6 +160,13 @@ jobs:
           subject-path: |
             release_assets/Nalix.*.zip
 
+      - name: Attest SPDX SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: |
+            release_assets/Nalix.*.zip
+          sbom-path: release_assets/Nalix.Extensions.spdx.json
+
       - name: Upload to release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
@@ -125,6 +175,7 @@ jobs:
             release_assets/Nalix.Observability.zip
             release_assets/Nalix.Traversal.zip
             release_assets/Nalix.Tunneling.zip
+            release_assets/Nalix.Extensions.spdx.json
             release_assets/SHA256SUMS.extensions.txt
             release_assets/SHA256SUMS.extensions.txt.sigstore.json
           draft: true
