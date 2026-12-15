@@ -89,6 +89,15 @@ internal static class SerializationMember
         return [.. headers, .. orderedPayload];
     }
 
+    /// <summary>
+    /// Returns the member's name as it must be written in generated code: a reserved keyword such as
+    /// <c>class</c> (declared as <c>@class</c>) needs its verbatim <c>@</c> prefix back.
+    /// </summary>
+    public static string AccessName(ISymbol member) =>
+        Microsoft.CodeAnalysis.CSharp.SyntaxFacts.GetKeywordKind(member.Name) != Microsoft.CodeAnalysis.CSharp.SyntaxKind.None
+            ? "@" + member.Name
+            : member.Name;
+
     private static bool IsPublicOrInternal(ISymbol member) =>
         member.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal;
 

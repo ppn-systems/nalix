@@ -274,6 +274,54 @@ public sealed class SerializeFormatterGeneratorTests
     }
 
     [Fact]
+    public void Generate_MembersNamedWithKeywords_EscapesMemberAccessAndCompiles()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            public enum Level : byte
+            {
+                Low = 0,
+                High = 1
+            }
+
+            [GenerateFormatter]
+            public sealed class KeywordDto
+            {
+                [SerializeOrder(0)]
+                public int @class { get; set; }
+
+                [SerializeOrder(1)]
+                public string @string { get; set; } = string.Empty;
+
+                [SerializeOrder(2)]
+                public Level @event { get; set; }
+
+                public static KeywordDto Create() => new();
+            }
+
+            [GenerateFormatter]
+            public sealed class KeywordInitDto
+            {
+                [SerializeOrder(0)]
+                public required int @base { get; init; }
+            }
+
+            [GenerateFormatter]
+            public readonly record struct KeywordRecord(
+                [property: SerializeOrder(0)] int @fixed,
+                [property: SerializeOrder(1)] long @checked);
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Fact]
     public void Generate_FillNonFillableAndInitOnlyAndReadOnlyStructAndNestedStructAndDuplicateNames_Succeeds()
     {
         const string source = """
