@@ -70,6 +70,44 @@ public sealed class StreamExtensionsTests
     }
 
     [Fact]
+    public async Task StreamAsync_WhenCallerDisposesTheLastChunkImmediately_StillCompletes()
+    {
+        NullableStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 2001 };
+
+        GatedStreamItem last = new() { IsEndOfStream = true };
+        last.Header = last.Header with { SequenceId = 2001 };
+        byte[] lastFrame = last.Serialize();
+
+        FakeStreamSession session = new(_ => []);
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(5));
+        IAsyncEnumerator<GatedStreamItem> stream = session.StreamAsync<GatedStreamItem>(request, ct: cts.Token).GetAsyncEnumerator();
+
+        try
+        {
+            // The first MoveNextAsync sends the request and then waits for a chunk.
+            ValueTask<bool> first = stream.MoveNextAsync();
+
+            // Deliver the end-of-stream chunk from another thread while the caller is waiting for it. The chunk's end
+            // flag reads as false once the caller has disposed it, as a pooled packet's would after it is recycled.
+            GatedStreamItem.HoldEndFlagReads = true;
+            Task delivery = Task.Run(() => session.Emit(lastFrame));
+
+            Assert.True(await first);
+            stream.Current.Dispose();
+
+            // The stream must end after its last chunk instead of waiting for a chunk that never comes.
+            Assert.False(await stream.MoveNextAsync());
+            await delivery;
+        }
+        finally
+        {
+            GatedStreamItem.HoldEndFlagReads = false;
+            await stream.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task StreamAsync_WhenRequestSequenceIdIsUnset_StillReceivesReply()
     {
         // Regression test: the request is left at SequenceId 0, exactly as a caller who forgot to
