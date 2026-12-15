@@ -49,4 +49,20 @@ public sealed class Validator
     {
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(Source(members));
     }
+
+    [Fact(Timeout = 60_000)]
+    public async Task Analyze_SecretNameWithUncasedLetters_ReportsNalix117()
+    {
+        const string members = "public bool Check(ReadOnlySpan<byte> data, byte[] 密钥Token) => data.SequenceEqual(密钥Token);";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(Source(members), "NALIX117");
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task Analyze_NameWithUncasedLetters_ReportsNoDiagnostic()
+    {
+        const string members = "public bool Check(ReadOnlySpan<byte> data, byte[] 数据) => data.SequenceEqual(数据);";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(Source(members));
+    }
 }
