@@ -241,6 +241,87 @@ public static class Setup
     }
 
     [Fact]
+    public async Task Analyze_MiddlewareTypedAsMatchingInterface_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+using Nalix.Network.Routing;
+using Nalix.Abstractions.Middleware;
+
+public sealed class PacketA : PacketBase<PacketA>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new PacketA Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<PacketA>.Deserialize(buffer);
+}
+
+[MiddlewareOrder(1)]
+public sealed class PacketAMiddleware : IPacketMiddleware<PacketA>
+{
+    public ValueTask InvokeAsync(IPacketContext<PacketA> context, Func<CancellationToken, ValueTask> next) => next(context.CancellationToken);
+}
+
+public static class Setup
+{
+    public static IPacketMiddleware<PacketA> Create() => new PacketAMiddleware();
+
+    public static void Configure()
+    {
+        IPacketMiddleware<PacketA> middleware = new PacketAMiddleware();
+        _ = new PacketDispatchOptions<PacketA>()
+            .WithMiddleware(middleware)
+            .WithMiddleware(Create());
+    }
+
+    public static void ConfigureGeneric<TMiddleware>(TMiddleware middleware)
+        where TMiddleware : IPacketMiddleware<PacketA>
+        => _ = new PacketDispatchOptions<PacketA>().WithMiddleware(middleware);
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
+
+    [Fact]
+    public async Task Analyze_MiddlewareTypedAsMismatchedInterface_ReportsNalix006()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+using Nalix.Network.Routing;
+using Nalix.Abstractions.Middleware;
+
+public sealed class PacketA : PacketBase<PacketA>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new PacketA Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<PacketA>.Deserialize(buffer);
+}
+
+public sealed class PacketB : PacketBase<PacketB>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9998;
+
+    public static new PacketB Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<PacketB>.Deserialize(buffer);
+}
+
+public static class Setup
+{
+    public static void Configure(IPacketMiddleware<PacketB> middleware)
+    {
+        _ = new PacketDispatchOptions<PacketA>()
+            .WithMiddleware((IPacketMiddleware<PacketA>)(object)middleware);
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX006");
+    }
+
+    [Fact]
     public async Task Analyze_InboundMiddlewareAlwaysExecute_ReportsNalix032()
     {
         const string source = """
