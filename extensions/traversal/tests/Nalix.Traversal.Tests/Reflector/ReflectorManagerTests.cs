@@ -28,6 +28,19 @@ public sealed class ReflectorManagerTests
     }
 
     [Fact]
+    public void CreateSession_WhenRequesterAlreadyClosed_DoesNotKeepSession()
+    {
+        ReflectorManager manager = new();
+        IConnection requester = Substitute.For<IConnection>();
+        _ = requester.IsDisposed.Returns(true);
+
+        ulong token = manager.CreateSession(1UL, 2UL, requester);
+
+        Assert.False(manager.TryGetSession(token, out _));
+        Assert.Equal(0, manager.Count);
+    }
+
+    [Fact]
     public void CreateSession_WhenCalledTwice_IssuesDistinctTokens()
     {
         ReflectorManager manager = new();
