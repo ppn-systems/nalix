@@ -47,6 +47,18 @@ public static partial class ConnectionExtensions
         return GetOrAddState(connection, ConnectionAttributes.SequenceState, new ConnectionSequenceState());
     }
 
+    /// <summary>
+    /// Gives a connection that just became established its configured idle timeout back when the proof-of-work stage
+    /// of the handshake shortened it (that stage also sets <see cref="ConnectionAttributes.HandshakeDeadlineExtension"/>).
+    /// </summary>
+    internal static void RestoreIdleTimeoutAfterHandshake(this IConnection connection)
+    {
+        if (connection.Attributes.ContainsKey(ConnectionAttributes.HandshakeDeadlineExtension))
+        {
+            connection.ResetIdleTimeout();
+        }
+    }
+
     // Adds the state only when the key is still free: two threads that both missed it above share the first one stored,
     // so neither loses what the other wrote into it (for example the handshake slot).
     private static T GetOrAddState<T>(IConnection connection, AttributeKey key, T candidate)

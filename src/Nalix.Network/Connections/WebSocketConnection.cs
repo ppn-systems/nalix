@@ -545,6 +545,9 @@ public sealed partial class WebSocketConnection :
         _timingWheel.Register(this);
     }
 
+    /// <inheritdoc />
+    void IConnection.ResetIdleTimeout() => this.UpdateIdleTimeout(s_timingWheelOptions.IdleTimeoutMs);
+
     #endregion Methods
 
     #region Dispose Pattern

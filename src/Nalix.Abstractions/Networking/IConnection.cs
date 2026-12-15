@@ -120,4 +120,11 @@ public partial interface IConnection : IDisposable, IConnectionErrorTracked
     /// </summary>
     /// <param name="newTimeoutMs">The new timeout duration in milliseconds.</param>
     void UpdateIdleTimeout(int newTimeoutMs);
+
+    /// <summary>
+    /// Restores the configured idle timeout after <see cref="UpdateIdleTimeout(int)"/> changed it for one stage of
+    /// the protocol, for example when a handshake that went through a proof-of-work challenge is established.
+    /// </summary>
+    /// <remarks>The default implementation does nothing, which keeps the current idle timeout.</remarks>
+    void ResetIdleTimeout() { }
 }

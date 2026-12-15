@@ -98,7 +98,11 @@ internal sealed class FakeConnection : IConnection
 
     public void IncrementErrorCount() => ErrorCount++;
 
-    public int IdleTimeoutMs { get; set; } = 60_000;
+    public int IdleTimeoutMs { get; set; } = ConfiguredIdleTimeoutMs;
 
     public void UpdateIdleTimeout(int newTimeoutMs) => IdleTimeoutMs = newTimeoutMs;
+
+    public const int ConfiguredIdleTimeoutMs = 60_000;
+
+    public void ResetIdleTimeout() => IdleTimeoutMs = ConfiguredIdleTimeoutMs;
 }

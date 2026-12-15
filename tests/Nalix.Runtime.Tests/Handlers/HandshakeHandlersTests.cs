@@ -5,8 +5,10 @@ using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
+using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Security;
 using Nalix.Environment.Sequencing;
@@ -53,6 +55,55 @@ public sealed class HandshakeHandlersTests
         connection.Secret.IsZero.Should().BeFalse("a valid proof installs the session key");
         receive.Current().Should().Be(0, "the session's first encrypted frame must not be rejected as a replay");
         send.Current().Should().BeLessThanOrEqualTo(1, "the server's sends restart with the new key");
+    }
+
+    [Fact]
+    public async Task HandleSessionProofAsync_AfterProofOfWorkShortenedIdleTimeout_RestoresConfiguredIdleTimeout()
+    {
+        using FakeConnection connection = new();
+
+        // What HandleSessionInitAsync does to a connection while the server is under attack.
+        connection.UpdateIdleTimeout(5000);
+        connection.Attributes[ConnectionAttributes.HandshakeDeadlineExtension] = 5000;
+
+        await CompleteHandshakeAsync(connection);
+
+        connection.Level.Should().Be(PermissionLevel.ESTABLISHED);
+        connection.IdleTimeoutMs.Should().Be(FakeConnection.ConfiguredIdleTimeoutMs, "the shortened timeout only covers the proof-of-work stage");
+    }
+
+    [Fact]
+    public async Task HandleSessionProofAsync_WithoutProofOfWorkStage_KeepsIdleTimeout()
+    {
+        using FakeConnection connection = new();
+        connection.UpdateIdleTimeout(90_000);
+
+        await CompleteHandshakeAsync(connection);
+
+        connection.Level.Should().Be(PermissionLevel.ESTABLISHED);
+        connection.IdleTimeoutMs.Should().Be(90_000);
+    }
+
+    private static async Task CompleteHandshakeAsync(FakeConnection connection)
+    {
+        System.Type hsContextType = typeof(HandshakeHandlers).GetNestedType("HandshakeContext", BindingFlags.NonPublic)!;
+        object state = typeof(ObjectPoolManager)
+            .GetMethod(nameof(ObjectPoolManager.Get), BindingFlags.Public | BindingFlags.Instance)!
+            .MakeGenericMethod(hsContextType)
+            .Invoke(ObjectPoolManager.Shared, null)!;
+
+        Bytes32 sharedSecret = new([.. System.Linq.Enumerable.Repeat((byte)0x11, 32)]);
+        Bytes32 transcriptHash = new([.. System.Linq.Enumerable.Repeat((byte)0x22, 32)]);
+        hsContextType.GetField("SharedSecret")!.SetValue(state, sharedSecret);
+        hsContextType.GetField("TranscriptHash")!.SetValue(state, transcriptHash);
+        hsContextType.GetField("SessionKey")!.SetValue(state, new Bytes32([.. System.Linq.Enumerable.Repeat((byte)0x33, 32)]));
+        ConnectionRuntimeStateAccessor.SetHandshakeState(connection, state);
+
+        SessionProof proof = new();
+        proof.Initialize(HandshakeX25519.ComputeClientProof(sharedSecret, transcriptHash));
+
+        using PacketContext<SessionProof> context = PacketContextFactory.Create(proof, connection, encryptedOnWire: false);
+        await HandshakeHandlers.HandleSessionProofAsync(context);
     }
 
     [Fact]

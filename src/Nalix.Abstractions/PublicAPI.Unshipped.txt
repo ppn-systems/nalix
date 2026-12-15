@@ -1,1 +1,2 @@
 #nullable enable
+Nalix.Abstractions.Networking.IConnection.ResetIdleTimeout() -> void

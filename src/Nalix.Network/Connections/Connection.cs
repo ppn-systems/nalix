@@ -464,6 +464,9 @@ public sealed partial class Connection :
         _timingWheel.Register(this);
     }
 
+    /// <inheritdoc />
+    void IConnection.ResetIdleTimeout() => this.UpdateIdleTimeout(s_timingWheelOptions.IdleTimeoutMs);
+
     #endregion Methods
 
     #region Dispose Pattern
