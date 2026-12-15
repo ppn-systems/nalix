@@ -70,6 +70,43 @@ public sealed class TokenBucketLimiterCleanupTests
         Assert.Equal(3, limiter.Evaluate(b).Credit);
     }
 
+    [Fact]
+    public void StaleCleanup_WhenEndpointIsStillHardLocked_KeepsTheLockout()
+    {
+        TokenBucketOptions options = new()
+        {
+            CapacityTokens = 1,
+            InitialTokens = 1,
+            RefillTokensPerSecond = 0.001,
+            HardLockoutSeconds = 3600,
+            StaleEntrySeconds = 60,
+            CleanupIntervalSeconds = 3600,
+            TokenScale = 1000,
+            ShardCount = 1,
+            SoftViolationWindowSeconds = 8,
+            MaxSoftViolations = 1,
+            MaxTrackedEndpoints = 1000,
+            AdaptiveThrottlingEnabled = false
+        };
+
+        using TokenBucketLimiter limiter = new(options);
+        GateEndpoint endpoint = new("10.0.0.4", gate: null);
+
+        Assert.True(limiter.Evaluate(endpoint).Allowed);
+        TokenBucketLimiter.RateLimitDecision locked = limiter.Evaluate(endpoint);
+        Assert.Equal(TokenBucketLimiter.RateLimitReason.HardLockout, locked.Reason);
+
+        // The client stays quiet longer than StaleEntrySeconds, but well inside its one-hour lockout.
+        MethodInfo cleanup = typeof(TokenBucketLimiter).GetMethod("PERFORM_STALE_CLEANUP", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        long later = System.Diagnostics.Stopwatch.GetTimestamp() + (System.Diagnostics.Stopwatch.Frequency * 61L);
+        int removed = (int)cleanup.Invoke(limiter, [later, CancellationToken.None])!;
+
+        Assert.Equal(0, removed);
+        TokenBucketLimiter.RateLimitDecision after = limiter.Evaluate(endpoint);
+        Assert.False(after.Allowed);
+        Assert.Equal(TokenBucketLimiter.RateLimitReason.HardLockout, after.Reason);
+    }
+
     private sealed class Gate
     {
         public volatile bool Armed;
