@@ -190,4 +190,24 @@ public sealed class FixedType : IFixedSizeSerializable
 
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX051");
     }
+
+    [Fact]
+    public async Task Analyze_ExplicitTypeWithIndexer_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class IndexedPacket
+{
+    [SerializeOrder(0)]
+    public int[] Items { get; set; } = [];
+
+    public int this[int index] => Items[index];
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
 }
