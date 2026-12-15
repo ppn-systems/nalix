@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions.Networking.Packets;
@@ -71,6 +72,73 @@ public sealed class PacketDispatchOptionsTimeoutLifetimeTests
             await Task.Delay(100); // let the pipeline unwind after the timeout
 
             // Another connection dispatches while A's handler is still running.
+            await options.ExecuteResolvedHandlerAsync(
+                cheap, new TestPacket(), connB, encryptedOnWire: false).AsTask();
+
+            gate.SetResult();
+            object? seen = await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await dispatchA.WaitAsync(TimeSpan.FromSeconds(5));
+
+            seen.Should().BeSameAs(connA, "a handler that outlived its timeout must still see its own connection");
+        }
+        finally
+        {
+            gate.TrySetResult();
+            connA.Dispose();
+            connB.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Same lifetime rule when the timeout fires while the handler is still in its synchronous part: the whole
+    /// pipeline can then finish synchronously (timeout caught, directive sent inline) while the handler's task is
+    /// still pending, and the context must still wait for that task.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenTimeoutFiresDuringSynchronousPart_ContextIsNotRecycledToAnotherConnection()
+    {
+        PacketDispatchOptions<IPacket> options = new PacketDispatchOptions<IPacket>()
+            .WithMiddleware(new TimeoutMiddleware());
+
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<object?> observed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        PacketHandler<IPacket> slow = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, c) =>
+            {
+                // Outlast the 50 ms timeout before the first await, so the timeout is already cancelled
+                // when the dispatcher starts waiting on this handler.
+                Thread.Sleep(500);
+                return new ValueTask<object?>(ContinueAsync(c));
+            },
+            timeoutMs: 50);
+
+        async Task<object?> ContinueAsync(PacketContext<IPacket> c)
+        {
+            await gate.Task;
+            try
+            {
+                observed.TrySetResult(c.Connection);
+            }
+            catch (Exception ex)
+            {
+                observed.TrySetResult(ex);
+            }
+
+            return null;
+        }
+
+        PacketHandler<IPacket> cheap = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, _) => new ValueTask<object?>((object?)null));
+
+        FakeConnection connA = new();
+        FakeConnection connB = new();
+        try
+        {
+            Task dispatchA = options.ExecuteResolvedHandlerAsync(
+                slow, new TestPacket(), connA, encryptedOnWire: false).AsTask();
+
+            // Another connection dispatches while A's handler is still waiting on the gate.
             await options.ExecuteResolvedHandlerAsync(
                 cheap, new TestPacket(), connB, encryptedOnWire: false).AsTask();
 

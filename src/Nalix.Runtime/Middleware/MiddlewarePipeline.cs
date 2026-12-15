@@ -619,7 +619,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
                 if (!_continueOnError)
                 {
-                    return AWAIT_AND_RECORD_ASYNC(this, pending, entry, startTicks);
+                    return AWAIT_AND_RECORD_ASYNC(this, pending, entry, startTicks, stepEntry);
                 }
 
                 return AWAIT_WITH_CONTINUE_AND_RECORD_ASYNC(this, pending, entry, next, token, startTicks, stepEntry);
@@ -813,9 +813,28 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             }
         }
 
-        private static async ValueTask AWAIT_AND_RECORD_ASYNC(PooledPipelineContext runner, ValueTask pending, MiddlewareEntry entry, long startTicks)
+        private static async ValueTask AWAIT_AND_RECORD_ASYNC(PooledPipelineContext runner, ValueTask pending, MiddlewareEntry entry, long startTicks, long stepEntry)
         {
-            await pending.ConfigureAwait(false);
+            try
+            {
+                await pending.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                // Count it like a synchronous throw, but only when this middleware failed before entering
+                // next: a failure further down the chain was already counted where it happened.
+                if (runner._stepEntries == stepEntry)
+                {
+                    if (runner._snapshot is not null)
+                    {
+                        _ = Interlocked.Increment(ref runner._snapshot.Metrics[entry.MetricIndex]._totalErrors);
+                    }
+                    runner._owner?.RecordError();
+                }
+
+                throw;
+            }
+
             long elapsed = Stopwatch.GetElapsedTime(startTicks).Ticks;
             if (runner._snapshot is not null)
             {

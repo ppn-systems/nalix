@@ -433,13 +433,16 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, nameof(ConnectionGuard));
 
-        if (endpoint == SocketEndpoint.Empty)
+        _ = Interlocked.Increment(ref _totalConnectionAttempts);
+
+        // Same rule as TryAccept(IPEndPoint): Empty, 0.0.0.0 and :: are not a client address, and every
+        // connection claiming one would otherwise share a single quota bucket.
+        if (endpoint.IsUnspecified)
         {
             _ = Interlocked.Increment(ref _totalRejections);
             return false;
         }
 
-        _ = Interlocked.Increment(ref _totalConnectionAttempts);
         DateTime now = Clock.NowUtc();
 
         // Zero-alloc blacklist check: uses HashSet<SocketEndpoint> + raw-byte CIDR matching.

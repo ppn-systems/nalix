@@ -272,4 +272,27 @@ public sealed class ObjectPoolTests
         Assert.True(isCacheHit);
         Assert.Same(second, obj);
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void SetMaxCapacity_WhenLoweredToZero_DropsThePooledObject(int initialCapacity)
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: initialCapacity);
+        CapacityZeroPoolable pooled = pool.Get<CapacityZeroPoolable>();
+        pool.Return(pooled);
+        Assert.Equal(1, (int)pool.GetTypeInfo<CapacityZeroPoolable>()["AvailableCount"]);
+
+        _ = pool.SetMaxCapacity<CapacityZeroPoolable>(0);
+
+        Assert.Equal(0, (int)pool.GetTypeInfo<CapacityZeroPoolable>()["AvailableCount"]);
+        Assert.NotSame(pooled, pool.Get<CapacityZeroPoolable>());
+    }
+
+    private sealed class CapacityZeroPoolable : Nalix.Abstractions.IPoolable
+    {
+        public void ResetForPool()
+        {
+        }
+    }
 }

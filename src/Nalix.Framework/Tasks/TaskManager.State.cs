@@ -158,6 +158,12 @@ public partial class TaskManager
         internal bool HasCompleted => Interlocked.Read(ref _completedUtcTicks) != 0;
 
         /// <summary>
+        /// Gets or sets a value indicating whether the worker runs outside the global concurrency gate.
+        /// Only the manager's own long-lived monitor sets this, so it never holds a user worker slot.
+        /// </summary>
+        internal bool BypassesGlobalGate { get; init; }
+
+        /// <summary>
         /// Gets the time when the worker was scheduled.
         /// </summary>
         internal DateTimeOffset ScheduledUtc
@@ -216,6 +222,19 @@ public partial class TaskManager
             long ticks = DateTimeOffset.UtcNow.UtcDateTime.Ticks;
 
             _ = Interlocked.Increment(ref _totalRuns);
+            _ = Interlocked.Exchange(ref _completedUtcTicks, ticks);
+            _ = Interlocked.Exchange(ref _lastHeartbeatUtcTicks, ticks);
+        }
+
+        /// <summary>
+        /// Marks a worker that was cancelled before it ever ran as finished, without counting a run,
+        /// so retention and cleanup can release it like any other completed worker.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+        public void MarkCancelledBeforeStart()
+        {
+            this.IsRunning = false;
+            long ticks = DateTimeOffset.UtcNow.UtcDateTime.Ticks;
             _ = Interlocked.Exchange(ref _completedUtcTicks, ticks);
             _ = Interlocked.Exchange(ref _lastHeartbeatUtcTicks, ticks);
         }

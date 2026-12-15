@@ -138,14 +138,16 @@ public sealed partial class TokenBucketLimiter
     {
         EndpointState state = kv.Value;
 
-        if (now - state.LastSeenSw <= staleTicks)
+        // A quiet endpoint that is still hard-locked is not stale: removing it would end the lockout early,
+        // because its next request would start from a fresh bucket. REMOVE_OLDEST_ENDPOINTS skips them too.
+        if (now - state.LastSeenSw <= staleTicks || state.HardBlockedUntilSw > now)
         {
             return false;
         }
 
         lock (state.Lock)
         {
-            if ((now - state.LastSeenSw) <= staleTicks)
+            if ((now - state.LastSeenSw) <= staleTicks || state.HardBlockedUntilSw > now)
             {
                 return false;
             }

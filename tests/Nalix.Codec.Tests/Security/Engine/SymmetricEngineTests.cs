@@ -126,4 +126,40 @@ public sealed class SymmetricEngineTests
 
         _ = Assert.ThrowsAny<CipherException>(() => SymmetricEngine.Decrypt(s_key32, truncated, ptBuf, out _));
     }
+
+    [Fact]
+    public void RawEncrypt_WhenChaCha20CounterExceeds32Bits_ThrowsCipherException()
+    {
+        byte[] src = new byte[64];
+        byte[] dst = new byte[64];
+
+        _ = Assert.Throws<CipherException>(() =>
+            SymmetricEngine.Encrypt(CipherSuiteType.Chacha20, s_key32, s_nonce12, 0x1_0000_0000UL, src, dst, out _));
+    }
+
+    [Fact]
+    public void RawEncrypt_WhenChaCha20CounterIsAbove32Bits_DoesNotReuseTheKeystreamOfALowerCounter()
+    {
+        byte[] src = new byte[64];
+        byte[] low = new byte[64];
+        byte[] high = new byte[64];
+
+        SymmetricEngine.Encrypt(CipherSuiteType.Chacha20, s_key32, s_nonce12, 0UL, src, low, out _);
+        Exception? ex = Record.Exception(() =>
+            SymmetricEngine.Encrypt(CipherSuiteType.Chacha20, s_key32, s_nonce12, 0x1_0000_0000UL, src, high, out _));
+
+        Assert.True(ex is not null || !low.AsSpan().SequenceEqual(high),
+            "counter 2^32 must not silently produce the keystream of counter 0");
+    }
+
+    [Fact]
+    public void RawEncrypt_WhenChaCha20CounterFitsIn32Bits_Encrypts()
+    {
+        byte[] src = new byte[64];
+        byte[] dst = new byte[64];
+
+        SymmetricEngine.Encrypt(CipherSuiteType.Chacha20, s_key32, s_nonce12, 1UL, src, dst, out int written);
+
+        Assert.Equal(64, written);
+    }
 }

@@ -194,6 +194,34 @@ public sealed partial class HeaderStreamExtensionsTests
         Assert.Equal(1, HeaderStreamItem.DisposeCount);
     }
 
+    [Fact]
+    public async Task RequestWithStreamAsync_WhenItemFilterThrows_FailsWithFilterErrorAndDisposesItem()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 12 };
+
+        HeaderStreamDetail header = new() { Total = 1 };
+        header.Header = header.Header with { SequenceId = 12 };
+        HeaderStreamItem last = new() { Value = 1, IsEndOfStream = true };
+        last.Header = last.Header with { SequenceId = 12 };
+
+        FakeHeaderStreamSession session = new(_ => [header, last]);
+        HeaderStreamDetail.DisposeCount = 0;
+        HeaderStreamItem.DisposeCount = 0;
+
+        // A filter that throws must fail the call at once, like a throwing predicate on RequestAsync,
+        // rather than leave it waiting for the timeout with the item never released.
+        Task call = session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem>(
+            request, static _ => throw new InvalidOperationException("filter failed"), timeoutMs: 10_000);
+
+        Task finished = await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(call, finished);
+        InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(() => call);
+        Assert.Equal("filter failed", ex.Message);
+        Assert.Equal(1, HeaderStreamDetail.DisposeCount);
+        Assert.Equal(1, HeaderStreamItem.DisposeCount);
+    }
+
     private sealed class FakeHeaderStreamSession(Func<int, IPacket[]> responseFactory) : TransportSession
     {
         private int _sendCount;

@@ -671,6 +671,67 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task CancelWorker_WhenWorkerStillQueued_IsRemovedOnceItsRetentionExpires()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(1),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 1
+        });
+        TaskCompletionSource<bool> blockerStarted = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> releaseBlocker = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> probeRan = TaskManagerTestHost.CreateCompletionSource<bool>();
+
+        try
+        {
+            _ = manager.ScheduleWorker(
+                "worker.queued-retained.blocker",
+                "group-queued-retained",
+                async (ctx, ct) =>
+                {
+                    _ = blockerStarted.TrySetResult(true);
+                    _ = await releaseBlocker.Task.WaitAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+                });
+
+            _ = await blockerStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            IWorkerHandle queued = manager.ScheduleWorker(
+                "worker.queued-retained.cancelled",
+                "group-queued-retained",
+                (_, _) => ValueTask.CompletedTask,
+                new WorkerOptions { RetainFor = TimeSpan.FromMilliseconds(10) });
+
+            _ = manager.ScheduleWorker("worker.queued-retained.probe", "group-queued-retained-probe", (_, _) =>
+            {
+                _ = probeRan.TrySetResult(true);
+                return ValueTask.CompletedTask;
+            });
+
+            manager.CancelWorker(queued.Id);
+            _ = releaseBlocker.TrySetResult(true);
+
+            _ = await probeRan.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            // A worker cancelled before it ran is finished, so the periodic cleanup must release it
+            // once its retention window passes instead of keeping it forever.
+            DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+            while (manager.TryGetWorker(queued.Id, out _) && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(100);
+            }
+
+            Assert.False(manager.TryGetWorker(queued.Id, out _));
+            Assert.False(queued.IsRunning);
+            Assert.Equal(0, queued.TotalRuns);
+        }
+        finally
+        {
+            _ = releaseBlocker.TrySetResult(true);
+        }
+    }
+
+    [Fact]
     public void CancelWorker_WhenWorkerDoesNotExist_DoesNotThrow()
     {
         using TaskManager manager = this.CreateManager();
@@ -862,6 +923,41 @@ public sealed partial class TaskManagerTests : IDisposable
         await TaskManagerTestHost.WaitUntilAsync(() => manager.ConcurrencyLimitRatio < 1.0, TimeSpan.FromSeconds(10));
 
         Assert.True(manager.ConcurrencyLimitRatio < 1.0);
+    }
+
+    [Fact]
+    public async Task ScheduleWorker_WhenDynamicAdjustmentEnabledWithSingleWorkerSlot_RunsUserWorker()
+    {
+        // The concurrency monitor runs for the manager's whole lifetime. It must not hold one of the
+        // MaxWorkers slots, or with MaxWorkers = 1 no user worker could ever start.
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            DynamicAdjustmentEnabled = true,
+            CpuWarmupDuration = TimeSpan.Zero,
+            ObservingInterval = TimeSpan.FromMilliseconds(40),
+            ThresholdHighCpu = 90.0,
+            ThresholdLowCpu = 5.0,
+            MaxWorkers = 1
+        });
+
+        typeof(TaskManager)
+            .GetProperty("CpuUsageSampler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(manager, (Func<double>)(static () => 50.0));
+
+        TaskCompletionSource ran = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = manager.ScheduleWorker(
+            "user.single-slot",
+            "user",
+            (_, _) =>
+            {
+                _ = ran.TrySetResult();
+                return ValueTask.CompletedTask;
+            },
+            new WorkerOptions { RetainFor = TimeSpan.Zero });
+
+        Task finished = await Task.WhenAny(ran.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+
+        Assert.Same(ran.Task, finished);
     }
     [Fact]
     public async Task CancelAllWorkers_ConcurrentWithGroupSchedule_NeverEmitsGateObjectDisposedError()

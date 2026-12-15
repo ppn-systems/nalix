@@ -121,6 +121,38 @@ public sealed class TimeSynchronizerTests : IDisposable
     }
 
     [Fact]
+    public async Task Period_WhenChangedWhileATickIsStillRunning_KeepsTicking()
+    {
+        _synchronizer.Period = TimeSpan.FromMilliseconds(10);
+
+        using ManualResetEventSlim releaseFirstTick = new(false);
+        TaskCompletionSource firstTickEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        _synchronizer.TimeSynchronized += tick =>
+        {
+            // Keep the first loop busy for longer than a restart used to wait for it to stop.
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                _ = firstTickEntered.TrySetResult();
+                _ = releaseFirstTick.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+
+        _synchronizer.Activate();
+        await firstTickEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        _synchronizer.Period = TimeSpan.FromMilliseconds(20);
+        await Task.Delay(200);
+        releaseFirstTick.Set();
+
+        int ticksAfterRelease = Volatile.Read(ref calls);
+        await WaitUntilAsync(() => Volatile.Read(ref calls) > ticksAfterRelease);
+
+        Assert.True(_synchronizer.IsTimeSyncEnabled);
+        Assert.True(_synchronizer.IsRunning, "Changing Period while a tick is running must not leave the synchronizer stopped.");
+    }
+
+    [Fact]
     public void Dispose_AfterActivate_StopsLoop()
     {
         _synchronizer.Activate();

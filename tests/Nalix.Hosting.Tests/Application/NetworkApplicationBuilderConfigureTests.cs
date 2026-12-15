@@ -87,6 +87,32 @@ public sealed class NetworkApplicationBuilderConfigureTests : IDisposable
         Assert.Equal(reloaded + 10, quota.MaxConnectionsPerIpAddress);
     }
 
+    [Fact]
+    public void Configure_WhenValidationFails_RejectsTheSameValuesOnTheNextBuild()
+    {
+        int calls = 0;
+
+        var builder = NetworkApplication.CreateBuilder();
+        builder.Configure<ConnectionQuotaOptions>(o =>
+        {
+            calls++;
+            o.MaxConnectionsPerIpAddress = 0; // outside [1, 10000]
+        });
+        builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)TestUtils.GetFreePort());
+
+        _ = Assert.ThrowsAny<Exception>(() => builder.Build());
+
+        // The options still hold the invalid value, so a second Build must reject them again rather than
+        // treat them as already applied and validated.
+        Exception? second = Record.Exception(() =>
+        {
+            using NetworkApplication app = builder.Build();
+        });
+
+        Assert.NotNull(second);
+        Assert.Equal(1, calls);
+    }
+
     public void Dispose()
     {
         ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();

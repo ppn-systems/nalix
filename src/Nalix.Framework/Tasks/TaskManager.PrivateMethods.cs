@@ -619,6 +619,12 @@ public partial class TaskManager
             {
                 st.MarkStop();
             }
+            else if (wasCancelled)
+            {
+                // Cancelled while still queued or waiting on its group gate: it never ran, but it is
+                // finished, so stamp completion (without counting a run) or cleanup never removes it.
+                st.MarkCancelledBeforeStart();
+            }
 
             try
             {
@@ -692,7 +698,11 @@ public partial class TaskManager
             }
 
             this.RETAIN_OR_REMOVE(st);
-            this.RELEASE_GLOBAL_GATE();
+
+            if (!st.BypassesGlobalGate)
+            {
+                this.RELEASE_GLOBAL_GATE();
+            }
         }
     }
 

@@ -64,11 +64,18 @@ internal sealed class TokenBucket
                 if (generated > 0)
                 {
                     _tokens += generated;
-                    if (_tokens > _capacity)
+                    if (_tokens >= _capacity)
                     {
+                        // A full bucket banks nothing more, so the leftover time is dropped.
                         _tokens = _capacity;
+                        _lastRefillTicks = now;
                     }
-                    _lastRefillTicks = now;
+                    else
+                    {
+                        // Advance only by the time the whole tokens took (rounded up), so the part token earned
+                        // since then carries over to the next refill instead of being thrown away.
+                        _lastRefillTicks += (long)(((Int128)generated * Stopwatch.Frequency + _fillRate - 1) / _fillRate);
+                    }
                 }
             }
 

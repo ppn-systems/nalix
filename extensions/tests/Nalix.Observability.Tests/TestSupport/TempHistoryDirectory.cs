@@ -24,12 +24,12 @@ internal sealed class TempHistoryDirectory : IDisposable
         Path.Combine(FullPath, HistoryFormat.FileName(HistoryFormat.DayOf(unixMilliseconds)));
 
     /// <summary>Creates a recorder that samples the process targets into this directory.</summary>
-    public HistoryRecorder CreateRecorder(int retentionDays = 7) => new(new ObservabilityOptions
+    public HistoryRecorder CreateRecorder(int retentionDays = 7, RuntimeObservationTargets targets = RuntimeObservationTargets.PROCESS) => new(new ObservabilityOptions
     {
         HistoryDirectory = FullPath,
         HistoryInterval = TimeSpan.FromSeconds(10),
         HistoryRetentionDays = retentionDays,
-        HistoryTargets = RuntimeObservationTargets.PROCESS,
+        HistoryTargets = targets,
     });
 
     public void Dispose()

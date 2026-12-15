@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Environment.Configuration;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
@@ -59,7 +60,12 @@ public sealed partial class PacketDispatchOptions<TPacket> : IPacketHandlerBuild
     /// <summary>
     /// Gets the concurrency options for draining packets from the channel.
     /// </summary>
-    public PacketDrainOptions Drain { get; } = new();
+    /// <remarks>
+    /// Starts as a copy of the configured <see cref="PacketDrainOptions"/> (server.ini or
+    /// <c>Configure&lt;PacketDrainOptions&gt;</c>), so per-dispatcher changes such as
+    /// <see cref="WithDispatchLoopCount(int?)"/> don't alter the shared instance.
+    /// </remarks>
+    public PacketDrainOptions Drain { get; } = ConfigurationManager.Instance.Get<PacketDrainOptions>().Clone<PacketDrainOptions>();
 
     /// <summary>
     /// Gets the aggregated metrics for the pipeline.

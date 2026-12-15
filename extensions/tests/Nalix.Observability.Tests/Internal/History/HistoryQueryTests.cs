@@ -120,10 +120,38 @@ public sealed class HistoryQueryTests : IDisposable
 
         int points = HistoryQuery.FitPoints(HistoryQuery.MaxPoints, metricCount, Budget);
 
-        // Worst case per bucket: a 15-byte time plus avg and max of 13 bytes each per metric.
-        long worstCase = 1024 + (metricCount * 96) + (points * (15 + (metricCount * 2 * 13)));
+        // Worst case per bucket: a 15-byte time plus avg and max of 16 bytes each (15-character float and comma) per metric.
+        long worstCase = 1024 + (metricCount * 96) + (points * (15 + (metricCount * 2 * 16)));
         Assert.InRange(points, 2, HistoryQuery.MaxPoints);
         Assert.True(worstCase <= Budget, $"{points} points for {metricCount} metrics can reach {worstCase} bytes");
+    }
+
+    [Fact]
+    public void Series_WhenEveryBucketHoldsLongestFloats_StaysWithinBudget()
+    {
+        const int Budget = 96 * 1024;
+        const int MetricCount = HistoryQuery.MaxMetrics;
+        long to = HistoryTestSupport.Day + 86_399_999;
+        int points = HistoryQuery.FitPoints(HistoryQuery.MaxPoints, MetricCount, Budget);
+        long step = Math.Max(1, (to - HistoryTestSupport.Day + points - 1) / points);
+        List<string> metrics = [.. Enumerable.Range(0, MetricCount).Select(HistoryTestSupport.MetricName)];
+
+        // Both values are written as 15-character JSON floats (-1.02125844E-22 and -1.02125863E-22). They alternate so
+        // the writer, which skips unchanged values, stores one sample per bucket for every metric.
+        double[] longest = [-1.021258444374908E-22, -1.0212586337015253E-22];
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            for (int b = 0; b < points; b++)
+            {
+                double value = longest[b % 2];
+                HistoryTestSupport.WriteSample(writer, HistoryTestSupport.Day + (b * step), [.. metrics.Select(m => (m, value))]);
+            }
+        }
+
+        using HistoryRecorder recorder = _directory.CreateRecorder();
+        using BufferLease lease = HistoryQuery.Series(recorder, HistoryTestSupport.Day, to, points, metrics);
+
+        Assert.True(lease.Length <= Budget, $"{points} points for {MetricCount} metrics produced {lease.Length} bytes");
     }
 
     [Fact]
@@ -167,5 +195,27 @@ public sealed class HistoryQueryTests : IDisposable
         JsonElement avg = entry.Value.GetProperty("avg");
         Assert.Equal(2, avg.GetArrayLength());
         Assert.Equal(5d, avg[0].GetDouble());
+    }
+        
+    public void Catalog_WhenMetricNamesNeedJsonEscaping_StaysWithinBudget()
+    {
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            writer.Begin(HistoryTestSupport.Day);
+            for (int i = 0; i < 2_000; i++)
+            {
+                // '+' (nested type names) is written as \u002B: six bytes for one character.
+                writer.Write("Instances.Outer+Inner+Type+Name+" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), i);
+            }
+
+            writer.End();
+        }
+
+        using HistoryRecorder recorder = _directory.CreateRecorder();
+        using BufferLease lease = HistoryQuery.Catalog(recorder, HistoryTestSupport.Day, HistoryTestSupport.Day + 1_000, 16 * 1024);
+        using JsonDocument json = JsonDocument.Parse(lease.Memory);
+
+        Assert.True(lease.Length <= 16 * 1024, $"catalog is {lease.Length} bytes");
+        Assert.True(json.RootElement.GetProperty("truncated").GetBoolean());
     }
 }

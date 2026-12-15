@@ -367,7 +367,9 @@ public sealed partial class PacketDispatchOptions<TPacket>
             throw;
         }
 
-        if (pending.IsCompletedSuccessfully)
+        // A timeout that fires during the handler's synchronous part can let the whole pipeline finish
+        // synchronously while the handler task itself is still running; that case takes the awaiting path.
+        if (pending.IsCompletedSuccessfully && context.PendingHandler is null)
         {
             try
             {

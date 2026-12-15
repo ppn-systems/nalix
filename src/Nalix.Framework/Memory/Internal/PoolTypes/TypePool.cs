@@ -110,11 +110,14 @@ internal class TypePool(int maxCapacity)
         lock (_growLock)
         {
             IPoolable?[] current = _slots;
-            int size = newSize > 0 ? newSize : 1;
-            if (size >= current.Length)
+            // Compare the requested size, not the one-slot minimum: lowering a one-slot pool to zero must still
+            // drop the object it holds.
+            if (newSize >= current.Length)
             {
                 return;
             }
+
+            int size = newSize > 0 ? newSize : 1;
 
             IPoolable?[] shrunk = new IPoolable?[size];
             int kept = 0;

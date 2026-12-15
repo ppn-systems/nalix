@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Nalix.Environment.Memory;
+using Nalix.Observability.Contracts;
 using Nalix.Observability.Internal.History;
 using Nalix.Observability.Tests.TestSupport;
 
@@ -35,6 +36,23 @@ public sealed class HistoryRecorderTests : IDisposable
         Assert.Contains("Process.AllocationBytesPerSecond", metrics);
         Assert.Contains("Process.GcPerSecond", metrics);
         Assert.DoesNotContain(metrics, m => m.Contains('[', StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Sample_WhenProcessIsNotRecorded_DoesNotRecordGcRate()
+    {
+        using HistoryRecorder recorder = _directory.CreateRecorder(targets: RuntimeObservationTargets.CONNECTIONS);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        recorder.Sample(now);
+        recorder.Sample(now + 1_000);
+        recorder.Sample(now + 2_000);
+
+        using BufferLease lease = HistoryQuery.Catalog(recorder, now - 1, now + 3_000);
+        using JsonDocument json = JsonDocument.Parse(lease.Memory);
+        string[] metrics = [.. json.RootElement.GetProperty("metrics").EnumerateArray().Select(m => m.GetString()!)];
+
+        // No Process section was sampled, so there is no GC count to derive a rate from.
+        Assert.DoesNotContain(metrics, m => m.StartsWith("Process.", StringComparison.Ordinal));
     }
 
     [Fact]

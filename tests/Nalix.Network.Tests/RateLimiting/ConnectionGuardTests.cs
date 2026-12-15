@@ -28,6 +28,74 @@ public sealed class ConnectionGuardTests
         return new IPAddress(new byte[] { first, b[1], b[2], b[3] });
     }
 
+    private static (long Attempts, long Rejections) ReadAttemptCounters(ConnectionGuard guard)
+    {
+        using System.IO.MemoryStream stream = new();
+        using (System.Text.Json.Utf8JsonWriter writer = new(stream))
+        {
+            guard.WriteReportData(writer);
+        }
+
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(stream.ToArray());
+        long attempts = -1;
+        long rejections = -1;
+        foreach (System.Text.Json.JsonProperty property in EnumerateAll(doc.RootElement))
+        {
+            if (property.Name == "TotalAttempts")
+            {
+                attempts = property.Value.GetInt64();
+            }
+            else if (property.Name == "TotalRejections")
+            {
+                rejections = property.Value.GetInt64();
+            }
+        }
+
+        return (attempts, rejections);
+
+        static System.Collections.Generic.IEnumerable<System.Text.Json.JsonProperty> EnumerateAll(System.Text.Json.JsonElement element)
+        {
+            if (element.ValueKind != System.Text.Json.JsonValueKind.Object)
+            {
+                yield break;
+            }
+
+            foreach (System.Text.Json.JsonProperty property in element.EnumerateObject())
+            {
+                yield return property;
+                foreach (System.Text.Json.JsonProperty nested in EnumerateAll(property.Value))
+                {
+                    yield return nested;
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0")]
+    [InlineData("::")]
+    public void TryAcceptSocketEndpoint_WhenProxySourceIsUnspecified_RejectsLikeTheIPEndPointOverload(string address)
+    {
+        using ConnectionGuard guard = new(new ConnectionQuotaOptions());
+        IPEndPoint endpoint = new(IPAddress.Parse(address), 40000);
+
+        guard.TryAccept(endpoint).Should().BeFalse();
+        guard.TryAccept(Nalix.Network.Internal.Transport.SocketEndpoint.FromEndPoint(endpoint)).Should().BeFalse(
+            "an unspecified source address is not a client and must not share one quota bucket");
+    }
+
+    [Fact]
+    public void TryAcceptSocketEndpoint_WhenEndpointIsEmpty_CountsTheAttemptItRejects()
+    {
+        using ConnectionGuard guard = new(new ConnectionQuotaOptions());
+
+        guard.TryAccept(Nalix.Network.Internal.Transport.SocketEndpoint.Empty).Should().BeFalse();
+
+        (long attempts, long rejections) = ReadAttemptCounters(guard);
+        rejections.Should().Be(1);
+        attempts.Should().Be(1, "a rejected attempt is still an attempt, so the rejection rate stays at or below 100%");
+    }
+
     [Fact]
     public void TryAccept_WhenUnderLimit_ReturnsTrue()
     {

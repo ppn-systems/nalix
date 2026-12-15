@@ -256,6 +256,9 @@ public static class PacketRegistry
     /// <summary>
     /// Deserializes a packet by resolving the operation code from the raw buffer.
     /// </summary>
+    /// <exception cref="SerializationFailureException">
+    /// Thrown when the operation code is registered but the payload is malformed or has the wrong length.
+    /// </exception>
     public static IPacket Deserialize(ReadOnlySpan<byte> raw)
     {
         if (TryDeserialize(raw, out IPacket? packet))
@@ -275,7 +278,10 @@ public static class PacketRegistry
                 $"Cannot deserialize packet: OpCode {header.OpCode} is not registered. " +
                 "Check generated packet registration and assembly load order.");
 
-        return deserializer(raw);
+        // A registered deserializer signals a malformed body (wrong length, trailing bytes) by returning null;
+        // surface that as an error instead of handing a null packet to the caller.
+        return deserializer(raw) ?? throw new SerializationFailureException(
+            $"Cannot deserialize packet: the payload for OpCode {header.OpCode} is malformed or has the wrong length ({raw.Length} bytes).");
     }
 
     /// <summary>

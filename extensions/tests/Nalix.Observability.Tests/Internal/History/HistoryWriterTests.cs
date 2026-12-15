@@ -145,4 +145,31 @@ public sealed class HistoryWriterTests : IDisposable
 
         Assert.Equal([(s_day, 1f), (s_day + 1000, 2f)], samples);
     }
+
+    [Fact]
+    public void Write_WhenDayFileHasNoHistoryHeader_StartsTheFileOverSoNewSamplesAreReadable()
+    {
+        _ = Directory.CreateDirectory(_directory.FullPath);
+
+        // A file left zero-filled by a crash before its first flush reached the disk has no magic.
+        File.WriteAllBytes(_directory.DayFile(s_day), new byte[16]);
+
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A", 2));
+        }
+
+        List<(long Time, float Value)> samples = [];
+        using HistoryReader reader = new(_directory.DayFile(s_day));
+        Assert.True(reader.IsValid);
+        while (reader.Next())
+        {
+            if (reader.Kind == HistoryFormat.SampleRecord)
+            {
+                samples.Add((reader.SampleTime, reader.GetPair(0).Value));
+            }
+        }
+
+        Assert.Equal([(s_day + 1000, 2f)], samples);
+    }
 }

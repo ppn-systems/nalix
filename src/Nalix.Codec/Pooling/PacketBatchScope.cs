@@ -73,7 +73,9 @@ public readonly struct PacketBatchScope<[DynamicallyAccessedMembers(DynamicallyA
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Dispose()
     {
-        if (_buffer == null)
+        // A second Dispose (or a copy of this struct being disposed) finds the slots already cleared by the first.
+        // The array is already back in the ArrayPool then, and returning it twice would hand it to two renters.
+        if (_buffer == null || (_count > 0 && _buffer[0] is null))
         {
             return;
         }

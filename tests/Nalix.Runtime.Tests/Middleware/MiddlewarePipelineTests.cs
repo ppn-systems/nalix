@@ -266,6 +266,40 @@ public sealed class MiddlewarePipelineTests
             "Failing", "Inbound", "Handler", "OutboundAlways", "Outbound", "LastOutbound", "Error:" + nameof(FailingContinueMiddleware));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteAsync_WhenMiddlewareFails_CountsOneErrorForTheFailingMiddleware(bool failAsynchronously)
+    {
+        List<string> log = [];
+        var pipeline = CreatePipeline();
+        var dispatch = CreateDispatch();
+        pipeline.Use(new AsyncYieldingMiddleware(log));
+        pipeline.Use(failAsynchronously ? new AsyncThrowingMiddleware() : new ThrowingMiddleware());
+
+        Func<Task> act = async () => await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
+
+        _ = await act.Should().ThrowAsync<InvalidOperationException>();
+        pipeline.Metrics.TotalErrors.Should().Be(1);
+
+        long failingErrors = 0;
+        long outerErrors = 0;
+        foreach (PerMiddlewareMetrics m in pipeline.MiddlewareMetrics)
+        {
+            if (m.MiddlewareType == typeof(AsyncYieldingMiddleware))
+            {
+                outerErrors = m.TotalErrors;
+            }
+            else
+            {
+                failingErrors += m.TotalErrors;
+            }
+        }
+
+        failingErrors.Should().Be(1);
+        outerErrors.Should().Be(0, "the outer middleware only passed the downstream failure along");
+    }
+
     // --- Test middleware types ---
 
     [MiddlewareOrder(100)]
@@ -325,6 +359,17 @@ public sealed class MiddlewarePipelineTests
     {
         public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
             => throw new InvalidOperationException("test-exception");
+    }
+
+    [MiddlewareOrder(600)]
+    [MiddlewareStage(MiddlewareStage.Inbound)]
+    private sealed class AsyncThrowingMiddleware : IPacketMiddleware<IPacket>
+    {
+        public async ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            await Task.Yield();
+            throw new InvalidOperationException("test-exception");
+        }
     }
 
     [MiddlewareOrder(150)]

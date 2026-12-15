@@ -27,8 +27,9 @@ internal static class HistoryQuery
     private static readonly JsonWriterOptions s_options = new() { Indented = false, SkipValidation = true };
 
     // Worst-case JSON bytes per bucket: one time value plus avg and max for every metric.
+    // A float is written in up to 15 characters (e.g. -1.02125844E-22), plus the separating comma.
     private const int BytesPerTime = 15;
-    private const int BytesPerValue = 13;
+    private const int BytesPerValue = 16;
 
     /// <summary>
     /// Lowers <paramref name="points"/> so a series response for <paramref name="metricCount"/> metrics stays within
@@ -159,20 +160,23 @@ internal static class HistoryQuery
         writer.WriteEndArray();
         writer.Flush();
 
-        // Each name costs its length plus quotes and a comma; stop before the budget, keeping room to close.
+        // Each name costs its encoded UTF-8 length plus quotes and a comma; stop before the budget, keeping room to
+        // close. Count the escaped form the writer emits: a character such as '+' or a non-ASCII letter takes up to
+        // six bytes, so counting UTF-16 characters let the catalog run past the budget.
         long used = writer.BytesCommitted + 64;
         bool truncated = false;
         writer.WriteStartArray(RuntimeObservationHistory.Metrics);
         foreach (string metric in metrics)
         {
-            used += metric.Length + 3;
+            JsonEncodedText encoded = JsonEncodedText.Encode(metric);
+            used += encoded.EncodedUtf8Bytes.Length + 3;
             if (used > budget)
             {
                 truncated = true;
                 break;
             }
 
-            writer.WriteStringValue(metric);
+            writer.WriteStringValue(encoded);
         }
 
         writer.WriteEndArray();
