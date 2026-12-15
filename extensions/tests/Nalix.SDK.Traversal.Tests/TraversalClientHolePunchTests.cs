@@ -101,6 +101,40 @@ public sealed class TraversalClientHolePunchTests
         await responder.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task ConnectAsync_WhenPeerRequestIsRelayedBeforeItsCandidate_HolePunchesToTheCandidate()
+    {
+        using UdpClient candidate = new(new IPEndPoint(IPAddress.Loopback, 0));
+        IPEndPoint candidateEndpoint = (IPEndPoint)candidate.Client.LocalEndPoint!;
+
+        Task responder = Task.Run(async () =>
+        {
+            UdpReceiveResult probe = await candidate.ReceiveAsync();
+            _ = await candidate.SendAsync(new byte[] { 1 }, probe.RemoteEndPoint);
+        });
+
+        FakeTraversalSession session = new();
+        session.OnSend = packet =>
+        {
+            if (packet is PeerSignal request && request.Type == SignalType.Request)
+            {
+                // The peer is connecting to us at the same time: the server relays its Request to us as an
+                // address-less CandidateOffer (port 0) before the peer's real candidate arrives.
+                session.Deliver(new PeerSignal { Type = SignalType.CandidateOffer, TargetPeerId = request.TargetPeerId });
+                session.Deliver(CreateIPv4CandidateOffer(request.TargetPeerId, candidateEndpoint));
+            }
+        };
+
+        TraversalClient client = new(session);
+        using TraversalSocket socket = await client.ConnectAsync(
+            2UL,
+            new IPEndPoint(IPAddress.Loopback, 9),
+            TimeSpan.FromSeconds(30));
+
+        await responder.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(socket.IsReflected);
+    }
+
     private static PeerSignal CreateIPv4CandidateOffer(ulong targetPeerId, IPEndPoint candidate)
     {
         // The server carries addresses as 16 bytes; IPv4 is carried in its IPv4-mapped IPv6 form (::ffff:a.b.c.d).
