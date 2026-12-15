@@ -105,5 +105,30 @@ public sealed class StreamExtensionsInactivityTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task StreamAsync_WhenConsumerIsSlowerThanInactivityTimeout_YieldsEveryBufferedChunk()
+    {
+        NullableStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 4242 };
+        NullableStreamItem first = new() { Capacity = 1 };
+        NullableStreamItem last = new() { Capacity = 2, IsEndOfStream = true };
+        first.Header = first.Header with { SequenceId = 4242 };
+        last.Header = last.Header with { SequenceId = 4242 };
+
+        // Both chunks, the last one included, arrive right after the request is sent.
+        FakeStreamSession session = new(first, last);
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+
+        int count = 0;
+        await foreach (NullableStreamItem _ in session.StreamAsync<NullableStreamItem>(
+            request, ct: cts.Token, inactivityTimeoutMs: 100))
+        {
+            count++;
+            await Task.Delay(300); // Time spent by the caller, not by the server.
+        }
+
+        Assert.Equal(2, count);
+    }
+
     public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
 }
