@@ -648,7 +648,11 @@ public sealed partial class PacketHandlerGenerator
 
         if (constant.Kind == TypedConstantKind.Enum)
         {
-            return $"(global::{constant.Type!.ToDisplayString()}){constant.Value}";
+            // "(global::E)-1" parses as a subtraction, so a negative value needs its own parentheses.
+            string value = Convert.ToString(constant.Value, CultureInfo.InvariantCulture)!;
+            return value.StartsWith("-", StringComparison.Ordinal)
+                ? $"(global::{constant.Type!.ToDisplayString()})({value})"
+                : $"(global::{constant.Type!.ToDisplayString()}){value}";
         }
 
         if (constant.Kind == TypedConstantKind.Type)
