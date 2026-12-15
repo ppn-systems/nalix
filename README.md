@@ -7,6 +7,8 @@
   <a href="https://www.nuget.org/packages/Nalix.Network"><img src="https://img.shields.io/nuget/v/Nalix.Network?logo=nuget&label=NuGet" alt="NuGet"></a>
   <a href="https://www.nuget.org/packages/Nalix.Network"><img src="https://img.shields.io/nuget/dt/Nalix.Network?logo=nuget&label=Downloads" alt="Downloads"></a>
   <a href="https://github.com/ppn-systems/nalix/actions/workflows/ci.yml"><img src="https://github.com/ppn-systems/nalix/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="https://www.bestpractices.dev/projects/18216"><img src="https://www.bestpractices.dev/projects/18216/badge" alt="OpenSSF Best Practices"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/ppn-systems/nalix"><img src="https://api.scorecard.dev/projects/github.com/ppn-systems/nalix/badge" alt="OpenSSF Scorecard"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/ppn-systems/nalix" alt="License"></a>
 </p>
 
@@ -259,7 +261,7 @@ Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, com
 
 ## 🛡️ Security
 
-Please review our [Security Policy](SECURITY.md) for supported versions and vulnerability reporting procedures.
+Please review our [Security Policy](SECURITY.md) for supported versions, vulnerability reporting, and package provenance verification, along with the [Threat Model](docs/security/THREAT_MODEL.md) and [Handshake Protocol Specification](docs/security/HANDSHAKE_PROTOCOL.md).
 
 ## 📜 License
 

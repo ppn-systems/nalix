@@ -29,6 +29,9 @@ on:
   schedule:
     - cron: "44 13 * * 2" # Every Tuesday at 13:44 UTC
 
+permissions:
+  contents: read
+
 # A pull request run is superseded by the next push. A master or scheduled run must finish: a push carries its
 # commit in the group, because runs that share a group cancel the older pending one when a newer arrives.
 concurrency:
@@ -53,17 +56,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
             10.0.x
             11.0.x
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4.39.6
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: csharp
           build-mode: manual
@@ -79,6 +84,6 @@ jobs:
           done
 
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@v4.39.6
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/language:csharp"

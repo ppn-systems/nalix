@@ -6,14 +6,15 @@ on:
   pull_request:
     types: [closed]
 
-permissions:
-  actions: write
+permissions: {}
 
 jobs:
   cleanup:
     name: Delete caches for this PR
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: write
     steps:
       - name: Delete caches for this PR's ref
         shell: bash

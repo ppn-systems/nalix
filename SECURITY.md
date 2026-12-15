@@ -45,6 +45,39 @@ When using Nalix packages in production:
 
 ---
 
+## Security Architecture & Specifications
+
+- **[Threat Model](docs/security/THREAT_MODEL.md)** — Assets, trust boundaries, STRIDE mitigations, known limitations (including TOFU vs. pinned server keys), and CI/CD supply-chain controls.
+- **[Handshake & Wire Security Protocol](docs/security/HANDSHAKE_PROTOCOL.md)** — Normative specification of the X25519 (`EE + SE`) handshake, HKDF-Keccak256 key schedule, AEAD envelope format, PoW gate, rekeying, session resumption, and NDP v1 datagram key derivation.
+
+---
+
+## Package Integrity & Release Verification
+
+> **Note:** Strong-naming (`.snk`) on shipped `.NET` assemblies provides assembly identity only and is **not** a cryptographic security signature.
+
+Every official release published by [`.github/workflows/nuget.yml`](.github/workflows/nuget.yml) includes:
+- **SLSA Build Provenance** and **SPDX SBOM** GitHub Artifact Attestations (backed by Sigstore).
+- **SPDX** (`*.spdx.json`) and **CycloneDX** (`*.cdx.json`) Software Bill of Materials, `SHA256SUMS.txt`, and a keyless Sigstore Cosign bundle (`SHA256SUMS.txt.sigstore.json`) attached to the GitHub Release.
+- Optional **NuGet Authenticode author signing** (`dotnet nuget sign`), which activates automatically when `NUGET_SIGNING_CERT` and `NUGET_SIGNING_CERT_PASSWORD` are configured in the `production` environment.
+
+### Verify a NuGet Package Attestation
+
+```bash
+gh attestation verify Nalix.Network.<version>.nupkg --owner ppn-systems
+```
+
+### Verify Release Checksums with Cosign
+
+```bash
+cosign verify-blob SHA256SUMS.txt \
+  --bundle SHA256SUMS.txt.sigstore.json \
+  --certificate-identity-regexp "^https://github\.com/ppn-systems/nalix/\.github/workflows/nuget\.yml@" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+```
+
+---
+
 ## Contact
 
 For questions about this policy or secure usage of Nalix libraries, open a [private security advisory](https://github.com/ppn-systems/Nalix/security) or start a [GitHub Discussion](https://github.com/ppn-systems/Nalix/discussions).
