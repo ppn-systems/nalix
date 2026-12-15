@@ -56,7 +56,10 @@ public static class HeaderStreamExtensions
     /// Thrown when <paramref name="client"/>, <paramref name="request"/>, or
     /// <paramref name="isItem1Valid"/> is <see langword="null"/>.
     /// </exception>
-    /// <exception cref="NetworkException">Thrown when the client is not connected, or the send fails.</exception>
+    /// <exception cref="NetworkException">
+    /// Thrown when the client is not connected, the send fails, or the session disconnects before the
+    /// header and every stream have completed.
+    /// </exception>
     /// <exception cref="TimeoutException">Thrown when the header or the stream does not complete in time.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="ct"/> is cancelled.</exception>
     public static async Task<(THeader Header, List<T1> Items1)> RequestWithStreamAsync<THeader, T1>(
@@ -78,6 +81,18 @@ public static class HeaderStreamExtensions
         using CompositeSubscription subs = client.Subscribe(
             client.On(MakeHeaderHandler(headerTcs, seq), disposeAfter: false),
             client.On(MakeItemHandler(buf1, tcs1, seq, isItem1Valid), disposeAfter: false));
+
+        // A dropped session cannot deliver the rest of the reply: fail now, as RequestAsync and StreamAsync do,
+        // instead of waiting out the timeout. The catch below then releases whatever already arrived.
+        void OnDisconnected(object? sender, Exception ex)
+        {
+            NetworkException error = WrapDisconnect<THeader>(ex);
+            _ = headerTcs.TrySetException(error);
+            _ = tcs1.TrySetException(error);
+        }
+
+        client.OnDisconnected += OnDisconnected;
+        subs.Add(new DelegateDisposable(() => client.OnDisconnected -= OnDisconnected));
 
         await SendOrFailAsync(client, request, encrypt, ct, headerTcs, tcs1).ConfigureAwait(false);
 
@@ -130,6 +145,19 @@ public static class HeaderStreamExtensions
             client.On(MakeHeaderHandler(headerTcs, seq), disposeAfter: false),
             client.On(MakeItemHandler(buf1, tcs1, seq, isItem1Valid), disposeAfter: false),
             client.On(MakeItemHandler(buf2, tcs2, seq, isItem2Valid), disposeAfter: false));
+
+        // A dropped session cannot deliver the rest of the reply: fail now, as RequestAsync and StreamAsync do,
+        // instead of waiting out the timeout. The catch below then releases whatever already arrived.
+        void OnDisconnected(object? sender, Exception ex)
+        {
+            NetworkException error = WrapDisconnect<THeader>(ex);
+            _ = headerTcs.TrySetException(error);
+            _ = tcs1.TrySetException(error);
+            _ = tcs2.TrySetException(error);
+        }
+
+        client.OnDisconnected += OnDisconnected;
+        subs.Add(new DelegateDisposable(() => client.OnDisconnected -= OnDisconnected));
 
         await SendOrFailAsync(client, request, encrypt, ct, headerTcs, tcs1, tcs2).ConfigureAwait(false);
 
@@ -189,6 +217,20 @@ public static class HeaderStreamExtensions
             client.On(MakeItemHandler(buf1, tcs1, seq, isItem1Valid), disposeAfter: false),
             client.On(MakeItemHandler(buf2, tcs2, seq, isItem2Valid), disposeAfter: false),
             client.On(MakeItemHandler(buf3, tcs3, seq, isItem3Valid), disposeAfter: false));
+
+        // A dropped session cannot deliver the rest of the reply: fail now, as RequestAsync and StreamAsync do,
+        // instead of waiting out the timeout. The catch below then releases whatever already arrived.
+        void OnDisconnected(object? sender, Exception ex)
+        {
+            NetworkException error = WrapDisconnect<THeader>(ex);
+            _ = headerTcs.TrySetException(error);
+            _ = tcs1.TrySetException(error);
+            _ = tcs2.TrySetException(error);
+            _ = tcs3.TrySetException(error);
+        }
+
+        client.OnDisconnected += OnDisconnected;
+        subs.Add(new DelegateDisposable(() => client.OnDisconnected -= OnDisconnected));
 
         await SendOrFailAsync(client, request, encrypt, ct, headerTcs, tcs1, tcs2, tcs3).ConfigureAwait(false);
 
@@ -424,6 +466,10 @@ public static class HeaderStreamExtensions
     private static NetworkException WrapSendFailure<THeader>(Exception sendEx) => sendEx is InvalidOperationException
         ? new NetworkException($"Disconnected while sending {typeof(THeader).Name}.", sendEx)
         : new NetworkException($"Failed to send {typeof(THeader).Name} request.", sendEx);
+
+    private static NetworkException WrapDisconnect<THeader>(Exception? error) => new(
+        $"Disconnected while waiting for {typeof(THeader).Name}.",
+        error ?? new InvalidOperationException("The transport session was disconnected."));
 
     private static async Task<T> AwaitOrTimeout<T>(
         Task<T> task, CancellationToken linked, CancellationToken timeoutToken, int timeoutMs, Type responseType)
