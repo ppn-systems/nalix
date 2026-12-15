@@ -203,6 +203,71 @@ public sealed class SocketConnectionVarIntFramingAdversarialTests
         return data;
     }
 
+    /// <summary>
+    /// <c>VarIntFramingOptions.MaxPayloadSize</c> limits the payload, and the receive side accepts a payload of
+    /// exactly that size. The send side must accept it too: the VarInt length header does not count against it.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Send_WithPayloadOfExactlyMaxPayloadSize_SendsOneFullFrame(bool useAsync)
+    {
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync();
+        using Connection connection = await CreateVarIntConnectionAsync(scope);
+
+        const int maxPayload = 131_072;
+        byte[] payload = SequentialBytes(maxPayload, seed: 7);
+        int headerLen = Leb128.GetByteCount(maxPayload);
+        int expected = headerLen + maxPayload;
+
+        Task<byte[]> receive = Task.Run(async () =>
+        {
+            byte[] received = new byte[expected];
+            int total = 0;
+            while (total < expected)
+            {
+                int n = await scope.ClientSocket.ReceiveAsync(received.AsMemory(total), SocketFlags.None);
+                if (n == 0)
+                {
+                    break;
+                }
+
+                total += n;
+            }
+
+            return received[..total];
+        });
+
+        if (useAsync)
+        {
+            await connection.Transport.SendAsync(payload, CancellationToken.None);
+        }
+        else
+        {
+            connection.Transport.Send(payload);
+        }
+
+        byte[] frame = await receive.WaitAsync(TimeSpan.FromSeconds(10));
+        frame.Length.Should().Be(expected);
+        Leb128.TryRead(frame, out int declared, out int read).Should().BeTrue();
+        declared.Should().Be(maxPayload);
+        read.Should().Be(headerLen);
+        frame.AsSpan(headerLen).SequenceEqual(payload).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Send_WithPayloadOneByteOverMaxPayloadSize_Throws()
+    {
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync();
+        using Connection connection = await CreateVarIntConnectionAsync(scope);
+
+        byte[] payload = new byte[131_072 + 1];
+        Action send = () => connection.Transport.Send(payload);
+        send.Should().Throw<ArgumentOutOfRangeException>();
+        Func<Task> sendAsync = async () => await connection.Transport.SendAsync(payload, CancellationToken.None);
+        await sendAsync.Should().ThrowAsync<ArgumentOutOfRangeException>();
+    }
+
     private sealed class ConnectedSocketScope : IDisposable
     {
         private ConnectedSocketScope(Socket listenerSocket, Socket clientSocket, Socket serverSocket)

@@ -20,11 +20,12 @@ internal sealed partial class SocketConnection
         int varIntSize = Leb128.GetByteCount(data.Length);
         long totalLengthLong = (long)data.Length + varIntSize;
 
-        if (totalLengthLong > _maxVarIntPayloadSize)
+        // MaxPayloadSize limits the payload, as on the receive side; the VarInt length header does not count.
+        if (data.Length > _maxVarIntPayloadSize)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(data),
-                totalLengthLong,
+                data.Length,
                 $"VarInt payload exceeds the maximum allowed size of {_maxVarIntPayloadSize}.");
         }
 
@@ -160,11 +161,12 @@ internal sealed partial class SocketConnection
         int varIntSize = Leb128.GetByteCount(data.Length);
         long totalLengthLong = (long)data.Length + varIntSize;
 
-        if (totalLengthLong > _maxVarIntPayloadSize)
+        // MaxPayloadSize limits the payload, as on the receive side; the VarInt length header does not count.
+        if (data.Length > _maxVarIntPayloadSize)
         {
             return ValueTask.FromException<SendResult>(new ArgumentOutOfRangeException(
                 nameof(data),
-                totalLengthLong,
+                data.Length,
                 $"VarInt payload exceeds the maximum allowed size of {_maxVarIntPayloadSize}."));
         }
 
