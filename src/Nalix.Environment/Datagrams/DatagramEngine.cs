@@ -324,9 +324,11 @@ public sealed partial class DatagramEngine : IReportable, IDisposable
         {
             if (_limitsPending && capacity - offset >= 17)
             {
+                // Budgets are longs, varints carry 62 bits: a larger budget is advertised as the largest varint, which
+                // the peer reads as no practical limit. Unclamped, the write threw on every Poll and wedged the session.
                 plaintext[offset++] = (byte)FrameType.Limits;
-                offset += VarInt.Write(plaintext[offset..], (ulong)_advertisedLimits.ReceiveBufferBytes);
-                offset += VarInt.Write(plaintext[offset..], (ulong)_advertisedLimits.ChannelReceiveBufferBytes);
+                offset += VarInt.Write(plaintext[offset..], Math.Min((ulong)_advertisedLimits.ReceiveBufferBytes, VarInt.MaxValue));
+                offset += VarInt.Write(plaintext[offset..], Math.Min((ulong)_advertisedLimits.ChannelReceiveBufferBytes, VarInt.MaxValue));
                 _limitsPending = false;
                 ackEliciting = true;
             }
