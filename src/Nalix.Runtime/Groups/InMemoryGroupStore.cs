@@ -52,6 +52,14 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
 
         lock (_membershipLock)
         {
+            // A connection is removed from every group once, when it closes. A connection that has already closed
+            // (for example one a handler adds after awaiting other work) would never be removed and would stay a
+            // member for good, so it is not added. The check runs under the lock that the close-time removal takes.
+            if (connection.IsDisposed)
+            {
+                return Task.CompletedTask;
+            }
+
             ConcurrentDictionary<ulong, IConnection> groupConnections = _groups.GetOrAdd(
                 groupName,
                 static _ => new ConcurrentDictionary<ulong, IConnection>());

@@ -62,6 +62,19 @@ public sealed class InMemoryGroupStoreTests
     }
 
     [Fact]
+    public async Task AddToGroupAsync_WhenConnectionAlreadyClosed_DoesNotAddMembership()
+    {
+        InMemoryGroupStore store = new();
+        FakeConnection closed = new();
+        closed.Dispose();
+
+        await store.AddToGroupAsync("room", closed);
+
+        store.GetGroupMembers("room").Should().BeEmpty();
+        store.GenerateReport().Should().Contain("Tracked Connections: 0");
+    }
+
+    [Fact]
     public void WriteReportData_WhenWriterIsNull_ThrowsArgumentNullException()
     {
         InMemoryGroupStore store = new();
