@@ -170,6 +170,41 @@ public sealed class RpcClientGeneratorTests
     }
 
     [Fact]
+    public void Generate_InterfaceNestedInContainingClass_CompilesCleanly()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.Abstractions.Networking.Packets;
+
+            namespace GenHarness.Rpc.Nested;
+
+            public sealed class NestedReq : Nalix.Codec.DataFrames.PacketBase<NestedReq>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0301;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            public static class ChatContracts
+            {
+                [RpcService]
+                public interface IChatService
+                {
+                    ValueTask SendAsync(NestedReq request);
+                }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
+        Assert.Contains("class ChatService_RpcClient : global::GenHarness.Rpc.Nested.ChatContracts.IChatService", generated.Text);
+    }
+
+    [Fact]
     public void Generate_PredicateCancellationEncryptAndStringDefault_ForwardsAllArguments()
     {
         const string source = """

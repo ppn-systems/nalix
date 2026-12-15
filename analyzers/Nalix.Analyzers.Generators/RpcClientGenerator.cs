@@ -94,19 +94,26 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
     public readonly struct RpcServiceModel : IEquatable<RpcServiceModel>
     {
         public string InterfaceName { get; }
+
+        /// <summary>
+        /// The fully qualified interface type, so a service nested in another type is still found
+        /// from the generated client, which is emitted directly in the namespace.
+        /// </summary>
+        public string InterfaceTypeName { get; }
         public string NamespaceName { get; }
         public ImmutableArray<RpcMethodModel> Methods { get; }
 
-        public RpcServiceModel(string interfaceName, string namespaceName, ImmutableArray<RpcMethodModel> methods)
+        public RpcServiceModel(string interfaceName, string interfaceTypeName, string namespaceName, ImmutableArray<RpcMethodModel> methods)
         {
             this.InterfaceName = interfaceName;
+            this.InterfaceTypeName = interfaceTypeName;
             this.NamespaceName = namespaceName;
             this.Methods = methods;
         }
 
         public bool Equals(RpcServiceModel other)
         {
-            if (this.InterfaceName != other.InterfaceName || this.NamespaceName != other.NamespaceName)
+            if (this.InterfaceName != other.InterfaceName || this.InterfaceTypeName != other.InterfaceTypeName || this.NamespaceName != other.NamespaceName)
             {
                 return false;
             }
@@ -116,7 +123,7 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         public override bool Equals(object obj) => obj is RpcServiceModel other && this.Equals(other);
         public override int GetHashCode()
         {
-            int hash = (this.InterfaceName, this.NamespaceName).GetHashCode();
+            int hash = (this.InterfaceName, this.InterfaceTypeName, this.NamespaceName).GetHashCode();
             if (!this.Methods.IsDefaultOrEmpty)
             {
                 foreach (RpcMethodModel m in this.Methods)
@@ -193,7 +200,7 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
             }
         }
 
-        return new RpcServiceModel(interfaceName, interfaceNamespace, methods.ToImmutable());
+        return new RpcServiceModel(interfaceName, symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), interfaceNamespace, methods.ToImmutable());
     }
 
     private static void Execute(SourceProductionContext context, RpcServiceModel model)
@@ -226,9 +233,9 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         }
 
         _ = sb.AppendLine($"    /// <summary>");
-        _ = sb.AppendLine($"    /// Auto-generated RPC client for <see cref=\"{model.InterfaceName}\"/>.");
+        _ = sb.AppendLine($"    /// Auto-generated RPC client for <see cref=\"{model.InterfaceTypeName}\"/>.");
         _ = sb.AppendLine($"    /// </summary>");
-        _ = sb.AppendLine($"    internal sealed class {className} : {model.InterfaceName}");
+        _ = sb.AppendLine($"    internal sealed class {className} : {model.InterfaceTypeName}");
         _ = sb.AppendLine($"    {{");
         _ = sb.AppendLine($"        private readonly ITransportSession _session;");
         _ = sb.AppendLine();
@@ -252,7 +259,7 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         _ = sb.AppendLine($"        [System.Runtime.CompilerServices.ModuleInitializer]");
         _ = sb.AppendLine($"        public static void Initialize()");
         _ = sb.AppendLine($"        {{");
-        _ = sb.AppendLine($"            Nalix.SDK.Transport.Extensions.RpcExtensions.RegisterFactory(typeof({model.InterfaceName}), session => new {className}(session));");
+        _ = sb.AppendLine($"            Nalix.SDK.Transport.Extensions.RpcExtensions.RegisterFactory(typeof({model.InterfaceTypeName}), session => new {className}(session));");
         _ = sb.AppendLine($"        }}");
         _ = sb.AppendLine($"    }}");
 
