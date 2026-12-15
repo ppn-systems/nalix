@@ -217,7 +217,9 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
 
         if (_options.DynamicAdjustmentEnabled)
         {
-            _ = this.ScheduleWorker(
+            // The monitor runs for the manager's lifetime, so it must not hold one of the MaxWorkers permits:
+            // with a small MaxWorkers (or after scaling down) it would otherwise starve every user worker.
+            _ = this.SCHEDULE_WORKER_CORE(
                 "task.monitor",
                 "task",
                 async (ctx, ct) => await this.MONITOR_CONCURRENCY_ASYNC(ctx, ct).ConfigureAwait(false),
@@ -225,7 +227,8 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
                 {
                     // Keep the monitor worker around longer so transient spikes can still be reported.
                     RetainFor = TimeSpan.FromMinutes(10)
-                }
+                },
+                bypassGlobalGate: true
             );
         }
 
@@ -254,6 +257,11 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     /// <exception cref="ObjectDisposedException">Thrown if the manager has already been disposed.</exception>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public IWorkerHandle ScheduleWorker(string name, string group, Func<IWorkerContext, CancellationToken, ValueTask> work, IWorkerOptions? options = null)
+        => this.SCHEDULE_WORKER_CORE(name, group, work, options, bypassGlobalGate: false);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private WorkerState SCHEDULE_WORKER_CORE(
+        string name, string group, Func<IWorkerContext, CancellationToken, ValueTask> work, IWorkerOptions? options, bool bypassGlobalGate)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name, nameof(name));
         ObjectDisposedException.ThrowIf(_disposed, nameof(TaskManager));
@@ -274,12 +282,30 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
             : new CancellationTokenSource();
 #pragma warning restore CA2000
 
-        WorkerState st = new(id, name, group, options, cts, work);
+        WorkerState st = new(id, name, group, options, cts, work) { BypassesGlobalGate = bypassGlobalGate };
 
         if (!_workers.TryAdd(id, st))
         {
             cts.Dispose();
             throw new InternalErrorException($"[{nameof(TaskManager)}:{nameof(ScheduleWorker)}] cannot add worker");
+        }
+
+        if (bypassGlobalGate)
+        {
+            // Start at once without taking a global permit; the worker body skips the matching release.
+            st.MarkScheduled();
+            try
+            {
+                this.START_WORKER_EXECUTION(st);
+            }
+            catch
+            {
+                _ = _workers.TryRemove(id, out _);
+                st.MarkNeverStarted();
+                throw;
+            }
+
+            return st;
         }
 
         bool startedFast = this.TRY_START_WORKER_FAST(st);

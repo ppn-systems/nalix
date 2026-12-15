@@ -692,7 +692,11 @@ public partial class TaskManager
             }
 
             this.RETAIN_OR_REMOVE(st);
-            this.RELEASE_GLOBAL_GATE();
+
+            if (!st.BypassesGlobalGate)
+            {
+                this.RELEASE_GLOBAL_GATE();
+            }
         }
     }
 
