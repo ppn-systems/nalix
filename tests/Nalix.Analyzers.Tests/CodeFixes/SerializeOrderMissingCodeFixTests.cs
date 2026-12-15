@@ -213,4 +213,84 @@ public sealed class Example
             actionIndex: 1);
         await Verifier<SerializeOrderMissingCodeFixProvider>.VerifyAnalyzerAsync(fixedSource);
     }
+
+    [Fact]
+    public async Task FixAll_SeveralMembersMissingSerializeOrder_AssignsDistinctOrders()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    [SerializeOrder(0)]
+    public int A { get; set; }
+
+    public int B { get; set; }
+
+    public int C { get; set; }
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    [SerializeOrder(0)]
+    public int A { get; set; }
+    [SerializeOrder(1)]
+    public int B { get; set; }
+    [SerializeOrder(2)]
+    public int C { get; set; }
+}
+""";
+
+        await Verifier<SerializeOrderMissingCodeFixProvider>.VerifyFixAllAsync(
+            source,
+            fixedSource,
+            "NALIX013",
+            actionIndex: 1);
+        await Verifier<SerializeOrderMissingCodeFixProvider>.VerifyAnalyzerAsync(fixedSource);
+    }
+
+    [Fact]
+    public async Task FixAll_SeveralMembersMissingSerializeOrder_AddsSerializeIgnoreToEach()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    public int B { get; set; }
+
+    public int C { get; set; }
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    [SerializeIgnore]
+    public int B { get; set; }
+    [SerializeIgnore]
+    public int C { get; set; }
+}
+""";
+
+        await Verifier<SerializeOrderMissingCodeFixProvider>.VerifyFixAllAsync(
+            source,
+            fixedSource,
+            "NALIX013",
+            actionIndex: 0);
+    }
 }

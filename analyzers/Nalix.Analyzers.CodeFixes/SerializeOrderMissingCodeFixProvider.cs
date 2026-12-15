@@ -23,11 +23,11 @@ public sealed class SerializeOrderMissingCodeFixProvider : CodeFixProvider
     private const string AddIgnoreEquivalenceKey = "Nalix.Serialization.SerializeIgnore.Add";
     private const string AddOrderTitle = "Add [SerializeOrder(next)]";
     private const string AddOrderEquivalenceKey = "Nalix.Serialization.SerializeOrder.AddNext";
-    private const string SerializeOrderAttributeMetadataName = "Nalix.Abstractions.Serialization.SerializeOrderAttribute";
 
     public override ImmutableArray<string> FixableDiagnosticIds => ["NALIX013"];
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    // The batch fixer computes each fix against the original document, so every member would get the same order.
+    public override FixAllProvider GetFixAllProvider() => FixAllProvider.Create(FixAllInDocumentAsync);
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -64,86 +64,83 @@ public sealed class SerializeOrderMissingCodeFixProvider : CodeFixProvider
     private static async Task<Document> AddSerializeIgnoreAsync(Document document, MemberDeclarationSyntax member, CancellationToken cancellationToken)
     {
         DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        AttributeListSyntax attributeList = SyntaxFactory.AttributeList(
-            SyntaxFactory.SingletonSeparatedList(
-                SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("SerializeIgnore"))));
-
-        editor.ReplaceNode(member, AddAttributeList(member, attributeList));
+        editor.ReplaceNode(member, AddAttributeList(member, CreateSerializeIgnoreAttributeList()));
         return editor.GetChangedDocument();
     }
 
     private static async Task<Document> AddSerializeOrderAsync(Document document, MemberDeclarationSyntax member, CancellationToken cancellationToken)
+        => await AddSerializeOrdersAsync(document, [member], cancellationToken).ConfigureAwait(false) ?? document;
+
+    private static async Task<Document?> FixAllInDocumentAsync(FixAllContext fixAllContext, Document document, ImmutableArray<Diagnostic> diagnostics)
     {
-        SyntaxNode? root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        SemanticModel? semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || semanticModel is null)
+        SyntaxNode? root = await document.GetSyntaxRootAsync(fixAllContext.CancellationToken).ConfigureAwait(false);
+        if (root is null)
         {
-            return document;
+            return null;
         }
 
-        TypeDeclarationSyntax? containingType = member.FirstAncestorOrSelf<TypeDeclarationSyntax>();
-        if (containingType is null)
+        List<MemberDeclarationSyntax> members = [.. diagnostics
+            .Select(diagnostic => SerializeOrderAllocator.FindMember(root, diagnostic))
+            .OfType<MemberDeclarationSyntax>()
+            .Distinct()
+            .OrderBy(static member => member.SpanStart)];
+
+        if (members.Count == 0)
         {
-            return document;
+            return null;
         }
 
-        INamedTypeSymbol? typeSymbol = semanticModel.GetDeclaredSymbol(containingType, cancellationToken);
-        INamedTypeSymbol? serializeOrderAttribute = semanticModel.Compilation.GetTypeByMetadataName(SerializeOrderAttributeMetadataName);
-        if (typeSymbol is null || serializeOrderAttribute is null)
+        if (fixAllContext.CodeActionEquivalenceKey == AddIgnoreEquivalenceKey)
         {
-            return document;
-        }
-
-        // Match the analyzer: orders are unique across all partial declarations and the base type chain.
-        HashSet<int> usedOrders = [];
-        for (INamedTypeSymbol? current = typeSymbol; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
-        {
-            foreach (AttributeData attribute in current.GetMembers().SelectMany(static sibling => sibling.GetAttributes()))
+            DocumentEditor editor = await DocumentEditor.CreateAsync(document, fixAllContext.CancellationToken).ConfigureAwait(false);
+            foreach (MemberDeclarationSyntax member in members)
             {
-                if (!SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, serializeOrderAttribute)
-                    || attribute.ConstructorArguments.Length != 1)
-                {
-                    continue;
-                }
-
-                switch (attribute.ConstructorArguments[0].Value)
-                {
-                    case int intValue:
-                        _ = usedOrders.Add(intValue);
-                        break;
-                    case byte byteValue:
-                        _ = usedOrders.Add(byteValue);
-                        break;
-                    case short shortValue:
-                        _ = usedOrders.Add(shortValue);
-                        break;
-                    default:
-                        break;
-                }
+                editor.ReplaceNode(member, AddAttributeList(member, CreateSerializeIgnoreAttributeList()));
             }
+
+            return editor.GetChangedDocument();
         }
 
-        int nextOrder = 0;
-        while (usedOrders.Contains(nextOrder))
-        {
-            nextOrder++;
-        }
-
-        DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        AttributeListSyntax attributeList = SyntaxFactory.AttributeList(
-            SyntaxFactory.SingletonSeparatedList(
-                SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("SerializeOrder"))
-                    .WithArgumentList(
-                        SyntaxFactory.AttributeArgumentList(
-                            SyntaxFactory.SingletonSeparatedList(
-                                SyntaxFactory.AttributeArgument(
-                                    SyntaxFactory.LiteralExpression(
-                                        SyntaxKind.NumericLiteralExpression,
-                                        SyntaxFactory.Literal(nextOrder))))))));
-
-        editor.ReplaceNode(member, AddAttributeList(member, attributeList));
-        return editor.GetChangedDocument();
+        return await AddSerializeOrdersAsync(document, members, fixAllContext.CancellationToken).ConfigureAwait(false);
     }
+
+    // One allocator for every member, so a Fix All gives each member its own order.
+    private static async Task<Document?> AddSerializeOrdersAsync(Document document, IReadOnlyList<MemberDeclarationSyntax> members, CancellationToken cancellationToken)
+    {
+        SemanticModel? semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        INamedTypeSymbol? serializeOrderAttribute = semanticModel?.Compilation.GetTypeByMetadataName(SerializeOrderAllocator.SerializeOrderAttributeMetadataName);
+        if (semanticModel is null || serializeOrderAttribute is null)
+        {
+            return null;
+        }
+
+        SerializeOrderAllocator allocator = new(serializeOrderAttribute);
+        DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
+        bool changed = false;
+        foreach (MemberDeclarationSyntax member in members)
+        {
+            TypeDeclarationSyntax? containingType = member.FirstAncestorOrSelf<TypeDeclarationSyntax>();
+            if (containingType is null || semanticModel.GetDeclaredSymbol(containingType, cancellationToken) is not INamedTypeSymbol typeSymbol)
+            {
+                continue;
+            }
+
+            AttributeListSyntax attributeList = SyntaxFactory.AttributeList(
+                SyntaxFactory.SingletonSeparatedList(
+                    SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("SerializeOrder"))
+                        .WithArgumentList(SerializeOrderAllocator.CreateArgumentList(allocator.Next(typeSymbol)))));
+
+            editor.ReplaceNode(member, AddAttributeList(member, attributeList));
+            changed = true;
+        }
+
+        return changed ? editor.GetChangedDocument() : null;
+    }
+
+    private static AttributeListSyntax CreateSerializeIgnoreAttributeList()
+        => SyntaxFactory.AttributeList(
+            SyntaxFactory.SingletonSeparatedList(
+                SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("SerializeIgnore"))));
 
     private static MemberDeclarationSyntax AddAttributeList(MemberDeclarationSyntax member, AttributeListSyntax attributeList)
         => member switch

@@ -133,6 +133,46 @@ internal static class Verifier<TCodeFix>
         await VerifyCodeFixCoreAsync(document, diagnostic, fixedSource, actionIndex, expectedTitle, expectedEquivalenceKey).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Applies the code action at <paramref name="actionIndex"/> to every <paramref name="diagnosticId"/> diagnostic in
+    /// the document at once, through the provider's Fix All provider, and compares the result.
+    /// </summary>
+    public static async Task VerifyFixAllAsync(string source, string fixedSource, string diagnosticId, int actionIndex)
+    {
+        Document document = CreateDocument(source);
+        ImmutableArray<Diagnostic> diagnostics = [.. (await GetDiagnosticsAsync(document).ConfigureAwait(false))
+            .Where(d => d.Id == diagnosticId && d.Location.SourceTree?.FilePath == document.Name)];
+        Assert.NotEmpty(diagnostics);
+
+        CodeFixProvider codeFix = new TCodeFix();
+        List<CodeAction> actions = [];
+        await codeFix.RegisterCodeFixesAsync(new CodeFixContext(
+            document,
+            diagnostics[0],
+            (action, _) => actions.Add(action),
+            CancellationToken.None)).ConfigureAwait(false);
+        Assert.True(actions.Count > actionIndex, $"Expected at least {actionIndex + 1} code fix action(s), got {actions.Count}.");
+
+        FixAllProvider fixAllProvider = codeFix.GetFixAllProvider()
+            ?? throw new InvalidOperationException("The code fix provider has no Fix All provider.");
+        FixAllContext fixAllContext = new(
+            document,
+            codeFix,
+            FixAllScope.Document,
+            actions[actionIndex].EquivalenceKey,
+            [diagnosticId],
+            new FixedDiagnosticProvider(diagnostics),
+            CancellationToken.None);
+
+        CodeAction fixAll = await fixAllProvider.GetFixAsync(fixAllContext).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The Fix All provider returned no code action.");
+        ImmutableArray<CodeActionOperation> operations = await fixAll.GetOperationsAsync(CancellationToken.None).ConfigureAwait(false);
+        ApplyChangesOperation applyChanges = operations.OfType<ApplyChangesOperation>().Single();
+        Document updatedDocument = applyChanges.ChangedSolution.GetDocument(document.Id)!;
+        string actual = (await updatedDocument.GetTextAsync().ConfigureAwait(false)).ToString();
+        Assert.Equal(Normalize(fixedSource), Normalize(actual));
+    }
+
     private static async Task VerifyCodeFixCoreAsync(
         Document document,
         Diagnostic diagnostic,
@@ -251,6 +291,18 @@ internal static class Verifier<TCodeFix>
     }
 
     private static string Normalize(string text) => text.Replace("\r\n", "\n").Trim();
+
+    private sealed class FixedDiagnosticProvider(ImmutableArray<Diagnostic> diagnostics) : FixAllContext.DiagnosticProvider
+    {
+        public override Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(Project project, CancellationToken cancellationToken)
+            => Task.FromResult<IEnumerable<Diagnostic>>(diagnostics);
+
+        public override Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, CancellationToken cancellationToken)
+            => Task.FromResult(diagnostics.Where(d => d.Location.SourceTree?.FilePath == document.Name));
+
+        public override Task<IEnumerable<Diagnostic>> GetProjectDiagnosticsAsync(Project project, CancellationToken cancellationToken)
+            => Task.FromResult<IEnumerable<Diagnostic>>([]);
+    }
 }
 
 

@@ -147,4 +147,51 @@ public sealed class Example
             "B { get; set; }");
         await Verifier<DuplicateSerializeOrderCodeFixProvider>.VerifyAnalyzerAsync(fixedSource);
     }
+
+    [Fact]
+    public async Task FixAll_ThreeMembersSharingOneOrder_LeavesNoDuplicates()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    [SerializeOrder(0)]
+    public int A { get; set; }
+
+    [SerializeOrder(0)]
+    public int B { get; set; }
+
+    [SerializeOrder(0)]
+    public int C { get; set; }
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    [SerializeOrder(0)]
+    public int A { get; set; }
+
+    [SerializeOrder(1)]
+    public int B { get; set; }
+
+    [SerializeOrder(2)]
+    public int C { get; set; }
+}
+""";
+
+        await Verifier<DuplicateSerializeOrderCodeFixProvider>.VerifyFixAllAsync(
+            source,
+            fixedSource,
+            "NALIX014",
+            actionIndex: 0);
+        await Verifier<DuplicateSerializeOrderCodeFixProvider>.VerifyAnalyzerAsync(fixedSource);
+    }
 }
