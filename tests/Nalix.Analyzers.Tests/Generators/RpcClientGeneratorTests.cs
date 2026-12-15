@@ -116,6 +116,49 @@ public sealed class RpcClientGeneratorTests
     }
 
     [Fact]
+    public void Generate_KeywordParameterNames_EmitsVerbatimIdentifiers()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.SDK.Options;
+
+            namespace GenHarness.Rpc.Keywords;
+
+            public sealed class EventReq : Nalix.Codec.DataFrames.PacketBase<EventReq>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0501;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            public sealed class EventReply : Nalix.Codec.DataFrames.PacketBase<EventReply>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0502;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            [RpcService]
+            public interface IEventService
+            {
+                ValueTask PublishAsync(EventReq @event, bool? @checked, CancellationToken @params);
+                Task<EventReply> QueryAsync(EventReq @event, RequestOptions? @object, Func<EventReply, bool>? @class, CancellationToken @fixed = default);
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
+        Assert.Contains("PublishAsync(global::GenHarness.Rpc.Keywords.EventReq @event, bool? @checked, global::System.Threading.CancellationToken @params)", generated.Text);
+        Assert.Contains("return _session.RequestAsync<GenHarness.Rpc.Keywords.EventReply>(@event, @object, @class, @fixed).AsTask();", generated.Text);
+    }
+
+    [Fact]
     public void Generate_UnsupportedReturnType_ReportsNalix066()
     {
         const string source = """

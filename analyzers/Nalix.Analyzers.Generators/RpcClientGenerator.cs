@@ -188,7 +188,8 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
                 {
                     IParameterSymbol param = method.Parameters[i];
                     string paramType = param.Type.ToDisplayString(s_fullyQualifiedNullableFormat);
-                    string paramName = param.Name;
+                    // A keyword name such as @event must keep its verbatim prefix in the generated client.
+                    string paramName = SerializationMember.AccessName(param);
                     string defaultVal = param.HasExplicitDefaultValue
                         ? FormatDefaultValue(param)
                         : "";
