@@ -21,11 +21,11 @@ public sealed class DuplicateSerializeOrderCodeFixProvider : CodeFixProvider
 {
     private const string Title = "Assign next available SerializeOrder";
     private const string EquivalenceKey = "Nalix.Serialization.SerializeOrder.ResolveDuplicate";
-    private const string SerializeOrderAttributeMetadataName = "Nalix.Abstractions.Serialization.SerializeOrderAttribute";
 
     public override ImmutableArray<string> FixableDiagnosticIds => ["NALIX014"];
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    // The batch fixer computes each fix against the original document, so every member would get the same order.
+    public override FixAllProvider GetFixAllProvider() => FixAllProvider.Create(FixAllInDocumentAsync);
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -53,84 +53,94 @@ public sealed class DuplicateSerializeOrderCodeFixProvider : CodeFixProvider
     }
 
     private static async Task<Document> FixDuplicateSerializeOrderAsync(Document document, MemberDeclarationSyntax member, CancellationToken cancellationToken)
+        => await ReassignSerializeOrdersAsync(document, [member], keepFirstOfEachOrder: false, cancellationToken).ConfigureAwait(false) ?? document;
+
+    private static async Task<Document?> FixAllInDocumentAsync(FixAllContext fixAllContext, Document document, ImmutableArray<Diagnostic> diagnostics)
     {
-        SyntaxNode? root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+        SyntaxNode? root = await document.GetSyntaxRootAsync(fixAllContext.CancellationToken).ConfigureAwait(false);
+        if (root is null)
+        {
+            return null;
+        }
+
+        List<MemberDeclarationSyntax> members = [.. diagnostics
+            .Select(diagnostic => SerializeOrderAllocator.FindMember(root, diagnostic))
+            .OfType<MemberDeclarationSyntax>()
+            .Distinct()
+            .OrderBy(static member => member.SpanStart)];
+
+        return members.Count == 0
+            ? null
+            : await ReassignSerializeOrdersAsync(document, members, keepFirstOfEachOrder: true, fixAllContext.CancellationToken).ConfigureAwait(false);
+    }
+
+    // One allocator for every member, so a Fix All gives each member its own order. In a Fix All the first member
+    // holding an order keeps it and only the members after it move, so the whole duplicate group is not renumbered.
+    private static async Task<Document?> ReassignSerializeOrdersAsync(
+        Document document,
+        IReadOnlyList<MemberDeclarationSyntax> members,
+        bool keepFirstOfEachOrder,
+        CancellationToken cancellationToken)
+    {
         SemanticModel? semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || semanticModel is null)
+        INamedTypeSymbol? serializeOrderAttribute = semanticModel?.Compilation.GetTypeByMetadataName(SerializeOrderAllocator.SerializeOrderAttributeMetadataName);
+        if (semanticModel is null || serializeOrderAttribute is null)
         {
-            return document;
+            return null;
         }
 
-        TypeDeclarationSyntax? containingType = member.FirstAncestorOrSelf<TypeDeclarationSyntax>();
-        if (containingType is null)
-        {
-            return document;
-        }
-
-        INamedTypeSymbol? typeSymbol = semanticModel.GetDeclaredSymbol(containingType, cancellationToken);
-        INamedTypeSymbol? serializeOrderAttribute = semanticModel.Compilation.GetTypeByMetadataName(SerializeOrderAttributeMetadataName);
-        if (typeSymbol is null || serializeOrderAttribute is null)
-        {
-            return document;
-        }
-
-        // Match the analyzer: orders are unique across all partial declarations and the base type chain.
-        HashSet<int> usedOrders = [];
-        for (INamedTypeSymbol? current = typeSymbol; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
-        {
-            foreach (AttributeData attribute in current.GetMembers().SelectMany(static sibling => sibling.GetAttributes()))
-            {
-                if (!SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, serializeOrderAttribute)
-                    || attribute.ConstructorArguments.Length != 1)
-                {
-                    continue;
-                }
-
-                switch (attribute.ConstructorArguments[0].Value)
-                {
-                    case int intValue:
-                        _ = usedOrders.Add(intValue);
-                        break;
-                    case byte byteValue:
-                        _ = usedOrders.Add(byteValue);
-                        break;
-                    case short shortValue:
-                        _ = usedOrders.Add(shortValue);
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
-
-        int nextOrder = 0;
-        while (usedOrders.Contains(nextOrder))
-        {
-            nextOrder++;
-        }
-
+        SerializeOrderAllocator allocator = new(serializeOrderAttribute);
         DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        foreach (AttributeSyntax attribute in member.AttributeLists.SelectMany(static list => list.Attributes))
+        bool changed = false;
+        foreach (MemberDeclarationSyntax member in members)
         {
-            if (!SymbolEqualityComparer.Default.Equals(
-                semanticModel.GetSymbolInfo(attribute, cancellationToken).Symbol?.ContainingType,
-                serializeOrderAttribute))
+            TypeDeclarationSyntax? containingType = member.FirstAncestorOrSelf<TypeDeclarationSyntax>();
+            if (containingType is null || semanticModel.GetDeclaredSymbol(containingType, cancellationToken) is not INamedTypeSymbol typeSymbol)
             {
                 continue;
             }
 
-            AttributeSyntax updatedAttribute = attribute.WithArgumentList(
-                SyntaxFactory.AttributeArgumentList(
-                    SyntaxFactory.SingletonSeparatedList(
-                        SyntaxFactory.AttributeArgument(
-                            SyntaxFactory.LiteralExpression(
-                                SyntaxKind.NumericLiteralExpression,
-                                SyntaxFactory.Literal(nextOrder))))));
+            AttributeSyntax? orderAttribute = member.AttributeLists
+                .SelectMany(static list => list.Attributes)
+                .FirstOrDefault(attribute => SymbolEqualityComparer.Default.Equals(
+                    semanticModel.GetSymbolInfo(attribute, cancellationToken).Symbol?.ContainingType,
+                    serializeOrderAttribute));
+            if (orderAttribute is null)
+            {
+                continue;
+            }
 
-            editor.ReplaceNode(attribute, updatedAttribute);
-            break;
+            if (keepFirstOfEachOrder
+                && GetDeclaredOrder(semanticModel, member, allocator, cancellationToken) is int currentOrder
+                && allocator.TryKeep(typeSymbol, currentOrder))
+            {
+                continue;
+            }
+
+            editor.ReplaceNode(orderAttribute, orderAttribute.WithArgumentList(SerializeOrderAllocator.CreateArgumentList(allocator.Next(typeSymbol))));
+            changed = true;
         }
 
-        return editor.GetChangedDocument();
+        return changed ? editor.GetChangedDocument() : null;
+    }
+
+    private static int? GetDeclaredOrder(SemanticModel semanticModel, MemberDeclarationSyntax member, SerializeOrderAllocator allocator, CancellationToken cancellationToken)
+    {
+        ISymbol? symbol = member switch
+        {
+            PropertyDeclarationSyntax property => semanticModel.GetDeclaredSymbol(property, cancellationToken),
+            FieldDeclarationSyntax field when field.Declaration.Variables.Count > 0 => semanticModel.GetDeclaredSymbol(field.Declaration.Variables[0], cancellationToken),
+            _ => null
+        };
+
+        foreach (AttributeData attribute in symbol?.GetAttributes() ?? [])
+        {
+            if (allocator.TryGetOrder(attribute, out int order))
+            {
+                return order;
+            }
+        }
+
+        return null;
     }
 }
