@@ -126,10 +126,17 @@ public static partial class Directories
             if (OperatingSystem.IsWindows())
             {
                 DirectoryInfo di = new(path);
-                DirectorySecurity ds = di.GetAccessControl();
+                DirectorySecurity ds = new();
 
-                // Disable inheritance to ensure we have full control over the ACL
+                // Disable inheritance and start from a clean DACL so inherited/pre-existing
+                // BUILTIN\Users rules are never carried into Private700 directories.
                 ds.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
+                using WindowsIdentity currentIdentity = WindowsIdentity.GetCurrent();
+                if (currentIdentity.User is not null)
+                {
+                    ds.AddAccessRule(new FileSystemAccessRule(currentIdentity.User, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                }
 
                 SecurityIdentifier admins = new(WellKnownSidType.BuiltinAdministratorsSid, null);
                 SecurityIdentifier system = new(WellKnownSidType.LocalSystemSid, null);
@@ -142,7 +149,7 @@ public static partial class Directories
                 ds.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
 
                 // Only grant rights to the 'Users' group if the permission level is higher than Private700.
-                // For Private700, the inheritance is already disabled and only Admin/System/Owner have access.
+                // For Private700, the inheritance is already disabled and only CurrentUser/Admin/System/Owner have access.
                 if (perms != UnixDirPerms.Private700)
                 {
                     FileSystemRights userRights = perms switch

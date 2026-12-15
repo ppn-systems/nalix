@@ -3,11 +3,13 @@
 
 using System;
 using System.IO;
+using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Injection;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.Security.Asymmetric;
+using Nalix.Codec.Security.Hashing;
 using Nalix.Environment.IO;
 
 namespace Nalix.Runtime.Security;
@@ -27,7 +29,24 @@ public sealed class FileCertificateStore : ICertificateStore
         {
             // Auto-generate key pair if missing
             X25519.X25519KeyPair key = X25519.GenerateKeyPair();
-            this.Save(path, key.PrivateKey, key.PublicKey);
+            try
+            {
+                bool created = SAVE_CORE(path, key.PrivateKey, key.PublicKey);
+                if (created && DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
+                {
+                    Bytes32 fingerprint = Keccak256.HashDataToFixed(key.PublicKey.AsSpan());
+
+                    DiagnosticsEvents.Write(
+                        DiagnosticsEvents.Internal.Warning,
+                        new DiagnosticLog(
+                            "RT.FileCertificateStore:Load",
+                            $"identity-auto-generated path={path} fingerprint=KECCAK256:{fingerprint} container={Directories.IsRunningInContainer} action=persist-volume-or-pin-explicit-path"));
+                }
+            }
+            finally
+            {
+                key.Wipe();
+            }
         }
 
         try
@@ -80,6 +99,9 @@ public sealed class FileCertificateStore : ICertificateStore
 
     /// <inheritdoc/>
     public void Save(string path, Bytes32 privateKey, Bytes32 publicKey)
+        => _ = SAVE_CORE(path, privateKey, publicKey);
+
+    private static bool SAVE_CORE(string path, Bytes32 privateKey, Bytes32 publicKey)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
@@ -91,7 +113,7 @@ public sealed class FileCertificateStore : ICertificateStore
 
         if (!Directories.TryWriteNewFile(path, privateKey.ToString(), isPrivate: true))
         {
-            return;
+            return false;
         }
 
         string publicPath = Path.Combine(
@@ -99,5 +121,6 @@ public sealed class FileCertificateStore : ICertificateStore
             Path.GetFileNameWithoutExtension(path) + ".public");
 
         _ = Directories.TryWriteNewFile(publicPath, publicKey.ToString(), isPrivate: false);
+        return true;
     }
 }

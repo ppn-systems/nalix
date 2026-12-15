@@ -97,7 +97,9 @@ public static partial class Directories
     // ---------- Path Resolution ----------
 
     /// <summary>Base path resolution with ENV and platform-aware fallbacks.</summary>
-    private static Lazy<string> BasePathLazy = new(() =>
+    private static Lazy<string> BasePathLazy = new(RESOLVE_BASE_PATH);
+
+    internal static string RESOLVE_BASE_PATH()
     {
         // 1) Explicit test override
         if (!string.IsNullOrEmpty(s_basePathOverride))
@@ -119,19 +121,44 @@ public static partial class Directories
         }
 
         // 4) Non-container, OS-aware
+        string nalixRoot;
         if (OperatingSystem.IsWindows())
         {
             string root = System.Environment.GetFolderPath(System.Environment.SpecialFolder.CommonApplicationData);
-            return Path.Join(root, "Nalix");
+            nalixRoot = Path.Join(root, "Nalix");
         }
-        // XDG base dir or ~/.local/share
-        string? xdg = GET_ENV("XDG_DATA_HOME");
-        string dataHome = !string.IsNullOrEmpty(xdg)
-            ? xdg
+        else
+        {
+            // XDG base dir or ~/.local/share
+            string? xdg = GET_ENV("XDG_DATA_HOME");
+            string dataHome = !string.IsNullOrEmpty(xdg)
+                ? xdg
                 : Path.Join(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".local", "share");
 
-        return Path.Join(dataHome, "Nalix");
-    });
+            nalixRoot = Path.Join(dataHome, "Nalix");
+        }
+
+        string? appName = GET_ENV("NALIX_APP_NAME");
+        return string.IsNullOrWhiteSpace(appName)
+            ? nalixRoot
+            : Path.Join(nalixRoot, VALIDATE_APP_NAME(appName));
+    }
+
+    internal static string VALIDATE_APP_NAME(string appName)
+    {
+        string trimmed = appName.Trim();
+        if (trimmed.Length == 0 ||
+            string.Equals(trimmed, ".", StringComparison.Ordinal) ||
+            string.Equals(trimmed, "..", StringComparison.Ordinal) ||
+            trimmed.Contains(Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            trimmed.Contains(Path.AltDirectorySeparatorChar, StringComparison.Ordinal) ||
+            trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            throw new ArgumentException($"Invalid NALIX_APP_NAME value '{appName}'. Must be a single safe directory name.", nameof(appName));
+        }
+
+        return trimmed;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static string RESOLVE_OR_ENV(
@@ -213,39 +240,7 @@ public static partial class Directories
         s_directoryLock.EnterWriteLock();
         try
         {
-            BasePathLazy = new(() =>
-            {
-                // 1. Override
-                if (!string.IsNullOrEmpty(s_basePathOverride))
-                {
-                    return Path.GetFullPath(s_basePathOverride);
-                }
-
-                // 2. ENV
-                string? env = GET_ENV("NALIX_BASE_PATH");
-                if (!string.IsNullOrEmpty(env))
-                {
-                    return Path.GetFullPath(env);
-                }
-
-                // 3. Container
-                if (IsContainerLazy.Value)
-                {
-                    return "/data";
-                }
-
-                // 4. OS-specific
-                if (OperatingSystem.IsWindows())
-                {
-                    string root = System.Environment.GetFolderPath(System.Environment.SpecialFolder.CommonApplicationData);
-                    return Path.Join(root, "Nalix");
-                }
-
-                // 5. Linux / XDG
-                string? xdg = GET_ENV("XDG_DATA_HOME");
-                string dataHome = !string.IsNullOrEmpty(xdg) ? xdg : Path.Join(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".local", "share");
-                return Path.Join(dataHome, "Nalix");
-            });
+            BasePathLazy = new(RESOLVE_BASE_PATH);
 
             DataPathLazy = new(() => ENSURE_AND_HARDEN(RESOLVE_OR_ENV("NALIX_DATA_PATH", "/data", "data")));
             LogsPathLazy = new(() => ENSURE_AND_HARDEN(RESOLVE_OR_ENV("NALIX_LOGS_PATH", "/logs", "logs"), UnixDirPerms.WorldReadable));
