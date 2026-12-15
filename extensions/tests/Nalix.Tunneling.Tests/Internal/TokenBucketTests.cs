@@ -84,4 +84,25 @@ public sealed class TokenBucketTests
         FieldInfo field = typeof(TokenBucket).GetField("_lastRefillTicks", BindingFlags.Instance | BindingFlags.NonPublic)!;
         field.SetValue(bucket, Clock.MonoTicksNow() - ticks);
     }
+
+    [Fact]
+    public void TryConsume_KeepsThePartTokenEarnedBetweenRefills()
+    {
+        // One token per second. After 1.5 s and then another 0.6 s (2.1 s in all), two tokens have been earned.
+        TokenBucket bucket = new(capacity: 10, fillRate: 1);
+        Assert.True(bucket.TryConsume(10));
+
+        MoveLastRefillBack(bucket, TimeSpan.FromSeconds(1.5));
+        Assert.True(bucket.TryConsume(1));
+
+        MoveLastRefillBack(bucket, TimeSpan.FromSeconds(0.6));
+        Assert.True(bucket.TryConsume(1), "the half token left over from the first refill was discarded");
+    }
+
+    private static void MoveLastRefillBack(TokenBucket bucket, TimeSpan elapsed)
+    {
+        FieldInfo field = typeof(TokenBucket).GetField("_lastRefillTicks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        long ticks = (long)(elapsed.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+        field.SetValue(bucket, (long)field.GetValue(bucket)! - ticks);
+    }
 }
