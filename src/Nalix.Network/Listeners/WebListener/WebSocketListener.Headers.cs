@@ -165,8 +165,43 @@ public abstract partial class WebSocketListenerBase
             return false;
         }
 
+        // Some proxies write an IPv4 entry with the client's source port ("203.0.113.7:51234"), as a bracketed IPv6
+        // entry ("[2001:db8::7]:51234") carries one. The port is not used, so check it and drop it.
+        int colon = value.IndexOf((byte)':');
+        if (dotCount == 3 && colon >= 0 && value.LastIndexOf((byte)':') == colon)
+        {
+            if (!IsAsciiPort(value[(colon + 1)..]))
+            {
+                return false;
+            }
+
+            value = value[..colon];
+        }
+
         Span<char> charBuf = stackalloc char[value.Length];
         int written = Encoding.ASCII.GetChars(value, charBuf);
         return IPAddress.TryParse(charBuf[..written], out address!);
+    }
+
+    private static bool IsAsciiPort(ReadOnlySpan<byte> value)
+    {
+        if (value.IsEmpty || value.Length > 5)
+        {
+            return false;
+        }
+
+        int port = 0;
+        for (int i = 0; i < value.Length; i++)
+        {
+            int digit = value[i] - (byte)'0';
+            if ((uint)digit > 9)
+            {
+                return false;
+            }
+
+            port = (port * 10) + digit;
+        }
+
+        return port <= ushort.MaxValue;
     }
 }
