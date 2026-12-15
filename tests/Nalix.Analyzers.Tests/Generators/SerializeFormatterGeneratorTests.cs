@@ -361,6 +361,35 @@ public sealed class SerializeFormatterGeneratorTests
         Assert.DoesNotContain("public void Fill(", initText);
     }
 
+    [Fact]
+    public void Generate_ClassWithIndexer_SkipsIndexerAndCompiles()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            [GenerateFormatter]
+            public sealed class IndexedDto
+            {
+                [SerializeOrder(0)]
+                public int[] Items { get; set; } = [];
+
+                public int this[int index] => Items[index];
+
+                public static IndexedDto Create() => new();
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string text = result.GeneratedSources.Single(static s => s.HintName.Contains("IndexedDtoFormatter")).Text;
+        Assert.DoesNotContain("this[", text, global::System.StringComparison.Ordinal);
+    }
+
     private static string DeserializeBody(GeneratorDriverHarness.Result result, string formatterName)
     {
         string text = result.GeneratedSources.Single(s => s.HintName.Contains(formatterName)).Text;

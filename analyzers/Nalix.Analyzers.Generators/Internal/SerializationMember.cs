@@ -29,6 +29,12 @@ internal static class SerializationMember
                     continue;
                 }
 
+                // An indexer has no single value to write or read back.
+                if (member is IPropertySymbol { IsIndexer: true })
+                {
+                    continue;
+                }
+
                 // Ignore rule: [SerializeIgnore] excludes a member, UNLESS the same member also explicitly carries
                 // [SerializeOrder]/[SerializeHeader]/[SerializeDynamicSize] (e.g. FrameBase.Header). Attributes inherited
                 // from a backing field never override [SerializeIgnore]. Keeping this rule keeps the wire layout stable.

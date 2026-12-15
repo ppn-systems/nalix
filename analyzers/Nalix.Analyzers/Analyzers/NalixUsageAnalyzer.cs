@@ -384,7 +384,8 @@ public sealed partial class NalixUsageAnalyzer : DiagnosticAnalyzer
 
         foreach (ISymbol member in allMembers)
         {
-            if (member.Kind is not (SymbolKind.Property or SymbolKind.Field) || member.IsImplicitlyDeclared || member.IsStatic)
+            if (member.Kind is not (SymbolKind.Property or SymbolKind.Field) || member.IsImplicitlyDeclared || member.IsStatic
+                || member is IPropertySymbol { IsIndexer: true })
             {
                 continue;
             }

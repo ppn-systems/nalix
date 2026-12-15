@@ -150,4 +150,35 @@ public sealed class PacketSchemaGeneratorTests
         Assert.Contains(".Ids.Count * 4", text);
         Assert.Contains(".Payload.Length", text);
     }
+
+    [Fact]
+    public void Generate_PacketWithIndexer_LeavesIndexerOutOfLength()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            [Packet]
+            public sealed partial class IndexedPacket : PacketBase<IndexedPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6010;
+
+                [SerializeOrder(0)]
+                public int Value { get; set; }
+
+                public int this[int index] => Value + index;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("IndexedPacket"));
+        Assert.DoesNotContain("this[]", text, System.StringComparison.Ordinal);
+    }
 }
