@@ -25,6 +25,13 @@ public partial class TaskManager
     {
         public SemaphoreSlim SemaphoreSlim { get; }
         public int Capacity { get; private set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether <see cref="SetGroupConcurrencyLimit"/> set the capacity. That
+        /// runtime limit then applies to the group's workers whatever limit their options declare.
+        /// </summary>
+        public bool SetAtRuntime { get; set; }
+
         private int _deficiency;
 
         public Gate(int capacity)
@@ -379,10 +386,11 @@ public partial class TaskManager
             if (_groupGates.TryGetValue(group, out Gate? gate))
             {
                 gate.Adjust(newLimit);
+                gate.SetAtRuntime = true;
             }
             else
             {
-                _ = _groupGates.TryAdd(group, new Gate(newLimit));
+                _ = _groupGates.TryAdd(group, new Gate(newLimit) { SetAtRuntime = true });
             }
         }
 
@@ -407,7 +415,7 @@ public partial class TaskManager
             lock (_groupGatesLock)
             {
                 gate = _groupGates.GetOrAdd(group, static (_, capacity) => new Gate(capacity), cap);
-                if (gate.Capacity != cap)
+                if (gate.Capacity != cap && !gate.SetAtRuntime)
                 {
                     throw new InvalidOperationException(
                         $"Worker group '{group}' already uses concurrency limit {gate.Capacity}, which conflicts with requested limit {cap}.");
