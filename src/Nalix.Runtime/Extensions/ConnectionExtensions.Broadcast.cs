@@ -48,9 +48,9 @@ public static partial class ConnectionExtensions
 
             // PRE-COMPRESSION (O(1) C)
             int payloadSize = rawLease.Length - PacketConstants.HeaderSize;
-            // LZ4 compresses a single block of at most MaxBlockSize bytes; larger payloads are sent
-            // uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
-            if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= LZ4CompressionConstants.MaxBlockSize)
+            // A receiver refuses a compressed frame that inflates past MaxDecompressedSize (or LZ4's MaxBlockSize), so
+            // larger payloads are sent uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
+            if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= MaxPreCompressPayloadSize)
             {
                 IBufferLease temp = FrameCompression.CompressFrame(rawLease.AsRef());
                 rawLease.Dispose();
@@ -107,9 +107,9 @@ public static partial class ConnectionExtensions
 
             // PRE-COMPRESSION (O(1) C)
             int payloadSize = rawLease.Length - PacketConstants.HeaderSize;
-            // LZ4 compresses a single block of at most MaxBlockSize bytes; larger payloads are sent
-            // uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
-            if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= LZ4CompressionConstants.MaxBlockSize)
+            // A receiver refuses a compressed frame that inflates past MaxDecompressedSize (or LZ4's MaxBlockSize), so
+            // larger payloads are sent uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
+            if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= MaxPreCompressPayloadSize)
             {
                 IBufferLease temp = FrameCompression.CompressFrame(rawLease.AsRef());
                 rawLease.Dispose();
@@ -169,9 +169,9 @@ public static partial class ConnectionExtensions
 
             // PRE-COMPRESSION (O(1) C)
             int payloadSize = rawLease.Length - PacketConstants.HeaderSize;
-            // LZ4 compresses a single block of at most MaxBlockSize bytes; larger payloads are sent
-            // uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
-            if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= LZ4CompressionConstants.MaxBlockSize)
+            // A receiver refuses a compressed frame that inflates past MaxDecompressedSize (or LZ4's MaxBlockSize), so
+            // larger payloads are sent uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
+            if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= MaxPreCompressPayloadSize)
             {
                 IBufferLease temp = FrameCompression.CompressFrame(rawLease.AsRef());
                 rawLease.Dispose();
@@ -199,6 +199,12 @@ public static partial class ConnectionExtensions
     #region Options
 
     private static readonly CompressionOptions s_options = ConfigurationManager.Instance.Get<CompressionOptions>();
+
+    /// <summary>
+    /// Gets the largest payload a broadcast may pre-compress: the largest one a receiver with the same options will
+    /// decompress, i.e. <see cref="CompressionOptions.MaxDecompressedSize"/> capped by the LZ4 block limit.
+    /// </summary>
+    private static int MaxPreCompressPayloadSize => Math.Min(s_options.MaxDecompressedSize, LZ4CompressionConstants.MaxBlockSize);
 
     #endregion Options
 

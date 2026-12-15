@@ -10,6 +10,8 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
+using Nalix.Codec.Options;
+using Nalix.Environment.Configuration;
 using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Tests.TestSupport;
 using Xunit;
@@ -27,6 +29,11 @@ public sealed class BroadcastPreCompressionTests
 
     // LZ4 compresses at most one 256 KiB block; a larger payload has to be sent uncompressed.
     private const int AboveBlockLimitPayloadSize = 0x40000 + 1024;
+
+    // A receiver refuses a compressed frame that inflates past CompressionOptions.MaxDecompressedSize. The limit is
+    // set just under the LZ4 block size so the window it opens cannot touch the frames other tests compress.
+    private const int ReducedMaxDecompressedSize = 0x40000 - 1024;
+    private const int AboveMaxDecompressedPayloadSize = 0x40000 - 512;
 
     [Fact]
     public async Task BroadcastAsync_WithALargePacket_HandsACompressedFrameToTheHub()
@@ -88,6 +95,53 @@ public sealed class BroadcastPreCompressionTests
         await hub.MulticastExceptAsync(new EmptyGroups(), "room", excluded, new LargePacket(AboveBlockLimitPayloadSize), enableEncrypt: false);
 
         AssertRaw(hub, AboveBlockLimitPayloadSize);
+    }
+
+    [Fact]
+    public async Task BroadcastAsync_WithAPacketAboveMaxDecompressedSize_HandsTheRawFrameToTheHub()
+    {
+        RecordingBroadcaster hub = new();
+
+        await WithReducedMaxDecompressedSize(() => hub.BroadcastAsync(new LargePacket(AboveMaxDecompressedPayloadSize), enableEncrypt: false));
+
+        AssertRaw(hub, AboveMaxDecompressedPayloadSize);
+    }
+
+    [Fact]
+    public async Task MulticastAsync_WithAPacketAboveMaxDecompressedSize_HandsTheRawFrameToTheHub()
+    {
+        RecordingBroadcaster hub = new();
+
+        await WithReducedMaxDecompressedSize(() => hub.MulticastAsync(new EmptyGroups(), "room", new LargePacket(AboveMaxDecompressedPayloadSize), enableEncrypt: false));
+
+        AssertRaw(hub, AboveMaxDecompressedPayloadSize);
+    }
+
+    [Fact]
+    public async Task MulticastExceptAsync_WithAPacketAboveMaxDecompressedSize_HandsTheRawFrameToTheHub()
+    {
+        RecordingBroadcaster hub = new();
+        using FakeConnection excluded = new();
+
+        await WithReducedMaxDecompressedSize(() => hub.MulticastExceptAsync(new EmptyGroups(), "room", excluded, new LargePacket(AboveMaxDecompressedPayloadSize), enableEncrypt: false));
+
+        AssertRaw(hub, AboveMaxDecompressedPayloadSize);
+    }
+
+    private static async Task WithReducedMaxDecompressedSize(Func<Task> send)
+    {
+        CompressionOptions options = ConfigurationManager.Instance.Get<CompressionOptions>();
+        int saved = options.MaxDecompressedSize;
+        options.MaxDecompressedSize = ReducedMaxDecompressedSize;
+
+        try
+        {
+            await send();
+        }
+        finally
+        {
+            options.MaxDecompressedSize = saved;
+        }
     }
 
     private static void AssertCompressed(RecordingBroadcaster hub)
