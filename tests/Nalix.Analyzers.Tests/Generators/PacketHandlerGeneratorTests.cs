@@ -152,4 +152,41 @@ public sealed class PacketHandlerGeneratorTests
         Assert.Contains("PacketTimeoutAttribute((int)1500)", text);
         Assert.Contains("PacketDeliveryAttribute((global::Nalix.Abstractions.Networking.Datagrams.DeliveryMethod)0, 2)", text);
     }
+
+    [Fact]
+    public void Generate_CustomAttributeWithBuiltInTypeArguments_Compiles()
+    {
+        const string source = """
+            using System;
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Handlers;
+
+            [AttributeUsage(AttributeTargets.Method)]
+            public sealed class HandlerTagsAttribute : Attribute
+            {
+                public HandlerTagsAttribute(Type payload, params string[] tags) { }
+            }
+
+            [Packet]
+            public sealed partial class TestPacket : PacketBase<TestPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x00FD;
+            }
+
+            [PacketHandler("Harness")]
+            public sealed class HarnessHandlers
+            {
+                [HandlerTags(typeof(int), "auth", "login")]
+                [PacketOpcode(0x00FE)]
+                public static ValueTask<TestPacket> HandleAsync(IPacketContext<TestPacket> context) => default;
+            }
+            """;
+
+        string text = GeneratedHandler(source);
+
+        Assert.Contains("new global::GenHarness.Handlers.HandlerTagsAttribute(typeof(int), new string[] { \"auth\", \"login\" })", text);
+    }
 }
