@@ -101,8 +101,8 @@ public static class HeaderStreamExtensions
             using CancellationTokenSource timeoutCts = new(TimeSpan.FromMilliseconds(timeoutMs));
             using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
-            THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(THeader)).ConfigureAwait(false);
-            List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T1)).ConfigureAwait(false);
+            THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts, timeoutMs, typeof(THeader)).ConfigureAwait(false);
+            List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts, timeoutMs, typeof(T1)).ConfigureAwait(false);
 
             return (header, items1);
         }
@@ -166,9 +166,9 @@ public static class HeaderStreamExtensions
             using CancellationTokenSource timeoutCts = new(TimeSpan.FromMilliseconds(timeoutMs));
             using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
-            THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(THeader)).ConfigureAwait(false);
-            List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T1)).ConfigureAwait(false);
-            List<T2> items2 = await AwaitOrTimeout(tcs2.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T2)).ConfigureAwait(false);
+            THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts, timeoutMs, typeof(THeader)).ConfigureAwait(false);
+            List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts, timeoutMs, typeof(T1)).ConfigureAwait(false);
+            List<T2> items2 = await AwaitOrTimeout(tcs2.Task, linked.Token, timeoutCts, timeoutMs, typeof(T2)).ConfigureAwait(false);
 
             return (header, items1, items2);
         }
@@ -239,10 +239,10 @@ public static class HeaderStreamExtensions
             using CancellationTokenSource timeoutCts = new(TimeSpan.FromMilliseconds(timeoutMs));
             using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
-            THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(THeader)).ConfigureAwait(false);
-            List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T1)).ConfigureAwait(false);
-            List<T2> items2 = await AwaitOrTimeout(tcs2.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T2)).ConfigureAwait(false);
-            List<T3> items3 = await AwaitOrTimeout(tcs3.Task, linked.Token, timeoutCts.Token, timeoutMs, typeof(T3)).ConfigureAwait(false);
+            THeader header = await AwaitOrTimeout(headerTcs.Task, linked.Token, timeoutCts, timeoutMs, typeof(THeader)).ConfigureAwait(false);
+            List<T1> items1 = await AwaitOrTimeout(tcs1.Task, linked.Token, timeoutCts, timeoutMs, typeof(T1)).ConfigureAwait(false);
+            List<T2> items2 = await AwaitOrTimeout(tcs2.Task, linked.Token, timeoutCts, timeoutMs, typeof(T2)).ConfigureAwait(false);
+            List<T3> items3 = await AwaitOrTimeout(tcs3.Task, linked.Token, timeoutCts, timeoutMs, typeof(T3)).ConfigureAwait(false);
 
             return (header, items1, items2, items3);
         }
@@ -472,13 +472,17 @@ public static class HeaderStreamExtensions
         error ?? new InvalidOperationException("The transport session was disconnected."));
 
     private static async Task<T> AwaitOrTimeout<T>(
-        Task<T> task, CancellationToken linked, CancellationToken timeoutToken, int timeoutMs, Type responseType)
+        Task<T> task, CancellationToken linked, CancellationTokenSource timeout, int timeoutMs, Type responseType)
     {
+        // The header and each stream get their own timeoutMs budget, counted from the moment that response
+        // starts being awaited: restart the timer instead of letting the header's wait eat into the stream's.
+        timeout.CancelAfter(timeoutMs);
+
         try
         {
             return await task.WaitAsync(linked).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (timeoutToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
             throw new TimeoutException($"No {responseType.Name} received within {timeoutMs} ms.");
         }

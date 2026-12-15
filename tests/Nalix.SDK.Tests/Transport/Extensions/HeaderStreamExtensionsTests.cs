@@ -302,6 +302,35 @@ public sealed partial class HeaderStreamExtensionsTests
         Assert.Equal(handlersBefore, session.DisconnectHandlerCount);
     }
 
+    [Fact]
+    public async Task RequestWithStreamAsync_WhenHeaderAndStreamEachFitTimeout_CompletesInsteadOfSharingOneBudget()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 21 };
+
+        HeaderStreamDetail header = new() { Total = 1 };
+        header.Header = header.Header with { SequenceId = 21 };
+        HeaderStreamItem last = new() { Value = 1, IsEndOfStream = true };
+        last.Header = last.Header with { SequenceId = 21 };
+
+        LateReplyHeaderStreamSession session = new();
+
+        // timeoutMs covers the header, and separately the stream once it is awaited. The header and the stream
+        // each arrive well inside that budget, but together they take longer than one timeoutMs.
+        Task<(HeaderStreamDetail Header, List<HeaderStreamItem> Items1)> call = session
+            .RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem>(request, static i => i.Value != 0, timeoutMs: 3000);
+
+        await Task.Delay(1800, TestContext.Current.CancellationToken);
+        session.Deliver(header);
+        await Task.Delay(1800, TestContext.Current.CancellationToken);
+        session.Deliver(last);
+
+        (HeaderStreamDetail resultHeader, List<HeaderStreamItem> items) = await call;
+
+        Assert.Equal(1, resultHeader.Total);
+        _ = Assert.Single(items);
+    }
+
     private sealed class FakeHeaderStreamSession(Func<int, IPacket[]> responseFactory) : TransportSession
     {
         private int _sendCount;
@@ -334,6 +363,41 @@ public sealed partial class HeaderStreamExtensionsTests
 
             return Task.CompletedTask;
         }
+
+        public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public override void ResetSequenceCounters() { }
+
+        protected override void Dispose(bool disposing) { }
+    }
+
+    private sealed class LateReplyHeaderStreamSession : TransportSession
+    {
+        public override TransportOptions Options { get; } = new();
+        public override bool IsConnected => true;
+
+        public override event EventHandler? OnConnected { add { } remove { } }
+        public override event EventHandler<Exception>? OnDisconnected { add { } remove { } }
+        public override event EventHandler<IBufferLease>? OnMessageReceived;
+        public override event EventHandler<Exception>? OnError { add { } remove { } }
+
+        public void Deliver(IPacket response)
+        {
+            using BufferLease lease = BufferLease.CopyFrom(response.Serialize());
+            this.OnMessageReceived?.Invoke(this, lease);
+        }
+
+        public override Task ConnectAsync(string? host = null, ushort? port = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public override Task DisconnectAsync() => Task.CompletedTask;
+
+        public override Task SendAsync(IPacket packet, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public override Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default)
+            => Task.CompletedTask;
 
         public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
             => Task.CompletedTask;
