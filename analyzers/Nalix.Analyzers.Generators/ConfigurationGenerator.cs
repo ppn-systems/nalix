@@ -212,8 +212,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
         ImmutableArray<string>.Builder nestingOpeners = ImmutableArray.CreateBuilder<string>();
         foreach (INamedTypeSymbol container in nestingChain)
         {
-            string keyword = container.IsRecord ? "record" : "class";
-            nestingOpeners.Add($"partial {keyword} {container.Name}");
+            nestingOpeners.Add(PartialTypeDeclaration.GetOpener(container));
         }
 
         ImmutableArray<ConfigPropertyModel>.Builder propModels = ImmutableArray.CreateBuilder<ConfigPropertyModel>();

@@ -69,6 +69,39 @@ public sealed class PacketSchemaGeneratorTests
         Assert.DoesNotContain(result.GeneratedSources, static s => s.Text.Contains("NotPartialPacket"));
     }
 
+    [Theory]
+    [InlineData("public partial struct Outer", "partial struct Outer")]
+    [InlineData("public partial record Outer", "partial record Outer")]
+    [InlineData("public partial record struct Outer", "partial record struct Outer")]
+    [InlineData("public static partial class Outer", "partial class Outer")]
+    public void Generate_PacketNestedInContainer_ReopensContainerWithItsOwnKind(string containerDeclaration, string expectedOpener)
+    {
+        string source = $$"""
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema.Nested;
+
+            {{containerDeclaration}}
+            {
+                [Packet]
+                public sealed partial class InnerPacket : PacketBase<InnerPacket>, IPacketStaticOpcode
+                {
+                    public static ushort StaticOpCode => 6020;
+                }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string HintName, string Text) packetSource = result.GeneratedSources
+            .Single(static s => s.HintName.Contains("InnerPacket"));
+        Assert.Contains(expectedOpener + System.Environment.NewLine, packetSource.Text);
+    }
+
     [Fact]
     public void Generate_IgnoredAndSkipCleanMembers_EmitsSelectiveResetForPool()
     {
