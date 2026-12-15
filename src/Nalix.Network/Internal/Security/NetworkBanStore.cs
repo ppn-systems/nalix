@@ -89,8 +89,19 @@ internal static class NetworkBanStore
                         long elapsedSinceBan = nowTicks - lastBanTime;
                         if (elapsedSinceBan > decayWindow.Ticks)
                         {
-                            int decayAmount = (int)(elapsedSinceBan / decayWindow.Ticks);
-                            banCount = Math.Max(0, banCount - decayAmount);
+                            // Advance the decay clock by the windows consumed, as ConnectionGuard does, so the
+                            // guard does not subtract the same windows again after the record is loaded.
+                            long decayAmount = elapsedSinceBan / decayWindow.Ticks;
+                            if (decayAmount >= banCount)
+                            {
+                                banCount = 0;
+                                lastBanTime = 0;
+                            }
+                            else
+                            {
+                                banCount -= (int)decayAmount;
+                                lastBanTime += decayAmount * decayWindow.Ticks;
+                            }
                         }
                     }
 

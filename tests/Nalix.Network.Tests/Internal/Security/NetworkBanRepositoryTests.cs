@@ -213,6 +213,60 @@ public sealed class NetworkBanRepositoryTests
     }
 
     [Fact]
+    public void Load_WhenBanCountPartlyDecayed_AdvancesLastBanTimeByConsumedWindows()
+    {
+        using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();
+        ConnectionBanStoreOptions storeConfig = storeScope.Options;
+        storeConfig.Enabled = true;
+        storeConfig.StoreFileName = $"bans_test_partial_decay_{Guid.NewGuid():N}.bin";
+        storeConfig.MaxPersistedBans = 100;
+        storeConfig.BanCountDecayWindow = TimeSpan.FromHours(1);
+
+        string path = Path.Combine(Directories.DataDirectory, storeConfig.StoreFileName);
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+
+        try
+        {
+            NetworkBanRepository repo = new();
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = new();
+            SocketEndpoint sep = SocketEndpoint.FromIpAddress(IPAddress.Parse("10.40.0.1"));
+
+            // Three bans, the last one two and a half decay windows ago: two windows have been consumed.
+            long lastBanTime = DateTime.UtcNow.AddMinutes(-150).Ticks;
+            map.TryAdd(sep, new ConnectionGuard.ConnectionLimitEntry
+            {
+                BannedUntilTicks = DateTime.UtcNow.AddMinutes(-60).Ticks,
+                BanCount = 3,
+                LastBanTimeTicks = lastBanTime,
+                LastSeenAtTicks = lastBanTime
+            });
+
+            repo.MarkDirty();
+            repo.Save(map);
+            File.Exists(path).Should().BeTrue();
+
+            ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> loadedMap = new();
+            repo.Load(loadedMap);
+
+            loadedMap.TryGetValue(sep, out ConnectionGuard.ConnectionLimitEntry? loaded).Should().BeTrue();
+            loaded!.BanCount.Should().Be(1);
+            loaded.LastBanTimeTicks.Should().Be(
+                lastBanTime + (2 * TimeSpan.FromHours(1).Ticks),
+                "the two decayed windows must not be counted again by the connection guard after loading");
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
     public void Load_WhenFileHoldsMoreBansThanMaxPersistedBans_LoadsUpToTheLimit()
     {
         using ConfigurationOptionsScope<ConnectionBanStoreOptions> storeScope = new();
