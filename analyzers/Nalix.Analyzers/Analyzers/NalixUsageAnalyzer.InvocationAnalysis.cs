@@ -403,7 +403,15 @@ public sealed partial class NalixUsageAnalyzer
             return;
         }
 
-        if (!TryGetConstantInt(invocation.Arguments[0].Value, out int loopCount))
+        // The shipped overload takes int?, so a literal argument arrives wrapped in a nullable conversion that
+        // carries no constant value of its own.
+        IOperation argument = invocation.Arguments[0].Value;
+        if (argument is IConversionOperation { Type.OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableConversion)
+        {
+            argument = nullableConversion.Operand;
+        }
+
+        if (!TryGetConstantInt(argument, out int loopCount))
         {
             return;
         }

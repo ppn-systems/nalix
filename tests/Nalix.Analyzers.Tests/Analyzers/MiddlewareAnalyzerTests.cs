@@ -353,4 +353,24 @@ public static class Setup
 """;
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
     }
+
+    [Fact]
+    public async Task Analyze_ShippedPacketDispatchOptionsNullMiddleware_ReportsNalix056()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Runtime.Routing;
+
+public static class DispatchSetup
+{
+    public static void Configure()
+    {
+        _ = new PacketDispatchOptions<IPacket>().WithMiddleware(null!);
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertRealApiDiagnosticIdsAsync(source, "NALIX056");
+    }
 }
