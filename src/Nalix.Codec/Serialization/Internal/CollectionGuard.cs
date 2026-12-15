@@ -47,6 +47,15 @@ internal static class CollectionGuard
         || typeof(T) == typeof(DateTimeOffset) || typeof(T) == typeof(TimeSpan) || typeof(T) == typeof(DateOnly)
         || typeof(T) == typeof(TimeOnly);
 
+    /// <summary>
+    /// Whether <typeparamref name="T"/> has a canonical wire form that differs from its in-memory layout
+    /// (<see cref="decimal"/> and <see cref="DateTimeOffset"/>), so collections of it must be written and read
+    /// element by element through its formatter instead of as one raw block. The formatter also rejects
+    /// payloads that would build an invalid value, such as a decimal scale above 28 or an offset beyond 14 hours.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool HasCanonicalWireForm<T>() => typeof(T) == typeof(decimal) || typeof(T) == typeof(DateTimeOffset);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryEnsureRead<T>(ref DataReader reader, int count)
         => TryEnsureRead(ref reader, count, MinSerializedSize<T>());
