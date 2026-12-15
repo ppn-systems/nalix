@@ -159,8 +159,12 @@ public static class StreamExtensions
                         yield break;
                     }
 
-                    inactivityCts?.CancelAfter(inactivityTimeoutMs);
+                    // The timeout measures how long the server goes quiet, not how long the caller
+                    // spends on a chunk, so the timer is paused while the caller holds one and armed
+                    // again when the next read starts.
+                    inactivityCts?.CancelAfter(Timeout.Infinite);
                     yield return enumerator.Current;
+                    inactivityCts?.CancelAfter(inactivityTimeoutMs);
                 }
             }
         }
