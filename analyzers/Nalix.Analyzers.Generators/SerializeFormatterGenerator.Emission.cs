@@ -30,10 +30,18 @@ public sealed partial class SerializeFormatterGenerator
         HashSet<string> dictionaryTypes = new(StringComparer.Ordinal);
         Dictionary<string, ClosedGenericRegistration> closedGenerics = new(StringComparer.Ordinal);
         HashSet<string> nullableValueTypes = new(StringComparer.Ordinal);
+        HashSet<string> seenTypes = new(StringComparer.Ordinal);
         string generatedNamespace = null!;
 
         foreach (SerializeFormatterModel m in targets)
         {
+            // Every attributed part of a partial type yields the same model; emit it (and its diagnostic) once,
+            // or AddSource throws on the repeated hint name and the generator produces nothing.
+            if (!seenTypes.Add(m.FullTypeName))
+            {
+                continue;
+            }
+
             if (m.Diagnostic != null)
             {
                 context.ReportDiagnostic(m.Diagnostic);

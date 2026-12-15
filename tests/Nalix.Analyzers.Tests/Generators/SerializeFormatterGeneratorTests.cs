@@ -61,6 +61,36 @@ public sealed class SerializeFormatterGeneratorTests
         GeneratorDriverHarness.AssertDeterministic(new SerializeFormatterGenerator(), StructSource);
 
     [Fact]
+    public void Generate_PartialStructWithAttributesOnTwoParts_EmitsOneFormatter()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            [GenerateFormatter]
+            public partial struct SplitStruct
+            {
+                [SerializeOrder(0)]
+                public int Id;
+            }
+
+            [System.Diagnostics.DebuggerDisplay("SplitStruct {Id}")]
+            public partial struct SplitStruct
+            {
+                [SerializeOrder(1)]
+                public byte Flag;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        _ = Assert.Single(result.GeneratedSources, static s => s.HintName.Contains("SplitStructFormatter"));
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Fact]
     public void Generate_ClassWithoutStaticCreate_ReportsNalix059()
     {
         GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), ClassMissingCreateSource);
