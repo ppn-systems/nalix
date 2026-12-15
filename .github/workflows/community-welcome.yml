@@ -10,17 +10,18 @@ on:
   discussion:
     types: [created]
 
-permissions:
-  issues: write
-  pull-requests: write
-  discussions: write
+permissions: {}
 
 jobs:
   welcome:
     name: "Greet first-time contributor"
     runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+      discussions: write
     steps:
-      - uses: actions/first-interaction@v3
+      - uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d # v3.1.0
         if: github.event_name == 'issues' || github.event_name == 'pull_request_target'
         continue-on-error: true
         with:
@@ -42,7 +43,7 @@ jobs:
 
       - name: "Welcome first-time discussion author"
         if: github.event_name == 'discussion' && (github.event.discussion.author_association == 'FIRST_TIMER' || github.event.discussion.author_association == 'FIRST_TIME_CONTRIBUTOR')
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const actor = context.actor;
