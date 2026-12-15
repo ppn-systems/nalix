@@ -279,7 +279,7 @@ public static class HeaderStreamExtensions
         // replies that went out stamped with a different id by SendAsync.
         if (client is TransportSession session)
         {
-            _ = session.StampSequenceId(request);
+            _ = session.StampSequenceIdForOperation(request);
         }
 
         return request.Header.SequenceId;

@@ -132,6 +132,8 @@ Handle it on the server and start a TCP listener:
 [PacketHandler("HelloWorld.Greetings")]
 public static class HelloHandlers
 {
+    // Handlers require PermissionLevel.USER by default; this public demo lowers it explicitly.
+    [PacketPermission(PermissionLevel.NONE)]
     [PacketOpcode(0x7001)]
     public static async ValueTask HandleHelloAsync(IPacketContext<HelloRequestPacket> context)
     {
@@ -140,7 +142,8 @@ public static class HelloHandlers
         HelloResponsePacket response = lease.Value;
         response.Message = 1; // "Hello from Nalix!"
 
-        await context.Sender.SendAsync(response).ConfigureAwait(false);
+        // ReplyAsync copies the request's SequenceId so RequestAsync can correlate the reply (SendAsync is for pushes).
+        await context.Sender.ReplyAsync(response).ConfigureAwait(false);
     }
 }
 

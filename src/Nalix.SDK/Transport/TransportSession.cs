@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
@@ -673,13 +674,18 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
         return seq;
     }
 
+    private static readonly ConditionalWeakTable<IPacket, AutoStampedSequence> s_autoStampedSequences = new();
+
+    private sealed class AutoStampedSequence
+    {
+        public ushort Value;
+    }
+
     /// <summary>
     /// Stamps <paramref name="packet"/>'s <c>Header.SequenceId</c> from <see cref="NextSequenceId"/> if it is
     /// <c>0</c>, and returns the value the packet carries afterwards. Idempotent: a packet that already carries a
     /// non-zero SequenceId is left untouched, so the returned value is the one <c>SendAsync</c> will send with.
-    /// Called by concrete sessions from their <c>SendAsync(IPacket, ...)</c> override, before serialization,
-    /// and by the request/stream extensions so they latch the same value the packet will be sent with
-    /// before subscribing for the reply.
+    /// Called by concrete sessions from their <c>SendAsync(IPacket, ...)</c> override, before serialization.
     /// </summary>
     /// <param name="packet">The packet to stamp.</param>
     /// <returns>The packet's <c>SequenceId</c> after stamping.</returns>
@@ -694,9 +700,34 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
             return header.SequenceId;
         }
 
-        header.SequenceId = this.NextSequenceId();
+        ushort seq = this.NextSequenceId();
+        header.SequenceId = seq;
         packet.Header = header;
-        return header.SequenceId;
+        s_autoStampedSequences.GetOrCreateValue(packet).Value = seq;
+        return seq;
+    }
+
+    /// <summary>
+    /// Stamps a fresh <c>Header.SequenceId</c> when <paramref name="packet"/> has <c>SequenceId == 0</c>
+    /// or still carries a value previously auto-stamped by the SDK. Explicit caller-assigned IDs are preserved.
+    /// </summary>
+    internal ushort StampSequenceIdForOperation(IPacket packet)
+    {
+        ArgumentNullException.ThrowIfNull(packet);
+
+        PacketHeader header = packet.Header;
+        if (header.SequenceId != 0 &&
+            (!s_autoStampedSequences.TryGetValue(packet, out AutoStampedSequence? stamped) ||
+             stamped.Value != header.SequenceId))
+        {
+            return header.SequenceId;
+        }
+
+        ushort seq = this.NextSequenceId();
+        header.SequenceId = seq;
+        packet.Header = header;
+        s_autoStampedSequences.GetOrCreateValue(packet).Value = seq;
+        return seq;
     }
 
     /// <summary>

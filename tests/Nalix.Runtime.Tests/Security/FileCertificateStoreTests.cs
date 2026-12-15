@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.AccessControl;
@@ -87,7 +88,7 @@ public sealed class FileCertificateStoreTests : IDisposable
     [Fact]
     public void Load_WhenKeyFileMissing_AutoGeneratesAndEmitsWarningWithFingerprint()
     {
-        List<DiagnosticLog> warnings = [];
+        ConcurrentQueue<DiagnosticLog> warnings = new();
         using IDisposable subscription = DiagnosticsEvents.Source.Subscribe(new WarningObserver(warnings));
 
         FileCertificateStore store = new();
@@ -97,10 +98,11 @@ public sealed class FileCertificateStoreTests : IDisposable
         Bytes32 expectedPublicKey = X25519.GenerateKeyFromPrivateKey(loadedPrivateKey).PublicKey;
         Bytes32 expectedFingerprint = Keccak256.HashDataToFixed(expectedPublicKey.AsSpan());
 
-        Assert.Single(warnings);
-        Assert.Contains("identity-auto-generated", warnings[0].Message, StringComparison.Ordinal);
-        Assert.Contains($"KECCAK256:{expectedFingerprint}", warnings[0].Message, StringComparison.Ordinal);
-        Assert.DoesNotContain(loadedPrivateKey.ToString(), warnings[0].Message, StringComparison.OrdinalIgnoreCase);
+        DiagnosticLog[] captured = [.. warnings];
+        Assert.Single(captured);
+        Assert.Contains("identity-auto-generated", captured[0].Message, StringComparison.Ordinal);
+        Assert.Contains($"KECCAK256:{expectedFingerprint}", captured[0].Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(loadedPrivateKey.ToString(), captured[0].Message, StringComparison.OrdinalIgnoreCase);
 
         // Subsequent load of existing key should not emit an auto-generation warning.
         Bytes32 reloaded = store.Load(path);
@@ -108,7 +110,7 @@ public sealed class FileCertificateStoreTests : IDisposable
         Assert.Single(warnings);
     }
 
-    private sealed class WarningObserver(List<DiagnosticLog> warnings) : IObserver<KeyValuePair<string, object?>>
+    private sealed class WarningObserver(ConcurrentQueue<DiagnosticLog> warnings) : IObserver<KeyValuePair<string, object?>>
     {
         public void OnCompleted()
         {
@@ -121,9 +123,10 @@ public sealed class FileCertificateStoreTests : IDisposable
         public void OnNext(KeyValuePair<string, object?> value)
         {
             if (string.Equals(value.Key, DiagnosticsEvents.Internal.Warning, StringComparison.Ordinal) &&
-                value.Value is DiagnosticLog log)
+                value.Value is DiagnosticLog log &&
+                string.Equals(log.Tag, "RT.FileCertificateStore:Load", StringComparison.Ordinal))
             {
-                warnings.Add(log);
+                warnings.Enqueue(log);
             }
         }
     }
