@@ -78,7 +78,7 @@ public static class StreamExtensions
         // `await foreach` simply never completes.
         if (client is TransportSession session)
         {
-            _ = session.StampSequenceId(request);
+            _ = session.StampSequenceIdForOperation(request);
         }
 
         ushort expectedSeqId = request.Header.SequenceId;

@@ -36,7 +36,7 @@ public sealed partial class DispatchChannelTests
     public void TryClaim_WithConcurrentConsumers_DequeuesPacketsInOrder()
     {
         // Arrange
-        const int packetCount = 2000;
+        const int packetCount = 1000;
         const int consumerCount = 4;
 
         using DispatchChannel<FakePacket> channel = new();

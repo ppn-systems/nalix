@@ -137,7 +137,7 @@ public static class RequestExtensions
 
             if (client is TransportSession session)
             {
-                _ = session.StampSequenceId(request);
+                _ = session.StampSequenceIdForOperation(request);
             }
 
             ushort expectedSeqId = request.Header.SequenceId;
@@ -266,7 +266,7 @@ public static class RequestExtensions
 
             if (client is TransportSession session)
             {
-                _ = session.StampSequenceId(request);
+                _ = session.StampSequenceIdForOperation(request);
             }
 
             ushort expectedSeqId = request.Header.SequenceId;

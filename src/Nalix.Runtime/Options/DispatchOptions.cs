@@ -22,13 +22,14 @@ public sealed partial class DispatchOptions : ConfigurationLoader, IValidatableC
     /// Set to 0 to disable bounding (NOT recommended for production).
     /// </summary>
     /// <remarks>
-    /// SEC-36: Default changed from 0 (unlimited) to 4096 to prevent memory DoS.
+    /// SEC-36: Default changed from 0 (unlimited) to prevent memory DoS; tuned to 1024 so each per-priority
+    /// ring stays within L1d cache while reducing per-connection idle/active memory footprint by 4x.
     /// An unbounded queue allows attackers to flood packets faster than handlers process them.
     /// Values above 1,048,576 are rejected to avoid oversized per-priority ring allocations.
     /// </remarks>
-    [IniComment("Max items in a single connection queue (0 = unlimited, default 4096, max 1048576)")]
+    [IniComment("Max items in a single connection queue (0 = unlimited, default 1024, max 1048576)")]
     [ValueRange(0, 1_048_576)]
-    public int MaxPerConnectionQueue { get; set; } = 4096;
+    public int MaxPerConnectionQueue { get; set; } = 1024;
 
     /// <summary>
     /// Drop strategy when the per-connection queue is full.
