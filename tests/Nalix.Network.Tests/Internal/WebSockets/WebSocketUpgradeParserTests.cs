@@ -37,6 +37,24 @@ public sealed class WebSocketUpgradeParserTests
     }
 
     [Fact]
+    public void Parse_UpgradeWithoutHostHeader_IsNotValid()
+    {
+        // RFC 6455 section 4.2.1 (and RFC 9112 section 3.2): a handshake without a Host header must not be upgraded.
+        byte[] request = Encoding.ASCII.GetBytes(
+            "GET /ws/ HTTP/1.1\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Version: 13\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.False(result.IsValid);
+    }
+
+    [Fact]
     public void Parse_WithQueryAndContentHeaders_SplitsPathAndExtractsContentMetadata()
     {
         byte[] request = Encoding.ASCII.GetBytes(
