@@ -66,10 +66,32 @@ public sealed class FormatterProviderTests
 
 
     [Fact]
+    public void RegisterNullable_WhenUnderlyingFormatterRegistered_ResolvesPresenceFlaggedFormatter()
+    {
+        FormatterProvider.Register<NullableProbe>(new NullableProbeFormatter());
+        FormatterProvider.RegisterNullable<NullableProbe>();
+        IFormatter<NullableProbe?> formatter = FormatterProvider.Get<NullableProbe?>();
+
+        DataReader present = new([1]);
+        DataReader absent = new([0]);
+
+        Assert.Equal(42, formatter.Deserialize(ref present)?.Value);
+        Assert.Null(formatter.Deserialize(ref absent));
+    }
+
+    [Fact]
     public void RegisterComplex_WhenTypeIsUnsupported_ThrowsSerializationFailureException()
     {
         _ = Assert.Throws<SerializationFailureException>(() =>
             FormatterProvider.RegisterComplex<IUnsupported>(new UnsupportedFormatter()));
+    }
+
+    private readonly record struct NullableProbe(int Value);
+
+    private sealed class NullableProbeFormatter : IFormatter<NullableProbe>
+    {
+        public NullableProbe Deserialize(ref DataReader reader) => new(42);
+        public void Serialize(ref DataWriter writer, in NullableProbe value) { }
     }
 
     private sealed class StubType

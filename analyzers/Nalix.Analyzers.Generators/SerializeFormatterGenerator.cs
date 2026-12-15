@@ -68,6 +68,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         public ImmutableArray<string> ExtraCollectionElementTypes { get; }
         public ImmutableArray<string> DictionaryTypes { get; }
         public ImmutableArray<ClosedGenericRegistration> ClosedGenerics { get; }
+        public ImmutableArray<string> NullableValueTypes { get; }
 
         public SerializeFormatterModel(
             string hintName,
@@ -83,7 +84,8 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             ImmutableArray<string> tupleArgs,
             ImmutableArray<string> extraCollectionElementTypes,
             ImmutableArray<string> dictionaryTypes,
-            ImmutableArray<ClosedGenericRegistration> closedGenerics)
+            ImmutableArray<ClosedGenericRegistration> closedGenerics,
+            ImmutableArray<string> nullableValueTypes)
         {
             this.HintName = hintName;
             this.SourceCode = sourceCode;
@@ -99,6 +101,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             this.ExtraCollectionElementTypes = extraCollectionElementTypes;
             this.DictionaryTypes = dictionaryTypes;
             this.ClosedGenerics = closedGenerics;
+            this.NullableValueTypes = nullableValueTypes;
         }
 
         public bool Equals(SerializeFormatterModel other)
@@ -137,7 +140,8 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                 && Internal.ModelEquality.SequenceEqual(this.TupleArgs, other.TupleArgs)
                 && Internal.ModelEquality.SequenceEqual(this.ExtraCollectionElementTypes, other.ExtraCollectionElementTypes)
                 && Internal.ModelEquality.SequenceEqual(this.DictionaryTypes, other.DictionaryTypes)
-                && Internal.ModelEquality.SequenceEqual(this.ClosedGenerics, other.ClosedGenerics);
+                && Internal.ModelEquality.SequenceEqual(this.ClosedGenerics, other.ClosedGenerics)
+                && Internal.ModelEquality.SequenceEqual(this.NullableValueTypes, other.NullableValueTypes);
         }
 
         public override bool Equals(object obj) => obj is SerializeFormatterModel other && this.Equals(other);
@@ -181,6 +185,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         public HashSet<ITypeSymbol> ExtraCollectionElements { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<(ITypeSymbol Key, ITypeSymbol Value)> DictionaryTypes { get; } = new(PairComparer.Instance);
         public HashSet<INamedTypeSymbol> ClosedGenericDtos { get; } = new(SymbolEqualityComparer.Default);
+        public HashSet<ITypeSymbol> NullableValueTypes { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<ITypeSymbol> Visited { get; } = new(SymbolEqualityComparer.Default);
 
         private sealed class PairComparer : IEqualityComparer<(ITypeSymbol Key, ITypeSymbol Value)>
@@ -219,7 +224,13 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             namedNullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
             namedNullable.TypeArguments.Length == 1)
         {
-            CollectTypeMetadata(namedNullable.TypeArguments[0], meta);
+            ITypeSymbol underlying = namedNullable.TypeArguments[0];
+            if (NeedsNullableRegistration(underlying))
+            {
+                _ = meta.NullableValueTypes.Add(underlying);
+            }
+
+            CollectTypeMetadata(underlying, meta);
             return;
         }
 
@@ -315,6 +326,31 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                 return;
             }
         }
+    }
+
+    /// <summary>
+    /// Returns true for the underlying type of a <c>T?</c> member whose own formatter is registered
+    /// elsewhere (a <c>[GenerateFormatter]</c> struct or a non-unmanaged tuple), but whose nullable
+    /// formatter is not: FormatterProvider only pre-registers nullable formatters for built-in
+    /// primitives and for types passed to RegisterAllFormatters (enums).
+    /// </summary>
+    private static bool NeedsNullableRegistration(ITypeSymbol underlying)
+    {
+        if (!underlying.IsValueType || underlying.TypeKind == TypeKind.Enum || ContainsTypeParameter(underlying))
+        {
+            return false;
+        }
+
+        if (HasGenerateFormatterAttribute(underlying) ||
+            (underlying is INamedTypeSymbol { IsGenericType: true } closed && HasGenerateFormatterAttribute(closed.OriginalDefinition)))
+        {
+            return true;
+        }
+
+        // An all-unmanaged tuple has no registered tuple formatter to wrap, so leave it alone.
+        return underlying is INamedTypeSymbol { IsTupleType: true } tuple &&
+               tuple.TypeArguments.Length <= 5 &&
+               !tuple.IsUnmanagedType;
     }
 
     private static bool NeedsExtraCollectionRegistration(ITypeSymbol elem)
@@ -527,7 +563,8 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                 hintName, "", typeName, formatterFullName, formatterClassDeclName, isClass, isGeneric, generatedNamespace,
                 Diagnostic.Create(GeneratorDiagnosticDescriptors.MissingStaticCreateMethod, symbol.Locations[0], symbol.ToDisplayString()),
                 ImmutableArray<string>.Empty, ImmutableArray<string>.Empty,
-                ImmutableArray<string>.Empty, ImmutableArray<string>.Empty, ImmutableArray<ClosedGenericRegistration>.Empty);
+                ImmutableArray<string>.Empty, ImmutableArray<string>.Empty, ImmutableArray<ClosedGenericRegistration>.Empty,
+                ImmutableArray<string>.Empty);
         }
 
         if (isClass && isRecord && !hasStaticCreate && !hasParameterlessCtor)
@@ -572,6 +609,10 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                 return new ClosedGenericRegistration(dto.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), fmtExpr, dto.IsReferenceType);
             })
             .OrderBy(static c => c.FullTypeName, StringComparer.Ordinal)];
+
+        ImmutableArray<string> nullableList = [.. meta.NullableValueTypes
+            .Select(static n => n.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+            .OrderBy(static e => e, StringComparer.Ordinal)];
 
         bool useObjectInitializerForDeserialize = hasInitOrRequiredMembers || (!hasStaticCreate && hasParameterlessCtor);
         bool usePositionalCtor = positionalCtor is not null && (!allMembersSettable || (!hasParameterlessCtor && (!hasStaticCreate || hasInitOrRequiredMembers)));
@@ -706,7 +747,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         return new SerializeFormatterModel(
             hintName, sb.ToString(), typeName, formatterFullName, formatterClassDeclName,
             isClass, isGeneric, generatedNamespace, null,
-            enumList, tupleList, extraCollectionList, dictList, closedGenerics);
+            enumList, tupleList, extraCollectionList, dictList, closedGenerics, nullableList);
     }
 
     private static string GenerateObjectInitializerDeserializeBody(
@@ -947,6 +988,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         HashSet<string> extraCollections = new(StringComparer.Ordinal);
         HashSet<string> dictionaryTypes = new(StringComparer.Ordinal);
         Dictionary<string, ClosedGenericRegistration> closedGenerics = new(StringComparer.Ordinal);
+        HashSet<string> nullableValueTypes = new(StringComparer.Ordinal);
         string generatedNamespace = null!;
 
         foreach (SerializeFormatterModel m in targets)
@@ -984,6 +1026,11 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                     closedGenerics[cg.FullTypeName] = cg;
                 }
 
+                foreach (string n in m.NullableValueTypes)
+                {
+                    _ = nullableValueTypes.Add(n);
+                }
+
                 context.AddSource($"{m.HintName}.g.cs", SourceText.From(m.SourceCode, Encoding.UTF8));
             }
         }
@@ -993,7 +1040,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             return;
         }
 
-        GenerateBootstrapper(context, registered, enumTypes, tupleTypes, extraCollections, dictionaryTypes, closedGenerics.Values, generatedNamespace);
+        GenerateBootstrapper(context, registered, enumTypes, tupleTypes, extraCollections, dictionaryTypes, closedGenerics.Values, nullableValueTypes, generatedNamespace);
     }
 
     private static bool ImplementsFixedSizeSerializable(ITypeSymbol type)
@@ -1284,6 +1331,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         HashSet<string> extraCollections,
         HashSet<string> dictionaryTypes,
         IEnumerable<ClosedGenericRegistration> closedGenerics,
+        HashSet<string> nullableValueTypes,
         string generatedNamespace)
     {
         List<ClosedGenericRegistration> closedGenericList = [.. closedGenerics.OrderBy(static c => c.FullTypeName, StringComparer.Ordinal)];
@@ -1384,6 +1432,16 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             foreach (string kvArgs in dictionaryTypes.OrderBy(static d => d, StringComparer.Ordinal))
             {
                 _ = sb.AppendLine($"        {providerPrefix}.RegisterDictionary<{kvArgs}>();");
+            }
+        }
+
+        if (nullableValueTypes.Count > 0)
+        {
+            _ = sb.AppendLine();
+            _ = sb.AppendLine("        // ── Auto-register nullable formatters for generated structs and tuples ──");
+            foreach (string underlying in nullableValueTypes.OrderBy(static n => n, StringComparer.Ordinal))
+            {
+                _ = sb.AppendLine($"        {providerPrefix}.RegisterNullable<{underlying}>();");
             }
         }
 
