@@ -217,6 +217,10 @@ public static class ResumeExtensions
                     return ProtocolReason.NONE;
                 }
 
+                // ResumeSessionAsync reports the caller's cancellation as CANCELLED; surface it as cancellation
+                // rather than as a resume failure or a fallback handshake on an already-cancelled token.
+                ct.ThrowIfCancellationRequested();
+
                 if (!session.Options.ResumeFallbackToHandshake)
                 {
                     throw new NetworkException($"Session resume failed: {reason}");

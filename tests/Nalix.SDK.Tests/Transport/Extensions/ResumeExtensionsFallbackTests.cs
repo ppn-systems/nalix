@@ -85,6 +85,47 @@ public sealed class ResumeExtensionsFallbackTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task ConnectWithResumeDetailedAsync_WhenTheCallerCancelsDuringResumeWithoutFallback_ThrowsOperationCanceledException()
+    {
+        // A server that accepts the connection and never answers the resume request.
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        Task<Socket> accept = listener.AcceptSocketAsync();
+
+        using TcpSession session = new(new TransportOptions
+        {
+            Address = "127.0.0.1",
+            Port = (ushort)port,
+            ServerPublicKey = TestEnvironment.GetServerPublicKey(),
+            ResumeEnabled = true,
+            ResumeFallbackToHandshake = false,
+            ResumeTimeoutMillis = 30_000,
+            AutoReconnectEnabled = false
+        });
+
+        byte[] secretBytes = new byte[32];
+        secretBytes[0] = 0x5A;
+        session.State.Secret = new Nalix.Abstractions.Primitives.Bytes32(secretBytes);
+        session.State.SessionToken = 123456UL;
+        session.State.EncryptionEnabled = true;
+
+        using CancellationTokenSource cts = new(TimeSpan.FromMilliseconds(500));
+
+        try
+        {
+            // The caller's own cancellation must surface as cancellation, not as a resume network failure.
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => await session.ConnectWithResumeDetailedAsync(ct: cts.Token));
+        }
+        finally
+        {
+            using Socket server = await accept;
+            listener.Stop();
+        }
+    }
+
     // Subscribes to every SDK diagnostic while these tests run, so the diagnostics on the reconnect, resume,
     // handshake and request paths they take are built and written (and cannot throw) instead of skipped.
     private readonly DiagnosticCapture _diagnostics = new(string.Empty);
