@@ -309,6 +309,7 @@ public abstract partial class TcpListenerBase
                     new DiagnosticLog("NW.TcpListenerBase:OnProxyReadCompleted", "proxy-rate-limit-drop"));
             }
 
+            this.Metrics.RECORD_LIMITER_REJECTION();
             this.ReleaseProxyContext(state, args, success: false);
             return;
         }
