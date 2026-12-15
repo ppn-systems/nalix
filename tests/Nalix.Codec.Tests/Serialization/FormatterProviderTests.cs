@@ -80,6 +80,27 @@ public sealed class FormatterProviderTests
     }
 
     [Fact]
+    public void RegisterNullable_WhenUnderlyingFormatterRegistered_ResolvesNullableCollectionFormatters()
+    {
+        FormatterProvider.Register<NullableCollectionProbe>(new NullableCollectionProbeFormatter());
+        FormatterProvider.RegisterNullable<NullableCollectionProbe>();
+
+        // Count 2, then one presence flag per element: present (formatter yields 42), absent.
+        byte[] payload = [2, 0, 0, 0, 1, 0];
+        DataReader arrayReader = new(payload);
+        DataReader listReader = new(payload);
+        DataReader readOnlyListReader = new(payload);
+
+        Assert.Equal([new NullableCollectionProbe(42), null], FormatterProvider.Get<NullableCollectionProbe?[]>().Deserialize(ref arrayReader));
+        Assert.Equal([new NullableCollectionProbe(42), null], FormatterProvider.Get<List<NullableCollectionProbe?>>().Deserialize(ref listReader));
+        Assert.Equal([new NullableCollectionProbe(42), null], FormatterProvider.Get<IReadOnlyList<NullableCollectionProbe?>>().Deserialize(ref readOnlyListReader));
+        Assert.NotNull(FormatterProvider.Get<System.Collections.Immutable.ImmutableArray<NullableCollectionProbe?>>());
+        Assert.NotNull(FormatterProvider.Get<HashSet<NullableCollectionProbe?>>());
+        Assert.NotNull(FormatterProvider.Get<Queue<NullableCollectionProbe?>>());
+        Assert.NotNull(FormatterProvider.Get<Stack<NullableCollectionProbe?>>());
+    }
+
+    [Fact]
     public void RegisterComplex_WhenTypeIsUnsupported_ThrowsSerializationFailureException()
     {
         _ = Assert.Throws<SerializationFailureException>(() =>
@@ -92,6 +113,14 @@ public sealed class FormatterProviderTests
     {
         public NullableProbe Deserialize(ref DataReader reader) => new(42);
         public void Serialize(ref DataWriter writer, in NullableProbe value) { }
+    }
+
+    private readonly record struct NullableCollectionProbe(int Value);
+
+    private sealed class NullableCollectionProbeFormatter : IFormatter<NullableCollectionProbe>
+    {
+        public NullableCollectionProbe Deserialize(ref DataReader reader) => new(42);
+        public void Serialize(ref DataWriter writer, in NullableCollectionProbe value) { }
     }
 
     private sealed class StubType

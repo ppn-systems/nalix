@@ -290,6 +290,15 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                 {
                     _ = meta.ExtraCollectionElements.Add(elem);
                 }
+
+                // FormatterProvider pre-registers only List<T?> and T?[] for built-in value types and enums. The other
+                // collections of a nullable value type come from RegisterNullable<T>(), which registers the whole family.
+                if (origDefName is not ("global::System.Collections.Generic.List<T>" or "global::System.Memory<T>" or "global::System.ReadOnlyMemory<T>") &&
+                    IsNullableValueType(elem) &&
+                    !ContainsTypeParameter(elem))
+                {
+                    _ = meta.NullableValueTypes.Add(((INamedTypeSymbol)elem).TypeArguments[0]);
+                }
                 return;
             }
 
