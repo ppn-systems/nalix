@@ -25,6 +25,9 @@ public sealed class BroadcastPreCompressionTests
 {
     private const int PayloadSize = 4096;
 
+    // LZ4 compresses at most one 256 KiB block; a larger payload has to be sent uncompressed.
+    private const int AboveBlockLimitPayloadSize = 0x40000 + 1024;
+
     [Fact]
     public async Task BroadcastAsync_WithALargePacket_HandsACompressedFrameToTheHub()
     {
@@ -56,16 +59,53 @@ public sealed class BroadcastPreCompressionTests
         AssertCompressed(hub);
     }
 
+    [Fact]
+    public async Task BroadcastAsync_WithAPacketAboveTheLz4BlockLimit_HandsTheRawFrameToTheHub()
+    {
+        RecordingBroadcaster hub = new();
+
+        await hub.BroadcastAsync(new LargePacket(AboveBlockLimitPayloadSize), enableEncrypt: false);
+
+        AssertRaw(hub, AboveBlockLimitPayloadSize);
+    }
+
+    [Fact]
+    public async Task MulticastAsync_WithAPacketAboveTheLz4BlockLimit_HandsTheRawFrameToTheHub()
+    {
+        RecordingBroadcaster hub = new();
+
+        await hub.MulticastAsync(new EmptyGroups(), "room", new LargePacket(AboveBlockLimitPayloadSize), enableEncrypt: false);
+
+        AssertRaw(hub, AboveBlockLimitPayloadSize);
+    }
+
+    [Fact]
+    public async Task MulticastExceptAsync_WithAPacketAboveTheLz4BlockLimit_HandsTheRawFrameToTheHub()
+    {
+        RecordingBroadcaster hub = new();
+        using FakeConnection excluded = new();
+
+        await hub.MulticastExceptAsync(new EmptyGroups(), "room", excluded, new LargePacket(AboveBlockLimitPayloadSize), enableEncrypt: false);
+
+        AssertRaw(hub, AboveBlockLimitPayloadSize);
+    }
+
     private static void AssertCompressed(RecordingBroadcaster hub)
     {
         Assert.Equal(1, hub.Calls);
         Assert.InRange(hub.FrameLength, 1, PayloadSize - 1);
     }
 
-    /// <summary>A packet whose payload is all zeros, so it always compresses well.</summary>
-    private sealed class LargePacket : IPacket
+    private static void AssertRaw(RecordingBroadcaster hub, int payloadSize)
     {
-        public int Length => PacketConstants.HeaderSize + PayloadSize;
+        Assert.Equal(1, hub.Calls);
+        Assert.Equal(PacketConstants.HeaderSize + payloadSize, hub.FrameLength);
+    }
+
+    /// <summary>A packet whose payload is all zeros, so it always compresses well.</summary>
+    private sealed class LargePacket(int payloadSize = PayloadSize) : IPacket
+    {
+        public int Length => PacketConstants.HeaderSize + payloadSize;
 
         public PacketHeader Header { get; set; }
 
