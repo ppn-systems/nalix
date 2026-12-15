@@ -471,8 +471,7 @@ public sealed partial class NalixUsageAnalyzer
             return;
         }
 
-        IEnumerable<INamedTypeSymbol> middlewareInterfaces = middlewareType.AllInterfaces
-            .OfType<INamedTypeSymbol>()
+        IEnumerable<INamedTypeSymbol> middlewareInterfaces = GetSelfAndAllInterfaces(middlewareType)
             .Where(i => i.IsGenericType && IsSymbol(i.OriginalDefinition, symbols.PacketMiddlewareType));
 
         bool isCompatible = middlewareInterfaces.Any(i => IsAssignable(dispatcherPacketType, i.TypeArguments[0]));
@@ -484,6 +483,25 @@ public sealed partial class NalixUsageAnalyzer
                 invocation.Syntax.GetLocation(),
                 middlewareType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
                 dispatcherPacketType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+        }
+    }
+
+    private static IEnumerable<INamedTypeSymbol> GetSelfAndAllInterfaces(ITypeSymbol type)
+    {
+        // A middleware held as the interface itself, or as a type parameter constrained to it, does not list that
+        // interface among its own AllInterfaces.
+        IEnumerable<ITypeSymbol> roots = type is ITypeParameterSymbol typeParameter ? typeParameter.ConstraintTypes : [type];
+        foreach (ITypeSymbol root in roots)
+        {
+            if (root is INamedTypeSymbol { TypeKind: TypeKind.Interface } rootInterface)
+            {
+                yield return rootInterface;
+            }
+
+            foreach (INamedTypeSymbol implemented in root.AllInterfaces)
+            {
+                yield return implemented;
+            }
         }
     }
 
