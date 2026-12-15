@@ -313,13 +313,15 @@ public struct ChaCha20
     private static void AdvanceCounter(System.Span<uint> state, uint blocks)
     {
         uint next = state[12] + blocks;
-        state[12] = next;
 
         if (next < blocks)
         {
-            // Counter overflow: MUST NOT reuse key/nonce (RFC 8439 §2.4)
+            // Counter overflow: MUST NOT reuse key/nonce (RFC 8439 §2.4). The wrapped value is not stored, so
+            // every later call fails the same way instead of producing the keystream of counter 0 again.
             throw new Abstractions.Exceptions.CipherException("ChaCha20 block counter overflow. Maximum data limit (256 GiB) reached for a single key/nonce pair.");
         }
+
+        state[12] = next;
     }
 
     #endregion Private — Core Block Function
