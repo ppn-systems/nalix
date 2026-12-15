@@ -30,9 +30,18 @@ public static class RekeyExtensions
     /// <param name="session">The transport session.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>A task that completes when the key rotation is successfully acknowledged by the server.</returns>
+    /// <exception cref="NotSupportedException">Thrown if <paramref name="session"/> is a <see cref="DatagramSession"/>.</exception>
     public static async ValueTask RekeyAsync(this ITransportSession session, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+
+        // A datagram session shares its SessionState with the stream session that requested its ticket, and the
+        // server ignores SESSION_REKEY on datagram sessions: switching the key here would only break the stream
+        // session until the request times out. Rekey the stream session instead.
+        if (session is DatagramSession)
+        {
+            throw new NotSupportedException("Datagram sessions do not support rekeying; rekey the stream session instead.");
+        }
 
         Bytes32 previousKey = session.State.Secret;
         Bytes32 newKey = HandshakeX25519.DeriveRekeySecret(session.State.Secret);
@@ -108,7 +117,7 @@ public static class RekeyExtensions
             }
             else
             {
-                // Unordered transport: the request may never have arrived, and the server ignores it on a datagram session.
+                // Unordered transport: the request may never have arrived.
                 session.State.Secret = previousKey;
                 session.ResetSequenceCounters();
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Rekey.Failed))
