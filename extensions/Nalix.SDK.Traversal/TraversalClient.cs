@@ -144,6 +144,11 @@ public sealed class TraversalClient
         {
             // Hole punch failed, fallback to Reflector
         }
+        catch (SocketException)
+        {
+            // No socket could be opened for the candidate (for example an IPv6 candidate on a host without IPv6,
+            // or an address the stack refuses to connect to). A direct path is impossible, so use the Reflector.
+        }
         finally
         {
             await probeCts.CancelAsync().ConfigureAwait(false);
