@@ -4,6 +4,9 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 
@@ -161,12 +164,13 @@ public static partial class Directories
     }
 
     /// <summary>
-    /// Safely writes content to a new file, setting restricted permissions (0600 on Unix) for private files.
+    /// Safely writes content to a new file, setting restricted permissions (0600 on Unix; protected ACL
+    /// restricted to the current user, SYSTEM, and Administrators on Windows) for private files.
     /// Returns false if the file already exists or fails to write.
     /// </summary>
     /// <param name="path">The absolute path of the file to write.</param>
     /// <param name="content">The string content to write.</param>
-    /// <param name="isPrivate">Whether to restrict file permissions to the owner only (0600 on Unix).</param>
+    /// <param name="isPrivate">Whether to restrict file permissions to the owner/administrators only.</param>
     /// <returns>True if the file was written successfully; otherwise, false.</returns>
     /// <exception cref="ArgumentNullException">Thrown when path is null or whitespace.</exception>
     public static bool TryWriteNewFile(string path, string content, bool isPrivate)
@@ -178,19 +182,10 @@ public static partial class Directories
 
         try
         {
-            FileStreamOptions options = new()
-            {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.Read
-            };
+            using FileStream stream = isPrivate && OperatingSystem.IsWindows()
+                ? CREATE_PRIVATE_WINDOWS_FILE_STREAM(path)
+                : CREATE_STANDARD_FILE_STREAM(path, isPrivate);
 
-            if (isPrivate && !OperatingSystem.IsWindows())
-            {
-                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            }
-
-            using FileStream stream = new(path, options);
             using StreamWriter writer = new(stream);
             writer.WriteLine(content);
             return true;
@@ -199,6 +194,55 @@ public static partial class Directories
         {
             return false;
         }
+    }
+
+    private static FileStream CREATE_STANDARD_FILE_STREAM(string path, bool isPrivate)
+    {
+        FileStreamOptions options = new()
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = isPrivate ? FileShare.None : FileShare.Read
+        };
+
+        if (isPrivate && !OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return new FileStream(path, options);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static FileStream CREATE_PRIVATE_WINDOWS_FILE_STREAM(string path)
+    {
+        FileSecurity security = new();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
+        using WindowsIdentity currentIdentity = WindowsIdentity.GetCurrent();
+        if (currentIdentity.User is not null)
+        {
+            security.AddAccessRule(new FileSystemAccessRule(
+                currentIdentity.User,
+                FileSystemRights.FullControl,
+                AccessControlType.Allow));
+        }
+
+        SecurityIdentifier localSystem = new(WellKnownSidType.LocalSystemSid, null);
+        SecurityIdentifier administrators = new(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+        security.AddAccessRule(new FileSystemAccessRule(localSystem, FileSystemRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(administrators, FileSystemRights.FullControl, AccessControlType.Allow));
+
+        FileInfo fileInfo = new(path);
+        return FileSystemAclExtensions.Create(
+            fileInfo,
+            FileMode.CreateNew,
+            FileSystemRights.Write,
+            FileShare.None,
+            bufferSize: 4096,
+            FileOptions.None,
+            security);
     }
 }
 

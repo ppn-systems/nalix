@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Injection;
 using Nalix.Abstractions.Networking;
@@ -324,7 +325,19 @@ public static partial class HandshakeHandlers
                 return;
             }
 
-            LoadCertificate(Path.Combine(Directories.ConfigurationDirectory, "certificate.private"));
+            string configDir = Directories.ConfigurationDirectory;
+            string certPath = Path.Combine(configDir, "certificate.private");
+            if (IS_USING_SHARED_DEFAULT_CONFIG_DIRECTORY(configDir) &&
+                DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
+            {
+                DiagnosticsEvents.Write(
+                    DiagnosticsEvents.Internal.Warning,
+                    new DiagnosticLog(
+                        "RT.HandshakeHandlers:Initialize",
+                        $"identity-shared-default-path path={certPath} action=set-UseSecureConnections-path-or-NALIX_APP_NAME-or-NALIX_CONFIG_PATH"));
+            }
+
+            LoadCertificate(certPath);
             Volatile.Write(ref s_isInitialized, 1);
         }
     }
@@ -507,6 +520,44 @@ public static partial class HandshakeHandlers
     {
         RuntimeConnectionState runtimeState = ConnectionExtensions.GetRuntimeState(connection);
         return Interlocked.CompareExchange(ref runtimeState.HandshakeState, state, s_handshakeClaimToken) == s_handshakeClaimToken;
+    }
+
+    private static bool IS_USING_SHARED_DEFAULT_CONFIG_DIRECTORY(string configDir)
+    {
+        if (Directories.IsRunningInContainer ||
+            !string.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("NALIX_CONFIG_PATH")) ||
+            !string.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("NALIX_BASE_PATH")) ||
+            !string.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("NALIX_APP_NAME")))
+        {
+            return false;
+        }
+
+        string expectedRoot;
+        if (OperatingSystem.IsWindows())
+        {
+            expectedRoot = Path.Join(
+                System.Environment.GetFolderPath(System.Environment.SpecialFolder.CommonApplicationData),
+                "Nalix");
+        }
+        else
+        {
+            string? xdg = System.Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+            string dataHome = !string.IsNullOrWhiteSpace(xdg)
+                ? xdg
+                : Path.Join(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".local", "share");
+            expectedRoot = Path.Join(dataHome, "Nalix");
+        }
+
+        string expectedConfigDir = Path.GetFullPath(Path.Join(expectedRoot, "config"));
+        string actualConfigDir = Path.GetFullPath(configDir);
+        StringComparison comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        return string.Equals(
+            Path.TrimEndingDirectorySeparator(actualConfigDir),
+            Path.TrimEndingDirectorySeparator(expectedConfigDir),
+            comparison);
     }
 
     #endregion Private Methods

@@ -37,7 +37,7 @@ public static partial class Directories
     ///   <item>Environment variable <c>NALIX_BASE_PATH</c>.</item>
     ///   <item>Container defaults (<c>/app/</c>, or <c>/data/</c>).</item>
     ///   <item>OS-specific default (Windows: <c>%ProgramData%\Nalix\</c>;
-    ///       Unix: <c>$XDG_DATA_HOME</c> or <c>~/.local/share/Nalix/</c>).</item>
+    ///       Unix: <c>$XDG_DATA_HOME</c> or <c>~/.local/share/Nalix/</c>), optionally scoped by <c>NALIX_APP_NAME</c>.</item>
     /// </list>
     /// The returned path is absolute.
     /// </remarks>
