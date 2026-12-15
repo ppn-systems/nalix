@@ -290,8 +290,7 @@ public sealed partial class NalixUsageAnalyzer
 
         IMethodSymbol target = ((IInvocationOperation)context.Operation).TargetMethod;
         if (target.Name == "Build"
-            && symbols.NetworkApplicationBuilderType is not null
-            && SymbolEqualityComparer.Default.Equals(target.ContainingType, symbols.NetworkApplicationBuilderType))
+            && IsNetworkApplicationBuilder(target.ContainingType, symbols.NetworkApplicationBuilderType))
         {
             state.MarkHost();
         }

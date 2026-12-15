@@ -122,6 +122,16 @@ public sealed partial class NalixUsageAnalyzer
         return symbol.ToDisplayString() == target.ToDisplayString();
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="type"/> is <c>NetworkApplicationBuilder</c> or an interface it implements.
+    /// Every fluent method of the builder returns <c>INetworkApplicationBuilder</c>, so a chained <c>Build()</c> or
+    /// <c>MapHandlers&lt;T&gt;()</c> binds to the interface member, not to the class.
+    /// </summary>
+    private static bool IsNetworkApplicationBuilder(INamedTypeSymbol type, INamedTypeSymbol? builderType)
+        => builderType is not null
+           && (IsSymbol(type, builderType)
+               || (type.TypeKind == TypeKind.Interface && builderType.AllInterfaces.Any(i => IsSymbol(i, type))));
+
     private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol? attributeSymbol)
         => attributeSymbol is not null && symbol.GetAttributes().Any(a => IsSymbol(a.AttributeClass, attributeSymbol));
 
