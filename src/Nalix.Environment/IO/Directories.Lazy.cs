@@ -150,6 +150,8 @@ public static partial class Directories
         if (trimmed.Length == 0 ||
             string.Equals(trimmed, ".", StringComparison.Ordinal) ||
             string.Equals(trimmed, "..", StringComparison.Ordinal) ||
+            trimmed.Contains('/', StringComparison.Ordinal) ||
+            trimmed.Contains('\\', StringComparison.Ordinal) ||
             trimmed.Contains(Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
             trimmed.Contains(Path.AltDirectorySeparatorChar, StringComparison.Ordinal) ||
             trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
