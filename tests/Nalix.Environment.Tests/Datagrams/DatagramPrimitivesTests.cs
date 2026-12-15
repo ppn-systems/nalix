@@ -254,4 +254,42 @@ public sealed class DatagramPrimitivesTests
         Assert.Equal([0UL, 1UL, 2UL, 3UL], lost.ConvertAll(p => p.PacketNumber));
         Assert.True(contiguous);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LossRecovery_OnAckFrame_WhenALaterRangeIsMalformed_KeepsEveryPacketTracked(bool truncated)
+    {
+        LossRecovery recovery = new();
+        for (ulong pn = 0; pn <= 3; pn++)
+        {
+            recovery.Add(new SentPacket { PacketNumber = pn, TimeSent = 0, AckEliciting = true, InFlight = true });
+        }
+
+        // largest=3, ack_delay=0, range_count=1, first_range=0 (acknowledges 3), then either nothing or a gap that
+        // points below packet 0.
+        byte[] frame = new byte[16];
+        int length = 0;
+        length += VarInt.Write(frame.AsSpan(length), 3);
+        length += VarInt.Write(frame.AsSpan(length), 0);
+        length += VarInt.Write(frame.AsSpan(length), 1);
+        length += VarInt.Write(frame.AsSpan(length), 0);
+        if (!truncated)
+        {
+            length += VarInt.Write(frame.AsSpan(length), 5);
+            length += VarInt.Write(frame.AsSpan(length), 0);
+        }
+
+        List<SentPacket> acked = [];
+        int offset = 0;
+        DatagramCloseCode result = recovery.OnAckFrame(frame.AsSpan(0, length), ref offset, now: 1_000, nextPacketNumber: 4, new RttEstimator(), maxAckDelay: 25_000, acked);
+
+        Assert.Equal(DatagramCloseCode.FrameEncodingError, result);
+        Assert.Empty(acked);
+
+        // The session closes on this error; its cleanup finds the in-flight packets through TakeAll.
+        List<SentPacket> remaining = [];
+        recovery.TakeAll(remaining);
+        Assert.Equal([0UL, 1UL, 2UL, 3UL], remaining.ConvertAll(p => p.PacketNumber));
+    }
 }

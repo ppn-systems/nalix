@@ -170,9 +170,10 @@ internal sealed class LossRecovery
             return DatagramCloseCode.ProtocolViolation; // Acknowledges a packet never sent.
         }
 
+        // Check every range before taking any packet out of _sent: on a malformed frame the session closes, and its
+        // cleanup only fails the messages it can still find in _sent.
+        int rangesOffset = offset;
         ulong low = largest - firstRange;
-        this.CollectAcked(low, largest, acked);
-
         for (ulong i = 0; i < rangeCount; i++)
         {
             if (!VarInt.TryRead(payload, ref offset, out ulong gap) || !VarInt.TryRead(payload, ref offset, out ulong length) ||
@@ -180,6 +181,18 @@ internal sealed class LossRecovery
             {
                 return DatagramCloseCode.FrameEncodingError;
             }
+
+            low = low - gap - 2 - length;
+        }
+
+        offset = rangesOffset;
+        low = largest - firstRange;
+        this.CollectAcked(low, largest, acked);
+
+        for (ulong i = 0; i < rangeCount; i++)
+        {
+            _ = VarInt.TryRead(payload, ref offset, out ulong gap);
+            _ = VarInt.TryRead(payload, ref offset, out ulong length);
 
             ulong high = low - gap - 2;
             low = high - length;
