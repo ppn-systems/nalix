@@ -142,6 +142,26 @@ public sealed class TokenBucketLimiterTests
         third.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.HardLockout);
     }
 
+    [Theory]
+    [InlineData(2_147_484)]
+    [InlineData(4_294_968)]
+    [InlineData(int.MaxValue)]
+    public void Evaluate_WhenMaxTrackedEndpointsReachedWithLongLockout_RetryAfterDoesNotOverflow(int hardLockoutSeconds)
+    {
+        var options = CreateOptions();
+        options.MaxTrackedEndpoints = 1;
+        options.HardLockoutSeconds = hardLockoutSeconds;
+
+        using var limiter = new TokenBucketLimiter(options);
+
+        limiter.Evaluate(new TestEndpoint("ip1")).Allowed.Should().BeTrue();
+
+        var rejected = limiter.Evaluate(new TestEndpoint("ip2"));
+        rejected.Allowed.Should().BeFalse();
+        rejected.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.HardLockout);
+        rejected.RetryAfterMs.Should().Be(int.MaxValue, "a lockout longer than int.MaxValue milliseconds must clamp, not wrap");
+    }
+
     [Fact]
     public void GenerateReport_AfterEvaluate_ReturnsFormattedString()
     {

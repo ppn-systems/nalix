@@ -495,7 +495,8 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
         return new RateLimitDecision
         {
             Allowed = false,
-            RetryAfterMs = _options.HardLockoutSeconds * 1000,
+            // Widen before multiplying: HardLockoutSeconds may be up to int.MaxValue, so seconds * 1000 can overflow int.
+            RetryAfterMs = (int)Math.Min((long)_options.HardLockoutSeconds * 1000L, int.MaxValue),
             Credit = 0,
             Reason = RateLimitReason.HardLockout
         };
