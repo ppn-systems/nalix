@@ -791,7 +791,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
         _ = sb.AppendLine("            {");
         foreach ((ISymbol m, string localName) in readLocals)
         {
-            _ = sb.AppendLine($"                {m.Name} = {localName},");
+            _ = sb.AppendLine($"                {SerializationMember.AccessName(m)} = {localName},");
         }
         _ = sb.AppendLine("            };");
         _ = sb.AppendLine("        }");
@@ -849,7 +849,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             _ = sb.AppendLine("            {");
             foreach ((ISymbol m, string localName) in extraInitMembers)
             {
-                _ = sb.AppendLine($"                {m.Name} = {localName},");
+                _ = sb.AppendLine($"                {SerializationMember.AccessName(m)} = {localName},");
             }
             _ = sb.AppendLine("            };");
         }
@@ -1138,31 +1138,31 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
 
             if (type.TypeKind == TypeKind.Enum)
             {
-                _ = code.AppendLine($"        writer.WriteEnum(value.{m.Name});");
+                _ = code.AppendLine($"        writer.WriteEnum(value.{SerializationMember.AccessName(m)});");
             }
             else if (IsNullableValueType(type))
             {
                 // Nullable<T> where T is a value type — route through FormatterProvider
                 string fmtType = GetTypeName(type);
                 string fld = fieldRegistry.GetOrAddField(fmtType);
-                _ = code.AppendLine($"        ({fld} ??= FormatterProvider.Get<{fmtType}>()).Serialize(ref writer, value.{m.Name}!);");
+                _ = code.AppendLine($"        ({fld} ??= FormatterProvider.Get<{fmtType}>()).Serialize(ref writer, value.{SerializationMember.AccessName(m)}!);");
             }
             else if (CanUseDirectUnmanagedSerialization(type))
             {
                 // Custom unmanaged struct (without [GenerateFormatter] or special wire format)
-                _ = code.AppendLine($"        writer.WriteUnmanaged(value.{m.Name});");
+                _ = code.AppendLine($"        writer.WriteUnmanaged(value.{SerializationMember.AccessName(m)});");
             }
             else if (IsDedicatedPrimitiveSpecialType(type))
             {
                 // Primitive types (byte, int, bool, float, double, char...)
-                _ = code.AppendLine($"        writer.Write(value.{m.Name});");
+                _ = code.AppendLine($"        writer.Write(value.{SerializationMember.AccessName(m)});");
             }
             else
             {
                 // string + complex types + reference types
                 string fmtType = GetTypeName(type);
                 string fld = fieldRegistry.GetOrAddField(fmtType);
-                _ = code.AppendLine($"        ({fld} ??= FormatterProvider.Get<{fmtType}>()).Serialize(ref writer, value.{m.Name}!);");
+                _ = code.AppendLine($"        ({fld} ??= FormatterProvider.Get<{fmtType}>()).Serialize(ref writer, value.{SerializationMember.AccessName(m)}!);");
             }
         }
 
@@ -1218,7 +1218,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             }
 
             ITypeSymbol type = GetSymbolType(m);
-            string memberAccess = $"{targetName}.{m.Name}";
+            string memberAccess = $"{targetName}.{SerializationMember.AccessName(m)}";
 
             if (type.TypeKind == TypeKind.Enum)
             {

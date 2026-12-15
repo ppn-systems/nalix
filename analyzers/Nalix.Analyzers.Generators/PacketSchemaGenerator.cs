@@ -276,7 +276,7 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
             foreach (ISymbol member in members)
             {
                 ITypeSymbol memberType = GET_MEMBER_TYPE(member);
-                string memberName = member.Name;
+                string memberName = SerializationMember.AccessName(member);
                 int fixedSize = GET_FIXED_SIZE(memberType);
 
                 if (fixedSize > 0)
@@ -316,7 +316,7 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
             foreach (ISymbol member in resetMembers)
             {
                 ITypeSymbol memberType = GET_MEMBER_TYPE(member);
-                _ = sb.AppendLine(BUILD_RESET_STATEMENT(memberType, member.Name));
+                _ = sb.AppendLine(BUILD_RESET_STATEMENT(memberType, SerializationMember.AccessName(member)));
             }
 
             _ = sb.AppendLine("    }");
@@ -568,7 +568,7 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
             List<string> parts = new();
             foreach (ISymbol member in members)
             {
-                parts.Add(BUILD_SIZE_EXPRESSION(GET_MEMBER_TYPE(member), $"{accessor}.{member.Name}"));
+                parts.Add(BUILD_SIZE_EXPRESSION(GET_MEMBER_TYPE(member), $"{accessor}.{SerializationMember.AccessName(member)}"));
             }
 
             string sum = string.Join(" + ", parts);

@@ -115,6 +115,39 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_PacketMembersNamedWithKeywords_EscapesMemberAccessAndCompiles()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            [Packet]
+            public sealed partial class KeywordPacket : PacketBase<KeywordPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6011;
+
+                [SerializeOrder(0)]
+                public int @class { get; set; }
+
+                [SerializeOrder(1)]
+                public string @string { get; set; } = string.Empty;
+
+                [SerializeOrder(2)]
+                public List<int> @params { get; set; } = [];
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Fact]
     public void Generate_ReadOnlyListAndImmutableArrayMembers_EmitsDynamicLengthExpression()
     {
         const string source = """
