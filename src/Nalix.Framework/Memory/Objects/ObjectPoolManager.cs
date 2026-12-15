@@ -98,6 +98,12 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     /// </summary>
     private System.Collections.Concurrent.ConcurrentBag<WeakReference<PoolSentinel>> _sentinelTracker = new();
 
+    // Entries added since the tracker was last pruned, and the count that triggers the next prune: the tracker
+    // gets an entry on every Get, and without pruning it grew for as long as no report was generated.
+    private readonly Lock _sentinelTrackerLock = new();
+    private int _trackedSentinels;
+    private int _sentinelPruneAt = SentinelPruneMin;
+
     // Configuration
 
     /// <summary>
@@ -127,6 +133,8 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     private readonly IRecurringHandle? _trimJob;
 
     private const int MinimumHealthSample = 32;
+
+    private const int SentinelPruneMin = 512;
 
     /// <summary>A pool's peak outstanding count is sampled at every miss up to this many, then at one miss in this many.</summary>
     private const int PeakSampleInterval = 16;
@@ -320,7 +328,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             _activeSentinels.AddOrUpdate(result, sentinel);
 
             // Bag allows us to iterate (using weak ref to not anchor the sentinel/object)
-            _sentinelTracker.Add(new WeakReference<PoolSentinel>(sentinel));
+            this.TRACK_SENTINEL(sentinel);
         }
 
         if (result is IPoolRentable rentable)
@@ -803,6 +811,40 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     #endregion APIs
 
     #region Private Methods
+
+    private void TRACK_SENTINEL(PoolSentinel sentinel)
+    {
+        lock (_sentinelTrackerLock)
+        {
+            if (_trackedSentinels >= _sentinelPruneAt)
+            {
+                this.PRUNE_SENTINEL_TRACKER_LOCKED();
+            }
+
+            _sentinelTracker.Add(new WeakReference<PoolSentinel>(sentinel));
+            _trackedSentinels++;
+        }
+    }
+
+    private void PRUNE_SENTINEL_TRACKER_LOCKED()
+    {
+        // Keep only the sentinels of objects still rented: a returned or collected one is never reported again.
+        System.Collections.Concurrent.ConcurrentBag<WeakReference<PoolSentinel>> kept = new();
+        int survivors = 0;
+
+        foreach (WeakReference<PoolSentinel> weakRef in _sentinelTracker)
+        {
+            if (weakRef.TryGetTarget(out PoolSentinel? sentinel) && !sentinel.IsReturned)
+            {
+                kept.Add(weakRef);
+                survivors++;
+            }
+        }
+
+        _sentinelTracker = kept;
+        _trackedSentinels = survivors;
+        _sentinelPruneAt = Math.Max(SentinelPruneMin, survivors * 2);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private string GET_POOL_STATUS(Type type, PoolMetrics metrics)

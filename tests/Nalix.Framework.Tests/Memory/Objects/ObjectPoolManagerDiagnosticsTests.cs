@@ -115,6 +115,26 @@ public sealed class ObjectPoolManagerDiagnosticsTests
     }
 
     [Fact]
+    public void Get_WhenDiagnosticsEnabledAndEveryObjectReturned_DoesNotAccumulateSentinelTrackerEntries()
+    {
+        ObjectPoolOptions config = new() { EnableDiagnostics = true, EnableObjectTrimming = false };
+        using ObjectPoolManager manager = new(config);
+
+        for (int i = 0; i < 5000; i++)
+        {
+            manager.Return(manager.Get<TestPoolable>());
+        }
+
+        object tracker = typeof(ObjectPoolManager)
+            .GetField("_sentinelTracker", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(manager)!;
+        int count = ((System.Collections.ICollection)tracker).Count;
+
+        // No report was generated, which used to be the only place the tracker was pruned.
+        Assert.True(count <= 1000, $"Tracker retained {count} entries for 5000 returned objects.");
+    }
+
+    [Fact]
     public void ResetMetrics_WhileObjectsAreOutstanding_KeepsOutstandingCount()
     {
         ObjectPoolOptions config = new() { EnableObjectTrimming = false, DefaultPreallocate = 0 };
