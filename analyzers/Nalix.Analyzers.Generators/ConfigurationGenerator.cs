@@ -150,6 +150,16 @@ public class ConfigurationGenerator : IIncrementalGenerator
         context.RegisterSourceOutput(configClasses, static (spc, source) => Execute(source, spc));
     }
 
+    /// <summary>
+    /// The type's own name with its type parameter list (<c>Settings&lt;T&gt;</c>): a generic configuration class
+    /// reopened without it would declare a second, non-generic type, and the type pattern in
+    /// <c>CopyPropertiesTo</c> would name that type instead.
+    /// </summary>
+    private static readonly SymbolDisplayFormat s_declarationNameFormat = new(
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameOnly,
+        genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
+        miscellaneousOptions: SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers);
+
     private static ConfigClassModel GetTargetModel(GeneratorSyntaxContext context)
     {
         ClassDeclarationSyntax classDecl = (ClassDeclarationSyntax)context.Node;
@@ -178,7 +188,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
 
         // The global namespace displays as "<global namespace>", which is not a declarable name.
         string ns = symbol.ContainingNamespace.IsGlobalNamespace ? "" : symbol.ContainingNamespace.ToString();
-        string name = symbol.Name;
+        string name = symbol.ToDisplayString(s_declarationNameFormat);
         string hintName = symbol.ToDisplayString().Replace(".", "_").Replace("<", "_").Replace(">", "_");
 
         List<IPropertySymbol> props = [.. symbol.GetMembers()
