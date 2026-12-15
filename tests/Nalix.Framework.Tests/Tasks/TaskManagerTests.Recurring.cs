@@ -351,6 +351,59 @@ public sealed partial class TaskManagerTests
         public void OnCompleted() { }
     }
 
+    [Theory]
+    [InlineData(51_840_000_000_000L)] // 60 days, past the ~49.7-day limit of Task.Delay.
+    [InlineData(long.MaxValue)]       // TimeSpan.MaxValue.
+    public async Task ScheduleRecurring_WhenIntervalExceedsDelayLimit_WaitsWithoutRunningOrFailing(long intervalTicks)
+    {
+        using TaskManager manager = this.CreateManager();
+        int runs = 0;
+
+        IRecurringHandle handle = manager.ScheduleRecurring(
+            "recurring.long.interval",
+            TimeSpan.FromTicks(intervalTicks),
+            cancellationToken =>
+            {
+                _ = Interlocked.Increment(ref runs);
+                return ValueTask.CompletedTask;
+            },
+            new RecurringOptions { Jitter = TimeSpan.Zero, NonReentrant = false });
+
+        await Task.Delay(500);
+
+        Assert.Equal(0, Volatile.Read(ref runs));
+        Assert.Equal(0, handle.ConsecutiveFailures);
+        Assert.Equal(0, manager.RecurringErrorCount);
+
+        manager.CancelRecurring("recurring.long.interval");
+    }
+
+    [Fact]
+    public async Task ScheduleRecurring_WhenExecutionTimeoutExceedsTimerLimit_RunsWorkWithoutFailing()
+    {
+        using TaskManager manager = this.CreateManager();
+        TaskCompletionSource<bool> executed = TaskManagerTestHost.CreateCompletionSource<bool>();
+
+        // 60 days is past the ~49.7-day limit of CancellationTokenSource.CancelAfter.
+        IRecurringHandle handle = manager.ScheduleRecurring(
+            "recurring.execution.timeout.long",
+            TimeSpan.FromMilliseconds(20),
+            cancellationToken =>
+            {
+                _ = executed.TrySetResult(true);
+                return ValueTask.CompletedTask;
+            },
+            new RecurringOptions { Jitter = TimeSpan.Zero, NonReentrant = false, ExecutionTimeout = TimeSpan.FromDays(60) });
+
+        _ = await executed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await TaskManagerTestHost.WaitUntilAsync(() => handle.TotalRuns > 0 && !handle.IsRunning, TimeSpan.FromSeconds(15));
+
+        Assert.Equal(0, handle.ConsecutiveFailures);
+        Assert.Equal(0, manager.RecurringErrorCount);
+
+        manager.CancelRecurring("recurring.execution.timeout.long");
+    }
+
     [Fact]
     public async Task CancelRecurring_WhenCancelledMidRun_HandleNoLongerReportsRunning()
     {

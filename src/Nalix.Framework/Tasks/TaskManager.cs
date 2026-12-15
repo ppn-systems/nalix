@@ -35,6 +35,9 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
 {
     #region Fields
 
+    // Longest wait that Task.Delay, CancellationTokenSource.CancelAfter and PeriodicTimer accept (0xFFFFFFFE ms, about 49.7 days).
+    private static readonly TimeSpan s_maxTimerDuration = TimeSpan.FromMilliseconds(uint.MaxValue - 1L);
+
     private readonly Task _cleanupTask;
     private readonly PeriodicTimer _cleanupPeriodicTimer;
     private readonly CancellationTokenSource _cleanupCts;
@@ -189,7 +192,8 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
         _globalConcurrencyGate = new SemaphoreSlim(_currentConcurrencyLimit, _options.MaxWorkers);
         _workerDispatcherTask = this.WORKER_DISPATCH_LOOP_ASYNC(_workerDispatcherCts.Token);
 
-        _cleanupPeriodicTimer = new PeriodicTimer(_options.CleanupInterval);
+        // PeriodicTimer rejects periods past its timer range; a longer interval waits the longest period it accepts.
+        _cleanupPeriodicTimer = new PeriodicTimer(_options.CleanupInterval > s_maxTimerDuration ? s_maxTimerDuration : _options.CleanupInterval);
         _cleanupTask = Task.Run(async () =>
         {
             try
