@@ -88,6 +88,27 @@ public sealed partial class PacketNullableValueTypeTests
         Assert.Null(result.OptionalPair.Duration);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(7)]
+    public void TryDeserialize_WhenNullableValueIsTruncated_ReturnsFalseInsteadOfThrowing(int missingBytes)
+    {
+        NullableValuePacket packet = new()
+        {
+            IsEndOfStream = false,
+            Capacity = 128,
+            Duration = TimeSpan.FromSeconds(5)
+        };
+        byte[] bytes = packet.Serialize();
+
+        // The last field is the 8-byte TimeSpan behind a nullable flag, so cutting 1-7 bytes leaves it short.
+        bool ok = PacketRegistry.TryDeserialize(bytes.AsSpan(0, bytes.Length - missingBytes), out IPacket? result);
+
+        Assert.False(ok);
+        Assert.Null(result);
+    }
+
     private static NullableValuePacket RoundTrip(NullableValuePacket packet)
     {
         packet.Header = packet.Header with { SequenceId = 77 };
