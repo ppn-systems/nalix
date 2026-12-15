@@ -122,6 +122,8 @@ public sealed class ReflectorManager
 
     public ulong CreateSession(ulong peerA, ulong peerB, IConnection requester)
     {
+        System.ArgumentNullException.ThrowIfNull(requester);
+
         ulong token;
         do
         {
@@ -129,6 +131,15 @@ public sealed class ReflectorManager
         } while (token == 0 || _sessions.ContainsKey(token)); // Ensure token is not 0 and not colliding
 
         _sessions[token] = new ReflectorSession(token, peerA, peerB, this, requester, s_options.BandwidthBurstCapacity, s_options.BandwidthFillRate);
+
+        // A requester that closed before the session subscribed to it never raises ConnectionClosed again, so the
+        // session and its token would stay alive for good. The handler is subscribed and the session stored first,
+        // and the flag read after, so a close signaled later still removes it.
+        if (requester.IsDisposed)
+        {
+            this.RemoveSession(token);
+        }
+
         return token;
     }
 
