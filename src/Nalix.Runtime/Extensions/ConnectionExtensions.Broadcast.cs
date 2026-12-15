@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.LZ4;
 using Nalix.Codec.Options;
 using Nalix.Codec.Transforms;
 using Nalix.Environment.Configuration;
@@ -47,7 +48,9 @@ public static partial class ConnectionExtensions
 
             // PRE-COMPRESSION (O(1) C)
             int payloadSize = rawLease.Length - PacketConstants.HeaderSize;
-            if (enableCompress && payloadSize >= minSizeToCompress)
+            // LZ4 compresses a single block of at most MaxBlockSize bytes; larger payloads are sent
+            // uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
+            if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= LZ4CompressionConstants.MaxBlockSize)
             {
                 IBufferLease temp = FrameCompression.CompressFrame(rawLease.AsRef());
                 rawLease.Dispose();
@@ -104,7 +107,9 @@ public static partial class ConnectionExtensions
 
             // PRE-COMPRESSION (O(1) C)
             int payloadSize = rawLease.Length - PacketConstants.HeaderSize;
-            if (enableCompress && payloadSize >= minSizeToCompress)
+            // LZ4 compresses a single block of at most MaxBlockSize bytes; larger payloads are sent
+            // uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
+            if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= LZ4CompressionConstants.MaxBlockSize)
             {
                 IBufferLease temp = FrameCompression.CompressFrame(rawLease.AsRef());
                 rawLease.Dispose();
@@ -164,7 +169,9 @@ public static partial class ConnectionExtensions
 
             // PRE-COMPRESSION (O(1) C)
             int payloadSize = rawLease.Length - PacketConstants.HeaderSize;
-            if (enableCompress && payloadSize >= minSizeToCompress)
+            // LZ4 compresses a single block of at most MaxBlockSize bytes; larger payloads are sent
+            // uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
+            if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= LZ4CompressionConstants.MaxBlockSize)
             {
                 IBufferLease temp = FrameCompression.CompressFrame(rawLease.AsRef());
                 rawLease.Dispose();
