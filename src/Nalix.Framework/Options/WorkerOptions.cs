@@ -34,10 +34,10 @@ public sealed class WorkerOptions : IWorkerOptions
     public WorkerPriority Priority { get; set; } = WorkerPriority.NORMAL;
 
     /// <summary>
-    /// Gets the optional execution timeout for the worker instance.
+    /// Gets or sets the optional execution timeout for the worker instance.
     /// If set, the worker will be cancelled if execution exceeds this duration.
     /// </summary>
-    public TimeSpan? ExecutionTimeout { get; }
+    public TimeSpan? ExecutionTimeout { get; set; }
 
     /// <summary>
     /// Gets the duration for which finished workers are retained for diagnostics.
