@@ -362,6 +362,19 @@ public static class FormatterProvider
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T5>()
         => Register(new ValueTupleFormatter<T1, T2, T3, T4, T5>());
 
+    /// <summary>
+    /// Pre-registers a <see cref="Nullable{T}"/> formatter for a struct whose own formatter is
+    /// registered separately (a <c>[GenerateFormatter]</c> struct or a tuple).
+    /// Called by source-generated bootstrapper code, because the nullable formatter is internal.
+    /// </summary>
+    /// <typeparam name="T">The underlying struct type.</typeparam>
+    public static void RegisterNullable<
+        [DynamicallyAccessedMembers(
+            DynamicallyAccessedMemberTypes.PublicConstructors |
+            DynamicallyAccessedMemberTypes.PublicProperties |
+            DynamicallyAccessedMemberTypes.NonPublicProperties)] T>() where T : struct
+        => Register(new NullableFormatter<T>());
+
     #endregion Public Registration Helpers
 
     #region APIs
