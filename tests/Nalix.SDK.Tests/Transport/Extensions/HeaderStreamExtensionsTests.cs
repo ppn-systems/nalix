@@ -256,6 +256,52 @@ public sealed partial class HeaderStreamExtensionsTests
         Assert.Equal(handlersBefore, session.DisconnectHandlerCount);
     }
 
+    [Fact]
+    public async Task RequestWithStreamAsync_TwoStreams_WhenSessionDisconnects_ThrowsNetworkException()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 14 };
+        HeaderStreamDetail header = new() { Total = 2 };
+        header.Header = header.Header with { SequenceId = 14 };
+
+        DisconnectingHeaderStreamSession session = new([header]);
+        int handlersBefore = session.DisconnectHandlerCount;
+
+        Task call = session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem, HeaderStreamOtherItem>(
+            request, static _ => true, static _ => true, timeoutMs: 10_000);
+
+        session.RaiseDisconnected(new IOException("connection reset"));
+
+        Task finished = await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(call, finished);
+        NetworkException ex = await Assert.ThrowsAsync<NetworkException>(() => call);
+        _ = Assert.IsType<IOException>(ex.InnerException);
+        Assert.Equal(handlersBefore, session.DisconnectHandlerCount);
+    }
+
+    [Fact]
+    public async Task RequestWithStreamAsync_ThreeStreams_WhenSessionDisconnects_ThrowsNetworkException()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 15 };
+        HeaderStreamDetail header = new() { Total = 3 };
+        header.Header = header.Header with { SequenceId = 15 };
+
+        DisconnectingHeaderStreamSession session = new([header]);
+        int handlersBefore = session.DisconnectHandlerCount;
+
+        Task call = session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem, HeaderStreamOtherItem, HeaderStreamThirdItem>(
+            request, static _ => true, static _ => true, static _ => true, timeoutMs: 10_000);
+
+        session.RaiseDisconnected(new IOException("connection reset"));
+
+        Task finished = await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(call, finished);
+        NetworkException ex = await Assert.ThrowsAsync<NetworkException>(() => call);
+        _ = Assert.IsType<IOException>(ex.InnerException);
+        Assert.Equal(handlersBefore, session.DisconnectHandlerCount);
+    }
+
     private sealed class FakeHeaderStreamSession(Func<int, IPacket[]> responseFactory) : TransportSession
     {
         private int _sendCount;
@@ -477,6 +523,20 @@ public sealed partial class HeaderStreamExtensionsTests
 
         [SerializeOrder(0)]
         public string Tag { get; set; } = string.Empty;
+
+        [SerializeOrder(1)]
+        public bool IsEndOfStream { get; set; }
+    }
+
+    [Packet]
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Explicit)]
+    public sealed partial class HeaderStreamThirdItem : PacketBase<HeaderStreamThirdItem>, IPacketStaticOpcode, IPacketStreamable
+    {
+        public static ushort StaticOpCode => 0x7B14;
+
+        [SerializeOrder(0)]
+        public int Code { get; set; }
 
         [SerializeOrder(1)]
         public bool IsEndOfStream { get; set; }
