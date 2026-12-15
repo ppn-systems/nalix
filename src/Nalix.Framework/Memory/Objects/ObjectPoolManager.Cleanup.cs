@@ -125,19 +125,22 @@ public sealed partial class ObjectPoolManager
 
         double freeRatio = maxCap > 0 ? (double)available / maxCap : 0.0;
 
+        // Trim keeps a percentage of the capacity: the smallest one that still keeps the safety floor. Every
+        // percentage below is raised to it, or a cold pool's 50 % (or a deep trim's 25 %) cut under the floor.
+        int floorPercentage = maxCap > 0 ? Math.Clamp((int)Math.Ceiling(minKeep * 100.0 / maxCap), 1, 100) : 0;
+
         // === IDLE POOL (no Get for a whole trim interval) → shrink toward the safety floor ===
         // The 100 % hit rate assumed above for an empty window made an idle pool look hot, so it kept up to 90 %
-        // of its capacity for good. Trim keeps a percentage of the capacity: aim at the floor; the decay factor
-        // still takes only part of the excess per cycle.
+        // of its capacity for good. Aim at the floor; the decay factor still takes only part of the excess per cycle.
         if (windowGets == 0)
         {
-            return maxCap > 0 ? Math.Clamp((int)Math.Ceiling(minKeep * 100.0 / maxCap), 1, 100) : 0;
+            return floorPercentage;
         }
 
         // === HOT POOL (high hit rate) → keep more objects ===
         if (hitRate >= _config.HotHitRateThreshold)
         {
-            return Math.Min(90, _config.BaseKeepPercentage + 15); // light trim (keeps e.g. 90%)
+            return Math.Max(floorPercentage, Math.Min(90, _config.BaseKeepPercentage + 15)); // light trim (keeps e.g. 90%)
         }
 
         // === COLD / UNHEALTHY / IDLE POOL ===
@@ -146,17 +149,17 @@ public sealed partial class ObjectPoolManager
         if (needsAggressive)
         {
             // Aggressive trim when cache is poor or too many idle objects
-            return Math.Max(_config.DeepTrimPercentage, _config.BaseKeepPercentage - 25);
+            return Math.Max(floorPercentage, Math.Max(_config.DeepTrimPercentage, _config.BaseKeepPercentage - 25));
         }
 
         if (isDeepTrim)
         {
             // If we reach here during a deep trim (not hot, not completely cold), apply deep trim
-            return _config.DeepTrimPercentage;
+            return Math.Max(floorPercentage, _config.DeepTrimPercentage);
         }
 
         // Normal routine trim
-        return _config.BaseKeepPercentage;
+        return Math.Max(floorPercentage, _config.BaseKeepPercentage);
     }
 
     /// <summary>
