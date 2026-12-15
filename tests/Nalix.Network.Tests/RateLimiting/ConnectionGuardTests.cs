@@ -480,6 +480,70 @@ public sealed class ConnectionGuardTests
     }
 
     [Fact]
+    public void TryAccept_WhenTrustedProxyExceedsSubnetLimits_UsesTrustedProxyCeiling()
+    {
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        TrustedProxyOptions proxyOptions = proxyScope.Options;
+        proxyOptions.StoreFileName = $"trusted_proxies_test_{Guid.NewGuid():N}.txt";
+        proxyOptions.MaxTrustedProxies = 10;
+        proxyOptions.MaxConnectionsPerTrustedProxy = 20;
+        proxyOptions.MaxAttemptsPerTrustedProxyWindow = 1000;
+
+        string path = System.IO.Path.Combine(Nalix.Environment.IO.Directories.ConfigurationDirectory, proxyOptions.StoreFileName);
+        string? dir = System.IO.Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir) && !System.IO.Directory.Exists(dir))
+        {
+            System.IO.Directory.CreateDirectory(dir);
+        }
+
+        System.IO.File.WriteAllLines(path, new[] { "192.168.77.5" });
+
+        try
+        {
+            ConnectionQuotaOptions quotaOptions = new()
+            {
+                MaxConnectionsPerSubnet = 2,
+                MaxSubnetConnectionsPerWindow = 3,
+                ConnectionRateWindow = TimeSpan.FromMinutes(10)
+            };
+            using ConnectionGuard guard = new(quotaOptions);
+
+            IPEndPoint trustedProxy = new(IPAddress.Parse("192.168.77.5"), 443);
+            IPEndPoint neighbour = new(IPAddress.Parse("192.168.77.6"), 443);
+
+            // A trusted proxy carries many clients; its ceiling is MaxConnectionsPerTrustedProxy (20),
+            // not the /24 subnet quota (2 concurrent, 3 per window) meant for ordinary peers.
+            for (int i = 0; i < 20; i++)
+            {
+                guard.TryAccept(trustedProxy).Should().BeTrue($"connection {i + 1} is within MaxConnectionsPerTrustedProxy");
+            }
+
+            guard.TryAccept(trustedProxy).Should().BeFalse("the 21st connection exceeds MaxConnectionsPerTrustedProxy");
+
+            // The proxy's connections must not use up the subnet quota of an ordinary neighbour...
+            guard.TryAccept(neighbour).Should().BeTrue();
+
+            // ...and closing them must not free subnet slots the neighbour holds.
+            for (int i = 0; i < 20; i++)
+            {
+                guard.Release(trustedProxy);
+            }
+
+            IPEndPoint secondNeighbour = new(IPAddress.Parse("192.168.77.7"), 443);
+            guard.TryAccept(secondNeighbour).Should().BeTrue();
+            guard.TryAccept(new IPEndPoint(IPAddress.Parse("192.168.77.8"), 443))
+                 .Should().BeFalse("two ordinary peers already hold the subnet's MaxConnectionsPerSubnet = 2");
+        }
+        finally
+        {
+            if (System.IO.File.Exists(path))
+            {
+                System.IO.File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
     public void CurrentDifficulty_WhenAdaptiveModeEnabled_ScalesBasedOnEwmaRate()
     {
         ConnectionQuotaOptions options = new()

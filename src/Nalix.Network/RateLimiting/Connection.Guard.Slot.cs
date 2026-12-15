@@ -21,6 +21,15 @@ public sealed partial class ConnectionGuard
     private bool IS_EXEMPT_LOOPBACK(SocketEndpoint key) => _config.ExemptLoopback && key.IsLoopback;
 
     /// <summary>
+    /// Loopback (when exempt) and trusted proxies are not subject to the per-subnet quota: a trusted
+    /// proxy is bounded by <see cref="Nalix.Network.Options.TrustedProxyOptions.MaxConnectionsPerTrustedProxy"/> instead, and
+    /// counting its many clients against its /24 or /48 would cap it at the ordinary subnet limits.
+    /// Acquire and release must use the same rule so the subnet counters stay balanced.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IS_SUBNET_QUOTA_EXEMPT(SocketEndpoint key) => this.IS_EXEMPT_LOOPBACK(key) || _accessList.IsTrustedProxy(key);
+
+    /// <summary>
     /// Loopback fast path: counts the connection (so release stays balanced) but skips
     /// per-IP caps, rate windows, burst detection, and bans.
     /// </summary>
