@@ -120,6 +120,36 @@ public sealed partial class PacketBaseLengthTests
         Assert.Equal(bytes, buffer);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("xin chao \u4f60\u597d")]
+    public void Length_WhenPacketContainsTupleWithString_MatchesSerializedByteCount(string text)
+    {
+        StringTuplePacket packet = new() { Pair = (7, text) };
+
+        byte[] bytes = packet.Serialize();
+        Assert.Equal(bytes.Length, packet.Length);
+
+        byte[] buffer = new byte[packet.Length];
+        int written = packet.Serialize(buffer);
+        Assert.Equal(packet.Length, written);
+        Assert.Equal(bytes, buffer);
+    }
+
+    [Fact]
+    public void Deserialize_WhenPacketContainsUnmanagedTuple_ReturnsTheSerializedValue()
+    {
+        UnmanagedTuplePacket packet = new() { Triple = (1, 2L, (byte)3) };
+
+        byte[] bytes = packet.Serialize();
+        UnmanagedTuplePacket result = UnmanagedTuplePacket.Deserialize(bytes);
+
+        Assert.Equal(bytes.Length, packet.Length);
+        Assert.NotNull(result);
+        Assert.Equal((1, 2L, (byte)3), result.Triple);
+    }
+
     [Fact]
     public void Length_WhenPacketContainsList_MatchesSerializedByteCount()
     {
@@ -319,6 +349,22 @@ public sealed partial class PacketBaseLengthTests
         public static ushort StaticOpCode => 9999;
         [SerializeDynamicSize(64)]
         public string Message { get; set; } = string.Empty;
+    }
+
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Sequential)]
+    internal sealed partial class StringTuplePacket : PacketBase<StringTuplePacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 9999;
+        public (int, string) Pair { get; set; }
+    }
+
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Sequential)]
+    internal sealed partial class UnmanagedTuplePacket : PacketBase<UnmanagedTuplePacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 9999;
+        public (int, long, byte) Triple { get; set; }
     }
 }
 
