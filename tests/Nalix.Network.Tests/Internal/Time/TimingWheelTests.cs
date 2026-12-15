@@ -82,6 +82,25 @@ public sealed class TimingWheelTests
         }
     }
 
+    [Fact]
+    public void Register_WhenConnectionDisposed_DoesNotCountRegistration()
+    {
+        using TimingWheel wheel = new();
+        IPEndPoint ep = new(IPAddress.Parse("198.51.100.12"), 9002);
+        Connection conn = new(
+            new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp),
+            s_testOpCodeExtractor, ep);
+        conn.Dispose();
+
+        // The pre-authentication deadline reads the disposed connection's attributes, so registration fails.
+        Action register = () => wheel.Register(conn);
+
+        register.Should().Throw<ObjectDisposedException>();
+        conn.IsRegisteredInWheel.Should().BeFalse();
+        wheel.GetStatistics().RegisteredCount.Should().Be(0, "a registration that failed must not stay in the registered count");
+        wheel.GetStatistics().TotalRegistrations.Should().Be(0);
+    }
+
     private sealed class RaceTriggeredTimeoutConnection : TimingWheel.ITimeoutTrackedConnection
     {
         private readonly TimingWheel _wheel;
