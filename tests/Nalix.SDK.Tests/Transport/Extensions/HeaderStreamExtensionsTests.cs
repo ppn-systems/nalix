@@ -3,6 +3,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Serialization;
@@ -222,6 +223,85 @@ public sealed partial class HeaderStreamExtensionsTests
         Assert.Equal(1, HeaderStreamItem.DisposeCount);
     }
 
+    [Fact]
+    public async Task RequestWithStreamAsync_WhenSessionDisconnectsMidStream_ThrowsNetworkExceptionAndDisposesReceived()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 13 };
+
+        HeaderStreamDetail header = new() { Total = 2 };
+        header.Header = header.Header with { SequenceId = 13 };
+        HeaderStreamItem partial = new() { Value = 1 };
+        partial.Header = partial.Header with { SequenceId = 13 };
+
+        // The header and one item arrive, then the connection drops before the end-of-stream item.
+        DisconnectingHeaderStreamSession session = new([header, partial]);
+        HeaderStreamDetail.DisposeCount = 0;
+        HeaderStreamItem.DisposeCount = 0;
+        int handlersBefore = session.DisconnectHandlerCount;
+
+        Task call = session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem>(
+            request, static i => i.Value != 0, timeoutMs: 10_000);
+
+        session.RaiseDisconnected(new IOException("connection reset"));
+
+        // A dropped session cannot deliver the rest of the stream, so the call must fail at once with
+        // NetworkException, as RequestAsync and StreamAsync do, instead of waiting out the full timeout.
+        Task finished = await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(call, finished);
+        NetworkException ex = await Assert.ThrowsAsync<NetworkException>(() => call);
+        _ = Assert.IsType<IOException>(ex.InnerException);
+        Assert.Equal(1, HeaderStreamDetail.DisposeCount);
+        Assert.Equal(1, HeaderStreamItem.DisposeCount);
+        Assert.Equal(handlersBefore, session.DisconnectHandlerCount);
+    }
+
+    [Fact]
+    public async Task RequestWithStreamAsync_TwoStreams_WhenSessionDisconnects_ThrowsNetworkException()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 14 };
+        HeaderStreamDetail header = new() { Total = 2 };
+        header.Header = header.Header with { SequenceId = 14 };
+
+        DisconnectingHeaderStreamSession session = new([header]);
+        int handlersBefore = session.DisconnectHandlerCount;
+
+        Task call = session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem, HeaderStreamOtherItem>(
+            request, static _ => true, static _ => true, timeoutMs: 10_000);
+
+        session.RaiseDisconnected(new IOException("connection reset"));
+
+        Task finished = await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(call, finished);
+        NetworkException ex = await Assert.ThrowsAsync<NetworkException>(() => call);
+        _ = Assert.IsType<IOException>(ex.InnerException);
+        Assert.Equal(handlersBefore, session.DisconnectHandlerCount);
+    }
+
+    [Fact]
+    public async Task RequestWithStreamAsync_ThreeStreams_WhenSessionDisconnects_ThrowsNetworkException()
+    {
+        HeaderStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 15 };
+        HeaderStreamDetail header = new() { Total = 3 };
+        header.Header = header.Header with { SequenceId = 15 };
+
+        DisconnectingHeaderStreamSession session = new([header]);
+        int handlersBefore = session.DisconnectHandlerCount;
+
+        Task call = session.RequestWithStreamAsync<HeaderStreamDetail, HeaderStreamItem, HeaderStreamOtherItem, HeaderStreamThirdItem>(
+            request, static _ => true, static _ => true, static _ => true, timeoutMs: 10_000);
+
+        session.RaiseDisconnected(new IOException("connection reset"));
+
+        Task finished = await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(call, finished);
+        NetworkException ex = await Assert.ThrowsAsync<NetworkException>(() => call);
+        _ = Assert.IsType<IOException>(ex.InnerException);
+        Assert.Equal(handlersBefore, session.DisconnectHandlerCount);
+    }
+
     private sealed class FakeHeaderStreamSession(Func<int, IPacket[]> responseFactory) : TransportSession
     {
         private int _sendCount;
@@ -321,6 +401,64 @@ public sealed partial class HeaderStreamExtensionsTests
         protected override void Dispose(bool disposing) { }
     }
 
+    private sealed class DisconnectingHeaderStreamSession(IPacket[] responses) : TransportSession
+    {
+        private EventHandler<Exception>? _onDisconnected;
+        private int _disconnectHandlerCount;
+
+        public override TransportOptions Options { get; } = new();
+        public override bool IsConnected => true;
+
+        public int DisconnectHandlerCount => Volatile.Read(ref _disconnectHandlerCount);
+
+        public override event EventHandler? OnConnected { add { } remove { } }
+        public override event EventHandler<IBufferLease>? OnMessageReceived;
+        public override event EventHandler<Exception>? OnError { add { } remove { } }
+
+        public override event EventHandler<Exception>? OnDisconnected
+        {
+            add
+            {
+                _onDisconnected += value;
+                _ = Interlocked.Increment(ref _disconnectHandlerCount);
+            }
+            remove
+            {
+                _onDisconnected -= value;
+                _ = Interlocked.Decrement(ref _disconnectHandlerCount);
+            }
+        }
+
+        public void RaiseDisconnected(Exception error) => _onDisconnected?.Invoke(this, error);
+
+        public override Task ConnectAsync(string? host = null, ushort? port = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public override Task DisconnectAsync() => Task.CompletedTask;
+
+        public override Task SendAsync(IPacket packet, CancellationToken ct = default)
+            => this.SendAsync(packet, encrypt: null, ct);
+
+        public override Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default)
+        {
+            foreach (IPacket response in responses)
+            {
+                byte[] data = response.Serialize();
+                using BufferLease lease = BufferLease.CopyFrom(data);
+                this.OnMessageReceived?.Invoke(this, lease);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public override void ResetSequenceCounters() { }
+
+        protected override void Dispose(bool disposing) { }
+    }
+
     [Packet]
     [GenerateFormatter]
     [SerializePackable(SerializeLayout.Explicit)]
@@ -385,6 +523,20 @@ public sealed partial class HeaderStreamExtensionsTests
 
         [SerializeOrder(0)]
         public string Tag { get; set; } = string.Empty;
+
+        [SerializeOrder(1)]
+        public bool IsEndOfStream { get; set; }
+    }
+
+    [Packet]
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Explicit)]
+    public sealed partial class HeaderStreamThirdItem : PacketBase<HeaderStreamThirdItem>, IPacketStaticOpcode, IPacketStreamable
+    {
+        public static ushort StaticOpCode => 0x7B14;
+
+        [SerializeOrder(0)]
+        public int Code { get; set; }
 
         [SerializeOrder(1)]
         public bool IsEndOfStream { get; set; }
