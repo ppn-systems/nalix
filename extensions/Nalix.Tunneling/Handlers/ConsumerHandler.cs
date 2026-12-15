@@ -134,7 +134,34 @@ public sealed class ConsumerHandler
             return;
         }
 
-        // 5. Send success ACK to consumer
+        // 5. The session pipes the two raw sockets, so both connections must be socket-backed. Check before the
+        //    success ACK: once the consumer has it, it treats the tunnel as open.
+        if (consumerConnection.Transport is not IConnection.ISocketTransport
+            || providerDataConnection.Transport is not IConnection.ISocketTransport)
+        {
+            if (_logger != null && _logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("[Tunneling.ConsumerHandler] consumer={ConsumerId} channel={ChannelId} error=transport-not-socket-backed", consumerConnection.ConnectionId, channelId);
+            }
+
+            providerDataConnection.Disconnect("tunnel-transport-unsupported");
+
+            try
+            {
+                await SendAsync(context, false, 5).ConfigureAwait(false); // 5 = TransportUnsupported
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                if (_logger != null && _logger.IsEnabled(LogLevel.Debug))
+                {
+                    _logger.LogDebug(ex, "[Tunneling.ConsumerHandler] connect-ack-send-failed consumer={ConsumerId} channel={ChannelId}", consumerConnection.ConnectionId, channelId);
+                }
+            }
+
+            return;
+        }
+
+        // 6. Send success ACK to consumer
         try
         {
             await SendAsync(context, true, 0).ConfigureAwait(false);
@@ -151,7 +178,7 @@ public sealed class ConsumerHandler
             return;
         }
 
-        // 6. Create TunnelSession and start piping
+        // 7. Create TunnelSession and start piping
         TunnelSession session = new(consumerConnection, _options, _sessionRegistry, _logger);
         try
         {
