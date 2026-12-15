@@ -94,3 +94,4 @@ static Nalix.Codec.Serialization.FormatterProvider.RegisterExtraCollections<T>()
 *REMOVED*static Nalix.Codec.Transforms.FrameTransformer.Encrypt(Nalix.Abstractions.IBufferLease! src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, uint? seq, Nalix.Abstractions.Security.CipherSuiteType suite) -> void
 *REMOVED*static Nalix.Codec.Transforms.FrameTransformer.TryDecompress(Nalix.Abstractions.IBufferLease! src, Nalix.Abstractions.IBufferLease! dest) -> bool
 *REMOVED*static Nalix.Codec.Transforms.FrameTransformer.TryDecrypt(Nalix.Abstractions.IBufferLease! src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq) -> bool
+static Nalix.Codec.Serialization.FormatterProvider.RegisterNullable<T>() -> void
