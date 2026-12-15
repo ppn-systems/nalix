@@ -6,7 +6,7 @@ contact_links:
     about: Please ask general questions in Discussions so others can benefit from the answers.
 
   - name: 📖 Documentation
-    url: https://github.com/ppn-systems/Nalix/wiki
+    url: https://docs.ppnsys.com/en-us/
     about: Check the documentation before opening an issue.
 
   - name: 🔒 Report a security vulnerability (private)

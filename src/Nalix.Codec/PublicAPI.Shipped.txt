@@ -1,36 +1,4 @@
 #nullable enable
-abstract Nalix.Codec.DataFrames.FrameBase.Length.get -> int
-abstract Nalix.Codec.DataFrames.FrameBase.ResetForPool() -> void
-abstract Nalix.Codec.DataFrames.FrameBase.Serialize() -> byte[]!
-abstract Nalix.Codec.DataFrames.FrameBase.Serialize(System.Span<byte> buffer) -> int
-const Nalix.Codec.DiagnosticsEvents.ListenerName = "Codec" -> string!
-const Nalix.Codec.DiagnosticsEvents.Packet.Malformed = "Packet.Malformed" -> string!
-const Nalix.Codec.DiagnosticsEvents.Sequence.Rejected = "Sequence.Rejected" -> string!
-const Nalix.Codec.DiagnosticsEvents.Serialization.Failure = "Serialization.Failure" -> string!
-const Nalix.Codec.DiagnosticsEvents.Serialization.FormatterRegistered = "Serialization.FormatterRegistered" -> string!
-const Nalix.Codec.DiagnosticsEvents.Serialization.Initialization = "Serialization.Initialization" -> string!
-const Nalix.Codec.DiagnosticsEvents.Serialization.Poisoned = "Serialization.Poisoned" -> string!
-const Nalix.Codec.LZ4.LZ4BlockHeader.Size = 8 -> int
-const Nalix.Codec.LZ4.LZ4CompressionConstants.LastLiteralSize = 5 -> int
-const Nalix.Codec.LZ4.LZ4CompressionConstants.MaxBlockSize = 262144 -> int
-const Nalix.Codec.LZ4.LZ4CompressionConstants.MaxOffset = 65535 -> int
-const Nalix.Codec.LZ4.LZ4CompressionConstants.MinMatchLength = 4 -> int
-const Nalix.Codec.LZ4.LZ4CompressionConstants.TokenLiteralMask = 15 -> int
-const Nalix.Codec.LZ4.LZ4CompressionConstants.TokenMatchMask = 15 -> int
-const Nalix.Codec.Security.Aead.ChaCha20Poly1305.TagSize = 16 -> byte
-const Nalix.Codec.Security.Aead.Salsa20Poly1305.TagSize = 16 -> byte
-const Nalix.Codec.Security.Asymmetric.X25519.KeySize = 32 -> int
-const Nalix.Codec.Security.EnvelopeCipher.HeaderSize = 12 -> int
-const Nalix.Codec.Security.Hashing.Pbkdf2.KeySize = 32 -> int
-const Nalix.Codec.Security.Hashing.Pbkdf2.SaltSize = 32 -> int
-const Nalix.Codec.Security.Hashing.Poly1305.KeySize = 32 -> byte
-const Nalix.Codec.Security.Hashing.Poly1305.TagSize = 16 -> byte
-const Nalix.Codec.Security.Symmetric.ChaCha20.BlockSize = 64 -> byte
-const Nalix.Codec.Security.Symmetric.ChaCha20.KeySize = 32 -> byte
-const Nalix.Codec.Security.Symmetric.ChaCha20.NonceSize = 12 -> byte
-const Nalix.Codec.Security.Symmetric.ChaCha20.StateLength = 16 -> byte
-const Nalix.Codec.Security.Symmetric.Salsa20.NonceSize = 8 -> byte
-const Nalix.Codec.Transforms.FrameTransformer.Offset = 6 -> int
 Nalix.Codec.DataFrames.FrameBase
 Nalix.Codec.DataFrames.FrameBase.Flags.get -> Nalix.Abstractions.Networking.Packets.PacketFlags
 Nalix.Codec.DataFrames.FrameBase.Flags.set -> void
@@ -108,6 +76,42 @@ Nalix.Codec.ProtocolFrames.Control.Reason.get -> Nalix.Abstractions.Networking.P
 Nalix.Codec.ProtocolFrames.Control.Reason.set -> void
 Nalix.Codec.ProtocolFrames.Control.Type.get -> Nalix.Abstractions.Networking.Protocols.ControlType
 Nalix.Codec.ProtocolFrames.Control.Type.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket
+Nalix.Codec.ProtocolFrames.DatagramTicket.ChannelCount.get -> byte
+Nalix.Codec.ProtocolFrames.DatagramTicket.ChannelCount.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.ChannelReceiveBufferBytes.get -> long
+Nalix.Codec.ProtocolFrames.DatagramTicket.ChannelReceiveBufferBytes.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.ConnectionId.get -> ulong
+Nalix.Codec.ProtocolFrames.DatagramTicket.ConnectionId.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.DatagramTicket() -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.ExpiresInSeconds.get -> ushort
+Nalix.Codec.ProtocolFrames.DatagramTicket.ExpiresInSeconds.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.IdleTimeoutMs.get -> int
+Nalix.Codec.ProtocolFrames.DatagramTicket.IdleTimeoutMs.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.InitializeRefusal(Nalix.Abstractions.Networking.Protocols.ProtocolReason reason) -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.InitializeRequest() -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.InitializeResponse(in Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo ticket) -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.MaxMessageSize.get -> int
+Nalix.Codec.ProtocolFrames.DatagramTicket.MaxMessageSize.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.Nonce.get -> System.UInt128
+Nalix.Codec.ProtocolFrames.DatagramTicket.NonceHigh.get -> ulong
+Nalix.Codec.ProtocolFrames.DatagramTicket.NonceHigh.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.NonceLow.get -> ulong
+Nalix.Codec.ProtocolFrames.DatagramTicket.NonceLow.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.Port.get -> ushort
+Nalix.Codec.ProtocolFrames.DatagramTicket.Port.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.Reason.get -> Nalix.Abstractions.Networking.Protocols.ProtocolReason
+Nalix.Codec.ProtocolFrames.DatagramTicket.Reason.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.ReceiveBufferBytes.get -> long
+Nalix.Codec.ProtocolFrames.DatagramTicket.ReceiveBufferBytes.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.Stage.get -> Nalix.Codec.ProtocolFrames.DatagramTicketStage
+Nalix.Codec.ProtocolFrames.DatagramTicket.Stage.set -> void
+Nalix.Codec.ProtocolFrames.DatagramTicket.ToTicketInfo() -> Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo
+Nalix.Codec.ProtocolFrames.DatagramTicket.Validate(out string? failureReason) -> bool
+Nalix.Codec.ProtocolFrames.DatagramTicketStage
+Nalix.Codec.ProtocolFrames.DatagramTicketStage.NONE = 0 -> Nalix.Codec.ProtocolFrames.DatagramTicketStage
+Nalix.Codec.ProtocolFrames.DatagramTicketStage.REQUEST = 1 -> Nalix.Codec.ProtocolFrames.DatagramTicketStage
+Nalix.Codec.ProtocolFrames.DatagramTicketStage.RESPONSE = 2 -> Nalix.Codec.ProtocolFrames.DatagramTicketStage
 Nalix.Codec.ProtocolFrames.Directive
 Nalix.Codec.ProtocolFrames.Directive.Action.get -> Nalix.Abstractions.Networking.Protocols.ProtocolAdvice
 Nalix.Codec.ProtocolFrames.Directive.Action.set -> void
@@ -209,9 +213,9 @@ Nalix.Codec.ProtocolFrames.TimeSync
 Nalix.Codec.ProtocolFrames.TimeSync.Initialize(Nalix.Abstractions.Networking.Protocols.ControlType type, ushort sequenceId = 0, Nalix.Abstractions.Networking.Packets.PacketFlags flags = Nalix.Abstractions.Networking.Packets.PacketFlags.SYSTEM) -> void
 Nalix.Codec.ProtocolFrames.TimeSync.MonoTicks.get -> long
 Nalix.Codec.ProtocolFrames.TimeSync.MonoTicks.set -> void
+Nalix.Codec.ProtocolFrames.TimeSync.TimeSync() -> void
 Nalix.Codec.ProtocolFrames.TimeSync.Timestamp.get -> long
 Nalix.Codec.ProtocolFrames.TimeSync.Timestamp.set -> void
-Nalix.Codec.ProtocolFrames.TimeSync.TimeSync() -> void
 Nalix.Codec.ProtocolFrames.TimeSync.Type.get -> Nalix.Abstractions.Networking.Protocols.ControlType
 Nalix.Codec.ProtocolFrames.TimeSync.Type.set -> void
 Nalix.Codec.Security.Aead.ChaCha20Poly1305
@@ -224,6 +228,19 @@ Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair.PublicKey.get -> Nalix.Abst
 Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair.PublicKey.set -> void
 Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair.Wipe() -> void
 Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair.X25519KeyPair() -> void
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection.ChaCha20Poly1305DatagramProtection(Nalix.Abstractions.Primitives.Bytes32 sendSecret, Nalix.Abstractions.Primitives.Bytes32 receiveSecret) -> void
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection.DiscardPreviousReceiveKey() -> void
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection.Dispose() -> void
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection.Seal(ulong packetNumber, System.ReadOnlySpan<byte> header, System.ReadOnlySpan<byte> plaintext, System.Span<byte> destination) -> void
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection.SendKeyPhase.get -> bool
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection.TagSize.get -> int
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection.TryOpen(ulong packetNumber, bool keyPhase, System.ReadOnlySpan<byte> header, System.ReadOnlySpan<byte> ciphertextAndTag, System.Span<byte> plaintext) -> bool
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection.UpdateSendKey() -> void
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtectionFactory
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtectionFactory.ChaCha20Poly1305DatagramProtectionFactory() -> void
+Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtectionFactory.Create(Nalix.Abstractions.Primitives.Bytes32 sessionSecret, ulong connectionId, System.ReadOnlySpan<byte> ticketNonce, bool isServer) -> Nalix.Abstractions.Networking.Datagrams.IDatagramProtection!
+Nalix.Codec.Security.Datagram.DatagramKeySchedule
 Nalix.Codec.Security.Engine.AeadEngine
 Nalix.Codec.Security.Engine.SymmetricEngine
 Nalix.Codec.Security.EnvelopeCipher
@@ -245,6 +262,7 @@ Nalix.Codec.Security.Hashing.Poly1305.FinalizeTag(System.Span<byte> tag16) -> vo
 Nalix.Codec.Security.Hashing.Poly1305.Poly1305() -> void
 Nalix.Codec.Security.Hashing.Poly1305.Poly1305(System.ReadOnlySpan<byte> key) -> void
 Nalix.Codec.Security.Hashing.Poly1305.Update(scoped System.ReadOnlySpan<byte> data) -> void
+Nalix.Codec.Security.HkdfKeccak256
 Nalix.Codec.Security.Primitives.BitwiseOperations
 Nalix.Codec.Security.Primitives.MemorySecurity
 Nalix.Codec.Security.ProofOfWork
@@ -252,8 +270,8 @@ Nalix.Codec.Security.ProofOfWorkSolver
 Nalix.Codec.Security.ProofOfWorkSolver.ProofOfWorkSolver() -> void
 Nalix.Codec.Security.Symmetric.ChaCha20
 Nalix.Codec.Security.Symmetric.ChaCha20.ChaCha20() -> void
-Nalix.Codec.Security.Symmetric.ChaCha20.ChaCha20(byte[]! key, byte[]! nonce, uint counter) -> void
 Nalix.Codec.Security.Symmetric.ChaCha20.ChaCha20(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, uint counter) -> void
+Nalix.Codec.Security.Symmetric.ChaCha20.ChaCha20(byte[]! key, byte[]! nonce, uint counter) -> void
 Nalix.Codec.Security.Symmetric.ChaCha20.Clear() -> void
 Nalix.Codec.Security.Symmetric.ChaCha20.Decrypt(System.ReadOnlySpan<byte> src, System.Span<byte> dst) -> int
 Nalix.Codec.Security.Symmetric.ChaCha20.Encrypt(System.ReadOnlySpan<byte> src, System.Span<byte> dst) -> int
@@ -270,22 +288,70 @@ Nalix.Codec.Transforms.FrameCipher
 Nalix.Codec.Transforms.FrameCompression
 Nalix.Codec.Transforms.FramePipeline
 Nalix.Codec.Transforms.FrameTransformer
+abstract Nalix.Codec.DataFrames.FrameBase.Length.get -> int
+abstract Nalix.Codec.DataFrames.FrameBase.ResetForPool() -> void
+abstract Nalix.Codec.DataFrames.FrameBase.Serialize() -> byte[]!
+abstract Nalix.Codec.DataFrames.FrameBase.Serialize(System.Span<byte> buffer) -> int
+const Nalix.Codec.DiagnosticsEvents.ListenerName = "Codec" -> string!
+const Nalix.Codec.DiagnosticsEvents.Packet.Malformed = "Packet.Malformed" -> string!
+const Nalix.Codec.DiagnosticsEvents.Sequence.Rejected = "Sequence.Rejected" -> string!
+const Nalix.Codec.DiagnosticsEvents.Serialization.Failure = "Serialization.Failure" -> string!
+const Nalix.Codec.DiagnosticsEvents.Serialization.FormatterRegistered = "Serialization.FormatterRegistered" -> string!
+const Nalix.Codec.DiagnosticsEvents.Serialization.Initialization = "Serialization.Initialization" -> string!
+const Nalix.Codec.DiagnosticsEvents.Serialization.Poisoned = "Serialization.Poisoned" -> string!
+const Nalix.Codec.LZ4.LZ4BlockHeader.Size = 8 -> int
+const Nalix.Codec.LZ4.LZ4CompressionConstants.LastLiteralSize = 5 -> int
+const Nalix.Codec.LZ4.LZ4CompressionConstants.MaxBlockSize = 262144 -> int
+const Nalix.Codec.LZ4.LZ4CompressionConstants.MaxOffset = 65535 -> int
+const Nalix.Codec.LZ4.LZ4CompressionConstants.MinMatchLength = 4 -> int
+const Nalix.Codec.LZ4.LZ4CompressionConstants.TokenLiteralMask = 15 -> int
+const Nalix.Codec.LZ4.LZ4CompressionConstants.TokenMatchMask = 15 -> int
+const Nalix.Codec.Security.Aead.ChaCha20Poly1305.TagSize = 16 -> byte
+const Nalix.Codec.Security.Aead.Salsa20Poly1305.TagSize = 16 -> byte
+const Nalix.Codec.Security.Asymmetric.X25519.KeySize = 32 -> int
+const Nalix.Codec.Security.Datagram.DatagramKeySchedule.IvSize = 12 -> int
+const Nalix.Codec.Security.Datagram.DatagramKeySchedule.TicketNonceSize = 16 -> int
+const Nalix.Codec.Security.EnvelopeCipher.HeaderSize = 12 -> int
+const Nalix.Codec.Security.Hashing.Pbkdf2.KeySize = 32 -> int
+const Nalix.Codec.Security.Hashing.Pbkdf2.SaltSize = 32 -> int
+const Nalix.Codec.Security.Hashing.Poly1305.KeySize = 32 -> byte
+const Nalix.Codec.Security.Hashing.Poly1305.TagSize = 16 -> byte
+const Nalix.Codec.Security.HkdfKeccak256.MaxInfoLength = 256 -> int
+const Nalix.Codec.Security.Symmetric.ChaCha20.BlockSize = 64 -> byte
+const Nalix.Codec.Security.Symmetric.ChaCha20.KeySize = 32 -> byte
+const Nalix.Codec.Security.Symmetric.ChaCha20.NonceSize = 12 -> byte
+const Nalix.Codec.Security.Symmetric.ChaCha20.StateLength = 16 -> byte
+const Nalix.Codec.Security.Symmetric.Salsa20.NonceSize = 8 -> byte
+const Nalix.Codec.Transforms.FrameTransformer.Offset = 6 -> int
 override Nalix.Codec.DataFrames.PacketBase<TSelf>.ResetForPool() -> void
 override Nalix.Codec.DataFrames.PacketBase<TSelf>.Serialize() -> byte[]!
 override Nalix.Codec.DataFrames.PacketBase<TSelf>.Serialize(System.Span<byte> buffer) -> int
 override Nalix.Codec.DataFrames.PacketBase<TSelf>.ToString() -> string!
+override Nalix.Codec.ProtocolFrames.Control.Length.get -> int
 override Nalix.Codec.ProtocolFrames.Control.ResetForPool() -> void
 override Nalix.Codec.ProtocolFrames.Control.ToString() -> string!
+override Nalix.Codec.ProtocolFrames.DatagramTicket.Length.get -> int
+override Nalix.Codec.ProtocolFrames.DatagramTicket.ResetForPool() -> void
+override Nalix.Codec.ProtocolFrames.Directive.Length.get -> int
 override Nalix.Codec.ProtocolFrames.Directive.ResetForPool() -> void
 override Nalix.Codec.ProtocolFrames.Directive.ToString() -> string!
+override Nalix.Codec.ProtocolFrames.ProofOfWorkChallenge.Length.get -> int
 override Nalix.Codec.ProtocolFrames.ProofOfWorkChallenge.ResetForPool() -> void
+override Nalix.Codec.ProtocolFrames.ProofOfWorkProof.Length.get -> int
 override Nalix.Codec.ProtocolFrames.ProofOfWorkProof.ResetForPool() -> void
+override Nalix.Codec.ProtocolFrames.SessionChallenge.Length.get -> int
 override Nalix.Codec.ProtocolFrames.SessionChallenge.ResetForPool() -> void
+override Nalix.Codec.ProtocolFrames.SessionEstablished.Length.get -> int
 override Nalix.Codec.ProtocolFrames.SessionEstablished.ResetForPool() -> void
+override Nalix.Codec.ProtocolFrames.SessionInit.Length.get -> int
 override Nalix.Codec.ProtocolFrames.SessionInit.ResetForPool() -> void
+override Nalix.Codec.ProtocolFrames.SessionProof.Length.get -> int
 override Nalix.Codec.ProtocolFrames.SessionProof.ResetForPool() -> void
+override Nalix.Codec.ProtocolFrames.SessionResume.Length.get -> int
 override Nalix.Codec.ProtocolFrames.SessionResume.ResetForPool() -> void
+override Nalix.Codec.ProtocolFrames.SessionTofu.Length.get -> int
 override Nalix.Codec.ProtocolFrames.SessionTofu.ResetForPool() -> void
+override Nalix.Codec.ProtocolFrames.TimeSync.Length.get -> int
 override Nalix.Codec.ProtocolFrames.TimeSync.ResetForPool() -> void
 override Nalix.Codec.ProtocolFrames.TimeSync.ToString() -> string!
 readonly Nalix.Codec.LZ4.LZ4BlockHeader.CompressedLength -> int
@@ -313,9 +379,11 @@ static Nalix.Codec.Extensions.DataReaderExtensions.ReadDouble(this ref Nalix.Env
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadEnumByte<TEnum>(this ref Nalix.Environment.Memory.DataReader reader) -> TEnum
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadEnumInt16<TEnum>(this ref Nalix.Environment.Memory.DataReader reader) -> TEnum
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadEnumInt32<TEnum>(this ref Nalix.Environment.Memory.DataReader reader) -> TEnum
+static Nalix.Codec.Extensions.DataReaderExtensions.ReadEnumInt64<TEnum>(this ref Nalix.Environment.Memory.DataReader reader) -> TEnum
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadEnumSByte<TEnum>(this ref Nalix.Environment.Memory.DataReader reader) -> TEnum
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadEnumUInt16<TEnum>(this ref Nalix.Environment.Memory.DataReader reader) -> TEnum
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadEnumUInt32<TEnum>(this ref Nalix.Environment.Memory.DataReader reader) -> TEnum
+static Nalix.Codec.Extensions.DataReaderExtensions.ReadEnumUInt64<TEnum>(this ref Nalix.Environment.Memory.DataReader reader) -> TEnum
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadInt16(this ref Nalix.Environment.Memory.DataReader reader) -> short
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadInt32(this ref Nalix.Environment.Memory.DataReader reader) -> int
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadInt64(this ref Nalix.Environment.Memory.DataReader reader) -> long
@@ -327,6 +395,7 @@ static Nalix.Codec.Extensions.DataReaderExtensions.ReadUInt32(this ref Nalix.Env
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadUInt64(this ref Nalix.Environment.Memory.DataReader reader) -> ulong
 static Nalix.Codec.Extensions.DataReaderExtensions.ReadUnmanaged<T>(this ref Nalix.Environment.Memory.DataReader reader) -> T
 static Nalix.Codec.Extensions.DataReaderExtensions.Remaining(this ref Nalix.Environment.Memory.DataReader reader) -> int
+static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, System.ReadOnlySpan<byte> value) -> void
 static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, bool value) -> void
 static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, byte value) -> void
 static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, byte[]! value) -> void
@@ -337,7 +406,6 @@ static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environm
 static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, long value) -> void
 static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, sbyte value) -> void
 static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, short value) -> void
-static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, System.ReadOnlySpan<byte> value) -> void
 static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, uint value) -> void
 static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, ulong value) -> void
 static Nalix.Codec.Extensions.DataWriterExtensions.Write(this ref Nalix.Environment.Memory.DataWriter writer, ushort value) -> void
@@ -349,25 +417,38 @@ static Nalix.Codec.Extensions.ValueTaskExtensions.DisposeOnCompletionAsync<TPack
 static Nalix.Codec.LZ4.LZ4BlockEncoder.EncodeBlock(System.ReadOnlySpan<byte> input, System.Span<byte> output, int* hashTable, int hashBits) -> int
 static Nalix.Codec.LZ4.LZ4BlockEncoder.GetMaxLength(int input) -> int
 static Nalix.Codec.LZ4.LZ4BlockEncoder.GetMinOutputBufferSize(int inputLength) -> int
-static Nalix.Codec.LZ4.LZ4Codec.Decode(System.ReadOnlySpan<byte> input, out Nalix.Environment.Memory.BufferLease? lease, out int bytesWritten) -> void
 static Nalix.Codec.LZ4.LZ4Codec.Decode(System.ReadOnlySpan<byte> input, System.Span<byte> output) -> int
-static Nalix.Codec.LZ4.LZ4Codec.Encode(System.ReadOnlySpan<byte> input, out Nalix.Environment.Memory.BufferLease! lease, out int bytesWritten) -> void
+static Nalix.Codec.LZ4.LZ4Codec.Decode(System.ReadOnlySpan<byte> input, out Nalix.Environment.Memory.BufferLease? lease, out int bytesWritten) -> void
 static Nalix.Codec.LZ4.LZ4Codec.Encode(System.ReadOnlySpan<byte> input, System.Span<byte> output) -> int
-static Nalix.Codec.LZ4.LZ4Codec.TryDecode(System.ReadOnlySpan<byte> input, out Nalix.Environment.Memory.BufferLease? lease, out int bytesWritten) -> bool
+static Nalix.Codec.LZ4.LZ4Codec.Encode(System.ReadOnlySpan<byte> input, out Nalix.Environment.Memory.BufferLease! lease, out int bytesWritten) -> void
 static Nalix.Codec.LZ4.LZ4Codec.TryDecode(System.ReadOnlySpan<byte> input, System.Span<byte> output, out int bytesWritten) -> bool
+static Nalix.Codec.LZ4.LZ4Codec.TryDecode(System.ReadOnlySpan<byte> input, out Nalix.Environment.Memory.BufferLease? lease, out int bytesWritten) -> bool
 static Nalix.Codec.Pooling.PacketFactory<TPacket>.Acquire() -> Nalix.Codec.Pooling.PacketScope<TPacket!>
 static Nalix.Codec.Pooling.PacketFactory<TPacket>.AcquireBatch(int count) -> Nalix.Codec.Pooling.PacketBatchScope<TPacket!>
 static Nalix.Codec.Pooling.PacketScope<TPacket>.implicit operator TPacket!(Nalix.Codec.Pooling.PacketScope<TPacket!> lease) -> TPacket!
+static Nalix.Codec.ProtocolFrames.Control.Size.get -> int
 static Nalix.Codec.ProtocolFrames.Control.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.DatagramTicket.Size.get -> int
+static Nalix.Codec.ProtocolFrames.DatagramTicket.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.Directive.Size.get -> int
 static Nalix.Codec.ProtocolFrames.Directive.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.ProofOfWorkChallenge.Size.get -> int
 static Nalix.Codec.ProtocolFrames.ProofOfWorkChallenge.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.ProofOfWorkProof.Size.get -> int
 static Nalix.Codec.ProtocolFrames.ProofOfWorkProof.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.SessionChallenge.Size.get -> int
 static Nalix.Codec.ProtocolFrames.SessionChallenge.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.SessionEstablished.Size.get -> int
 static Nalix.Codec.ProtocolFrames.SessionEstablished.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.SessionInit.Size.get -> int
 static Nalix.Codec.ProtocolFrames.SessionInit.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.SessionProof.Size.get -> int
 static Nalix.Codec.ProtocolFrames.SessionProof.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.SessionResume.Size.get -> int
 static Nalix.Codec.ProtocolFrames.SessionResume.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.SessionTofu.Size.get -> int
 static Nalix.Codec.ProtocolFrames.SessionTofu.StaticOpCode.get -> ushort
+static Nalix.Codec.ProtocolFrames.TimeSync.Size.get -> int
 static Nalix.Codec.ProtocolFrames.TimeSync.StaticOpCode.get -> ushort
 static Nalix.Codec.Security.Aead.ChaCha20Poly1305.Decrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> ciphertext, System.ReadOnlySpan<byte> aad, System.ReadOnlySpan<byte> tag, System.Span<byte> dstPlaintext) -> int
 static Nalix.Codec.Security.Aead.ChaCha20Poly1305.Encrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> plaintext, System.ReadOnlySpan<byte> aad, System.Span<byte> dstCiphertext, System.Span<byte> tag) -> int
@@ -376,6 +457,13 @@ static Nalix.Codec.Security.Aead.Salsa20Poly1305.Encrypt(System.ReadOnlySpan<byt
 static Nalix.Codec.Security.Asymmetric.X25519.Agreement(Nalix.Abstractions.Primitives.Bytes32 myPrivateKey, Nalix.Abstractions.Primitives.Bytes32 otherPublicKey) -> Nalix.Abstractions.Primitives.Bytes32
 static Nalix.Codec.Security.Asymmetric.X25519.GenerateKeyFromPrivateKey(Nalix.Abstractions.Primitives.Bytes32 privateKey) -> Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair
 static Nalix.Codec.Security.Asymmetric.X25519.GenerateKeyPair() -> Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair
+static Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection.Create(Nalix.Abstractions.Primitives.Bytes32 sessionSecret, ulong connectionId, System.ReadOnlySpan<byte> ticketNonce, bool isServer) -> Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtection!
+static Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtectionFactory.Instance.get -> Nalix.Codec.Security.Datagram.ChaCha20Poly1305DatagramProtectionFactory!
+static Nalix.Codec.Security.Datagram.DatagramKeySchedule.BuildNonce(System.ReadOnlySpan<byte> iv, ulong packetNumber, System.Span<byte> nonce) -> void
+static Nalix.Codec.Security.Datagram.DatagramKeySchedule.DeriveDirectionSecrets(Nalix.Abstractions.Primitives.Bytes32 sessionSecret, ulong connectionId, System.ReadOnlySpan<byte> ticketNonce, out Nalix.Abstractions.Primitives.Bytes32 clientToServer, out Nalix.Abstractions.Primitives.Bytes32 serverToClient) -> void
+static Nalix.Codec.Security.Datagram.DatagramKeySchedule.DeriveIv(Nalix.Abstractions.Primitives.Bytes32 secret, System.Span<byte> iv) -> void
+static Nalix.Codec.Security.Datagram.DatagramKeySchedule.DeriveKey(Nalix.Abstractions.Primitives.Bytes32 secret) -> Nalix.Abstractions.Primitives.Bytes32
+static Nalix.Codec.Security.Datagram.DatagramKeySchedule.DeriveNextSecret(Nalix.Abstractions.Primitives.Bytes32 secret) -> Nalix.Abstractions.Primitives.Bytes32
 static Nalix.Codec.Security.Engine.AeadEngine.Decrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> envelope, System.Span<byte> plaintext, System.ReadOnlySpan<byte> aad, out int written) -> void
 static Nalix.Codec.Security.Engine.AeadEngine.Encrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> plaintext, System.Span<byte> ciphertext, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> aad, uint? seq, Nalix.Abstractions.Security.CipherSuiteType algorithm, out int written) -> void
 static Nalix.Codec.Security.Engine.SymmetricEngine.Decrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> envelope, System.Span<byte> plaintext, out int written) -> void
@@ -409,20 +497,24 @@ static Nalix.Codec.Security.Hashing.Pbkdf2.Encoded.Verify(string! credential, st
 static Nalix.Codec.Security.Hashing.Pbkdf2.Hash(string! credential, out byte[]! salt, out byte[]! hash) -> void
 static Nalix.Codec.Security.Hashing.Pbkdf2.Iterations.get -> int
 static Nalix.Codec.Security.Hashing.Pbkdf2.Verify(string! credential, byte[]! salt, byte[]! hash) -> bool
-static Nalix.Codec.Security.Hashing.Poly1305.Compute(byte[]! key, byte[]! message) -> byte[]!
 static Nalix.Codec.Security.Hashing.Poly1305.Compute(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> message) -> byte[]!
 static Nalix.Codec.Security.Hashing.Poly1305.Compute(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> message, System.Span<byte> destination) -> void
+static Nalix.Codec.Security.Hashing.Poly1305.Compute(byte[]! key, byte[]! message) -> byte[]!
 static Nalix.Codec.Security.Hashing.Poly1305.Verify(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> message, System.ReadOnlySpan<byte> tag) -> bool
+static Nalix.Codec.Security.HkdfKeccak256.Expand(Nalix.Abstractions.Primitives.Bytes32 prk, System.ReadOnlySpan<byte> info) -> Nalix.Abstractions.Primitives.Bytes32
+static Nalix.Codec.Security.HkdfKeccak256.Extract(System.ReadOnlySpan<byte> salt, System.ReadOnlySpan<byte> ikm) -> Nalix.Abstractions.Primitives.Bytes32
 static Nalix.Codec.Security.Primitives.BitwiseOperations.FixedTimeEquals(System.ReadOnlySpan<byte> left, System.ReadOnlySpan<byte> right) -> bool
 static Nalix.Codec.Security.Primitives.BitwiseOperations.IsZero(System.ReadOnlySpan<byte> value) -> bool
-static Nalix.Codec.Security.Primitives.MemorySecurity.ZeroMemory(byte[]! buffer) -> void
 static Nalix.Codec.Security.Primitives.MemorySecurity.ZeroMemory(System.Span<byte> buffer) -> void
+static Nalix.Codec.Security.Primitives.MemorySecurity.ZeroMemory(byte[]! buffer) -> void
 static Nalix.Codec.Security.ProofOfWork.CreateChallenge(byte difficulty, ulong connectionId, long timestampTicks) -> (Nalix.Abstractions.Primitives.Bytes32 Nonce, Nalix.Abstractions.Primitives.Bytes32 Mac)
 static Nalix.Codec.Security.ProofOfWork.VerifySolution(System.ReadOnlySpan<byte> nonce, byte difficulty, long timestampTicks, ulong connectionId, System.ReadOnlySpan<byte> providedMac, long solution) -> bool
 static Nalix.Codec.Security.ProofOfWorkSolver.SolveChallenge(System.ReadOnlySpan<byte> nonce, byte difficulty, long timestampTicks) -> long
 static Nalix.Codec.Security.ProofOfWorkSolver.SolveChallenge(System.ReadOnlySpan<byte> nonce, byte difficulty, long timestampTicks, System.Threading.CancellationToken ct) -> long
 static Nalix.Codec.Security.Symmetric.Salsa20.Decrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, ulong counter, System.ReadOnlySpan<byte> ciphertext, System.Span<byte> plaintext) -> int
 static Nalix.Codec.Security.Symmetric.Salsa20.Encrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, ulong counter, System.ReadOnlySpan<byte> plaintext, System.Span<byte> ciphertext) -> int
+static Nalix.Codec.Serialization.FormatterProvider.EnterReadDepth(ref Nalix.Environment.Memory.DataReader reader) -> bool
+static Nalix.Codec.Serialization.FormatterProvider.ExitReadDepth() -> void
 static Nalix.Codec.Serialization.FormatterProvider.Get<T>() -> Nalix.Codec.Serialization.IFormatter<T>!
 static Nalix.Codec.Serialization.FormatterProvider.GetComplex<T>() -> Nalix.Codec.Serialization.IFormatter<T>!
 static Nalix.Codec.Serialization.FormatterProvider.Register<T>(Nalix.Codec.Serialization.IFormatter<T>! formatter) -> void
@@ -430,67 +522,46 @@ static Nalix.Codec.Serialization.FormatterProvider.RegisterAllFormatters<T>() ->
 static Nalix.Codec.Serialization.FormatterProvider.RegisterCollectionFormatters<T>() -> void
 static Nalix.Codec.Serialization.FormatterProvider.RegisterComplex<T>(Nalix.Codec.Serialization.IFormatter<T>! formatter) -> void
 static Nalix.Codec.Serialization.FormatterProvider.RegisterDictionary<TKey, TValue>() -> void
+static Nalix.Codec.Serialization.FormatterProvider.RegisterExtraCollections<T>() -> void
 static Nalix.Codec.Serialization.FormatterProvider.RegisterGenerated<T>(Nalix.Codec.Serialization.IFormatter<T>! formatter) -> void
 static Nalix.Codec.Serialization.FormatterProvider.RegisterTuple<T1, T2, T3, T4, T5>() -> void
 static Nalix.Codec.Serialization.FormatterProvider.RegisterTuple<T1, T2, T3, T4>() -> void
 static Nalix.Codec.Serialization.FormatterProvider.RegisterTuple<T1, T2, T3>() -> void
 static Nalix.Codec.Serialization.FormatterProvider.RegisterTuple<T1, T2>() -> void
-static Nalix.Codec.Serialization.LiteSerializer.Deserialize<T>(byte[]! buffer, out int value) -> T
-static Nalix.Codec.Serialization.LiteSerializer.Deserialize<T>(byte[]! buffer, ref T value) -> int
 static Nalix.Codec.Serialization.LiteSerializer.Deserialize<T>(System.ReadOnlyMemory<byte> buffer, out int value) -> T
 static Nalix.Codec.Serialization.LiteSerializer.Deserialize<T>(System.ReadOnlyMemory<byte> buffer, ref T value) -> int
 static Nalix.Codec.Serialization.LiteSerializer.Deserialize<T>(System.ReadOnlySpan<byte> buffer, out int value) -> T
 static Nalix.Codec.Serialization.LiteSerializer.Deserialize<T>(System.ReadOnlySpan<byte> buffer, ref T value) -> int
-static Nalix.Codec.Serialization.LiteSerializer.Fill<T>(byte[]! buffer, ref T value) -> int
+static Nalix.Codec.Serialization.LiteSerializer.Deserialize<T>(byte[]! buffer, out int value) -> T
+static Nalix.Codec.Serialization.LiteSerializer.Deserialize<T>(byte[]! buffer, ref T value) -> int
 static Nalix.Codec.Serialization.LiteSerializer.Fill<T>(System.ReadOnlyMemory<byte> buffer, ref T value) -> int
 static Nalix.Codec.Serialization.LiteSerializer.Fill<T>(System.ReadOnlySpan<byte> buffer, ref T value) -> int
+static Nalix.Codec.Serialization.LiteSerializer.Fill<T>(byte[]! buffer, ref T value) -> int
 static Nalix.Codec.Serialization.LiteSerializer.Register<T>(Nalix.Codec.Serialization.IFormatter<T>! formatter) -> void
 static Nalix.Codec.Serialization.LiteSerializer.Serialize<T>(in T value) -> byte[]!
-static Nalix.Codec.Serialization.LiteSerializer.Serialize<T>(in T value, byte[]! buffer) -> int
 static Nalix.Codec.Serialization.LiteSerializer.Serialize<T>(in T value, System.Span<byte> buffer) -> int
-static Nalix.Codec.Transforms.FrameCipher.DecryptFrame(Nalix.Abstractions.IBufferLease! src, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq) -> Nalix.Abstractions.IBufferLease!
-static Nalix.Codec.Transforms.FrameCipher.EncryptFrame(Nalix.Abstractions.IBufferLease! src, System.ReadOnlySpan<byte> key, uint? seq, Nalix.Abstractions.Security.CipherSuiteType suite) -> Nalix.Abstractions.IBufferLease!
-static Nalix.Codec.Transforms.FrameCipher.TryDecryptFrame(Nalix.Abstractions.IBufferLease! src, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq, out Nalix.Abstractions.IBufferLease? dest) -> bool
-static Nalix.Codec.Transforms.FrameCompression.CompressFrame(Nalix.Abstractions.IBufferLease! src) -> Nalix.Abstractions.IBufferLease!
-static Nalix.Codec.Transforms.FrameCompression.DecompressFrame(Nalix.Abstractions.IBufferLease! src) -> Nalix.Abstractions.IBufferLease!
-static Nalix.Codec.Transforms.FrameCompression.TryDecompressFrame(Nalix.Abstractions.IBufferLease! src, out Nalix.Abstractions.IBufferLease? dest) -> bool
+static Nalix.Codec.Serialization.LiteSerializer.Serialize<T>(in T value, byte[]! buffer) -> int
+static Nalix.Codec.Transforms.FrameCipher.DecryptFrame(Nalix.Abstractions.LeaseRef src, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq) -> Nalix.Abstractions.IBufferLease!
+static Nalix.Codec.Transforms.FrameCipher.EncryptFrame(Nalix.Abstractions.LeaseRef src, System.ReadOnlySpan<byte> key, uint? seq, Nalix.Abstractions.Security.CipherSuiteType suite) -> Nalix.Abstractions.IBufferLease!
+static Nalix.Codec.Transforms.FrameCipher.TryDecryptFrame(Nalix.Abstractions.LeaseRef src, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq, out Nalix.Abstractions.IBufferLease? dest) -> bool
+static Nalix.Codec.Transforms.FrameCompression.CompressFrame(Nalix.Abstractions.LeaseRef src) -> Nalix.Abstractions.IBufferLease!
+static Nalix.Codec.Transforms.FrameCompression.DecompressFrame(Nalix.Abstractions.LeaseRef src) -> Nalix.Abstractions.IBufferLease!
+static Nalix.Codec.Transforms.FrameCompression.TryDecompressFrame(Nalix.Abstractions.LeaseRef src, out Nalix.Abstractions.IBufferLease? dest) -> bool
 static Nalix.Codec.Transforms.FramePipeline.ProcessInbound(ref Nalix.Abstractions.IBufferLease! current, System.ReadOnlySpan<byte> secret, Nalix.Abstractions.Security.CipherSuiteType algorithm, out uint? seq) -> void
 static Nalix.Codec.Transforms.FramePipeline.ProcessOutbound(ref Nalix.Abstractions.IBufferLease! current, bool enableCompress, int minSizeToCompress, bool enableEncrypt, System.ReadOnlySpan<byte> secret, uint? seq, Nalix.Abstractions.Security.CipherSuiteType algorithm) -> void
 static Nalix.Codec.Transforms.FramePipeline.TryProcessInbound(ref Nalix.Abstractions.IBufferLease! current, System.ReadOnlySpan<byte> secret, Nalix.Abstractions.Security.CipherSuiteType algorithm, out uint? seq) -> bool
-static Nalix.Codec.Transforms.FrameTransformer.Compress(Nalix.Abstractions.IBufferLease! src, Nalix.Abstractions.IBufferLease! dest) -> void
-static Nalix.Codec.Transforms.FrameTransformer.Decompress(Nalix.Abstractions.IBufferLease! src, Nalix.Abstractions.IBufferLease! dest) -> void
-static Nalix.Codec.Transforms.FrameTransformer.Decrypt(Nalix.Abstractions.IBufferLease! src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq) -> void
-static Nalix.Codec.Transforms.FrameTransformer.Encrypt(Nalix.Abstractions.IBufferLease! src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, uint? seq, Nalix.Abstractions.Security.CipherSuiteType suite) -> void
+static Nalix.Codec.Transforms.FrameTransformer.Compress(Nalix.Abstractions.LeaseRef src, Nalix.Abstractions.IBufferLease! dest) -> void
+static Nalix.Codec.Transforms.FrameTransformer.Decompress(Nalix.Abstractions.LeaseRef src, Nalix.Abstractions.IBufferLease! dest) -> void
+static Nalix.Codec.Transforms.FrameTransformer.Decrypt(Nalix.Abstractions.LeaseRef src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq) -> void
+static Nalix.Codec.Transforms.FrameTransformer.Encrypt(Nalix.Abstractions.LeaseRef src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, uint? seq, Nalix.Abstractions.Security.CipherSuiteType suite) -> void
 static Nalix.Codec.Transforms.FrameTransformer.GetDecompressedLength(System.ReadOnlySpan<byte> src) -> int
 static Nalix.Codec.Transforms.FrameTransformer.GetMaxCiphertextSize(Nalix.Abstractions.Security.CipherSuiteType type, int plaintextSize) -> int
 static Nalix.Codec.Transforms.FrameTransformer.GetMaxCompressedSize(int plaintextSize) -> int
 static Nalix.Codec.Transforms.FrameTransformer.GetPlaintextLength(System.ReadOnlySpan<byte> envelope) -> int
-static Nalix.Codec.Transforms.FrameTransformer.TryDecompress(Nalix.Abstractions.IBufferLease! src, Nalix.Abstractions.IBufferLease! dest) -> bool
-static Nalix.Codec.Transforms.FrameTransformer.TryDecrypt(Nalix.Abstractions.IBufferLease! src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq) -> bool
+static Nalix.Codec.Transforms.FrameTransformer.TryDecompress(Nalix.Abstractions.LeaseRef src, Nalix.Abstractions.IBufferLease! dest) -> bool
+static Nalix.Codec.Transforms.FrameTransformer.TryDecrypt(Nalix.Abstractions.LeaseRef src, Nalix.Abstractions.IBufferLease! dest, System.ReadOnlySpan<byte> key, Nalix.Abstractions.Security.CipherSuiteType expectedAlgorithm, out uint seq) -> bool
 static Nalix.Codec.Transforms.FrameTransformer.TryGetDecompressedLength(System.ReadOnlySpan<byte> src, out int length) -> bool
 static Nalix.Codec.Transforms.FrameTransformer.TryGetPlaintextLength(System.ReadOnlySpan<byte> envelope, out int length) -> bool
 static readonly Nalix.Codec.DiagnosticsEvents.Source -> System.Diagnostics.DiagnosticListener!
 virtual Nalix.Codec.DataFrames.PacketBase<TSelf>.Dispose(bool disposing) -> void
 virtual Nalix.Codec.DataFrames.PacketDispatch.Invoke(ushort opcode, System.ReadOnlySpan<byte> raw, out Nalix.Abstractions.Networking.Packets.IPacket? packet) -> bool
-override Nalix.Codec.ProtocolFrames.Control.Length.get -> int
-override Nalix.Codec.ProtocolFrames.Directive.Length.get -> int
-override Nalix.Codec.ProtocolFrames.ProofOfWorkChallenge.Length.get -> int
-override Nalix.Codec.ProtocolFrames.ProofOfWorkProof.Length.get -> int
-override Nalix.Codec.ProtocolFrames.SessionChallenge.Length.get -> int
-override Nalix.Codec.ProtocolFrames.SessionEstablished.Length.get -> int
-override Nalix.Codec.ProtocolFrames.SessionInit.Length.get -> int
-override Nalix.Codec.ProtocolFrames.SessionProof.Length.get -> int
-override Nalix.Codec.ProtocolFrames.SessionResume.Length.get -> int
-override Nalix.Codec.ProtocolFrames.SessionTofu.Length.get -> int
-override Nalix.Codec.ProtocolFrames.TimeSync.Length.get -> int
-static Nalix.Codec.ProtocolFrames.Control.Size.get -> int
-static Nalix.Codec.ProtocolFrames.Directive.Size.get -> int
-static Nalix.Codec.ProtocolFrames.ProofOfWorkChallenge.Size.get -> int
-static Nalix.Codec.ProtocolFrames.ProofOfWorkProof.Size.get -> int
-static Nalix.Codec.ProtocolFrames.SessionChallenge.Size.get -> int
-static Nalix.Codec.ProtocolFrames.SessionEstablished.Size.get -> int
-static Nalix.Codec.ProtocolFrames.SessionInit.Size.get -> int
-static Nalix.Codec.ProtocolFrames.SessionProof.Size.get -> int
-static Nalix.Codec.ProtocolFrames.SessionResume.Size.get -> int
-static Nalix.Codec.ProtocolFrames.SessionTofu.Size.get -> int
-static Nalix.Codec.ProtocolFrames.TimeSync.Size.get -> int

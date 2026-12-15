@@ -1,12 +1,4 @@
 #nullable enable
-const Nalix.Runtime.DiagnosticsEvents.Internal.Critical = "Internal.Critical" -> string!
-const Nalix.Runtime.DiagnosticsEvents.Internal.Debug = "Internal.Debug" -> string!
-const Nalix.Runtime.DiagnosticsEvents.Internal.Error = "Internal.Error" -> string!
-const Nalix.Runtime.DiagnosticsEvents.Internal.Information = "Internal.Information" -> string!
-const Nalix.Runtime.DiagnosticsEvents.Internal.Trace = "Internal.Trace" -> string!
-const Nalix.Runtime.DiagnosticsEvents.Internal.Warning = "Internal.Warning" -> string!
-const Nalix.Runtime.DiagnosticsEvents.ListenerName = "Runtime" -> string!
-const Nalix.Runtime.Sessions.InMemorySessionStore.DefaultMaxSessions = 65536 -> int
 Nalix.Runtime.DiagnosticsEvents
 Nalix.Runtime.DiagnosticsEvents.Internal
 Nalix.Runtime.Dispatching.IDispatchChannel<TPacket>
@@ -16,6 +8,13 @@ Nalix.Runtime.Dispatching.IDispatchChannel<TPacket>.TryClaim(out Nalix.Runtime.D
 Nalix.Runtime.Dispatching.IDispatchSession
 Nalix.Runtime.Dispatching.IDispatchSession.Connection.get -> Nalix.Abstractions.Networking.IConnection!
 Nalix.Runtime.Dispatching.IDispatchSession.TryDequeue(out Nalix.Abstractions.IBufferLease! raw) -> bool
+Nalix.Runtime.Dispatching.IPacketDispatch
+Nalix.Runtime.Dispatching.IPacketDispatch.HandlePacket(Nalix.Abstractions.IBufferLease! lease, Nalix.Abstractions.Networking.IConnection! connection) -> void
+Nalix.Runtime.Dispatching.IPacketHandlerBuilder<TPacket>
+Nalix.Runtime.Dispatching.IPacketHandlerBuilder<TPacket>.RegisterHandler(ushort opCode, Nalix.Abstractions.Networking.Packets.PacketMetadata metadata, string! methodName, object? instance, System.Type! returnType, System.Type? expectedPacketType, System.Func<object?, Nalix.Runtime.Dispatching.PacketContext<TPacket>!, System.Threading.Tasks.ValueTask<object?>>! invoker) -> void
+Nalix.Runtime.Dispatching.IPacketHandlerCompiler
+Nalix.Runtime.Dispatching.IPacketHandlerCompiler.Build<TPacket>(Nalix.Runtime.Dispatching.IPacketHandlerBuilder<TPacket>! builder, System.Func<object!>! factory) -> void
+Nalix.Runtime.Dispatching.IPacketHandlerCompiler.InitializeDependencies() -> void
 Nalix.Runtime.Dispatching.InlinePacketDispatcher
 Nalix.Runtime.Dispatching.InlinePacketDispatcher.Activate(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
 Nalix.Runtime.Dispatching.InlinePacketDispatcher.Deactivate(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
@@ -24,13 +23,6 @@ Nalix.Runtime.Dispatching.InlinePacketDispatcher.GenerateReport() -> string!
 Nalix.Runtime.Dispatching.InlinePacketDispatcher.HandlePacket(Nalix.Abstractions.IBufferLease! lease, Nalix.Abstractions.Networking.IConnection! connection) -> void
 Nalix.Runtime.Dispatching.InlinePacketDispatcher.InlinePacketDispatcher(System.Action<Nalix.Runtime.Routing.PacketDispatchOptions<Nalix.Abstractions.Networking.Packets.IPacket!>!>? options = null) -> void
 Nalix.Runtime.Dispatching.InlinePacketDispatcher.WriteReportData(System.Text.Json.Utf8JsonWriter! writer) -> void
-Nalix.Runtime.Dispatching.IPacketDispatch
-Nalix.Runtime.Dispatching.IPacketDispatch.HandlePacket(Nalix.Abstractions.IBufferLease! lease, Nalix.Abstractions.Networking.IConnection! connection) -> void
-Nalix.Runtime.Dispatching.IPacketHandlerBuilder<TPacket>
-Nalix.Runtime.Dispatching.IPacketHandlerBuilder<TPacket>.RegisterHandler(ushort opCode, Nalix.Abstractions.Networking.Packets.PacketMetadata metadata, string! methodName, object? instance, System.Type! returnType, System.Type? expectedPacketType, System.Func<object?, Nalix.Runtime.Dispatching.PacketContext<TPacket>!, System.Threading.Tasks.ValueTask<object?>>! invoker) -> void
-Nalix.Runtime.Dispatching.IPacketHandlerCompiler
-Nalix.Runtime.Dispatching.IPacketHandlerCompiler.Build<TPacket>(Nalix.Runtime.Dispatching.IPacketHandlerBuilder<TPacket>! builder, System.Func<object!>! factory) -> void
-Nalix.Runtime.Dispatching.IPacketHandlerCompiler.InitializeDependencies() -> void
 Nalix.Runtime.Dispatching.PacketContext<TPacket>
 Nalix.Runtime.Dispatching.PacketContext<TPacket>.Attributes.get -> Nalix.Abstractions.Networking.Packets.PacketMetadata
 Nalix.Runtime.Dispatching.PacketContext<TPacket>.CancellationToken.get -> System.Threading.CancellationToken
@@ -38,7 +30,6 @@ Nalix.Runtime.Dispatching.PacketContext<TPacket>.Connection.get -> Nalix.Abstrac
 Nalix.Runtime.Dispatching.PacketContext<TPacket>.Dispose() -> void
 Nalix.Runtime.Dispatching.PacketContext<TPacket>.DisposeAsync() -> System.Threading.Tasks.ValueTask
 Nalix.Runtime.Dispatching.PacketContext<TPacket>.EncryptedOnWire.get -> bool
-Nalix.Runtime.Dispatching.PacketContext<TPacket>.IsReliable.get -> bool
 Nalix.Runtime.Dispatching.PacketContext<TPacket>.Packet.get -> TPacket
 Nalix.Runtime.Dispatching.PacketContext<TPacket>.PacketContext() -> void
 Nalix.Runtime.Dispatching.PacketContext<TPacket>.ResetForPool() -> void
@@ -63,8 +54,8 @@ Nalix.Runtime.Dispatching.PacketScope
 Nalix.Runtime.Dispatching.PacketScope.Connection.get -> Nalix.Abstractions.Networking.IConnection!
 Nalix.Runtime.Dispatching.PacketScope.Dispose() -> void
 Nalix.Runtime.Dispatching.PacketScope.DisposeAsync() -> System.Threading.Tasks.ValueTask
-Nalix.Runtime.Dispatching.PacketScope.GetOrAdd<T>(object! key, System.Func<T!>! factory) -> T!
 Nalix.Runtime.Dispatching.PacketScope.GetOrAdd<T>(System.Func<T!>! factory) -> T!
+Nalix.Runtime.Dispatching.PacketScope.GetOrAdd<T>(object! key, System.Func<T!>! factory) -> T!
 Nalix.Runtime.Dispatching.PacketScope.GetRequiredService<T>() -> T!
 Nalix.Runtime.Dispatching.PacketScope.GetService<T>() -> T?
 Nalix.Runtime.Dispatching.PacketScope.PacketScope() -> void
@@ -77,8 +68,8 @@ Nalix.Runtime.Dispatching.PacketSender.Initialize<TPacket>(Nalix.Abstractions.Ne
 Nalix.Runtime.Dispatching.PacketSender.ReplyAsync(Nalix.Abstractions.Networking.Packets.IPacket! response, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Runtime.Dispatching.PacketSender.ReplyAsync<TPacket>(System.ReadOnlySpan<TPacket> responses, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Runtime.Dispatching.PacketSender.ResetForPool() -> void
-Nalix.Runtime.Dispatching.PacketSender.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool forceEncrypt, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Runtime.Dispatching.PacketSender.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Nalix.Runtime.Dispatching.PacketSender.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool forceEncrypt, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Runtime.Dispatching.PacketSender.SendAsync<TPacket>(System.ReadOnlySpan<TPacket> packets, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Runtime.Extensions.ConnectionExtensions
 Nalix.Runtime.Extensions.ConnectionUserExtensions
@@ -102,10 +93,13 @@ Nalix.Runtime.Groups.GroupMembershipObserver.Dispose() -> void
 Nalix.Runtime.Groups.GroupMembershipObserver.GroupMembershipObserver(Nalix.Abstractions.Networking.IConnectionHub! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! registry) -> void
 Nalix.Runtime.Groups.InMemoryGroupStore
 Nalix.Runtime.Groups.InMemoryGroupStore.AddToGroupAsync(string! groupName, Nalix.Abstractions.Networking.IConnection! connection, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Nalix.Runtime.Groups.InMemoryGroupStore.GenerateReport() -> string!
 Nalix.Runtime.Groups.InMemoryGroupStore.GetGroupMembers(string! groupName) -> System.Collections.Generic.IReadOnlyCollection<Nalix.Abstractions.Networking.IConnection!>!
 Nalix.Runtime.Groups.InMemoryGroupStore.InMemoryGroupStore() -> void
 Nalix.Runtime.Groups.InMemoryGroupStore.RemoveFromAllGroupsAsync(Nalix.Abstractions.Networking.IConnection! connection, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.Runtime.Groups.InMemoryGroupStore.RemoveFromGroupAsync(string! groupName, Nalix.Abstractions.Networking.IConnection! connection, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Nalix.Runtime.Groups.InMemoryGroupStore.WriteReportData(System.Text.Json.Utf8JsonWriter! writer) -> void
+Nalix.Runtime.Handlers.DatagramTicketHandlers
 Nalix.Runtime.Handlers.HandshakeHandlers
 Nalix.Runtime.Handlers.ProofOfWorkHandlers
 Nalix.Runtime.Handlers.SessionHandlers
@@ -116,16 +110,16 @@ Nalix.Runtime.Middleware.PerMiddlewareMetrics.MaxExecutionTicks.get -> long
 Nalix.Runtime.Middleware.PerMiddlewareMetrics.MiddlewareType.get -> System.Type!
 Nalix.Runtime.Middleware.PerMiddlewareMetrics.PerMiddlewareMetrics() -> void
 Nalix.Runtime.Middleware.PerMiddlewareMetrics.TotalErrors.get -> long
-Nalix.Runtime.Middleware.PerMiddlewareMetrics.TotalExecutions.get -> long
 Nalix.Runtime.Middleware.PerMiddlewareMetrics.TotalExecutionTicks.get -> long
+Nalix.Runtime.Middleware.PerMiddlewareMetrics.TotalExecutions.get -> long
 Nalix.Runtime.Middleware.PipelineMetrics
 Nalix.Runtime.Middleware.PipelineMetrics.ActiveExecutions.get -> long
 Nalix.Runtime.Middleware.PipelineMetrics.AverageExecutionTime.get -> System.TimeSpan
 Nalix.Runtime.Middleware.PipelineMetrics.MaxExecutionTicks.get -> long
 Nalix.Runtime.Middleware.PipelineMetrics.PipelineMetrics() -> void
 Nalix.Runtime.Middleware.PipelineMetrics.TotalErrors.get -> long
-Nalix.Runtime.Middleware.PipelineMetrics.TotalExecutions.get -> long
 Nalix.Runtime.Middleware.PipelineMetrics.TotalExecutionTicks.get -> long
+Nalix.Runtime.Middleware.PipelineMetrics.TotalExecutions.get -> long
 Nalix.Runtime.Middleware.Standard.PermissionMiddleware
 Nalix.Runtime.Middleware.Standard.PermissionMiddleware.InvokeAsync(Nalix.Abstractions.Networking.Packets.IPacketContext<Nalix.Abstractions.Networking.Packets.IPacket!>! context, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>! next) -> System.Threading.Tasks.ValueTask
 Nalix.Runtime.Middleware.Standard.PermissionMiddleware.PermissionMiddleware() -> void
@@ -322,6 +316,14 @@ Nalix.Runtime.Timekeeping.TimeSynchronizer.Period.set -> void
 Nalix.Runtime.Timekeeping.TimeSynchronizer.Restart() -> void
 Nalix.Runtime.Timekeeping.TimeSynchronizer.TimeSynchronized -> System.Action<long>?
 Nalix.Runtime.Timekeeping.TimeSynchronizer.TimeSynchronizer() -> void
+const Nalix.Runtime.DiagnosticsEvents.Internal.Critical = "Internal.Critical" -> string!
+const Nalix.Runtime.DiagnosticsEvents.Internal.Debug = "Internal.Debug" -> string!
+const Nalix.Runtime.DiagnosticsEvents.Internal.Error = "Internal.Error" -> string!
+const Nalix.Runtime.DiagnosticsEvents.Internal.Information = "Internal.Information" -> string!
+const Nalix.Runtime.DiagnosticsEvents.Internal.Trace = "Internal.Trace" -> string!
+const Nalix.Runtime.DiagnosticsEvents.Internal.Warning = "Internal.Warning" -> string!
+const Nalix.Runtime.DiagnosticsEvents.ListenerName = "Runtime" -> string!
+const Nalix.Runtime.Sessions.InMemorySessionStore.DefaultMaxSessions = 65536 -> int
 override Nalix.Runtime.Extensions.ControlDirectiveOptions.GetHashCode() -> int
 override Nalix.Runtime.Throttling.TokenBucketLimiter.RateLimitPolicy.GetHashCode() -> int
 static Nalix.Runtime.DiagnosticsEvents.Write<T>(string! name, T payload) -> void
@@ -329,18 +331,19 @@ static Nalix.Runtime.Dispatching.PacketContextBridge.Create<TConcrete, TBase>(Na
 static Nalix.Runtime.Dispatching.PacketContextBridge.Return<TConcrete>(Nalix.Runtime.Dispatching.PacketContext<TConcrete>! bridgeContext) -> void
 static Nalix.Runtime.Dispatching.PacketContextBridge.WrapStream<TConcrete, TChunk>(System.Collections.Generic.IAsyncEnumerable<TChunk>! source, Nalix.Runtime.Dispatching.PacketContext<TConcrete>! bridgeContext) -> System.Collections.Generic.IAsyncEnumerable<TChunk>!
 static Nalix.Runtime.Dispatching.PacketHandlerRegistry.Register(System.Type! controllerType, Nalix.Runtime.Dispatching.IPacketHandlerCompiler! compiler) -> void
-static Nalix.Runtime.Extensions.ConnectionExtensions.BroadcastAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.Packets.IPacket! packet, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Nalix.Runtime.Extensions.ConnectionExtensions.BroadcastAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.Packets.IPacket! packet, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Nalix.Runtime.Extensions.ConnectionExtensions.GetHub(this Nalix.Abstractions.Networking.IConnection! connection) -> Nalix.Abstractions.Networking.IConnectionHub?
-static Nalix.Runtime.Extensions.ConnectionExtensions.MulticastAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, Nalix.Abstractions.Networking.Packets.IPacket! packet, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-static Nalix.Runtime.Extensions.ConnectionExtensions.MulticastExceptAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, Nalix.Abstractions.Networking.IConnection! excludedConnection, Nalix.Abstractions.Networking.Packets.IPacket! packet, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Nalix.Runtime.Extensions.ConnectionExtensions.MulticastAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, Nalix.Abstractions.Networking.Packets.IPacket! packet, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Nalix.Runtime.Extensions.ConnectionExtensions.MulticastExceptAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, Nalix.Abstractions.Networking.IConnection! excludedConnection, Nalix.Abstractions.Networking.Packets.IPacket! packet, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Nalix.Runtime.Extensions.ConnectionExtensions.SendAsync(this Nalix.Abstractions.Networking.Packets.IPacketSender! sender, Nalix.Abstractions.Networking.Protocols.ControlType controlType, Nalix.Abstractions.Networking.Protocols.ProtocolReason reason, Nalix.Abstractions.Networking.Protocols.ProtocolAdvice action, Nalix.Runtime.Extensions.ControlDirectiveOptions options = default(Nalix.Runtime.Extensions.ControlDirectiveOptions)) -> System.Threading.Tasks.Task!
-static Nalix.Runtime.Extensions.ConnectionExtensions.SendAsync<TPacket>(this Nalix.Abstractions.Networking.IConnection! connection, TPacket packet, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, bool enableEncrypt = true, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+static Nalix.Runtime.Extensions.ConnectionExtensions.SendAsync<TPacket>(this Nalix.Abstractions.Networking.IConnection! connection, TPacket packet, bool enableEncrypt = true, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 static Nalix.Runtime.Extensions.ConnectionUserExtensions.MapToUserAsync(this Nalix.Abstractions.Networking.IConnectionGroupRegistry! registry, string! userId, Nalix.Abstractions.Networking.IConnection! connection, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-static Nalix.Runtime.Extensions.ConnectionUserExtensions.SendToUserAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! registry, string! userId, Nalix.Abstractions.Networking.Packets.IPacket! packet, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-static Nalix.Runtime.Extensions.ConnectionUserExtensions.SendToUserExceptAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! registry, string! userId, Nalix.Abstractions.Networking.IConnection! excludedConnection, Nalix.Abstractions.Networking.Packets.IPacket! packet, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Nalix.Runtime.Extensions.ConnectionUserExtensions.SendToUserAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! registry, string! userId, Nalix.Abstractions.Networking.Packets.IPacket! packet, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Nalix.Runtime.Extensions.ConnectionUserExtensions.SendToUserExceptAsync(this Nalix.Abstractions.Networking.IConnectionBroadcaster! hub, Nalix.Abstractions.Networking.IConnectionGroupRegistry! registry, string! userId, Nalix.Abstractions.Networking.IConnection! excludedConnection, Nalix.Abstractions.Networking.Packets.IPacket! packet, bool enableEncrypt = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Nalix.Runtime.Extensions.ConnectionUserExtensions.UnmapUserAsync(this Nalix.Abstractions.Networking.IConnectionGroupRegistry! registry, string! userId, Nalix.Abstractions.Networking.IConnection! connection, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Nalix.Runtime.Extensions.ControlDirectiveOptions.operator !=(Nalix.Runtime.Extensions.ControlDirectiveOptions left, Nalix.Runtime.Extensions.ControlDirectiveOptions right) -> bool
 static Nalix.Runtime.Extensions.ControlDirectiveOptions.operator ==(Nalix.Runtime.Extensions.ControlDirectiveOptions left, Nalix.Runtime.Extensions.ControlDirectiveOptions right) -> bool
+static Nalix.Runtime.Handlers.DatagramTicketHandlers.HandleAsync(Nalix.Abstractions.Networking.Packets.IPacketContext<Nalix.Codec.ProtocolFrames.DatagramTicket!>! context) -> System.Threading.Tasks.ValueTask
 static Nalix.Runtime.Handlers.HandshakeHandlers.ConfigureContextPool(int maxCapacity, int preallocCount = 0) -> void
 static Nalix.Runtime.Handlers.HandshakeHandlers.HandleSessionInitAsync(Nalix.Abstractions.Networking.Packets.IPacketContext<Nalix.Codec.ProtocolFrames.SessionInit!>! context) -> System.Threading.Tasks.ValueTask
 static Nalix.Runtime.Handlers.HandshakeHandlers.HandleSessionProofAsync(Nalix.Abstractions.Networking.Packets.IPacketContext<Nalix.Codec.ProtocolFrames.SessionProof!>! context) -> System.Threading.Tasks.ValueTask

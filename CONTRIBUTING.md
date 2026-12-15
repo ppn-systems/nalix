@@ -32,7 +32,7 @@ This project and everyone participating in it is governed by the [Nalix Code of 
 
 | Tool | Version |
 | :--- | :--- |
-| [.NET SDK](https://dotnet.microsoft.com/download/dotnet/10.0) | 10.0+ |
+| [.NET SDK](https://dotnet.microsoft.com/download/dotnet/11.0) | 11.0+ (packages multi-target `.NET 10` and `.NET 11`) |
 | IDE | [Visual Studio 2026](https://visualstudio.microsoft.com/vs/) / [VS Code](https://code.visualstudio.com/) / [Rider](https://www.jetbrains.com/rider/) |
 | [Git](https://git-scm.com/) | Latest |
 
@@ -156,13 +156,15 @@ build(ci): align release-please changelog types
 
 We follow the [Microsoft C# Coding Conventions](https://docs.microsoft.com/en-us/dotnet/csharp/fundamentals/coding-style/coding-conventions) with additional guidelines:
 
-- Use **4 spaces** for indentation (no tabs).
-- Use `var` when the type is obvious; explicit type declarations otherwise.
+- Use **4 spaces** for indentation (no tabs) and Allman braces (`{` on a new line).
+- Always use **explicit type declarations** — never use `var` (target-typed `new()` is fine when the left-hand type is explicit).
+- Qualify instance methods, properties, and events with `this.` (`this.Property`, `this.Method()`), and **never** qualify fields (`_camelCase` for private instance, `s_camelCase` for private static, `t_camelCase` for `[ThreadStatic]`, `PascalCase` for `const`).
+- Use file-scoped namespaces matching the folder path.
 - Use expression-bodied members when appropriate.
 - Prefer pattern matching (`is`) over type checking and casting.
 - Keep methods short and focused on a single responsibility.
-- Write self-documenting code; avoid excessive comments.
-- Full formatting rules are codified in [`.editorconfig`](.editorconfig).
+- Write self-documenting code and XML documentation on all public APIs.
+- Full compiler-enforced rules are codified in [`.editorconfig`](.editorconfig).
 
 ### SOLID Principles
 
@@ -209,7 +211,7 @@ Pull requests and pushes to `master` must pass the `CI OK` check of the `CI` wor
 
 | Check | Description |
 | :--- | :--- |
-| Build | `src/Nalix.sln` and `extensions/*/*.sln` in Release for every target framework, analyzers on |
+| Build | `src/Nalix.sln` and `extensions/*/*.sln` in Release for every target framework, analyzers and `-warnaserror` on |
 | Tests | Every test project on Linux (with coverage uploaded to Codecov), the client-side ones also on Windows |
 | Workflow lint | `actionlint` over `.github/workflows` |
 

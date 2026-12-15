@@ -1,39 +1,40 @@
 #nullable enable
-abstract Nalix.SDK.Transport.TransportSession.ConnectAsync(string? host = null, ushort? port = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-abstract Nalix.SDK.Transport.TransportSession.DisconnectAsync() -> System.Threading.Tasks.Task!
-abstract Nalix.SDK.Transport.TransportSession.Dispose(bool disposing) -> void
-abstract Nalix.SDK.Transport.TransportSession.IsConnected.get -> bool
-abstract Nalix.SDK.Transport.TransportSession.OnConnected -> System.EventHandler?
-abstract Nalix.SDK.Transport.TransportSession.OnDisconnected -> System.EventHandler<System.Exception!>?
-abstract Nalix.SDK.Transport.TransportSession.OnError -> System.EventHandler<System.Exception!>?
-abstract Nalix.SDK.Transport.TransportSession.OnMessageReceived -> System.EventHandler<Nalix.Abstractions.IBufferLease!>?
-abstract Nalix.SDK.Transport.TransportSession.Options.get -> Nalix.SDK.Options.TransportOptions!
-abstract Nalix.SDK.Transport.TransportSession.ResetSequenceCounters() -> void
-abstract Nalix.SDK.Transport.TransportSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-abstract Nalix.SDK.Transport.TransportSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-abstract Nalix.SDK.Transport.TransportSession.SendAsync(System.ReadOnlyMemory<byte> payload, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-const Nalix.SDK.Options.RequestOptions.DefaultTimeoutMs = 5000 -> int
-const Nalix.SDK.Transport.TcpSession.HeaderSize = 2 -> int
+Nalix.SDK.DiagnosticsEvents
+Nalix.SDK.DiagnosticsEvents.Frames
+Nalix.SDK.DiagnosticsEvents.Handshake
+Nalix.SDK.DiagnosticsEvents.KeepAlive
+Nalix.SDK.DiagnosticsEvents.Reconnect
+Nalix.SDK.DiagnosticsEvents.Rekey
+Nalix.SDK.DiagnosticsEvents.Requests
+Nalix.SDK.DiagnosticsEvents.Resumption
+Nalix.SDK.DiagnosticsEvents.Session
+Nalix.SDK.DiagnosticsEvents.Subscriptions
 Nalix.SDK.Extensions.ProtocolStringExtensions
 Nalix.SDK.Extensions.SubscriptionExtensions
+Nalix.SDK.IThreadDispatcher
+Nalix.SDK.IThreadDispatcher.Post(System.Action! action) -> void
 Nalix.SDK.InlineDispatcher
 Nalix.SDK.InlineDispatcher.InlineDispatcher() -> void
 Nalix.SDK.InlineDispatcher.Post(System.Action! action) -> void
-Nalix.SDK.IThreadDispatcher
-Nalix.SDK.IThreadDispatcher.Post(System.Action! action) -> void
 Nalix.SDK.Options.RequestOptions
 Nalix.SDK.Options.RequestOptions.<Clone>$() -> Nalix.SDK.Options.RequestOptions!
-Nalix.SDK.Options.RequestOptions.Encrypt.get -> bool
+Nalix.SDK.Options.RequestOptions.DeadlineMs.get -> int
+Nalix.SDK.Options.RequestOptions.DeadlineMs.init -> void
+Nalix.SDK.Options.RequestOptions.Encrypt.get -> bool?
 Nalix.SDK.Options.RequestOptions.Encrypt.init -> void
 Nalix.SDK.Options.RequestOptions.Equals(Nalix.SDK.Options.RequestOptions? other) -> bool
 Nalix.SDK.Options.RequestOptions.RequestOptions() -> void
 Nalix.SDK.Options.RequestOptions.RetryCount.get -> int
 Nalix.SDK.Options.RequestOptions.RetryCount.init -> void
+Nalix.SDK.Options.RequestOptions.RetryDelayMs.get -> int
+Nalix.SDK.Options.RequestOptions.RetryDelayMs.init -> void
 Nalix.SDK.Options.RequestOptions.TimeoutMs.get -> int
 Nalix.SDK.Options.RequestOptions.TimeoutMs.init -> void
 Nalix.SDK.Options.RequestOptions.Validate() -> void
-Nalix.SDK.Options.RequestOptions.WithEncrypt(bool encrypt = true) -> Nalix.SDK.Options.RequestOptions!
+Nalix.SDK.Options.RequestOptions.WithDeadline(int ms) -> Nalix.SDK.Options.RequestOptions!
+Nalix.SDK.Options.RequestOptions.WithEncrypt(bool? encrypt = true) -> Nalix.SDK.Options.RequestOptions!
 Nalix.SDK.Options.RequestOptions.WithRetry(int count) -> Nalix.SDK.Options.RequestOptions!
+Nalix.SDK.Options.RequestOptions.WithRetryDelay(int ms) -> Nalix.SDK.Options.RequestOptions!
 Nalix.SDK.Options.RequestOptions.WithTimeout(int ms) -> Nalix.SDK.Options.RequestOptions!
 Nalix.SDK.Options.RequestOutcome<T>
 Nalix.SDK.Options.RequestOutcome<T>.Error.get -> System.Exception?
@@ -64,14 +65,16 @@ Nalix.SDK.Options.TransportOptions.CompressionThreshold.get -> int
 Nalix.SDK.Options.TransportOptions.CompressionThreshold.set -> void
 Nalix.SDK.Options.TransportOptions.ConnectTimeoutMillis.get -> int
 Nalix.SDK.Options.TransportOptions.ConnectTimeoutMillis.set -> void
+Nalix.SDK.Options.TransportOptions.Dispatcher.get -> Nalix.SDK.IThreadDispatcher?
+Nalix.SDK.Options.TransportOptions.Dispatcher.set -> void
+Nalix.SDK.Options.TransportOptions.EncryptRequestsByDefault.get -> bool
+Nalix.SDK.Options.TransportOptions.EncryptRequestsByDefault.set -> void
 Nalix.SDK.Options.TransportOptions.KeepAliveIntervalMillis.get -> int
 Nalix.SDK.Options.TransportOptions.KeepAliveIntervalMillis.set -> void
 Nalix.SDK.Options.TransportOptions.KeepAliveMissThreshold.get -> int
 Nalix.SDK.Options.TransportOptions.KeepAliveMissThreshold.set -> void
 Nalix.SDK.Options.TransportOptions.KeepAliveTimeoutMillis.get -> int
 Nalix.SDK.Options.TransportOptions.KeepAliveTimeoutMillis.set -> void
-Nalix.SDK.Options.TransportOptions.MaxUdpDatagramSize.get -> int
-Nalix.SDK.Options.TransportOptions.MaxUdpDatagramSize.set -> void
 Nalix.SDK.Options.TransportOptions.NoDelay.get -> bool
 Nalix.SDK.Options.TransportOptions.NoDelay.set -> void
 Nalix.SDK.Options.TransportOptions.PersistTofuKey.get -> bool
@@ -96,6 +99,8 @@ Nalix.SDK.Options.TransportOptions.TimeOffsetMs.get -> double
 Nalix.SDK.Options.TransportOptions.TimeOffsetMs.set -> void
 Nalix.SDK.Options.TransportOptions.TimeSyncEnabled.get -> bool
 Nalix.SDK.Options.TransportOptions.TimeSyncEnabled.set -> void
+Nalix.SDK.Options.TransportOptions.TofuKeyPersister.get -> System.Action<string!>?
+Nalix.SDK.Options.TransportOptions.TofuKeyPersister.set -> void
 Nalix.SDK.Options.TransportOptions.TransportOptions() -> void
 Nalix.SDK.Options.WebSocketTransportOptions
 Nalix.SDK.Options.WebSocketTransportOptions.MaxMessageSize.get -> int
@@ -108,7 +113,14 @@ Nalix.SDK.Options.WebSocketTransportOptions.UseTls.get -> bool
 Nalix.SDK.Options.WebSocketTransportOptions.UseTls.set -> void
 Nalix.SDK.Options.WebSocketTransportOptions.Validate() -> void
 Nalix.SDK.Options.WebSocketTransportOptions.WebSocketTransportOptions() -> void
+Nalix.SDK.SdkTelemetry
 Nalix.SDK.TimeSyncCalculator
+Nalix.SDK.Transport.DatagramSession
+Nalix.SDK.Transport.DatagramSession.DatagramSession(Nalix.SDK.Transport.TransportSession! stream) -> void
+Nalix.SDK.Transport.DatagramSession.EngineReport.get -> string?
+Nalix.SDK.Transport.DatagramSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod method, byte channel = 0, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Nalix.SDK.Transport.DatagramSession.SendWithReceiptAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod method = Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableOrdered, byte channel = 0) -> System.Threading.Tasks.Task<bool>!
+Nalix.SDK.Transport.DatagramSession.Ticket.get -> Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo?
 Nalix.SDK.Transport.Extensions.ChannelExtensions
 Nalix.SDK.Transport.Extensions.CipherExtensions
 Nalix.SDK.Transport.Extensions.CompositeSubscription
@@ -155,21 +167,26 @@ Nalix.SDK.Transport.ITransportSession.OnResumedAsync.get -> System.Func<System.T
 Nalix.SDK.Transport.ITransportSession.OnResumedAsync.set -> void
 Nalix.SDK.Transport.ITransportSession.Options.get -> Nalix.SDK.Options.TransportOptions!
 Nalix.SDK.Transport.ITransportSession.ResetSequenceCounters() -> void
-Nalix.SDK.Transport.ITransportSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.SDK.Transport.ITransportSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Nalix.SDK.Transport.ITransportSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.SDK.Transport.ITransportSession.SendAsync(System.ReadOnlyMemory<byte> payload, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.SDK.Transport.ITransportSession.State.get -> Nalix.SDK.Transport.SessionState!
 Nalix.SDK.Transport.ITransportSession.WaitUntilReadyAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.SDK.Transport.Rpc.RpcCall<TResponse>
 Nalix.SDK.Transport.Rpc.RpcCall<TResponse>.GetAwaiter() -> System.Runtime.CompilerServices.ValueTaskAwaiter<TResponse!>
 Nalix.SDK.Transport.Rpc.RpcCall<TResponse>.GetResponseAsync() -> System.Threading.Tasks.ValueTask<TResponse!>
+Nalix.SDK.Transport.Rpc.RpcCall<TResponse>.GetResponseAsync(System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<TResponse!>
 Nalix.SDK.Transport.Rpc.RpcCall<TResponse>.RpcCall() -> void
 Nalix.SDK.Transport.Rpc.RpcCall<TResponse>.RpcCall(Nalix.SDK.Transport.ITransportSession! session, Nalix.Abstractions.Networking.Packets.IPacket! request, Nalix.SDK.Options.RequestOptions? options = null) -> void
+Nalix.SDK.Transport.Rpc.RpcCall<TResponse>.RpcCall(Nalix.SDK.Transport.ITransportSession! session, Nalix.Abstractions.Networking.Packets.IPacket! request, Nalix.SDK.Options.RequestOptions? options, System.Func<TResponse!, bool>? predicate, System.Threading.CancellationToken ct) -> void
 Nalix.SDK.Transport.Rpc.RpcStream<TResponse>
 Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.GetAsyncEnumerator() -> System.Collections.Generic.IAsyncEnumerator<TResponse!>!
+Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.GetAsyncEnumerator(System.Threading.CancellationToken cancellationToken) -> System.Collections.Generic.IAsyncEnumerator<TResponse!>!
 Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.GetStreamAsync() -> System.Collections.Generic.IAsyncEnumerable<TResponse!>!
+Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.GetStreamAsync(System.Threading.CancellationToken ct) -> System.Collections.Generic.IAsyncEnumerable<TResponse!>!
 Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.RpcStream() -> void
 Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.RpcStream(Nalix.SDK.Transport.ITransportSession! session, Nalix.Abstractions.Networking.Packets.IPacket! request, Nalix.SDK.Options.RequestOptions? options = null) -> void
+Nalix.SDK.Transport.Rpc.RpcStream<TResponse>.RpcStream(Nalix.SDK.Transport.ITransportSession! session, Nalix.Abstractions.Networking.Packets.IPacket! request, Nalix.SDK.Options.RequestOptions? options, System.Func<TResponse!, bool>? predicate, System.Threading.CancellationToken ct) -> void
 Nalix.SDK.Transport.SessionState
 Nalix.SDK.Transport.SessionState.EncryptionEnabled.get -> bool
 Nalix.SDK.Transport.SessionState.EncryptionEnabled.set -> void
@@ -188,6 +205,7 @@ Nalix.SDK.Transport.TcpSession.Send(System.ReadOnlySpan<byte> data, bool encrypt
 Nalix.SDK.Transport.TcpSession.TcpSession(Nalix.SDK.Options.TransportOptions! options, Nalix.SDK.Transport.SessionState? state = null) -> void
 Nalix.SDK.Transport.TransportSession
 Nalix.SDK.Transport.TransportSession.Dispose() -> void
+Nalix.SDK.Transport.TransportSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
 Nalix.SDK.Transport.TransportSession.NextSequenceId() -> ushort
 Nalix.SDK.Transport.TransportSession.OnReady -> System.EventHandler?
 Nalix.SDK.Transport.TransportSession.OnReauthenticateAsync.get -> System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task!>?
@@ -198,22 +216,85 @@ Nalix.SDK.Transport.TransportSession.StampSequenceId(Nalix.Abstractions.Networki
 Nalix.SDK.Transport.TransportSession.State.get -> Nalix.SDK.Transport.SessionState!
 Nalix.SDK.Transport.TransportSession.TransportSession(Nalix.SDK.Transport.SessionState? state = null) -> void
 Nalix.SDK.Transport.TransportSession.WaitUntilReadyAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Nalix.SDK.Transport.UdpSession
-Nalix.SDK.Transport.UdpSession.OnMessageAsync -> System.Func<System.ReadOnlyMemory<byte>, System.Threading.Tasks.Task!>?
-Nalix.SDK.Transport.UdpSession.SessionToken.get -> ulong
-Nalix.SDK.Transport.UdpSession.SessionToken.set -> void
-Nalix.SDK.Transport.UdpSession.UdpSession(Nalix.SDK.Options.TransportOptions! options, Nalix.SDK.Transport.SessionState? state = null) -> void
 Nalix.SDK.Transport.WebSocketSession
 Nalix.SDK.Transport.WebSocketSession.OnMessageAsync -> System.Func<System.ReadOnlyMemory<byte>, System.Threading.Tasks.Task!>?
 Nalix.SDK.Transport.WebSocketSession.Send(System.ReadOnlySpan<byte> data, bool encrypt = true) -> void
 Nalix.SDK.Transport.WebSocketSession.WebSocketOptions.get -> Nalix.SDK.Options.WebSocketTransportOptions!
 Nalix.SDK.Transport.WebSocketSession.WebSocketSession(Nalix.SDK.Options.TransportOptions! options, Nalix.SDK.Options.WebSocketTransportOptions? webSocketOptions = null, Nalix.SDK.Transport.SessionState? state = null) -> void
+abstract Nalix.SDK.Transport.TransportSession.ConnectAsync(string? host = null, ushort? port = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+abstract Nalix.SDK.Transport.TransportSession.DisconnectAsync() -> System.Threading.Tasks.Task!
+abstract Nalix.SDK.Transport.TransportSession.Dispose(bool disposing) -> void
+abstract Nalix.SDK.Transport.TransportSession.IsConnected.get -> bool
+abstract Nalix.SDK.Transport.TransportSession.OnConnected -> System.EventHandler?
+abstract Nalix.SDK.Transport.TransportSession.OnDisconnected -> System.EventHandler<System.Exception!>?
+abstract Nalix.SDK.Transport.TransportSession.OnError -> System.EventHandler<System.Exception!>?
+abstract Nalix.SDK.Transport.TransportSession.OnMessageReceived -> System.EventHandler<Nalix.Abstractions.IBufferLease!>?
+abstract Nalix.SDK.Transport.TransportSession.Options.get -> Nalix.SDK.Options.TransportOptions!
+abstract Nalix.SDK.Transport.TransportSession.ResetSequenceCounters() -> void
+abstract Nalix.SDK.Transport.TransportSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+abstract Nalix.SDK.Transport.TransportSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+abstract Nalix.SDK.Transport.TransportSession.SendAsync(System.ReadOnlyMemory<byte> payload, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+const Nalix.SDK.DiagnosticsEvents.Frames.Received = "Frames.Received" -> string!
+const Nalix.SDK.DiagnosticsEvents.Frames.ReplayRejected = "Frames.ReplayRejected" -> string!
+const Nalix.SDK.DiagnosticsEvents.Frames.Sent = "Frames.Sent" -> string!
+const Nalix.SDK.DiagnosticsEvents.Handshake.Completed = "Handshake.Completed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Handshake.Failed = "Handshake.Failed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Handshake.ProofInvalid = "Handshake.ProofInvalid" -> string!
+const Nalix.SDK.DiagnosticsEvents.Handshake.ProofOfWorkRequested = "Handshake.ProofOfWorkRequested" -> string!
+const Nalix.SDK.DiagnosticsEvents.Handshake.Started = "Handshake.Started" -> string!
+const Nalix.SDK.DiagnosticsEvents.Handshake.TofuNotPersisted = "Handshake.TofuNotPersisted" -> string!
+const Nalix.SDK.DiagnosticsEvents.Handshake.TofuPersisted = "Handshake.TofuPersisted" -> string!
+const Nalix.SDK.DiagnosticsEvents.Handshake.TofuTrusted = "Handshake.TofuTrusted" -> string!
+const Nalix.SDK.DiagnosticsEvents.KeepAlive.Failed = "KeepAlive.Failed" -> string!
+const Nalix.SDK.DiagnosticsEvents.KeepAlive.Missed = "KeepAlive.Missed" -> string!
+const Nalix.SDK.DiagnosticsEvents.ListenerName = "SDK" -> string!
+const Nalix.SDK.DiagnosticsEvents.Reconnect.AttemptFailed = "Reconnect.AttemptFailed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Reconnect.GaveUp = "Reconnect.GaveUp" -> string!
+const Nalix.SDK.DiagnosticsEvents.Reconnect.Scheduled = "Reconnect.Scheduled" -> string!
+const Nalix.SDK.DiagnosticsEvents.Reconnect.Succeeded = "Reconnect.Succeeded" -> string!
+const Nalix.SDK.DiagnosticsEvents.Rekey.Completed = "Rekey.Completed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Rekey.Failed = "Rekey.Failed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Rekey.Started = "Rekey.Started" -> string!
+const Nalix.SDK.DiagnosticsEvents.Requests.Failed = "Requests.Failed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Requests.InboundFrameFailed = "Requests.InboundFrameFailed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Requests.Retrying = "Requests.Retrying" -> string!
+const Nalix.SDK.DiagnosticsEvents.Resumption.Declined = "Resumption.Declined" -> string!
+const Nalix.SDK.DiagnosticsEvents.Resumption.Failed = "Resumption.Failed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Resumption.Fallback = "Resumption.Fallback" -> string!
+const Nalix.SDK.DiagnosticsEvents.Resumption.ProofInvalid = "Resumption.ProofInvalid" -> string!
+const Nalix.SDK.DiagnosticsEvents.Resumption.Resumed = "Resumption.Resumed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Session.ConnectFailed = "Session.ConnectFailed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Session.Connected = "Session.Connected" -> string!
+const Nalix.SDK.DiagnosticsEvents.Session.Connecting = "Session.Connecting" -> string!
+const Nalix.SDK.DiagnosticsEvents.Session.Disconnected = "Session.Disconnected" -> string!
+const Nalix.SDK.DiagnosticsEvents.Session.TransportError = "Session.TransportError" -> string!
+const Nalix.SDK.DiagnosticsEvents.Subscriptions.DisposeFailed = "Subscriptions.DisposeFailed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Subscriptions.HandlerCanceled = "Subscriptions.HandlerCanceled" -> string!
+const Nalix.SDK.DiagnosticsEvents.Subscriptions.HandlerFailed = "Subscriptions.HandlerFailed" -> string!
+const Nalix.SDK.DiagnosticsEvents.Subscriptions.UnexpectedPacket = "Subscriptions.UnexpectedPacket" -> string!
+const Nalix.SDK.Options.RequestOptions.DefaultTimeoutMs = 5000 -> int
+const Nalix.SDK.SdkTelemetry.ActivitySourceName = "Nalix.SDK" -> string!
+const Nalix.SDK.SdkTelemetry.MeterName = "Nalix.SDK" -> string!
+const Nalix.SDK.Transport.TcpSession.HeaderSize = 2 -> int
 override Nalix.SDK.Options.RequestOptions.Equals(object? obj) -> bool
 override Nalix.SDK.Options.RequestOptions.GetHashCode() -> int
 override Nalix.SDK.Options.RequestOptions.ToString() -> string!
+override Nalix.SDK.Transport.DatagramSession.ConnectAsync(string? host = null, ushort? port = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+override Nalix.SDK.Transport.DatagramSession.DisconnectAsync() -> System.Threading.Tasks.Task!
+override Nalix.SDK.Transport.DatagramSession.IsConnected.get -> bool
+override Nalix.SDK.Transport.DatagramSession.OnConnected -> System.EventHandler?
+override Nalix.SDK.Transport.DatagramSession.OnDisconnected -> System.EventHandler<System.Exception!>?
+override Nalix.SDK.Transport.DatagramSession.OnError -> System.EventHandler<System.Exception!>?
+override Nalix.SDK.Transport.DatagramSession.OnMessageReceived -> System.EventHandler<Nalix.Abstractions.IBufferLease!>?
+override Nalix.SDK.Transport.DatagramSession.Options.get -> Nalix.SDK.Options.TransportOptions!
+override Nalix.SDK.Transport.DatagramSession.ResetSequenceCounters() -> void
+override Nalix.SDK.Transport.DatagramSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+override Nalix.SDK.Transport.DatagramSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+override Nalix.SDK.Transport.DatagramSession.SendAsync(System.ReadOnlyMemory<byte> payload, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.TcpSession.ConnectAsync(string? host = null, ushort? port = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.TcpSession.DisconnectAsync() -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.TcpSession.Dispose(bool disposing) -> void
+override Nalix.SDK.Transport.TcpSession.DisposeAsyncCore() -> System.Threading.Tasks.ValueTask
 override Nalix.SDK.Transport.TcpSession.IsConnected.get -> bool
 override Nalix.SDK.Transport.TcpSession.OnConnected -> System.EventHandler?
 override Nalix.SDK.Transport.TcpSession.OnDisconnected -> System.EventHandler<System.Exception!>?
@@ -221,25 +302,13 @@ override Nalix.SDK.Transport.TcpSession.OnError -> System.EventHandler<System.Ex
 override Nalix.SDK.Transport.TcpSession.OnMessageReceived -> System.EventHandler<Nalix.Abstractions.IBufferLease!>?
 override Nalix.SDK.Transport.TcpSession.Options.get -> Nalix.SDK.Options.TransportOptions!
 override Nalix.SDK.Transport.TcpSession.ResetSequenceCounters() -> void
-override Nalix.SDK.Transport.TcpSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.TcpSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+override Nalix.SDK.Transport.TcpSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.TcpSession.SendAsync(System.ReadOnlyMemory<byte> payload, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-override Nalix.SDK.Transport.UdpSession.ConnectAsync(string? host = null, ushort? port = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-override Nalix.SDK.Transport.UdpSession.DisconnectAsync() -> System.Threading.Tasks.Task!
-override Nalix.SDK.Transport.UdpSession.Dispose(bool disposing) -> void
-override Nalix.SDK.Transport.UdpSession.IsConnected.get -> bool
-override Nalix.SDK.Transport.UdpSession.OnConnected -> System.EventHandler?
-override Nalix.SDK.Transport.UdpSession.OnDisconnected -> System.EventHandler<System.Exception!>?
-override Nalix.SDK.Transport.UdpSession.OnError -> System.EventHandler<System.Exception!>?
-override Nalix.SDK.Transport.UdpSession.OnMessageReceived -> System.EventHandler<Nalix.Abstractions.IBufferLease!>?
-override Nalix.SDK.Transport.UdpSession.Options.get -> Nalix.SDK.Options.TransportOptions!
-override Nalix.SDK.Transport.UdpSession.ResetSequenceCounters() -> void
-override Nalix.SDK.Transport.UdpSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-override Nalix.SDK.Transport.UdpSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-override Nalix.SDK.Transport.UdpSession.SendAsync(System.ReadOnlyMemory<byte> payload, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.WebSocketSession.ConnectAsync(string? host = null, ushort? port = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.WebSocketSession.DisconnectAsync() -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.WebSocketSession.Dispose(bool disposing) -> void
+override Nalix.SDK.Transport.WebSocketSession.DisposeAsyncCore() -> System.Threading.Tasks.ValueTask
 override Nalix.SDK.Transport.WebSocketSession.IsConnected.get -> bool
 override Nalix.SDK.Transport.WebSocketSession.OnConnected -> System.EventHandler?
 override Nalix.SDK.Transport.WebSocketSession.OnDisconnected -> System.EventHandler<System.Exception!>?
@@ -247,9 +316,10 @@ override Nalix.SDK.Transport.WebSocketSession.OnError -> System.EventHandler<Sys
 override Nalix.SDK.Transport.WebSocketSession.OnMessageReceived -> System.EventHandler<Nalix.Abstractions.IBufferLease!>?
 override Nalix.SDK.Transport.WebSocketSession.Options.get -> Nalix.SDK.Options.TransportOptions!
 override Nalix.SDK.Transport.WebSocketSession.ResetSequenceCounters() -> void
-override Nalix.SDK.Transport.WebSocketSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.WebSocketSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+override Nalix.SDK.Transport.WebSocketSession.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 override Nalix.SDK.Transport.WebSocketSession.SendAsync(System.ReadOnlyMemory<byte> payload, bool? encrypt = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Nalix.SDK.DiagnosticsEvents.Write<T>(string! name, T payload) -> void
 static Nalix.SDK.Extensions.ProtocolStringExtensions.ToDisplayString(this Nalix.Abstractions.Networking.Protocols.ProtocolAdvice advice) -> string!
 static Nalix.SDK.Extensions.ProtocolStringExtensions.ToDisplayString(this Nalix.Abstractions.Networking.Protocols.ProtocolReason reason) -> string!
 static Nalix.SDK.Extensions.SubscriptionExtensions.SubscribeTemp(this Nalix.SDK.Transport.TransportSession! this, System.EventHandler<Nalix.Abstractions.IBufferLease!>! onMessageReceived, System.EventHandler<System.Exception!>! onDisconnected) -> System.IDisposable!
@@ -287,9 +357,14 @@ static Nalix.SDK.Transport.Extensions.StreamExtensions.StreamIntoAsync<TResponse
 static Nalix.SDK.Transport.Extensions.TimeSyncExtensions.NewTimeSync(this Nalix.SDK.Transport.ITransportSession! _, Nalix.Abstractions.Networking.Protocols.ControlType type) -> Nalix.SDK.Transport.Extensions.TimeSyncExtensions.TimeSyncBuilder
 static Nalix.SDK.Transport.Extensions.TimeSyncExtensions.SyncTimeAsync(this Nalix.SDK.Transport.ITransportSession! session, int timeoutMs = 5000, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(double RttMs, double AdjustedMs)>
 static Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions.On(this Nalix.SDK.Transport.ITransportSession! client, System.Func<Nalix.Abstractions.Networking.Packets.IPacket!, bool>! predicate, System.Action<Nalix.Abstractions.Networking.Packets.IPacket!>! handler) -> System.IDisposable!
+static Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions.On(this Nalix.SDK.Transport.ITransportSession! client, System.Func<Nalix.Abstractions.Networking.Packets.IPacket!, bool>! predicate, System.Func<Nalix.Abstractions.Networking.Packets.IPacket!, System.Threading.Tasks.Task!>! handler) -> System.IDisposable!
 static Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions.On<TPacket>(this Nalix.SDK.Transport.ITransportSession! client, System.Action<TPacket!>! handler, bool disposeAfter = true) -> System.IDisposable!
+static Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions.On<TPacket>(this Nalix.SDK.Transport.ITransportSession! client, System.Func<TPacket!, System.Threading.Tasks.Task!>! handler) -> System.IDisposable!
 static Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions.OnExact<TPacket>(this Nalix.SDK.Transport.ITransportSession! client, System.Action<TPacket!>! handler) -> System.IDisposable!
 static Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions.OnOnce<TPacket>(this Nalix.SDK.Transport.ITransportSession! client, System.Func<TPacket!, bool>! predicate, System.Action<TPacket!>! handler, bool disposeAfter = true) -> System.IDisposable!
 static Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions.Subscribe(this Nalix.SDK.Transport.ITransportSession! _, params System.IDisposable![]! subs) -> Nalix.SDK.Transport.Extensions.CompositeSubscription!
 static Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions.SubscribeTemp<TPacket>(this Nalix.SDK.Transport.ITransportSession! client, System.Action<TPacket!>! onMessage, System.Action<System.Exception!>? onDisconnected = null) -> System.IDisposable!
 static Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions.SubscribeTemp<TPacket>(this Nalix.SDK.Transport.ITransportSession! client, System.Func<TPacket!, bool>! predicate, System.Action<TPacket!>! onMessage, System.Action<System.Exception!>? onDisconnected = null) -> System.IDisposable!
+static readonly Nalix.SDK.DiagnosticsEvents.Source -> System.Diagnostics.DiagnosticListener!
+virtual Nalix.SDK.Transport.TransportSession.DisposeAsyncCore() -> System.Threading.Tasks.ValueTask
+virtual Nalix.SDK.Transport.WebSocketSession.ResolveDialEndpointAsync(string! host, ushort port, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<System.Net.IPEndPoint?>

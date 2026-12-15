@@ -179,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           for solution in src/Nalix.sln extensions/*/*.sln; do
-            dotnet build "$solution" -c Release -m
+            dotnet build "$solution" -c Release -m -warnaserror
           done
 
       - name: Write the pass marker

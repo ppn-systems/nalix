@@ -1,39 +1,4 @@
 #nullable enable
-const Nalix.Framework.DiagnosticsEvents.Injection.Failure = "Injection.Failure" -> string!
-const Nalix.Framework.DiagnosticsEvents.Injection.Registered = "Injection.Registered" -> string!
-const Nalix.Framework.DiagnosticsEvents.Injection.Resolved = "Injection.Resolved" -> string!
-const Nalix.Framework.DiagnosticsEvents.ListenerName = "Framework" -> string!
-const Nalix.Framework.DiagnosticsEvents.Memory.BufferAllocated = "Memory.BufferAllocated" -> string!
-const Nalix.Framework.DiagnosticsEvents.Memory.BufferReleased = "Memory.BufferReleased" -> string!
-const Nalix.Framework.DiagnosticsEvents.Memory.PoolExpanded = "Memory.PoolExpanded" -> string!
-const Nalix.Framework.DiagnosticsEvents.Memory.PoolFailure = "Memory.PoolFailure" -> string!
-const Nalix.Framework.DiagnosticsEvents.Memory.PoolReturned = "Memory.PoolReturned" -> string!
-const Nalix.Framework.DiagnosticsEvents.Memory.PoolTrimmed = "Memory.PoolTrimmed" -> string!
-const Nalix.Framework.DiagnosticsEvents.Memory.SentinelWarning = "Memory.SentinelWarning" -> string!
-const Nalix.Framework.DiagnosticsEvents.Tasks.Cancelled = "Tasks.WorkerCancelled" -> string!
-const Nalix.Framework.DiagnosticsEvents.Tasks.Completed = "Tasks.WorkerCompleted" -> string!
-const Nalix.Framework.DiagnosticsEvents.Tasks.Dispatcher = "Tasks.Dispatcher" -> string!
-const Nalix.Framework.DiagnosticsEvents.Tasks.Disposed = "Tasks.WorkerDisposed" -> string!
-const Nalix.Framework.DiagnosticsEvents.Tasks.Failed = "Tasks.WorkerFailed" -> string!
-const Nalix.Framework.DiagnosticsEvents.Tasks.RecurringExecuted = "Tasks.RecurringExecuted" -> string!
-const Nalix.Framework.DiagnosticsEvents.Tasks.Started = "Tasks.WorkerStarted" -> string!
-const Nalix.Framework.Identifiers.Snowflake.Size = 8 -> int
-const Nalix.Framework.Memory.Pools.ObjectPool.DefaultMaxSize = 1024 -> int
-const Nalix.Framework.Tasks.TaskNaming.Tags.Accept = "accept" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Cleanup = "cleanup" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Dispatch = "dispatch" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Logging = "log" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Net = "net" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Process = "proc" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Proxy = "proxy" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Service = "service" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Sync = "sync" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Tcp = "tcp" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Time = "time" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Udp = "udp" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.WebSocket = "ws" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Wheel = "wheel" -> string!
-const Nalix.Framework.Tasks.TaskNaming.Tags.Worker = "worker" -> string!
 Nalix.Framework.DiagnosticsEvents
 Nalix.Framework.DiagnosticsEvents.Injection
 Nalix.Framework.DiagnosticsEvents.Memory
@@ -103,10 +68,10 @@ Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.Remove(System.Collections
 Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.Remove(TKey key) -> bool
 Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.ResetForPool() -> void
 Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.Return() -> void
-Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.this[TKey key].get -> TValue
-Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.this[TKey key].set -> void
 Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.TryGetValue(TKey key, out TValue value) -> bool
 Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.Values.get -> System.Collections.Generic.ICollection<TValue>!
+Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.this[TKey key].get -> TValue
+Nalix.Framework.Memory.Objects.ObjectMap<TKey, TValue>.this[TKey key].set -> void
 Nalix.Framework.Memory.Objects.ObjectPoolManager
 Nalix.Framework.Memory.Objects.ObjectPoolManager.CacheHitRate.get -> double
 Nalix.Framework.Memory.Objects.ObjectPoolManager.ClearAllPools() -> int
@@ -114,8 +79,8 @@ Nalix.Framework.Memory.Objects.ObjectPoolManager.ClearPool<T>() -> int
 Nalix.Framework.Memory.Objects.ObjectPoolManager.Dispose() -> void
 Nalix.Framework.Memory.Objects.ObjectPoolManager.GenerateReport() -> string!
 Nalix.Framework.Memory.Objects.ObjectPoolManager.Get<T>() -> T
-Nalix.Framework.Memory.Objects.ObjectPoolManager.GetTypedPool<T>() -> Nalix.Framework.Memory.Objects.TypedObjectPool<T>!
 Nalix.Framework.Memory.Objects.ObjectPoolManager.GetTypeInfo<T>() -> System.Collections.Generic.Dictionary<string!, object!>!
+Nalix.Framework.Memory.Objects.ObjectPoolManager.GetTypedPool<T>() -> Nalix.Framework.Memory.Objects.TypedObjectPool<T>!
 Nalix.Framework.Memory.Objects.ObjectPoolManager.ObjectPoolManager() -> void
 Nalix.Framework.Memory.Objects.ObjectPoolManager.ObjectPoolManager(Nalix.Framework.Options.ObjectPoolOptions! config) -> void
 Nalix.Framework.Memory.Objects.ObjectPoolManager.PeakPoolCount.get -> int
@@ -211,8 +176,6 @@ Nalix.Framework.Options.ObjectPoolOptions.EnableDiagnostics.get -> bool
 Nalix.Framework.Options.ObjectPoolOptions.EnableDiagnostics.set -> void
 Nalix.Framework.Options.ObjectPoolOptions.EnableLeakDetection.get -> bool
 Nalix.Framework.Options.ObjectPoolOptions.EnableLeakDetection.set -> void
-Nalix.Framework.Options.ObjectPoolOptions.EnableMetrics.get -> bool
-Nalix.Framework.Options.ObjectPoolOptions.EnableMetrics.set -> void
 Nalix.Framework.Options.ObjectPoolOptions.EnableObjectTrimming.get -> bool
 Nalix.Framework.Options.ObjectPoolOptions.EnableObjectTrimming.set -> void
 Nalix.Framework.Options.ObjectPoolOptions.HotHitRateThreshold.get -> double
@@ -287,12 +250,12 @@ Nalix.Framework.Options.WorkerOptions.IdType.get -> Nalix.Abstractions.Identity.
 Nalix.Framework.Options.WorkerOptions.IdType.set -> void
 Nalix.Framework.Options.WorkerOptions.MachineId.get -> ushort
 Nalix.Framework.Options.WorkerOptions.MachineId.set -> void
+Nalix.Framework.Options.WorkerOptions.OSPriority.get -> System.Threading.ThreadPriority?
+Nalix.Framework.Options.WorkerOptions.OSPriority.set -> void
 Nalix.Framework.Options.WorkerOptions.OnCompleted.get -> System.Action<Nalix.Abstractions.Concurrency.IWorkerHandle!>?
 Nalix.Framework.Options.WorkerOptions.OnCompleted.set -> void
 Nalix.Framework.Options.WorkerOptions.OnFailed.get -> System.Action<Nalix.Abstractions.Concurrency.IWorkerHandle!, System.Exception!>?
 Nalix.Framework.Options.WorkerOptions.OnFailed.set -> void
-Nalix.Framework.Options.WorkerOptions.OSPriority.get -> System.Threading.ThreadPriority?
-Nalix.Framework.Options.WorkerOptions.OSPriority.set -> void
 Nalix.Framework.Options.WorkerOptions.Priority.get -> Nalix.Abstractions.Concurrency.WorkerPriority
 Nalix.Framework.Options.WorkerOptions.Priority.set -> void
 Nalix.Framework.Options.WorkerOptions.ProcessorAffinity.get -> int?
@@ -348,6 +311,41 @@ Nalix.Framework.Tasks.TaskManager.WriteReportData(System.Text.Json.Utf8JsonWrite
 Nalix.Framework.Tasks.TaskNaming
 Nalix.Framework.Tasks.TaskNaming.Recurring
 Nalix.Framework.Tasks.TaskNaming.Tags
+const Nalix.Framework.DiagnosticsEvents.Injection.Failure = "Injection.Failure" -> string!
+const Nalix.Framework.DiagnosticsEvents.Injection.Registered = "Injection.Registered" -> string!
+const Nalix.Framework.DiagnosticsEvents.Injection.Resolved = "Injection.Resolved" -> string!
+const Nalix.Framework.DiagnosticsEvents.ListenerName = "Framework" -> string!
+const Nalix.Framework.DiagnosticsEvents.Memory.BufferAllocated = "Memory.BufferAllocated" -> string!
+const Nalix.Framework.DiagnosticsEvents.Memory.BufferReleased = "Memory.BufferReleased" -> string!
+const Nalix.Framework.DiagnosticsEvents.Memory.PoolExpanded = "Memory.PoolExpanded" -> string!
+const Nalix.Framework.DiagnosticsEvents.Memory.PoolFailure = "Memory.PoolFailure" -> string!
+const Nalix.Framework.DiagnosticsEvents.Memory.PoolReturned = "Memory.PoolReturned" -> string!
+const Nalix.Framework.DiagnosticsEvents.Memory.PoolTrimmed = "Memory.PoolTrimmed" -> string!
+const Nalix.Framework.DiagnosticsEvents.Memory.SentinelWarning = "Memory.SentinelWarning" -> string!
+const Nalix.Framework.DiagnosticsEvents.Tasks.Cancelled = "Tasks.WorkerCancelled" -> string!
+const Nalix.Framework.DiagnosticsEvents.Tasks.Completed = "Tasks.WorkerCompleted" -> string!
+const Nalix.Framework.DiagnosticsEvents.Tasks.Dispatcher = "Tasks.Dispatcher" -> string!
+const Nalix.Framework.DiagnosticsEvents.Tasks.Disposed = "Tasks.WorkerDisposed" -> string!
+const Nalix.Framework.DiagnosticsEvents.Tasks.Failed = "Tasks.WorkerFailed" -> string!
+const Nalix.Framework.DiagnosticsEvents.Tasks.RecurringExecuted = "Tasks.RecurringExecuted" -> string!
+const Nalix.Framework.DiagnosticsEvents.Tasks.Started = "Tasks.WorkerStarted" -> string!
+const Nalix.Framework.Identifiers.Snowflake.Size = 8 -> int
+const Nalix.Framework.Memory.Pools.ObjectPool.DefaultMaxSize = 1024 -> int
+const Nalix.Framework.Tasks.TaskNaming.Tags.Accept = "accept" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Cleanup = "cleanup" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Datagram = "dgram" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Dispatch = "dispatch" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Logging = "log" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Net = "net" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Process = "proc" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Proxy = "proxy" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Service = "service" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Sync = "sync" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Tcp = "tcp" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Time = "time" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.WebSocket = "ws" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Wheel = "wheel" -> string!
+const Nalix.Framework.Tasks.TaskNaming.Tags.Worker = "worker" -> string!
 override Nalix.Framework.Identifiers.Snowflake.Equals(object? obj) -> bool
 override Nalix.Framework.Identifiers.Snowflake.GetHashCode() -> int
 override Nalix.Framework.Identifiers.Snowflake.ToString() -> string!
@@ -367,20 +365,20 @@ static Nalix.Framework.Extensions.TaskExtensions.LinkCancellation<T>(this System
 static Nalix.Framework.Extensions.TaskExtensions.WithTimeout<T>(this System.Threading.Tasks.Task<T>! this, int msTimeout) -> System.Threading.Tasks.Task<T?>!
 static Nalix.Framework.Identifiers.Snowflake.Compare(Nalix.Framework.Identifiers.Snowflake a, Nalix.Framework.Identifiers.Snowflake b) -> int
 static Nalix.Framework.Identifiers.Snowflake.Equals(Nalix.Framework.Identifiers.Snowflake a, Nalix.Framework.Identifiers.Snowflake b) -> bool
-static Nalix.Framework.Identifiers.Snowflake.FromBytes(byte[]! bytes) -> Nalix.Framework.Identifiers.Snowflake
 static Nalix.Framework.Identifiers.Snowflake.FromBytes(System.ReadOnlySpan<byte> bytes) -> Nalix.Framework.Identifiers.Snowflake
+static Nalix.Framework.Identifiers.Snowflake.FromBytes(byte[]! bytes) -> Nalix.Framework.Identifiers.Snowflake
 static Nalix.Framework.Identifiers.Snowflake.FromUInt64(ulong combined) -> Nalix.Framework.Identifiers.Snowflake
 static Nalix.Framework.Identifiers.Snowflake.NewId(Nalix.Abstractions.Identity.SnowflakeType type) -> Nalix.Framework.Identifiers.Snowflake
 static Nalix.Framework.Identifiers.Snowflake.NewId(Nalix.Abstractions.Identity.SnowflakeType type, ushort machineId = 1) -> Nalix.Framework.Identifiers.Snowflake
 static Nalix.Framework.Identifiers.Snowflake.NewId(uint value, ushort machineId, Nalix.Abstractions.Identity.SnowflakeType type) -> Nalix.Framework.Identifiers.Snowflake
 static Nalix.Framework.Identifiers.Snowflake.NewId(ulong value) -> Nalix.Framework.Identifiers.Snowflake
+static Nalix.Framework.Identifiers.Snowflake.TryParse(string? s, out Nalix.Framework.Identifiers.Snowflake result) -> bool
 static Nalix.Framework.Identifiers.Snowflake.operator !=(Nalix.Framework.Identifiers.Snowflake left, Nalix.Framework.Identifiers.Snowflake right) -> bool
 static Nalix.Framework.Identifiers.Snowflake.operator <(Nalix.Framework.Identifiers.Snowflake a, Nalix.Framework.Identifiers.Snowflake b) -> bool
 static Nalix.Framework.Identifiers.Snowflake.operator <=(Nalix.Framework.Identifiers.Snowflake a, Nalix.Framework.Identifiers.Snowflake b) -> bool
 static Nalix.Framework.Identifiers.Snowflake.operator ==(Nalix.Framework.Identifiers.Snowflake left, Nalix.Framework.Identifiers.Snowflake right) -> bool
 static Nalix.Framework.Identifiers.Snowflake.operator >(Nalix.Framework.Identifiers.Snowflake a, Nalix.Framework.Identifiers.Snowflake b) -> bool
 static Nalix.Framework.Identifiers.Snowflake.operator >=(Nalix.Framework.Identifiers.Snowflake a, Nalix.Framework.Identifiers.Snowflake b) -> bool
-static Nalix.Framework.Identifiers.Snowflake.TryParse(string? s, out Nalix.Framework.Identifiers.Snowflake result) -> bool
 static Nalix.Framework.Injection.DI.Singleton.Clear() -> void
 static Nalix.Framework.Injection.DI.Singleton.Dispose() -> void
 static Nalix.Framework.Injection.DI.Singleton.IsDisposing.get -> bool

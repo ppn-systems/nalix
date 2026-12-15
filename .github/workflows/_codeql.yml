@@ -1,8 +1,9 @@
 name: "Security: CodeQL Analysis"
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  ShouldUnsetParentConfigurationAndPlatform: false
 
-# Analyzes the shipped code (src/ and the analyzers built into it), not the tests: only changes to those, or to
+# Analyzes the shipped code (src/, extensions/, and the analyzers built into them): only changes to those, or to
 # the shared build files, start it on a push or PR; the weekly schedule covers everything else.
 on:
   push:
@@ -10,6 +11,7 @@ on:
     paths:
       - "src/**"
       - "analyzers/**"
+      - "extensions/*/src/**"
       - "*.props"
       - "*.targets"
       - "global.json"
@@ -19,6 +21,7 @@ on:
     paths:
       - "src/**"
       - "analyzers/**"
+      - "extensions/*/src/**"
       - "*.props"
       - "*.targets"
       - "global.json"
@@ -55,7 +58,9 @@ jobs:
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4.39.6
@@ -63,13 +68,15 @@ jobs:
           languages: csharp
           build-mode: manual
 
-      - name: Restore & build source
+      - name: Restore & build source and extensions
+        shell: bash
         run: |
-          dotnet restore src/Nalix.sln
-          dotnet build src/Nalix.sln \
-            --configuration Release \
-            --no-restore \
-            /p:UseSharedCompilation=false
+          set -euo pipefail
+          for solution in src/Nalix.sln extensions/*/*.sln; do
+            dotnet build "$solution" \
+              --configuration Release \
+              /p:UseSharedCompilation=false
+          done
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@v4.39.6

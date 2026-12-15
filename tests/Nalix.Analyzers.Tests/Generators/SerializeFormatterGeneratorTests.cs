@@ -438,6 +438,33 @@ public sealed class SerializeFormatterGeneratorTests
         Assert.DoesNotContain("this[", text, global::System.StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Generate_WhenClassHasCreateAndReadOnlyProperty_EmitsWarningFreeFormatter()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            [GenerateFormatter]
+            public sealed class ComputedMemberDto
+            {
+                public static ComputedMemberDto Create() => new();
+
+                [SerializeOrder(0)]
+                public int A { get; set; }
+
+                public int Computed => this.A * 2;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        Assert.Empty(result.OutputCompilation.GetDiagnostics().Where(static d => d.Id == "CS8603"));
+    }
+
     private static string DeserializeBody(GeneratorDriverHarness.Result result, string formatterName)
     {
         string text = result.GeneratedSources.Single(s => s.HintName.Contains(formatterName)).Text;

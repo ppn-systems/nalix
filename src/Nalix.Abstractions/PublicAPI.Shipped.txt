@@ -1,19 +1,11 @@
 #nullable enable
-const Nalix.Abstractions.Networking.Packets.PacketConstants.CompressionThreshold = 256 -> short
-const Nalix.Abstractions.Networking.Packets.PacketConstants.HeaderSize = 6 -> byte
-const Nalix.Abstractions.Networking.Packets.PacketConstants.HeapAllocLimit = 1024 -> short
-const Nalix.Abstractions.Networking.Packets.PacketConstants.StackAllocLimit = 512 -> short
-const Nalix.Abstractions.Primitives.Bytes32.Size = 32 -> int
-const Nalix.Abstractions.Primitives.PacketHeader.Size = 6 -> int
-const Nalix.Abstractions.Serialization.SerializerBounds.MaxArray = 1048576 -> int
-const Nalix.Abstractions.Serialization.SerializerBounds.MaxString = 1048576 -> int
-const Nalix.Abstractions.Serialization.SerializerBounds.Null = -1 -> int
 Nalix.Abstractions.AttributeKey
 Nalix.Abstractions.AttributeKey.AttributeKey() -> void
 Nalix.Abstractions.AttributeKey.AttributeKey(ulong hash, string? name = null) -> void
 Nalix.Abstractions.AttributeKey.Equals(Nalix.Abstractions.AttributeKey other) -> bool
 Nalix.Abstractions.BorrowedAttribute
 Nalix.Abstractions.BorrowedAttribute.BorrowedAttribute() -> void
+Nalix.Abstractions.BufferLeaseExtensions
 Nalix.Abstractions.Concurrency.IRecurringHandle
 Nalix.Abstractions.Concurrency.IRecurringHandle.ConsecutiveFailures.get -> int
 Nalix.Abstractions.Concurrency.IRecurringHandle.Interval.get -> System.TimeSpan
@@ -84,10 +76,10 @@ Nalix.Abstractions.Concurrency.IWorkerOptions.IdType.get -> Nalix.Abstractions.I
 Nalix.Abstractions.Concurrency.IWorkerOptions.IdType.set -> void
 Nalix.Abstractions.Concurrency.IWorkerOptions.MachineId.get -> ushort
 Nalix.Abstractions.Concurrency.IWorkerOptions.MachineId.set -> void
-Nalix.Abstractions.Concurrency.IWorkerOptions.OnCompleted.get -> System.Action<Nalix.Abstractions.Concurrency.IWorkerHandle!>?
-Nalix.Abstractions.Concurrency.IWorkerOptions.OnFailed.get -> System.Action<Nalix.Abstractions.Concurrency.IWorkerHandle!, System.Exception!>?
 Nalix.Abstractions.Concurrency.IWorkerOptions.OSPriority.get -> System.Threading.ThreadPriority?
 Nalix.Abstractions.Concurrency.IWorkerOptions.OSPriority.set -> void
+Nalix.Abstractions.Concurrency.IWorkerOptions.OnCompleted.get -> System.Action<Nalix.Abstractions.Concurrency.IWorkerHandle!>?
+Nalix.Abstractions.Concurrency.IWorkerOptions.OnFailed.get -> System.Action<Nalix.Abstractions.Concurrency.IWorkerHandle!, System.Exception!>?
 Nalix.Abstractions.Concurrency.IWorkerOptions.Priority.get -> Nalix.Abstractions.Concurrency.WorkerPriority
 Nalix.Abstractions.Concurrency.IWorkerOptions.Priority.set -> void
 Nalix.Abstractions.Concurrency.IWorkerOptions.ProcessorAffinity.get -> int?
@@ -158,15 +150,15 @@ Nalix.Abstractions.Exceptions.CipherException.CipherException(string! message, S
 Nalix.Abstractions.Exceptions.ConcurrencyFailureException
 Nalix.Abstractions.Exceptions.ConcurrencyFailureException.ConcurrencyFailureException() -> void
 Nalix.Abstractions.Exceptions.ConcurrencyFailureException.ConcurrencyFailureException(string! message) -> void
-Nalix.Abstractions.Exceptions.ConcurrencyFailureException.ConcurrencyFailureException(string! message, string! details) -> void
 Nalix.Abstractions.Exceptions.ConcurrencyFailureException.ConcurrencyFailureException(string! message, System.Exception! innerException) -> void
+Nalix.Abstractions.Exceptions.ConcurrencyFailureException.ConcurrencyFailureException(string! message, string! details) -> void
 Nalix.Abstractions.Exceptions.ExceptionClassifier
 Nalix.Abstractions.Exceptions.InternalErrorException
 Nalix.Abstractions.Exceptions.InternalErrorException.Details.get -> string?
 Nalix.Abstractions.Exceptions.InternalErrorException.InternalErrorException() -> void
 Nalix.Abstractions.Exceptions.InternalErrorException.InternalErrorException(string! message) -> void
-Nalix.Abstractions.Exceptions.InternalErrorException.InternalErrorException(string! message, string! details) -> void
 Nalix.Abstractions.Exceptions.InternalErrorException.InternalErrorException(string! message, System.Exception! innerException) -> void
+Nalix.Abstractions.Exceptions.InternalErrorException.InternalErrorException(string! message, string! details) -> void
 Nalix.Abstractions.Exceptions.LZ4Exception
 Nalix.Abstractions.Exceptions.LZ4Exception.LZ4Exception() -> void
 Nalix.Abstractions.Exceptions.LZ4Exception.LZ4Exception(string! message) -> void
@@ -194,8 +186,7 @@ Nalix.Abstractions.IBufferLease.Capacity.get -> int
 Nalix.Abstractions.IBufferLease.CommitLength(int length) -> void
 Nalix.Abstractions.IBufferLease.EncryptedOnWire.get -> bool
 Nalix.Abstractions.IBufferLease.EncryptedOnWire.set -> void
-Nalix.Abstractions.IBufferLease.IsReliable.get -> bool
-Nalix.Abstractions.IBufferLease.IsReliable.set -> void
+Nalix.Abstractions.IBufferLease.Generation.get -> int
 Nalix.Abstractions.IBufferLease.Length.get -> int
 Nalix.Abstractions.IBufferLease.Memory.get -> System.ReadOnlyMemory<byte>
 Nalix.Abstractions.IBufferLease.ReleaseOwnership(out byte[]? buffer, out int start, out int length) -> bool
@@ -205,6 +196,24 @@ Nalix.Abstractions.IBufferLease.SpanFull.get -> System.Span<byte>
 Nalix.Abstractions.IBufferPoolManager
 Nalix.Abstractions.IBufferPoolManager.Rent(int minimumLength = 256) -> byte[]!
 Nalix.Abstractions.IBufferPoolManager.Return(byte[]? array, bool arrayClear = false) -> void
+Nalix.Abstractions.IObjectMap<TKey, TValue>
+Nalix.Abstractions.IObjectMap<TKey, TValue>.Return() -> void
+Nalix.Abstractions.IObjectPoolManager
+Nalix.Abstractions.IObjectPoolManager.Get<T>() -> T
+Nalix.Abstractions.IObjectPoolManager.Prealloc<T>(int count) -> int
+Nalix.Abstractions.IObjectPoolManager.Return<T>(T obj) -> void
+Nalix.Abstractions.IObjectPoolManager.SetMaxCapacity<T>(int maxCapacity) -> bool
+Nalix.Abstractions.IPoolRentable
+Nalix.Abstractions.IPoolRentable.OnRent() -> void
+Nalix.Abstractions.IPoolStateTracked
+Nalix.Abstractions.IPoolStateTracked.PoolState.get -> int
+Nalix.Abstractions.IPoolable
+Nalix.Abstractions.IPoolable.ResetForPool() -> void
+Nalix.Abstractions.IReportable
+Nalix.Abstractions.IReportable.GenerateReport() -> string!
+Nalix.Abstractions.IReportable.WriteReportData(System.Text.Json.Utf8JsonWriter! writer) -> void
+Nalix.Abstractions.IValidatableConfiguration
+Nalix.Abstractions.IValidatableConfiguration.Validate() -> void
 Nalix.Abstractions.Identity.ISnowflake
 Nalix.Abstractions.Identity.ISnowflake.Empty.get -> Nalix.Abstractions.Identity.ISnowflake?
 Nalix.Abstractions.Identity.ISnowflake.IsEmpty.get -> bool
@@ -238,38 +247,29 @@ Nalix.Abstractions.IniCommentAttribute.Comment.get -> string!
 Nalix.Abstractions.IniCommentAttribute.IniCommentAttribute(string! comment) -> void
 Nalix.Abstractions.Injection.FromScopeAttribute
 Nalix.Abstractions.Injection.FromScopeAttribute.FromScopeAttribute() -> void
-Nalix.Abstractions.Injection.InjectableAttribute
-Nalix.Abstractions.Injection.InjectableAttribute.InjectableAttribute() -> void
-Nalix.Abstractions.Injection.InjectableAttribute.InjectableAttribute(System.Type! serviceType) -> void
-Nalix.Abstractions.Injection.InjectableAttribute.ServiceType.get -> System.Type?
-Nalix.Abstractions.Injection.InjectAttribute
-Nalix.Abstractions.Injection.InjectAttribute.InjectAttribute() -> void
 Nalix.Abstractions.Injection.IPacketScope
 Nalix.Abstractions.Injection.IPacketScope.Connection.get -> Nalix.Abstractions.Networking.IConnection!
-Nalix.Abstractions.Injection.IPacketScope.GetOrAdd<T>(object! key, System.Func<T!>! factory) -> T!
 Nalix.Abstractions.Injection.IPacketScope.GetOrAdd<T>(System.Func<T!>! factory) -> T!
+Nalix.Abstractions.Injection.IPacketScope.GetOrAdd<T>(object! key, System.Func<T!>! factory) -> T!
 Nalix.Abstractions.Injection.IPacketScope.GetRequiredService<T>() -> T!
 Nalix.Abstractions.Injection.IPacketScope.GetService<T>() -> T?
 Nalix.Abstractions.Injection.IPacketScope.RegisterForDisposal(System.IAsyncDisposable! asyncDisposable) -> void
 Nalix.Abstractions.Injection.IPacketScope.RegisterForDisposal(System.IDisposable! disposable) -> void
-Nalix.Abstractions.IObjectMap<TKey, TValue>
-Nalix.Abstractions.IObjectMap<TKey, TValue>.Return() -> void
-Nalix.Abstractions.IObjectPoolManager
-Nalix.Abstractions.IObjectPoolManager.Get<T>() -> T
-Nalix.Abstractions.IObjectPoolManager.Prealloc<T>(int count) -> int
-Nalix.Abstractions.IObjectPoolManager.Return<T>(T obj) -> void
-Nalix.Abstractions.IObjectPoolManager.SetMaxCapacity<T>(int maxCapacity) -> bool
-Nalix.Abstractions.IPoolable
-Nalix.Abstractions.IPoolable.ResetForPool() -> void
-Nalix.Abstractions.IPoolRentable
-Nalix.Abstractions.IPoolRentable.OnRent() -> void
-Nalix.Abstractions.IPoolStateTracked
-Nalix.Abstractions.IPoolStateTracked.PoolState.get -> int
-Nalix.Abstractions.IReportable
-Nalix.Abstractions.IReportable.GenerateReport() -> string!
-Nalix.Abstractions.IReportable.WriteReportData(System.Text.Json.Utf8JsonWriter! writer) -> void
-Nalix.Abstractions.IValidatableConfiguration
-Nalix.Abstractions.IValidatableConfiguration.Validate() -> void
+Nalix.Abstractions.Injection.InjectAttribute
+Nalix.Abstractions.Injection.InjectAttribute.InjectAttribute() -> void
+Nalix.Abstractions.Injection.InjectableAttribute
+Nalix.Abstractions.Injection.InjectableAttribute.InjectableAttribute() -> void
+Nalix.Abstractions.Injection.InjectableAttribute.InjectableAttribute(System.Type! serviceType) -> void
+Nalix.Abstractions.Injection.InjectableAttribute.ServiceType.get -> System.Type?
+Nalix.Abstractions.LeaseRef
+Nalix.Abstractions.LeaseRef.EncryptedOnWire.get -> bool
+Nalix.Abstractions.LeaseRef.IsAlive.get -> bool
+Nalix.Abstractions.LeaseRef.IsDefault.get -> bool
+Nalix.Abstractions.LeaseRef.LeaseRef() -> void
+Nalix.Abstractions.LeaseRef.LeaseRef(Nalix.Abstractions.IBufferLease! lease) -> void
+Nalix.Abstractions.LeaseRef.Length.get -> int
+Nalix.Abstractions.LeaseRef.Retain() -> Nalix.Abstractions.IBufferLease!
+Nalix.Abstractions.LeaseRef.Span.get -> System.ReadOnlySpan<byte>
 Nalix.Abstractions.Middleware.IPacketMiddleware<TPacket>
 Nalix.Abstractions.Middleware.IPacketMiddleware<TPacket>.InvokeAsync(Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>! context, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>! next) -> System.Threading.Tasks.ValueTask
 Nalix.Abstractions.Middleware.MiddlewareOrderAttribute
@@ -292,10 +292,49 @@ Nalix.Abstractions.Networking.ConnectionSequenceState.TcpReceiveSequence.get -> 
 Nalix.Abstractions.Networking.ConnectionSequenceState.TcpReceiveSequence.set -> void
 Nalix.Abstractions.Networking.ConnectionSequenceState.TcpSendSequence.get -> uint
 Nalix.Abstractions.Networking.ConnectionSequenceState.TcpSendSequence.set -> void
-Nalix.Abstractions.Networking.ConnectionSequenceState.UdpReceiveSequence.get -> uint
-Nalix.Abstractions.Networking.ConnectionSequenceState.UdpReceiveSequence.set -> void
-Nalix.Abstractions.Networking.ConnectionSequenceState.UdpSendSequence.get -> uint
-Nalix.Abstractions.Networking.ConnectionSequenceState.UdpSendSequence.set -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ChannelCount.get -> byte
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ChannelCount.init -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ChannelReceiveBufferBytes.get -> long
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ChannelReceiveBufferBytes.init -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ConnectionId.get -> ulong
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ConnectionId.init -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.DatagramTicketInfo() -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.DatagramTicketInfo(ulong ConnectionId, System.UInt128 Nonce, ushort Port, ushort ExpiresInSeconds, int IdleTimeoutMs, int MaxMessageSize, byte ChannelCount, long ReceiveBufferBytes, long ChannelReceiveBufferBytes) -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.Deconstruct(out ulong ConnectionId, out System.UInt128 Nonce, out ushort Port, out ushort ExpiresInSeconds, out int IdleTimeoutMs, out int MaxMessageSize, out byte ChannelCount, out long ReceiveBufferBytes, out long ChannelReceiveBufferBytes) -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.Equals(Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo other) -> bool
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ExpiresInSeconds.get -> ushort
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ExpiresInSeconds.init -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.IdleTimeoutMs.get -> int
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.IdleTimeoutMs.init -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.MaxMessageSize.get -> int
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.MaxMessageSize.init -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.Nonce.get -> System.UInt128
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.Nonce.init -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.Port.get -> ushort
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.Port.init -> void
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ReceiveBufferBytes.get -> long
+Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ReceiveBufferBytes.init -> void
+Nalix.Abstractions.Networking.Datagrams.DeliveryMethod
+Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableOrdered = 3 -> Nalix.Abstractions.Networking.Datagrams.DeliveryMethod
+Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableSequenced = 4 -> Nalix.Abstractions.Networking.Datagrams.DeliveryMethod
+Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.ReliableUnordered = 2 -> Nalix.Abstractions.Networking.Datagrams.DeliveryMethod
+Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.Unreliable = 0 -> Nalix.Abstractions.Networking.Datagrams.DeliveryMethod
+Nalix.Abstractions.Networking.Datagrams.DeliveryMethod.UnreliableSequenced = 1 -> Nalix.Abstractions.Networking.Datagrams.DeliveryMethod
+Nalix.Abstractions.Networking.Datagrams.IDatagramProtection
+Nalix.Abstractions.Networking.Datagrams.IDatagramProtection.DiscardPreviousReceiveKey() -> void
+Nalix.Abstractions.Networking.Datagrams.IDatagramProtection.Seal(ulong packetNumber, System.ReadOnlySpan<byte> header, System.ReadOnlySpan<byte> plaintext, System.Span<byte> destination) -> void
+Nalix.Abstractions.Networking.Datagrams.IDatagramProtection.SendKeyPhase.get -> bool
+Nalix.Abstractions.Networking.Datagrams.IDatagramProtection.TagSize.get -> int
+Nalix.Abstractions.Networking.Datagrams.IDatagramProtection.TryOpen(ulong packetNumber, bool keyPhase, System.ReadOnlySpan<byte> header, System.ReadOnlySpan<byte> ciphertextAndTag, System.Span<byte> plaintext) -> bool
+Nalix.Abstractions.Networking.Datagrams.IDatagramProtection.UpdateSendKey() -> void
+Nalix.Abstractions.Networking.Datagrams.IDatagramProtectionFactory
+Nalix.Abstractions.Networking.Datagrams.IDatagramProtectionFactory.Create(Nalix.Abstractions.Primitives.Bytes32 sessionSecret, ulong connectionId, System.ReadOnlySpan<byte> ticketNonce, bool isServer) -> Nalix.Abstractions.Networking.Datagrams.IDatagramProtection!
+Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer
+Nalix.Abstractions.Networking.Datagrams.IDatagramTicketIssuer.IssueTicket(Nalix.Abstractions.Networking.IConnection! streamConnection, System.Action<Nalix.Abstractions.Networking.IConnection!>? onAccepted = null) -> Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo
+Nalix.Abstractions.Networking.Datagrams.IDatagramTransport
+Nalix.Abstractions.Networking.Datagrams.IDatagramTransport.SendAsync(System.ReadOnlyMemory<byte> message, Nalix.Abstractions.Networking.Datagrams.DeliveryMethod method, byte channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Nalix.Abstractions.Networking.Datagrams.IDatagramTransport.WithDelivery(Nalix.Abstractions.Networking.Datagrams.DeliveryMethod method, byte channel) -> Nalix.Abstractions.Networking.IConnection.ITransport!
 Nalix.Abstractions.Networking.IConnection
 Nalix.Abstractions.Networking.IConnection.Algorithm.get -> Nalix.Abstractions.Security.CipherSuiteType
 Nalix.Abstractions.Networking.IConnection.Algorithm.set -> void
@@ -305,13 +344,11 @@ Nalix.Abstractions.Networking.IConnection.ConnectionId.get -> ulong
 Nalix.Abstractions.Networking.IConnection.Disconnect(string? reason = null) -> void
 Nalix.Abstractions.Networking.IConnection.ExcludeFromIdleTimeout.get -> bool
 Nalix.Abstractions.Networking.IConnection.ExcludeFromIdleTimeout.set -> void
-Nalix.Abstractions.Networking.IConnection.IsDisposed.get -> bool
 Nalix.Abstractions.Networking.IConnection.ISocketTransport
 Nalix.Abstractions.Networking.IConnection.ISocketTransport.ReceiveLoopTask.get -> System.Threading.Tasks.Task?
 Nalix.Abstractions.Networking.IConnection.ISocketTransport.Socket.get -> System.Net.Sockets.Socket!
 Nalix.Abstractions.Networking.IConnection.ISocketTransport.StolenData.get -> byte[]?
 Nalix.Abstractions.Networking.IConnection.ISocketTransport.Unwrap() -> System.Net.Sockets.Socket!
-Nalix.Abstractions.Networking.IConnection.IsUdpCreated.get -> bool
 Nalix.Abstractions.Networking.IConnection.ITransport
 Nalix.Abstractions.Networking.IConnection.ITransport.AcquireSendLockAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
 Nalix.Abstractions.Networking.IConnection.ITransport.BeginReceive(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> void
@@ -319,9 +356,10 @@ Nalix.Abstractions.Networking.IConnection.ITransport.Framing.get -> Nalix.Abstra
 Nalix.Abstractions.Networking.IConnection.ITransport.Send(System.ReadOnlySpan<byte> message) -> void
 Nalix.Abstractions.Networking.IConnection.ITransport.SendAsync(System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Abstractions.Networking.IConnection.ITransport.SendAsyncCore(Nalix.Abstractions.IBufferLease! frame, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
-Nalix.Abstractions.Networking.IConnection.ITransport.SendAsyncCore(System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Abstractions.Networking.IConnection.ITransport.SendAsyncCore(System.ReadOnlyMemory<Nalix.Abstractions.IBufferLease!> frames, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Nalix.Abstractions.Networking.IConnection.ITransport.SendAsyncCore(System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Abstractions.Networking.IConnection.ITransport.UseFraming(Nalix.Abstractions.Networking.TransportFraming framing) -> void
+Nalix.Abstractions.Networking.IConnection.IsDisposed.get -> bool
 Nalix.Abstractions.Networking.IConnection.LastPingTime.get -> long
 Nalix.Abstractions.Networking.IConnection.Level.get -> Nalix.Abstractions.Security.PermissionLevel
 Nalix.Abstractions.Networking.IConnection.Level.set -> void
@@ -332,19 +370,18 @@ Nalix.Abstractions.Networking.IConnection.PacketClassifier.get -> Nalix.Abstract
 Nalix.Abstractions.Networking.IConnection.RateLimitCache.get -> System.Collections.Concurrent.ConcurrentDictionary<ushort, object!>!
 Nalix.Abstractions.Networking.IConnection.Secret.get -> Nalix.Abstractions.Primitives.Bytes32
 Nalix.Abstractions.Networking.IConnection.Secret.set -> void
-Nalix.Abstractions.Networking.IConnection.TCP.get -> Nalix.Abstractions.Networking.IConnection.ITransport!
-Nalix.Abstractions.Networking.IConnection.UDP.get -> Nalix.Abstractions.Networking.IConnection.ITransport?
-Nalix.Abstractions.Networking.IConnection.UpdateIdleTimeout(int newTimeoutMs) -> void
+Nalix.Abstractions.Networking.IConnection.Transport.get -> Nalix.Abstractions.Networking.IConnection.ITransport!
 Nalix.Abstractions.Networking.IConnection.UpTime.get -> long
+Nalix.Abstractions.Networking.IConnection.UpdateIdleTimeout(int newTimeoutMs) -> void
 Nalix.Abstractions.Networking.IConnection.UserId.get -> string?
 Nalix.Abstractions.Networking.IConnection.UserId.set -> void
 Nalix.Abstractions.Networking.IConnectionBroadcaster
-Nalix.Abstractions.Networking.IConnectionBroadcaster.BroadcastAsync(System.ReadOnlyMemory<byte> message, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Nalix.Abstractions.Networking.IConnectionBroadcaster.BroadcastAsync(System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.Abstractions.Networking.IConnectionBroadcaster.BroadcastAsync<TState, TSender>(TState state, TSender sender, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Nalix.Abstractions.Networking.IConnectionBroadcaster.BroadcastWhereAsync(System.ReadOnlyMemory<byte> message, System.Func<Nalix.Abstractions.Networking.IConnection!, bool>! predicate, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Nalix.Abstractions.Networking.IConnectionBroadcaster.MulticastAsync(Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, System.ReadOnlyMemory<byte> message, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Nalix.Abstractions.Networking.IConnectionBroadcaster.BroadcastWhereAsync(System.ReadOnlyMemory<byte> message, System.Func<Nalix.Abstractions.Networking.IConnection!, bool>! predicate, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Nalix.Abstractions.Networking.IConnectionBroadcaster.MulticastAsync(Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.Abstractions.Networking.IConnectionBroadcaster.MulticastAsync<TState, TSender>(Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, TState state, TSender sender, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Nalix.Abstractions.Networking.IConnectionBroadcaster.MulticastExceptAsync(Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, Nalix.Abstractions.Networking.IConnection! excludedConnection, System.ReadOnlyMemory<byte> message, Nalix.Abstractions.Networking.NetworkTransport transport = Nalix.Abstractions.Networking.NetworkTransport.TCP, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Nalix.Abstractions.Networking.IConnectionBroadcaster.MulticastExceptAsync(Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, Nalix.Abstractions.Networking.IConnection! excludedConnection, System.ReadOnlyMemory<byte> message, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.Abstractions.Networking.IConnectionBroadcaster.MulticastExceptAsync<TState, TSender>(Nalix.Abstractions.Networking.IConnectionGroupRegistry! groupProvider, string! groupName, Nalix.Abstractions.Networking.IConnection! excludedConnection, TState state, TSender sender, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Nalix.Abstractions.Networking.IConnectionErrorTracked
 Nalix.Abstractions.Networking.IConnectionErrorTracked.ErrorCount.get -> int
@@ -383,6 +420,7 @@ Nalix.Abstractions.Networking.IConnectionTrafficMetrics.IncrementBytesSent(int b
 Nalix.Abstractions.Networking.IConnectionTrafficMetrics.IncrementPacketsDropped() -> void
 Nalix.Abstractions.Networking.IConnectionTrafficMetrics.PacketsDropped.get -> long
 Nalix.Abstractions.Networking.IFrameProcessor
+Nalix.Abstractions.Networking.IFrameProcessor.OnFrameRejected(Nalix.Abstractions.Networking.IConnection! connection, System.ReadOnlySpan<byte> frame) -> void
 Nalix.Abstractions.Networking.IFrameProcessor.ProcessFrame(object? sender, Nalix.Abstractions.Networking.IConnectionEventArgs! args) -> void
 Nalix.Abstractions.Networking.IFrameProcessor.SupportsInlineProcessing.get -> bool
 Nalix.Abstractions.Networking.IListener
@@ -410,12 +448,9 @@ Nalix.Abstractions.Networking.NetworkOverflowPolicy
 Nalix.Abstractions.Networking.NetworkOverflowPolicy.Disconnect = 1 -> Nalix.Abstractions.Networking.NetworkOverflowPolicy
 Nalix.Abstractions.Networking.NetworkOverflowPolicy.DropPacket = 0 -> Nalix.Abstractions.Networking.NetworkOverflowPolicy
 Nalix.Abstractions.Networking.NetworkTransport
+Nalix.Abstractions.Networking.NetworkTransport.DATAGRAM = 3 -> Nalix.Abstractions.Networking.NetworkTransport
 Nalix.Abstractions.Networking.NetworkTransport.TCP = 0 -> Nalix.Abstractions.Networking.NetworkTransport
-Nalix.Abstractions.Networking.NetworkTransport.UDP = 1 -> Nalix.Abstractions.Networking.NetworkTransport
 Nalix.Abstractions.Networking.NetworkTransport.WEBSOCKET = 2 -> Nalix.Abstractions.Networking.NetworkTransport
-Nalix.Abstractions.Networking.OperatingMode
-Nalix.Abstractions.Networking.OperatingMode.Passthrough = 1 -> Nalix.Abstractions.Networking.OperatingMode
-Nalix.Abstractions.Networking.OperatingMode.Server = 0 -> Nalix.Abstractions.Networking.OperatingMode
 Nalix.Abstractions.Networking.Packets.IPacket
 Nalix.Abstractions.Networking.Packets.IPacket.Header.get -> Nalix.Abstractions.Primitives.PacketHeader
 Nalix.Abstractions.Networking.Packets.IPacket.Header.set -> void
@@ -427,7 +462,6 @@ Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>.Attributes.get -> 
 Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>.CancellationToken.get -> System.Threading.CancellationToken
 Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>.Connection.get -> Nalix.Abstractions.Networking.IConnection!
 Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>.EncryptedOnWire.get -> bool
-Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>.IsReliable.get -> bool
 Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>.Packet.get -> TPacket
 Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>.Scope.get -> Nalix.Abstractions.Injection.IPacketScope!
 Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>.Sender.get -> Nalix.Abstractions.Networking.Packets.IPacketSender!
@@ -448,16 +482,16 @@ Nalix.Abstractions.Networking.Packets.IPacketSender
 Nalix.Abstractions.Networking.Packets.IPacketSender.Initialize<TPacket>(Nalix.Abstractions.Networking.Packets.IPacketContext<TPacket>! context) -> void
 Nalix.Abstractions.Networking.Packets.IPacketSender.ReplyAsync(Nalix.Abstractions.Networking.Packets.IPacket! response, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Abstractions.Networking.Packets.IPacketSender.ReplyAsync<TPacket>(System.ReadOnlySpan<TPacket> responses, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
-Nalix.Abstractions.Networking.Packets.IPacketSender.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool forceEncrypt, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Abstractions.Networking.Packets.IPacketSender.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Nalix.Abstractions.Networking.Packets.IPacketSender.SendAsync(Nalix.Abstractions.Networking.Packets.IPacket! packet, bool forceEncrypt, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Abstractions.Networking.Packets.IPacketSender.SendAsync<TPacket>(System.ReadOnlySpan<TPacket> packets, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Nalix.Abstractions.Networking.Packets.IPacketStaticOpcode
 Nalix.Abstractions.Networking.Packets.IPacketStaticOpcode.StaticOpCode.get -> ushort
+Nalix.Abstractions.Networking.Packets.IPacketStreamTerminator
+Nalix.Abstractions.Networking.Packets.IPacketStreamTerminator.IsTerminator.get -> bool
 Nalix.Abstractions.Networking.Packets.IPacketStreamable
 Nalix.Abstractions.Networking.Packets.IPacketStreamable.IsEndOfStream.get -> bool
 Nalix.Abstractions.Networking.Packets.IPacketStreamable.IsEndOfStream.set -> void
-Nalix.Abstractions.Networking.Packets.IPacketStreamTerminator
-Nalix.Abstractions.Networking.Packets.IPacketStreamTerminator.IsTerminator.get -> bool
 Nalix.Abstractions.Networking.Packets.IPacketTimestamped
 Nalix.Abstractions.Networking.Packets.IPacketTimestamped.MonoTicks.get -> long
 Nalix.Abstractions.Networking.Packets.IPacketTimestamped.MonoTicks.set -> void
@@ -484,20 +518,21 @@ Nalix.Abstractions.Networking.Packets.PacketContextState
 Nalix.Abstractions.Networking.Packets.PacketContextState.InUse = 1 -> Nalix.Abstractions.Networking.Packets.PacketContextState
 Nalix.Abstractions.Networking.Packets.PacketContextState.Pooled = 0 -> Nalix.Abstractions.Networking.Packets.PacketContextState
 Nalix.Abstractions.Networking.Packets.PacketContextState.Returned = 2 -> Nalix.Abstractions.Networking.Packets.PacketContextState
+Nalix.Abstractions.Networking.Packets.PacketDeliveryAttribute
+Nalix.Abstractions.Networking.Packets.PacketDeliveryAttribute.Channel.get -> byte
+Nalix.Abstractions.Networking.Packets.PacketDeliveryAttribute.Method.get -> Nalix.Abstractions.Networking.Datagrams.DeliveryMethod
+Nalix.Abstractions.Networking.Packets.PacketDeliveryAttribute.PacketDeliveryAttribute(Nalix.Abstractions.Networking.Datagrams.DeliveryMethod method, byte channel = 0) -> void
 Nalix.Abstractions.Networking.Packets.PacketDeserializer
 Nalix.Abstractions.Networking.Packets.PacketEncryptionAttribute
 Nalix.Abstractions.Networking.Packets.PacketEncryptionAttribute.AlgorithmType.get -> Nalix.Abstractions.Security.CipherSuiteType
 Nalix.Abstractions.Networking.Packets.PacketEncryptionAttribute.IsEncrypted.get -> bool
 Nalix.Abstractions.Networking.Packets.PacketEncryptionAttribute.PacketEncryptionAttribute(bool isEncrypted = true, Nalix.Abstractions.Security.CipherSuiteType algorithmType = Nalix.Abstractions.Security.CipherSuiteType.Chacha20Poly1305) -> void
 Nalix.Abstractions.Networking.Packets.PacketFlags
-Nalix.Abstractions.Networking.Packets.PacketFlags.ACKNOWLEDGED = 64 -> Nalix.Abstractions.Networking.Packets.PacketFlags
 Nalix.Abstractions.Networking.Packets.PacketFlags.COMPRESSED = 2 -> Nalix.Abstractions.Networking.Packets.PacketFlags
 Nalix.Abstractions.Networking.Packets.PacketFlags.ENCRYPTED = 4 -> Nalix.Abstractions.Networking.Packets.PacketFlags
 Nalix.Abstractions.Networking.Packets.PacketFlags.FRAGMENTED = 8 -> Nalix.Abstractions.Networking.Packets.PacketFlags
 Nalix.Abstractions.Networking.Packets.PacketFlags.NONE = 0 -> Nalix.Abstractions.Networking.Packets.PacketFlags
-Nalix.Abstractions.Networking.Packets.PacketFlags.RELIABLE = 16 -> Nalix.Abstractions.Networking.Packets.PacketFlags
 Nalix.Abstractions.Networking.Packets.PacketFlags.SYSTEM = 128 -> Nalix.Abstractions.Networking.Packets.PacketFlags
-Nalix.Abstractions.Networking.Packets.PacketFlags.UNRELIABLE = 32 -> Nalix.Abstractions.Networking.Packets.PacketFlags
 Nalix.Abstractions.Networking.Packets.PacketHandlerAttribute
 Nalix.Abstractions.Networking.Packets.PacketHandlerAttribute.IsActive.get -> bool
 Nalix.Abstractions.Networking.Packets.PacketHandlerAttribute.Name.get -> string!
@@ -515,7 +550,7 @@ Nalix.Abstractions.Networking.Packets.PacketIdempotentAttribute.PacketIdempotent
 Nalix.Abstractions.Networking.Packets.PacketMetadata
 Nalix.Abstractions.Networking.Packets.PacketMetadata.GetCustomAttribute<TAttribute>() -> TAttribute?
 Nalix.Abstractions.Networking.Packets.PacketMetadata.PacketMetadata() -> void
-Nalix.Abstractions.Networking.Packets.PacketMetadata.PacketMetadata(Nalix.Abstractions.Networking.Packets.PacketOpcodeAttribute! opCode, Nalix.Abstractions.Networking.Packets.PacketTimeoutAttribute? timeout, Nalix.Abstractions.Networking.Packets.PacketPermissionAttribute? permission, Nalix.Abstractions.Networking.Packets.PacketEncryptionAttribute? encryption, Nalix.Abstractions.Networking.Packets.PacketRateLimitAttribute? rateLimit, Nalix.Abstractions.Networking.Packets.PacketTransportAttribute? transport, System.Collections.Generic.IReadOnlyDictionary<System.Type!, System.Attribute!>? customAttributes = null) -> void
+Nalix.Abstractions.Networking.Packets.PacketMetadata.PacketMetadata(Nalix.Abstractions.Networking.Packets.PacketOpcodeAttribute! opCode, Nalix.Abstractions.Networking.Packets.PacketTimeoutAttribute? timeout, Nalix.Abstractions.Networking.Packets.PacketPermissionAttribute? permission, Nalix.Abstractions.Networking.Packets.PacketEncryptionAttribute? encryption, Nalix.Abstractions.Networking.Packets.PacketRateLimitAttribute? rateLimit, System.Collections.Generic.IReadOnlyDictionary<System.Type!, System.Attribute!>? customAttributes = null) -> void
 Nalix.Abstractions.Networking.Packets.PacketOpcodeAttribute
 Nalix.Abstractions.Networking.Packets.PacketOpcodeAttribute.OpCode.get -> ushort
 Nalix.Abstractions.Networking.Packets.PacketOpcodeAttribute.PacketOpcodeAttribute(object! opcode) -> void
@@ -545,9 +580,6 @@ Nalix.Abstractions.Networking.Packets.PacketRateLimitAttribute.RequestsPerSecond
 Nalix.Abstractions.Networking.Packets.PacketTimeoutAttribute
 Nalix.Abstractions.Networking.Packets.PacketTimeoutAttribute.PacketTimeoutAttribute(int timeoutMilliseconds) -> void
 Nalix.Abstractions.Networking.Packets.PacketTimeoutAttribute.TimeoutMilliseconds.get -> int
-Nalix.Abstractions.Networking.Packets.PacketTransportAttribute
-Nalix.Abstractions.Networking.Packets.PacketTransportAttribute.PacketTransportAttribute(Nalix.Abstractions.Networking.NetworkTransport transportType) -> void
-Nalix.Abstractions.Networking.Packets.PacketTransportAttribute.TransportType.get -> Nalix.Abstractions.Networking.NetworkTransport
 Nalix.Abstractions.Networking.Protocols.ControlFlags
 Nalix.Abstractions.Networking.Protocols.ControlFlags.HAS_REDIRECT = 4 -> Nalix.Abstractions.Networking.Protocols.ControlFlags
 Nalix.Abstractions.Networking.Protocols.ControlFlags.IS_AUTHRELATED = 2 -> Nalix.Abstractions.Networking.Protocols.ControlFlags
@@ -588,6 +620,7 @@ Nalix.Abstractions.Networking.Protocols.ProtocolAdvice.RECONNECT = 6 -> Nalix.Ab
 Nalix.Abstractions.Networking.Protocols.ProtocolAdvice.RETRY = 1 -> Nalix.Abstractions.Networking.Protocols.ProtocolAdvice
 Nalix.Abstractions.Networking.Protocols.ProtocolAdvice.SLOW_DOWN = 5 -> Nalix.Abstractions.Networking.Protocols.ProtocolAdvice
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
+Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.DATAGRAM_TICKET = 12 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.OBSERVABILITY_ACCESS = 255 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.POW_CHALLENGE = 10 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.POW_PROOF = 11 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
@@ -607,8 +640,10 @@ Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TRAVERSAL_NAT_PROBE_ACK =
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TRAVERSAL_PEER_SIGNAL = 251 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TRAVERSAL_REFLECTOR_ALLOCATED = 250 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TRAVERSAL_REFLECTOR_INIT = 249 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
+Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TUNNEL_CHALLENGE = 241 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TUNNEL_CONNECT = 248 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TUNNEL_CONNECT_ACK = 245 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
+Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TUNNEL_PROOF = 242 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TUNNEL_PROVIDE = 247 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TUNNEL_PROVIDE_ACK = 244 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.TUNNEL_READY = 246 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
@@ -758,6 +793,8 @@ Nalix.Abstractions.Networking.Sessions.SessionSnapshot.Secret.set -> void
 Nalix.Abstractions.Networking.Sessions.SessionSnapshot.SessionSnapshot() -> void
 Nalix.Abstractions.Networking.Sessions.SessionSnapshot.SessionToken.get -> ulong
 Nalix.Abstractions.Networking.Sessions.SessionSnapshot.SessionToken.set -> void
+Nalix.Abstractions.Networking.Sessions.SessionSnapshot.UserId.get -> string?
+Nalix.Abstractions.Networking.Sessions.SessionSnapshot.UserId.set -> void
 Nalix.Abstractions.Networking.TransportFraming
 Nalix.Abstractions.Networking.TransportFraming.None = 0 -> Nalix.Abstractions.Networking.TransportFraming
 Nalix.Abstractions.Networking.TransportFraming.UInt16LengthPrefixed = 1 -> Nalix.Abstractions.Networking.TransportFraming
@@ -765,8 +802,8 @@ Nalix.Abstractions.Networking.TransportFraming.VarIntLengthPrefixed = 2 -> Nalix
 Nalix.Abstractions.Primitives.Bytes32
 Nalix.Abstractions.Primitives.Bytes32.AsSpan() -> System.ReadOnlySpan<byte>
 Nalix.Abstractions.Primitives.Bytes32.Bytes32() -> void
-Nalix.Abstractions.Primitives.Bytes32.Bytes32(byte[]! source) -> void
 Nalix.Abstractions.Primitives.Bytes32.Bytes32(System.ReadOnlySpan<byte> source) -> void
+Nalix.Abstractions.Primitives.Bytes32.Bytes32(byte[]! source) -> void
 Nalix.Abstractions.Primitives.Bytes32.Equals(Nalix.Abstractions.Primitives.Bytes32 other) -> bool
 Nalix.Abstractions.Primitives.Bytes32.IsZero.get -> bool
 Nalix.Abstractions.Primitives.Bytes32.ToByteArray() -> byte[]!
@@ -832,8 +869,8 @@ Nalix.Abstractions.Serialization.SerializeDynamicSizeAttribute.Size.set -> void
 Nalix.Abstractions.Serialization.SerializeHeaderAttribute
 Nalix.Abstractions.Serialization.SerializeHeaderAttribute.Order.get -> int
 Nalix.Abstractions.Serialization.SerializeHeaderAttribute.Order.set -> void
-Nalix.Abstractions.Serialization.SerializeHeaderAttribute.SerializeHeaderAttribute(int order) -> void
 Nalix.Abstractions.Serialization.SerializeHeaderAttribute.SerializeHeaderAttribute(Nalix.Abstractions.Networking.Packets.PacketHeaderOffset position) -> void
+Nalix.Abstractions.Serialization.SerializeHeaderAttribute.SerializeHeaderAttribute(int order) -> void
 Nalix.Abstractions.Serialization.SerializeIgnoreAttribute
 Nalix.Abstractions.Serialization.SerializeIgnoreAttribute.SerializeIgnoreAttribute() -> void
 Nalix.Abstractions.Serialization.SerializeLayout
@@ -843,8 +880,8 @@ Nalix.Abstractions.Serialization.SerializeLayout.Sequential = 1 -> Nalix.Abstrac
 Nalix.Abstractions.Serialization.SerializeOrderAttribute
 Nalix.Abstractions.Serialization.SerializeOrderAttribute.Order.get -> int
 Nalix.Abstractions.Serialization.SerializeOrderAttribute.Order.set -> void
-Nalix.Abstractions.Serialization.SerializeOrderAttribute.SerializeOrderAttribute(int order) -> void
 Nalix.Abstractions.Serialization.SerializeOrderAttribute.SerializeOrderAttribute(Nalix.Abstractions.Networking.Packets.PacketHeaderOffset position) -> void
+Nalix.Abstractions.Serialization.SerializeOrderAttribute.SerializeOrderAttribute(int order) -> void
 Nalix.Abstractions.Serialization.SerializePackableAttribute
 Nalix.Abstractions.Serialization.SerializePackableAttribute.SerializeLayout.get -> Nalix.Abstractions.Serialization.SerializeLayout
 Nalix.Abstractions.Serialization.SerializePackableAttribute.SerializeLayout.set -> void
@@ -875,10 +912,20 @@ Nalix.Abstractions.Validation.ValueRangeAttribute.MinimumInt64.get -> long
 Nalix.Abstractions.Validation.ValueRangeAttribute.UseInt64.get -> bool
 Nalix.Abstractions.Validation.ValueRangeAttribute.ValueRangeAttribute(double minimum, double maximum) -> void
 Nalix.Abstractions.Validation.ValueRangeAttribute.ValueRangeAttribute(long minimum, long maximum) -> void
+const Nalix.Abstractions.Networking.Packets.PacketConstants.CompressionThreshold = 256 -> short
+const Nalix.Abstractions.Networking.Packets.PacketConstants.HeaderSize = 6 -> byte
+const Nalix.Abstractions.Networking.Packets.PacketConstants.HeapAllocLimit = 1024 -> short
+const Nalix.Abstractions.Networking.Packets.PacketConstants.StackAllocLimit = 512 -> short
+const Nalix.Abstractions.Primitives.Bytes32.Size = 32 -> int
+const Nalix.Abstractions.Primitives.PacketHeader.Size = 6 -> int
+const Nalix.Abstractions.Serialization.SerializerBounds.MaxArray = 1048576 -> int
+const Nalix.Abstractions.Serialization.SerializerBounds.MaxString = 1048576 -> int
+const Nalix.Abstractions.Serialization.SerializerBounds.Null = -1 -> int
 override Nalix.Abstractions.AttributeKey.Equals(object? obj) -> bool
 override Nalix.Abstractions.AttributeKey.GetHashCode() -> int
 override Nalix.Abstractions.AttributeKey.ToString() -> string!
 override Nalix.Abstractions.Diagnostics.DiagnosticLog.GetHashCode() -> int
+override Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.GetHashCode() -> int
 override Nalix.Abstractions.Networking.Packets.MemoryPacket.GetHashCode() -> int
 override Nalix.Abstractions.Primitives.Bytes32.Equals(object? obj) -> bool
 override Nalix.Abstractions.Primitives.Bytes32.GetHashCode() -> int
@@ -889,22 +936,24 @@ readonly Nalix.Abstractions.Networking.Packets.PacketMetadata.PacketOpcode -> Na
 readonly Nalix.Abstractions.Networking.Packets.PacketMetadata.Permission -> Nalix.Abstractions.Networking.Packets.PacketPermissionAttribute?
 readonly Nalix.Abstractions.Networking.Packets.PacketMetadata.RateLimit -> Nalix.Abstractions.Networking.Packets.PacketRateLimitAttribute?
 readonly Nalix.Abstractions.Networking.Packets.PacketMetadata.Timeout -> Nalix.Abstractions.Networking.Packets.PacketTimeoutAttribute?
-readonly Nalix.Abstractions.Networking.Packets.PacketMetadata.Transport -> Nalix.Abstractions.Networking.Packets.PacketTransportAttribute?
 static Nalix.Abstractions.AttributeKey.FromName(string! name) -> Nalix.Abstractions.AttributeKey
 static Nalix.Abstractions.AttributeKey.operator !=(Nalix.Abstractions.AttributeKey left, Nalix.Abstractions.AttributeKey right) -> bool
 static Nalix.Abstractions.AttributeKey.operator ==(Nalix.Abstractions.AttributeKey left, Nalix.Abstractions.AttributeKey right) -> bool
+static Nalix.Abstractions.BufferLeaseExtensions.AsRef(this Nalix.Abstractions.IBufferLease! lease) -> Nalix.Abstractions.LeaseRef
 static Nalix.Abstractions.Diagnostics.DiagnosticLog.operator !=(Nalix.Abstractions.Diagnostics.DiagnosticLog left, Nalix.Abstractions.Diagnostics.DiagnosticLog right) -> bool
 static Nalix.Abstractions.Diagnostics.DiagnosticLog.operator ==(Nalix.Abstractions.Diagnostics.DiagnosticLog left, Nalix.Abstractions.Diagnostics.DiagnosticLog right) -> bool
 static Nalix.Abstractions.Exceptions.ExceptionClassifier.IsNonFatal(System.Exception! ex) -> bool
+static Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.operator !=(Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo left, Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo right) -> bool
+static Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.operator ==(Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo left, Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo right) -> bool
 static Nalix.Abstractions.Networking.Packets.MemoryPacket.operator !=(Nalix.Abstractions.Networking.Packets.MemoryPacket left, Nalix.Abstractions.Networking.Packets.MemoryPacket right) -> bool
 static Nalix.Abstractions.Networking.Packets.MemoryPacket.operator ==(Nalix.Abstractions.Networking.Packets.MemoryPacket left, Nalix.Abstractions.Networking.Packets.MemoryPacket right) -> bool
 static Nalix.Abstractions.Networking.Sessions.SessionScope.implicit operator Nalix.Abstractions.Networking.Sessions.SessionEntry?(Nalix.Abstractions.Networking.Sessions.SessionScope scope) -> Nalix.Abstractions.Networking.Sessions.SessionEntry?
 static Nalix.Abstractions.Primitives.Bytes32.CopyFrom(System.ReadOnlySpan<byte> source) -> Nalix.Abstractions.Primitives.Bytes32
-static Nalix.Abstractions.Primitives.Bytes32.operator !=(Nalix.Abstractions.Primitives.Bytes32 left, Nalix.Abstractions.Primitives.Bytes32 right) -> bool
-static Nalix.Abstractions.Primitives.Bytes32.operator ==(Nalix.Abstractions.Primitives.Bytes32 left, Nalix.Abstractions.Primitives.Bytes32 right) -> bool
 static Nalix.Abstractions.Primitives.Bytes32.Parse(string! hex) -> Nalix.Abstractions.Primitives.Bytes32
 static Nalix.Abstractions.Primitives.Bytes32.Wipe(ref Nalix.Abstractions.Primitives.Bytes32 value) -> void
 static Nalix.Abstractions.Primitives.Bytes32.Zero.get -> Nalix.Abstractions.Primitives.Bytes32
+static Nalix.Abstractions.Primitives.Bytes32.operator !=(Nalix.Abstractions.Primitives.Bytes32 left, Nalix.Abstractions.Primitives.Bytes32 right) -> bool
+static Nalix.Abstractions.Primitives.Bytes32.operator ==(Nalix.Abstractions.Primitives.Bytes32 left, Nalix.Abstractions.Primitives.Bytes32 right) -> bool
 static Nalix.Abstractions.Serialization.SerializerBounds.EmptyArrayMarker.get -> System.ReadOnlySpan<byte>
 static Nalix.Abstractions.Serialization.SerializerBounds.NullArrayMarker.get -> System.ReadOnlySpan<byte>
 static readonly Nalix.Abstractions.Networking.ConnectionAttributes.HandshakeDeadlineExtension -> Nalix.Abstractions.AttributeKey
@@ -914,5 +963,7 @@ static readonly Nalix.Abstractions.Networking.ConnectionAttributes.SequenceState
 virtual Nalix.Abstractions.Networking.Packets.PacketDeserializer.Invoke(System.ReadOnlySpan<byte> raw) -> Nalix.Abstractions.Networking.Packets.IPacket!
 ~override Nalix.Abstractions.Diagnostics.DiagnosticLog.Equals(object obj) -> bool
 ~override Nalix.Abstractions.Diagnostics.DiagnosticLog.ToString() -> string
+~override Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.Equals(object obj) -> bool
+~override Nalix.Abstractions.Networking.Datagrams.DatagramTicketInfo.ToString() -> string
 ~override Nalix.Abstractions.Networking.Packets.MemoryPacket.Equals(object obj) -> bool
 ~override Nalix.Abstractions.Networking.Packets.MemoryPacket.ToString() -> string
