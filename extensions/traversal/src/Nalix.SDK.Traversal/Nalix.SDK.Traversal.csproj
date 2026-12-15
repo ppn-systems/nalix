@@ -33,15 +33,15 @@ It enables P2P hole punching and automatic fallback to Reflector UDP proxying.
 		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 	</PropertyGroup>
 
-	<Import Project="..\..\src\Nalix.Build.props" />
-	<Import Project="..\..\src\Package.Build.props" />
+	<Import Project="..\..\..\..\src\Nalix.Build.props" />
+	<Import Project="..\..\..\..\src\Package.Build.props" />
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Nalix.SDK.Traversal.Tests" Condition="'$(NalixInternalsVisibleTo)' != 'false'" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\src\Nalix.SDK\Nalix.SDK.csproj" />
+		<ProjectReference Include="..\..\..\..\src\Nalix.SDK\Nalix.SDK.csproj" />
 		<ProjectReference Include="..\Nalix.Traversal.Contracts\Nalix.Traversal.Contracts.csproj" />
 	</ItemGroup>
 </Project>

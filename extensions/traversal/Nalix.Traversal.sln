@@ -3,11 +3,15 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 18
 VisualStudioVersion = 18.6.11819.183
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Traversal", "Nalix.Traversal\Nalix.Traversal.csproj", "{5A4E6067-7C32-EB83-D97B-55527B86ABDA}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Traversal", "src\Nalix.Traversal\Nalix.Traversal.csproj", "{5A4E6067-7C32-EB83-D97B-55527B86ABDA}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Traversal.Contracts", "Nalix.Traversal.Contracts\Nalix.Traversal.Contracts.csproj", "{67FD1F8C-A7FD-FBBC-04A8-18DB4E890F31}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Traversal.Contracts", "src\Nalix.Traversal.Contracts\Nalix.Traversal.Contracts.csproj", "{67FD1F8C-A7FD-FBBC-04A8-18DB4E890F31}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.SDK.Traversal", "src\Nalix.SDK.Traversal\Nalix.SDK.Traversal.csproj", "{B8F78535-351B-7313-C674-90A2C1DE60F7}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Traversal.Tests", "tests\Nalix.Traversal.Tests\Nalix.Traversal.Tests.csproj", "{0533E65D-F120-4826-BE12-6F4493F0AE0A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.SDK.Traversal.Tests", "tests\Nalix.SDK.Traversal.Tests\Nalix.SDK.Traversal.Tests.csproj", "{4E907E96-927F-4C6E-AE36-32CEB2C0DF67}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -23,10 +27,18 @@ Global
 		{67FD1F8C-A7FD-FBBC-04A8-18DB4E890F31}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{67FD1F8C-A7FD-FBBC-04A8-18DB4E890F31}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{67FD1F8C-A7FD-FBBC-04A8-18DB4E890F31}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B8F78535-351B-7313-C674-90A2C1DE60F7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B8F78535-351B-7313-C674-90A2C1DE60F7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B8F78535-351B-7313-C674-90A2C1DE60F7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B8F78535-351B-7313-C674-90A2C1DE60F7}.Release|Any CPU.Build.0 = Release|Any CPU
 		{0533E65D-F120-4826-BE12-6F4493F0AE0A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{0533E65D-F120-4826-BE12-6F4493F0AE0A}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{0533E65D-F120-4826-BE12-6F4493F0AE0A}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{0533E65D-F120-4826-BE12-6F4493F0AE0A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4E907E96-927F-4C6E-AE36-32CEB2C0DF67}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4E907E96-927F-4C6E-AE36-32CEB2C0DF67}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4E907E96-927F-4C6E-AE36-32CEB2C0DF67}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4E907E96-927F-4C6E-AE36-32CEB2C0DF67}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

@@ -13,10 +13,10 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible" />
-		<ProjectReference Include="..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
-		<ProjectReference Include="..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
-		<ProjectReference Include="..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
+		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible" />
+		<ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
+		<ProjectReference Include="..\..\..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
+		<ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
 	</ItemGroup>
 
 </Project>

@@ -34,7 +34,7 @@ SALT = "1"
 DEFAULT_REF = "refs/heads/master"
 
 # kind test: `projects` are test project directories. They are built for net10.0 without analyzers and run.
-# kind build: compiles src/Nalix.sln and extensions/*.sln for every target framework with analyzers on.
+# kind build: compiles src/Nalix.sln and extensions/*/*.sln for every target framework with analyzers on.
 # kind lint: actionlint over the workflows. It has no projects and does not depend on the shared build files.
 # Patterns match project directories; `*` also matches `/`.
 SHARDS = [
@@ -50,12 +50,12 @@ SHARDS = [
     {"name": "analyzers", "kind": "test", "os": "ubuntu-latest", "coverage": False, "projects": [
         "tests/Nalix.Analyzers.Tests"]},
     {"name": "extensions", "kind": "test", "os": "ubuntu-latest", "coverage": False, "projects": [
-        "extensions/tests/*"]},
+        "extensions/*/tests/*"]},
     # The client-side libraries (Nalix.SDK and what it ships with) also run on Windows.
     {"name": "windows-client", "kind": "test", "os": "windows-latest", "coverage": False, "projects": [
         "tests/Nalix.Abstractions.Tests", "tests/Nalix.Environment.Tests", "tests/Nalix.Codec.Tests",
         "tests/Nalix.SDK.Tests"]},
-    {"name": "build", "kind": "build", "projects": ["src/*", "extensions/*", "analyzers/*"]},
+    {"name": "build", "kind": "build", "projects": ["src/*", "extensions/*/src/*", "analyzers/*"]},
     {"name": "lint", "kind": "lint", "projects": [], "inputs": [".github/workflows/*", ".github/scripts/*"]},
 ]
 
@@ -64,7 +64,7 @@ NOT_INPUT = ("*.md", "LICENSE", ".gitignore", ".claude/*", ".github/*", "assets/
              "context7.json", "pack.cmd", "pack.ps1", "push-nuget.ps1")
 # ...except these, which define the CI run itself.
 CI_FILES = (".github/workflows/ci.yml", ".github/scripts/*")
-# Added to every project by src/, tests/ and extensions/tests/ Directory.Build.props, so no csproj names it.
+# Added to every project by src/, tests/ and extensions/ Directory.Build.props, so no csproj names it.
 GENERATORS = "analyzers/Nalix.Analyzers.Generators"
 
 PROJECT_REFERENCE = re.compile(r'<ProjectReference\s[^>]*?Include="([^"]+)"')

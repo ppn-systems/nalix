@@ -385,8 +385,8 @@ public sealed class DatagramSession : TransportSession
         DatagramTicket request = scope.Value;
         request.InitializeRequest();
 
+        // 0 means no timeout (TransportOptions.ConnectTimeoutMillis); only a real timeout gets the 1 s floor.
         RequestOptions options = RequestOptions.Default
-            // 0 means no timeout (TransportOptions.ConnectTimeoutMillis); only a real timeout gets the 1 s floor.
             .WithTimeout(this.Options.ConnectTimeoutMillis > 0 ? Math.Max(1_000, this.Options.ConnectTimeoutMillis) : 0)
             .WithEncrypt(this.State.EncryptionEnabled);
 

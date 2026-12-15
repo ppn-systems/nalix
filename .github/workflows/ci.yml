@@ -178,7 +178,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for solution in src/Nalix.sln extensions/*.sln; do
+          for solution in src/Nalix.sln extensions/*/*.sln; do
             dotnet build "$solution" -c Release -m
           done
 

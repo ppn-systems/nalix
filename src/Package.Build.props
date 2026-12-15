@@ -13,12 +13,12 @@
 	</PropertyGroup>
 
 	<ItemGroup Label="Package Properties">
-		<None Include="..\..\LICENSE" Condition="'$(Configuration)' == 'Release'">
+		<None Include="$(MSBuildThisFileDirectory)..\LICENSE" Condition="'$(Configuration)' == 'Release'">
 			<Pack>True</Pack>
 			<PackagePath>\</PackagePath>
 		</None>
 		<None Include="$(MSBuildProjectDirectory)\README.md" Pack="true" PackagePath="" Condition="Exists('$(MSBuildProjectDirectory)\README.md') AND '$(Configuration)' != 'Debug'" />
-		<None Include="..\..\README.md" Pack="true" PackagePath="" Condition="!Exists('$(MSBuildProjectDirectory)\README.md') AND Exists('..\..\README.md') AND '$(Configuration)' != 'Debug'" />
-		<None Include="..\..\assets\nalix.png" Pack="true" PackagePath="\" Condition="Exists('..\..\assets\nalix.png') AND '$(Configuration)' != 'Debug'" />
+		<None Include="$(MSBuildThisFileDirectory)..\README.md" Pack="true" PackagePath="" Condition="!Exists('$(MSBuildProjectDirectory)\README.md') AND Exists('$(MSBuildThisFileDirectory)..\README.md') AND '$(Configuration)' != 'Debug'" />
+		<None Include="$(MSBuildThisFileDirectory)..\assets\nalix.png" Pack="true" PackagePath="\" Condition="Exists('$(MSBuildThisFileDirectory)..\assets\nalix.png') AND '$(Configuration)' != 'Debug'" />
 	</ItemGroup>
 </Project>

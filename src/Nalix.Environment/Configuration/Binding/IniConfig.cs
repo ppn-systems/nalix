@@ -448,7 +448,10 @@ public sealed class IniConfig : IDisposable
             // to read as false, which silently turned off a setting whose default is true.
 
             // Caches the result
-            this.AddToCache(cacheKey, result);
+            if (result.HasValue)
+            {
+                this.AddToCache(cacheKey, result.Value);
+            }
         }
 
         return result;

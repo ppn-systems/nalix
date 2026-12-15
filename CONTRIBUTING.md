@@ -209,7 +209,7 @@ Pull requests and pushes to `master` must pass the `CI OK` check of the `CI` wor
 
 | Check | Description |
 | :--- | :--- |
-| Build | `src/Nalix.sln` and `extensions/*.sln` in Release for every target framework, analyzers on |
+| Build | `src/Nalix.sln` and `extensions/*/*.sln` in Release for every target framework, analyzers on |
 | Tests | Every test project on Linux (with coverage uploaded to Codecov), the client-side ones also on Windows |
 | Workflow lint | `actionlint` over `.github/workflows` |
 

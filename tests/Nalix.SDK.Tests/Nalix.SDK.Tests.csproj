@@ -26,7 +26,7 @@
     <ProjectReference Include="..\..\src\Nalix.Network\Nalix.Network.csproj" />
     <ProjectReference Include="..\..\src\Nalix.Runtime\Nalix.Runtime.csproj" />
     <ProjectReference Include="..\..\src\Nalix.SDK\Nalix.SDK.csproj" />
-    <ProjectReference Include="..\..\extensions\Nalix.Observability.Contracts\Nalix.Observability.Contracts.csproj" />
+    <ProjectReference Include="..\..\extensions\observability\src\Nalix.Observability.Contracts\Nalix.Observability.Contracts.csproj" />
     <ProjectReference Include="..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
   </ItemGroup>
 
