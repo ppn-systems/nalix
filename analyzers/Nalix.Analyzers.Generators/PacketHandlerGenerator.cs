@@ -555,6 +555,14 @@ public sealed class PacketHandlerGenerator : IIncrementalGenerator
         _ = sb.AppendLine("        public void Build<TPacket>(global::Nalix.Runtime.Dispatching.IPacketHandlerBuilder<TPacket> builder, global::System.Func<object> factory) where TPacket : global::Nalix.Abstractions.Networking.Packets.IPacket");
         _ = sb.AppendLine("        {");
 
+        // Every instance handler of one controller must share one controller object, so the factory
+        // runs once per registration rather than once per handler method.
+        bool sharesFactoryInstance = !controller.HasInjectedFields && controller.Methods.Any(static m => !m.IsStatic);
+        if (sharesFactoryInstance)
+        {
+            _ = sb.AppendLine("        object __controller = factory();");
+        }
+
         foreach (HandlerMethodModel method in controller.Methods)
         {
             _ = sb.AppendLine($"        builder.RegisterHandler(");
@@ -562,7 +570,7 @@ public sealed class PacketHandlerGenerator : IIncrementalGenerator
             _ = sb.AppendLine($"            metadata: {method.MetadataExpr},");
             _ = sb.AppendLine($"            methodName: \"{method.MethodName}\",");
 
-            string instanceArg = method.IsStatic ? "null" : (controller.HasInjectedFields ? $"{controller.FullyQualifiedName}.Instance" : "factory()");
+            string instanceArg = method.IsStatic ? "null" : (controller.HasInjectedFields ? $"{controller.FullyQualifiedName}.Instance" : "__controller");
             _ = sb.AppendLine($"            instance: {instanceArg},");
             _ = sb.AppendLine($"            returnType: typeof({method.ReturnTypeStr}),");
             _ = sb.AppendLine($"            expectedPacketType: {method.ExpectedPacketTypeStr},");

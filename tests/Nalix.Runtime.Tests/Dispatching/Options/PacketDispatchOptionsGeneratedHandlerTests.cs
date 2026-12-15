@@ -46,6 +46,29 @@ public sealed class PacketDispatchOptionsGeneratedHandlerTests : IDisposable
     private static EchoPacket MakePacket(ushort opCode) => new() { Header = new PacketHeader { OpCode = opCode, SequenceId = 1 } };
 
     [Fact]
+    public async Task WithHandler_WithFactory_SharesOneControllerAcrossHandlers()
+    {
+        int created = 0;
+        EchoController? last = null;
+        PacketDispatchOptions<EchoPacket> options = new PacketDispatchOptions<EchoPacket>().WithHandler(() =>
+        {
+            created++;
+            last = new EchoController();
+            return last;
+        });
+        FakeConnection connection = new();
+
+        _ = options.TryResolveHandler(EchoController.VoidOpCode, out PacketHandler<EchoPacket> voidDescriptor);
+        _ = options.TryResolveHandler(EchoController.TaskOpCode, out PacketHandler<EchoPacket> taskDescriptor);
+
+        created.Should().Be(1, "one controller registration must produce one controller instance");
+        voidDescriptor.Instance.Should().BeSameAs(taskDescriptor.Instance);
+
+        await options.ExecuteResolvedHandlerAsync(voidDescriptor, MakePacket(EchoController.VoidOpCode), connection, encryptedOnWire: false);
+        last!.VoidInvoked.Should().BeTrue("the handler must run on the controller the factory returned");
+    }
+
+    [Fact]
     public async Task ExecuteResolvedHandlerAsync_WithVoidHandler_SendsNoResponse()
     {
         EchoController controller = new();
