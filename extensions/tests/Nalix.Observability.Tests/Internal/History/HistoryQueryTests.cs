@@ -196,7 +196,8 @@ public sealed class HistoryQueryTests : IDisposable
         Assert.Equal(2, avg.GetArrayLength());
         Assert.Equal(5d, avg[0].GetDouble());
     }
-        
+
+    [Fact]
     public void Catalog_WhenMetricNamesNeedJsonEscaping_StaysWithinBudget()
     {
         using (HistoryWriter writer = new(_directory.FullPath))
