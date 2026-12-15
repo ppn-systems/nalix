@@ -3,13 +3,11 @@
 
 using System.Collections.Immutable;
 using System.Composition;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Editing;
 
@@ -20,8 +18,6 @@ public sealed class NullMiddlewareCodeFixProvider : CodeFixProvider
 {
     private const string RemoveRegistrationTitle = "Remove null middleware registration";
     private const string RemoveRegistrationEquivalenceKey = "Nalix.Middleware.Null.RemoveStatement";
-    private const string ThrowExpressionTitle = "Replace null with throw expression";
-    private const string ThrowExpressionEquivalenceKey = "Nalix.Middleware.Null.ThrowExpression";
 
     public override ImmutableArray<string> FixableDiagnosticIds => ["NALIX056"];
 
@@ -38,65 +34,39 @@ public sealed class NullMiddlewareCodeFixProvider : CodeFixProvider
         Diagnostic diagnostic = context.Diagnostics[0];
         SyntaxNode? node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
         InvocationExpressionSyntax? invocation = node.FirstAncestorOrSelf<InvocationExpressionSyntax>();
-        if (invocation is null || invocation.ArgumentList.Arguments.Count == 0)
+        if (invocation?.Expression is not MemberAccessExpressionSyntax memberAccess)
         {
             return;
         }
 
-        ArgumentSyntax? nullArgument = invocation.ArgumentList.Arguments.FirstOrDefault(
-            argument => argument.Expression.IsKind(SyntaxKind.NullLiteralExpression));
-
-        if (nullArgument is null)
-        {
-            return;
-        }
-
-        if (invocation.Parent is ExpressionStatementSyntax expressionStatement)
-        {
-            context.RegisterCodeFix(
-                CodeAction.Create(
-                    title: RemoveRegistrationTitle,
-                    createChangedDocument: cancellationToken => RemoveStatementAsync(context.Document, expressionStatement, cancellationToken),
-                    equivalenceKey: RemoveRegistrationEquivalenceKey),
-                diagnostic);
-        }
-
+        // The registration returns the options it was called on, so dropping the call keeps the rest of a fluent
+        // chain (and whatever the result is assigned to). Only a bare "options.WithMiddleware(null);" statement has
+        // nothing left worth keeping: the receiver alone is not a valid statement, so the statement goes.
+        // (A throw expression is not allowed as an argument, so the null cannot be replaced by one.)
         context.RegisterCodeFix(
             CodeAction.Create(
-                title: ThrowExpressionTitle,
-                createChangedDocument: cancellationToken => ReplaceWithThrowExpressionAsync(context.Document, nullArgument, cancellationToken),
-                equivalenceKey: ThrowExpressionEquivalenceKey),
+                title: RemoveRegistrationTitle,
+                createChangedDocument: cancellationToken => RemoveRegistrationAsync(context.Document, invocation, memberAccess.Expression, cancellationToken),
+                equivalenceKey: RemoveRegistrationEquivalenceKey),
             diagnostic);
     }
 
-    private static async Task<Document> RemoveStatementAsync(Document document, ExpressionStatementSyntax statement, CancellationToken cancellationToken)
+    private static async Task<Document> RemoveRegistrationAsync(
+        Document document,
+        InvocationExpressionSyntax invocation,
+        ExpressionSyntax receiver,
+        CancellationToken cancellationToken)
     {
         DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        editor.RemoveNode(statement);
-        return editor.GetChangedDocument();
-    }
+        if (invocation.Parent is ExpressionStatementSyntax statement && receiver is not InvocationExpressionSyntax)
+        {
+            editor.RemoveNode(statement);
+        }
+        else
+        {
+            editor.ReplaceNode(invocation, receiver.WithTriviaFrom(invocation));
+        }
 
-    private static async Task<Document> ReplaceWithThrowExpressionAsync(Document document, ArgumentSyntax nullArgument, CancellationToken cancellationToken)
-    {
-        DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-
-        ThrowExpressionSyntax throwExpression = SyntaxFactory.ThrowExpression(
-            SyntaxFactory.ObjectCreationExpression(
-                    SyntaxFactory.QualifiedName(
-                        SyntaxFactory.AliasQualifiedName(
-                            SyntaxFactory.IdentifierName(SyntaxFactory.Token(SyntaxKind.GlobalKeyword)),
-                            SyntaxFactory.IdentifierName("System")),
-                        SyntaxFactory.IdentifierName("ArgumentNullException")))
-                .WithArgumentList(
-                    SyntaxFactory.ArgumentList(
-                        SyntaxFactory.SingletonSeparatedList(
-                            SyntaxFactory.Argument(
-                                SyntaxFactory.LiteralExpression(
-                                    SyntaxKind.StringLiteralExpression,
-                                    SyntaxFactory.Literal("middleware")))))));
-
-        editor.ReplaceNode(nullArgument.Expression, throwExpression.WithTriviaFrom(nullArgument.Expression));
         return editor.GetChangedDocument();
     }
 }
-

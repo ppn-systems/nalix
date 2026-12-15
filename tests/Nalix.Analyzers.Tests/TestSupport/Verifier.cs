@@ -173,6 +173,36 @@ internal static class Verifier<TCodeFix>
         Assert.Equal(Normalize(fixedSource), Normalize(actual));
     }
 
+    /// <summary>
+    /// Applies every code action the provider offers for the first <paramref name="diagnosticId"/> diagnostic and
+    /// asserts that each changed document still compiles.
+    /// </summary>
+    public static async Task VerifyCodeFixesCompileAsync(string source, string diagnosticId)
+    {
+        Document document = CreateDocument(source);
+        ImmutableArray<Diagnostic> diagnostics = await GetDiagnosticsAsync(document).ConfigureAwait(false);
+        Diagnostic diagnostic = diagnostics.First(d => d.Id == diagnosticId);
+
+        CodeFixProvider codeFix = new TCodeFix();
+        List<CodeAction> actions = [];
+        await codeFix.RegisterCodeFixesAsync(new CodeFixContext(
+            document,
+            diagnostic,
+            (action, _) => actions.Add(action),
+            CancellationToken.None)).ConfigureAwait(false);
+        Assert.NotEmpty(actions);
+
+        foreach (CodeAction action in actions)
+        {
+            ImmutableArray<CodeActionOperation> operations = await action.GetOperationsAsync(CancellationToken.None).ConfigureAwait(false);
+            ApplyChangesOperation applyChanges = operations.OfType<ApplyChangesOperation>().Single();
+            Compilation compilation = (await applyChanges.ChangedSolution.GetProject(document.Project.Id)!
+                .GetCompilationAsync().ConfigureAwait(false))!;
+            Diagnostic[] errors = [.. compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)];
+            Assert.True(errors.Length == 0, $"'{action.Title}' produced code that does not compile: " + string.Join(System.Environment.NewLine, errors.Select(static d => d.ToString())));
+        }
+    }
+
     private static async Task VerifyCodeFixCoreAsync(
         Document document,
         Diagnostic diagnostic,
