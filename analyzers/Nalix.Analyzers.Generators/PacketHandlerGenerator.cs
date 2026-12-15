@@ -53,11 +53,12 @@ public sealed partial class PacketHandlerGenerator : IIncrementalGenerator
         string generatedNamespace = SourceGenNamespaces.Get(controller);
 
         // The [Inject] partial must reopen every type the controller is nested in (outermost first), or it declares
-        // an unrelated top-level class of the same name.
+        // an unrelated top-level class of the same name. Each one is reopened with its own kind of declaration,
+        // because partial declarations of a struct, record or interface cannot be mixed with `partial class` (CS0261).
         ImmutableArray<string>.Builder containingTypes = ImmutableArray.CreateBuilder<string>();
         for (INamedTypeSymbol? container = controller.ContainingType; container is not null; container = container.ContainingType)
         {
-            containingTypes.Insert(0, SerializationMember.AccessName(container));
+            containingTypes.Insert(0, $"{TypeKeyword(container)} {SerializationMember.AccessName(container)}");
         }
 
         List<ISymbol> injectedMembers = [.. controller.GetMembers().Where(m => (m is IFieldSymbol || m is IPropertySymbol) && m.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == KnownNames.InjectAttributeMetadataName))];
@@ -237,10 +238,22 @@ public sealed partial class PacketHandlerGenerator : IIncrementalGenerator
         }
 
         return new ControllerModel(
-            classFullName, name, isStatic, namespaceName, generatedNamespace, containingTypes.ToImmutable(),
+            classFullName, name, TypeKeyword(controller), isStatic, namespaceName, generatedNamespace, containingTypes.ToImmutable(),
             hasInjectedFields, injectedAssignments.ToImmutable(), methods.ToImmutable(),
             diagnostics.ToImmutable());
     }
+
+    /// <summary>
+    /// Returns the keyword(s) that reopen <paramref name="type"/> as a partial declaration.
+    /// </summary>
+    private static string TypeKeyword(INamedTypeSymbol type) => type switch
+    {
+        { TypeKind: TypeKind.Interface } => "interface",
+        { IsRecord: true, IsValueType: true } => "record struct",
+        { IsRecord: true } => "record",
+        { IsValueType: true } => "struct",
+        _ => "class"
+    };
 
     private static void Execute(ImmutableArray<ControllerModel> targets, SourceProductionContext context)
     {

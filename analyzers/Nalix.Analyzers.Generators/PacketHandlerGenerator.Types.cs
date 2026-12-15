@@ -145,11 +145,17 @@ public sealed partial class PacketHandlerGenerator
     {
         public string FullyQualifiedName { get; }
         public string Name { get; }
+
+        /// <summary>The keyword(s) that reopen the controller, such as <c>class</c> or <c>record</c>.</summary>
+        public string Keyword { get; }
         public bool IsStatic { get; }
         public string NamespaceName { get; }
         public string GeneratedNamespace { get; }
 
-        // Not compared in Equals: the containing type names are already part of FullyQualifiedName.
+        /// <summary>
+        /// The types the controller is nested in, outermost first, each with the keyword(s) that reopen it
+        /// (for example <c>record struct Outer</c>).
+        /// </summary>
         public ImmutableArray<string> ContainingTypes { get; }
         public bool HasInjectedFields { get; }
         public ImmutableArray<string> InjectedMembersAssignments { get; }
@@ -157,7 +163,7 @@ public sealed partial class PacketHandlerGenerator
         public ImmutableArray<Diagnostic> Diagnostics { get; }
 
         public ControllerModel(
-            string fullyQualifiedName, string name, bool isStatic, string namespaceName,
+            string fullyQualifiedName, string name, string keyword, bool isStatic, string namespaceName,
             string generatedNamespace, ImmutableArray<string> containingTypes, bool hasInjectedFields,
             ImmutableArray<string> injectedMembersAssignments,
             ImmutableArray<HandlerMethodModel> methods,
@@ -165,6 +171,7 @@ public sealed partial class PacketHandlerGenerator
         {
             this.FullyQualifiedName = fullyQualifiedName;
             this.Name = name;
+            this.Keyword = keyword;
             this.IsStatic = isStatic;
             this.NamespaceName = namespaceName;
             this.GeneratedNamespace = generatedNamespace;
@@ -179,6 +186,7 @@ public sealed partial class PacketHandlerGenerator
         {
             if (this.FullyQualifiedName != other.FullyQualifiedName ||
                 this.Name != other.Name ||
+                this.Keyword != other.Keyword ||
                 this.IsStatic != other.IsStatic ||
                 this.NamespaceName != other.NamespaceName ||
                 this.GeneratedNamespace != other.GeneratedNamespace ||
@@ -187,7 +195,9 @@ public sealed partial class PacketHandlerGenerator
                 return false;
             }
 
-            return Internal.ModelEquality.SequenceEqual(this.InjectedMembersAssignments, other.InjectedMembersAssignments)
+            // The containing types are compared too: their keywords are not part of FullyQualifiedName.
+            return Internal.ModelEquality.SequenceEqual(this.ContainingTypes, other.ContainingTypes)
+                && Internal.ModelEquality.SequenceEqual(this.InjectedMembersAssignments, other.InjectedMembersAssignments)
                 && Internal.ModelEquality.SequenceEqual(this.Methods, other.Methods)
                 && Internal.ModelEquality.SequenceEqual(this.Diagnostics, other.Diagnostics);
         }
