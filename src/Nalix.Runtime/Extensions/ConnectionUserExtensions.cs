@@ -41,25 +41,27 @@ public static class ConnectionUserExtensions
         // A connection belongs to one user at a time: leave the previous user's group first,
         // or packets sent to that user would keep reaching this connection.
         string? previousUserId = connection.UserId;
+        string? previousGroupName = string.IsNullOrEmpty(previousUserId) || string.Equals(previousUserId, userId, StringComparison.Ordinal)
+            ? null
+            : GetUserGroupName(previousUserId);
 
-        // Optional: Cache the UserId on the connection for fast local access
-        connection.UserId = userId;
-
-        string groupName = GetUserGroupName(userId);
-        if (string.IsNullOrEmpty(previousUserId) || string.Equals(previousUserId, userId, StringComparison.Ordinal))
-        {
-            return registry.AddToGroupAsync(groupName, connection, cancellationToken);
-        }
-
-        return RemapAsync(registry, GetUserGroupName(previousUserId), groupName, connection, cancellationToken);
+        return MapAsync(registry, previousGroupName, GetUserGroupName(userId), userId, connection, cancellationToken);
     }
 
-    private static async Task RemapAsync(
-        IConnectionGroupRegistry registry, string previousGroupName, string groupName,
+    private static async Task MapAsync(
+        IConnectionGroupRegistry registry, string? previousGroupName, string groupName, string userId,
         IConnection connection, CancellationToken cancellationToken)
     {
-        await registry.RemoveFromGroupAsync(previousGroupName, connection, cancellationToken).ConfigureAwait(false);
+        if (previousGroupName is not null)
+        {
+            await registry.RemoveFromGroupAsync(previousGroupName, connection, cancellationToken).ConfigureAwait(false);
+        }
+
         await registry.AddToGroupAsync(groupName, connection, cancellationToken).ConfigureAwait(false);
+
+        // Cache the UserId only once the registry reflects it, so a failed or cancelled call
+        // leaves UserId describing the group the connection is actually in.
+        connection.UserId = userId;
     }
 
     /// <summary>
@@ -76,13 +78,19 @@ public static class ConnectionUserExtensions
         ArgumentException.ThrowIfNullOrEmpty(userId);
         ArgumentNullException.ThrowIfNull(connection);
 
-        if (connection.UserId == userId)
+        return UnmapAsync(registry, userId, connection, cancellationToken);
+    }
+
+    private static async Task UnmapAsync(
+        IConnectionGroupRegistry registry, string userId, IConnection connection, CancellationToken cancellationToken)
+    {
+        await registry.RemoveFromGroupAsync(GetUserGroupName(userId), connection, cancellationToken).ConfigureAwait(false);
+
+        // Clear the cached UserId only after the connection has left the group.
+        if (string.Equals(connection.UserId, userId, StringComparison.Ordinal))
         {
             connection.UserId = null;
         }
-
-        string groupName = GetUserGroupName(userId);
-        return registry.RemoveFromGroupAsync(groupName, connection, cancellationToken);
     }
 
     /// <summary>
