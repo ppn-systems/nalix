@@ -93,6 +93,31 @@ public sealed class ConfigurationGeneratorTests
     }
 
     [Fact]
+    public void Generate_GenericConfig_EmitsTypeParameterList()
+    {
+        const string source = """
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.Generic;
+
+            public sealed partial class Settings<TMarker> : ConfigurationLoader
+                where TMarker : class
+            {
+                public int Port { get; set; } = 8080;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains("partial class Settings<TMarker>", generated.Text);
+        Assert.Contains("if (other is Settings<TMarker> t)", generated.Text);
+    }
+
+    [Fact]
     public void Generate_NumericPropertyDefault_WritesWithInvariantCulture()
     {
         const string source = """
