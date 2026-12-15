@@ -286,6 +286,24 @@ public sealed class InstanceManagerTests : IDisposable
     }
 
     [Fact]
+    public void GetOrCreateInstance_WithArgumentsDifferingOnlyAfterTheFifth_CreatesSeparateInstances()
+    {
+        InstanceManager.RegisterActivator(typeof(ManyArgService), static args => new ManyArgService(args));
+
+        ManyArgService ints = (ManyArgService)_manager.GetOrCreateInstance(typeof(ManyArgService), 1, 2, 3, 4, 5, 6);
+        ManyArgService text = (ManyArgService)_manager.GetOrCreateInstance(typeof(ManyArgService), 1, 2, 3, 4, 5, "six");
+        ManyArgService seven = (ManyArgService)_manager.GetOrCreateInstance(typeof(ManyArgService), 1, 2, 3, 4, 5, 6, 7.0);
+
+        // The signature is every argument's type, not only the first five.
+        Assert.NotSame(ints, text);
+        Assert.NotSame(ints, seven);
+        Assert.IsType<string>(text.Args[5]);
+        Assert.Equal(7, seven.Args.Length);
+        Assert.Same(ints, _manager.GetOrCreateInstance(typeof(ManyArgService), 9, 8, 7, 6, 5, 4));
+        Assert.Same(text, _manager.GetOrCreateInstance(typeof(ManyArgService), 9, 8, 7, 6, 5, "other"));
+    }
+
+    [Fact]
     public void GetOrCreateInstance_WhenLockedAndTypeNotCached_Throws()
     {
         _manager.Lockdown();
@@ -407,6 +425,8 @@ public sealed class InstanceManagerTests : IDisposable
         {
         }
     }
+
+    internal sealed class ManyArgService(object?[] args) { public object?[] Args { get; } = args; }
 
 #pragma warning disable CS0649 // Field is never assigned to
     internal struct MyStruct { public int X; }
