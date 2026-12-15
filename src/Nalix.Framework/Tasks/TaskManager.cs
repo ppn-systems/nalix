@@ -338,7 +338,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
         WorkerOptions options = new()
         {
             Tag = attr?.Tag ?? attr?.Group ?? "hosted",
-            IdType = (SnowflakeType)(attr?.IdType ?? 1),
+            IdType = (SnowflakeType)(attr?.IdType ?? (int)SnowflakeType.System),
             RetainFor = TimeSpan.FromMilliseconds(attr?.RetainForMs ?? 0),
             Priority = (WorkerPriority)(attr?.Priority ?? (int)WorkerPriority.NORMAL),
             ProcessorAffinity = attr?.ProcessorAffinity >= 0 ? attr?.ProcessorAffinity : null

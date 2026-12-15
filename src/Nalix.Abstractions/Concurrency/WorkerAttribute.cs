@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using Nalix.Abstractions.Identity;
 
 namespace Nalix.Abstractions.Concurrency;
 
@@ -39,9 +40,9 @@ public sealed class WorkerAttribute : Attribute
 
     /// <summary>
     /// Snowflake ID type for the worker handle.
-    /// Default: SnowflakeType.System (1).
+    /// Default: SnowflakeType.System (3).
     /// </summary>
-    public int IdType { get; init; } = 1; // SnowflakeType.System
+    public int IdType { get; init; } = (int)SnowflakeType.System;
 
     /// <summary>
     /// How long (ms) to retain the worker state after completion.

@@ -1070,6 +1070,28 @@ public sealed partial class TaskManagerTests : IDisposable
         Assert.Equal(WorkerPriority.LOW, handle.Options.Priority);
     }
 
+    [Fact]
+    public void ScheduleWorker_WithWorkerWithoutAttribute_UsesSystemIdType()
+    {
+        using TaskManager manager = this.CreateManager();
+
+        IWorkerHandle handle = manager.ScheduleWorker(new PlainWorker());
+
+        Assert.Equal(SnowflakeType.System, handle.Options.IdType);
+        Assert.Equal(SnowflakeType.System, handle.Id.Type);
+    }
+
+    [Fact]
+    public void ScheduleWorker_WithAttributeThatSetsNoIdType_UsesSystemIdType()
+    {
+        using TaskManager manager = this.CreateManager();
+
+        IWorkerHandle handle = manager.ScheduleWorker(new AttributedWorker());
+
+        Assert.Equal(SnowflakeType.System, handle.Options.IdType);
+        Assert.Equal(SnowflakeType.System, handle.Id.Type);
+    }
+
     private sealed class PlainWorker : IWorker
     {
         public ValueTask ExecuteAsync(IWorkerContext context, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
