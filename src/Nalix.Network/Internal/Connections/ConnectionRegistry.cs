@@ -23,6 +23,10 @@ internal sealed class ConnectionRegistry
     private readonly ConcurrentDictionary<ulong, IConnection>[] _shards;
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<ulong, IConnection>> _endpointIndex;
 
+    // The address each connection was indexed under. A connection's endpoint can change after it is added
+    // (a datagram session follows its client across NAT rebindings), so removal must use this address.
+    private readonly ConcurrentDictionary<ulong, string> _indexedAddress;
+
     private int _count;
     private static readonly System.Buffers.ArrayPool<IConnection> s_connectionPool = System.Buffers.ArrayPool<IConnection>.Shared;
 
@@ -44,6 +48,7 @@ internal sealed class ConnectionRegistry
 
         _shards = new ConcurrentDictionary<ulong, IConnection>[_shardCount];
         _endpointIndex = new ConcurrentDictionary<string, ConcurrentDictionary<ulong, IConnection>>(StringComparer.Ordinal);
+        _indexedAddress = new ConcurrentDictionary<ulong, string>();
 
         for (int i = 0; i < _shardCount; i++)
         {
@@ -188,6 +193,7 @@ internal sealed class ConnectionRegistry
         }
 
         _endpointIndex.Clear();
+        _indexedAddress.Clear();
         _ = Interlocked.Exchange(ref _count, 0);
     }
 
@@ -219,8 +225,11 @@ internal sealed class ConnectionRegistry
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void TrackEndpoint(ulong connectionKey, IConnection connection)
     {
+        string address = connection.NetworkEndpoint.Address;
+        _indexedAddress[connectionKey] = address;
+
         ConcurrentDictionary<ulong, IConnection> endpointConnections = _endpointIndex.GetOrAdd(
-            connection.NetworkEndpoint.Address,
+            address,
             static _ => new ConcurrentDictionary<ulong, IConnection>());
 
         endpointConnections[connectionKey] = connection;
@@ -229,7 +238,11 @@ internal sealed class ConnectionRegistry
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void UntrackEndpoint(ulong connectionKey, IConnection connection)
     {
-        string address = connection.NetworkEndpoint.Address;
+        if (!_indexedAddress.TryRemove(connectionKey, out string? address))
+        {
+            address = connection.NetworkEndpoint.Address;
+        }
+
         if (!_endpointIndex.TryGetValue(address, out ConcurrentDictionary<ulong, IConnection>? endpointConnections))
         {
             return;
