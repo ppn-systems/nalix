@@ -36,7 +36,7 @@ internal sealed class HistoryRecorder : IDisposable
     private double _cpuMs = double.NaN;
     private double _cores = double.NaN;
     private double _allocated = double.NaN;
-    private double _collections;
+    private double _collections = double.NaN;
     private double _bufferRents = double.NaN;
     private double _bufferBytesRented = double.NaN;
     private double _dispatchExecutions = double.NaN;
@@ -115,7 +115,7 @@ internal sealed class HistoryRecorder : IDisposable
             _writer.Begin(unixMs);
             _cpuMs = _cores = _allocated = double.NaN;
             _bufferRents = _bufferBytesRented = _dispatchExecutions = _dispatchErrors = double.NaN;
-            _collections = 0;
+            _collections = double.NaN;
 
             FLATTEN(payload.Span);
             DERIVE(unixMs);
@@ -242,7 +242,8 @@ internal sealed class HistoryRecorder : IDisposable
         }
         else if (path.StartsWith("Process.Gen") && path.EndsWith("Collections"))
         {
-            _collections += value;
+            // NaN until the first GenN collection count of this sample, like the other derived inputs.
+            _collections = double.IsNaN(_collections) ? value : _collections + value;
         }
         else if (path.SequenceEqual("Buffers.RentCount"))
         {
@@ -278,7 +279,7 @@ internal sealed class HistoryRecorder : IDisposable
             _writer.Write("Process.AllocationBytesPerSecond", (_allocated - _prevAllocated) * 1000 / elapsed);
         }
 
-        if (hasPrevious && _collections >= _prevCollections)
+        if (hasPrevious && !double.IsNaN(_collections) && _collections >= _prevCollections)
         {
             _writer.Write("Process.GcPerSecond", (_collections - _prevCollections) * 1000 / elapsed);
         }
