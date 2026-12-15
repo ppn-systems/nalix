@@ -41,20 +41,32 @@ public sealed class ReflectorSession
     internal TokenBucket Bucket { get; }
 
     private readonly IConnection _requester;
+    private readonly IConnection? _target;
     private readonly ReflectorManager _manager;
 
     public ReflectorSession(ulong token, ulong peerAId, ulong peerBId, ReflectorManager manager, IConnection requester, long capacity, long fillRate)
+        : this(token, peerAId, peerBId, manager, requester, target: null, capacity, fillRate)
+    {
+    }
+
+    internal ReflectorSession(ulong token, ulong peerAId, ulong peerBId, ReflectorManager manager, IConnection requester, IConnection? target, long capacity, long fillRate)
     {
         this.Token = token;
         this.PeerAId = peerAId;
         this.PeerBId = peerBId;
 
         _requester = requester;
+        _target = target;
         _manager = manager;
         this.Bucket = new TokenBucket(capacity, fillRate);
 
-        // Hook up event to clean up session when the TCP connection dies
+        // Hook up event to clean up session when either peer's TCP connection dies
         _requester.ConnectionClosed += this.OnConnectionClosed;
+
+        if (_target is not null)
+        {
+            _target.ConnectionClosed += this.OnConnectionClosed;
+        }
     }
 
     public void OnConnectionClosed(object? sender, IConnectionEventArgs args) => _manager.RemoveSession(this.Token);
@@ -103,7 +115,15 @@ public sealed class ReflectorSession
         return endPoint.Address.IsIPv4MappedToIPv6 ? new IPEndPoint(endPoint.Address.MapToIPv4(), endPoint.Port) : endPoint;
     }
 
-    public void Dispose() => _requester.ConnectionClosed -= this.OnConnectionClosed;
+    public void Dispose()
+    {
+        _requester.ConnectionClosed -= this.OnConnectionClosed;
+
+        if (_target is not null)
+        {
+            _target.ConnectionClosed -= this.OnConnectionClosed;
+        }
+    }
 }
 
 /// <summary>
@@ -120,7 +140,13 @@ public sealed class ReflectorManager
     /// </summary>
     internal int Count => _sessions.Count;
 
-    public ulong CreateSession(ulong peerA, ulong peerB, IConnection requester)
+    public ulong CreateSession(ulong peerA, ulong peerB, IConnection requester) => this.CreateSession(peerA, peerB, requester, target: null);
+
+    /// <summary>
+    /// Creates a session bound to both peers' connections: it is removed when either of them closes, so a peer that
+    /// has left the server cannot keep relaying through it.
+    /// </summary>
+    internal ulong CreateSession(ulong peerA, ulong peerB, IConnection requester, IConnection? target)
     {
         System.ArgumentNullException.ThrowIfNull(requester);
 
@@ -130,12 +156,12 @@ public sealed class ReflectorManager
             token = Csprng.NextUInt64();
         } while (token == 0 || _sessions.ContainsKey(token)); // Ensure token is not 0 and not colliding
 
-        _sessions[token] = new ReflectorSession(token, peerA, peerB, this, requester, s_options.BandwidthBurstCapacity, s_options.BandwidthFillRate);
+        _sessions[token] = new ReflectorSession(token, peerA, peerB, this, requester, target, s_options.BandwidthBurstCapacity, s_options.BandwidthFillRate);
 
-        // A requester that closed before the session subscribed to it never raises ConnectionClosed again, so the
+        // A peer that closed before the session subscribed to it never raises ConnectionClosed again, so the
         // session and its token would stay alive for good. The handler is subscribed and the session stored first,
         // and the flag read after, so a close signaled later still removes it.
-        if (requester.IsDisposed)
+        if (requester.IsDisposed || target?.IsDisposed == true)
         {
             this.RemoveSession(token);
         }

@@ -62,6 +62,26 @@ public sealed class ReflectorInitHandlerBindingTests
     }
 
     [Fact]
+    public async Task HandleAsync_WhenTargetDisconnectsLater_RemovesSession()
+    {
+        FakeConnection requester = new() { Level = PermissionLevel.USER };
+        FakeConnection target = CreateTarget();
+        AttachHub(requester, target);
+        ReflectorManager manager = new();
+        ReflectorInitHandler handler = new(manager);
+
+        await handler.HandleAsync(new FakePacketContext<ReflectorInit>(
+            new ReflectorInit { TargetPeerId = TargetPeerId, RequestNonce = NonceFromClient },
+            requester,
+            new FakePacketSender()));
+        Assert.Equal(1, manager.Count);
+
+        target.RaiseClosed();
+
+        Assert.Equal(0, manager.Count);
+    }
+
+    [Fact]
     public async Task HandleAsync_WhenTargetIsNotConnected_RepliesFailureAndAllocatesNoSession()
     {
         FakeConnection requester = new() { Level = PermissionLevel.USER };

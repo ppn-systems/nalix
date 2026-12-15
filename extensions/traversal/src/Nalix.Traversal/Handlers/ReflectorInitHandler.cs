@@ -56,8 +56,8 @@ public sealed class ReflectorInitHandler
             return;
         }
 
-        // 2. Create Reflector Session (Bind lifecycle to requester's connection)
-        ulong token = _manager.CreateSession(peerAId, peerBId, context.Connection);
+        // 2. Create Reflector Session (Bind lifecycle to both peers' connections)
+        ulong token = _manager.CreateSession(peerAId, peerBId, context.Connection, targetConnection);
 
         // 3. Send Response
         using PacketScope<ReflectorAllocated> scope = PacketFactory<ReflectorAllocated>.Acquire();

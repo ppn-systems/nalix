@@ -41,6 +41,32 @@ public sealed class ReflectorManagerTests
     }
 
     [Fact]
+    public void CreateSession_WhenTargetAlreadyClosed_DoesNotKeepSession()
+    {
+        ReflectorManager manager = new();
+        IConnection target = Substitute.For<IConnection>();
+        _ = target.IsDisposed.Returns(true);
+
+        ulong token = manager.CreateSession(1UL, 2UL, Substitute.For<IConnection>(), target);
+
+        Assert.False(manager.TryGetSession(token, out _));
+        Assert.Equal(0, manager.Count);
+    }
+
+    [Fact]
+    public void RemoveSession_WhenBoundToTarget_UnsubscribesFromTarget()
+    {
+        ReflectorManager manager = new();
+        IConnection target = Substitute.For<IConnection>();
+        ulong token = manager.CreateSession(1UL, 2UL, Substitute.For<IConnection>(), target);
+
+        manager.RemoveSession(token);
+
+        target.Received(1).ConnectionClosed += Arg.Any<System.EventHandler<IConnectionEventArgs>>();
+        target.Received(1).ConnectionClosed -= Arg.Any<System.EventHandler<IConnectionEventArgs>>();
+    }
+
+    [Fact]
     public void CreateSession_WhenCalledTwice_IssuesDistinctTokens()
     {
         ReflectorManager manager = new();
