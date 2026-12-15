@@ -375,10 +375,12 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
             return 0;
         }
 
-        // ValueTuple arities 2-5  →  fixed only if ALL items are fixed
+        // ValueTuple arities 2-5  →  never a compile-time constant. An all-unmanaged tuple is
+        // written raw, so its size is the runtime's auto-layout size (padding included), which
+        // BUILD_SIZE_EXPRESSION emits as Unsafe.SizeOf; any other tuple is sized item by item.
         if (IS_VALUE_TUPLE(named))
         {
-            return GET_VALUE_TUPLE_FIXED_SIZE(named);
+            return 0;
         }
 
         // [FixedSize(N)] attribute
@@ -480,10 +482,13 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
 
         if (type is INamedTypeSymbol named)
         {
-            // ---- ValueTuple (mixed fixed+dynamic items) ----
+            // ---- ValueTuple ----
             if (IS_VALUE_TUPLE(named))
             {
-                return BUILD_VALUE_TUPLE_SIZE_EXPRESSION(named, accessor);
+                // The formatter writes an all-unmanaged tuple member with WriteUnmanaged.
+                return named.IsUnmanagedType
+                    ? $"global::System.Runtime.CompilerServices.Unsafe.SizeOf<{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()"
+                    : BUILD_VALUE_TUPLE_SIZE_EXPRESSION(named, accessor);
             }
 
             if (named.IsGenericType)
@@ -746,27 +751,9 @@ public sealed class PacketSchemaGenerator : IIncrementalGenerator
         return $"({nullCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var kvp in {accessor}) {{ _s += {keyExpr}; _s += {valExpr}; }} return _s; }}))())";
     }
 
+    // Roslyn displays tuple types as "(T1, T2)", so match on IsTupleType rather than the display string.
     private static bool IS_VALUE_TUPLE(INamedTypeSymbol type)
-    {
-        string name = type.OriginalDefinition.ToDisplayString();
-        return name is "System.ValueTuple<T1, T2>" or "System.ValueTuple<T1, T2, T3>" or "System.ValueTuple<T1, T2, T3, T4>" or "System.ValueTuple<T1, T2, T3, T4, T5>";
-    }
-
-    private static int GET_VALUE_TUPLE_FIXED_SIZE(INamedTypeSymbol type)
-    {
-        int total = 0;
-        foreach (ITypeSymbol arg in type.TypeArguments)
-        {
-            int s = GET_FIXED_SIZE(arg);
-            if (s == 0)
-            {
-                return 0; // at least one item is dynamic → whole tuple is dynamic
-            }
-
-            total += s;
-        }
-        return total;
-    }
+        => type.IsTupleType && type.TypeArguments.Length is >= 2 and <= 5;
 
     private static string BUILD_VALUE_TUPLE_SIZE_EXPRESSION(INamedTypeSymbol type, string accessor)
     {
