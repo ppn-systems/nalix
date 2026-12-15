@@ -22,6 +22,8 @@ internal static class TestRuntimeBootstrap
     [ModuleInitializer]
     internal static void Initialize()
     {
+        IsolatedConfigurationDirectory.Initialize();
+
         TaskManager taskManager = new();
         InstanceManager.Instance.Register<ITaskManager>(taskManager);
 

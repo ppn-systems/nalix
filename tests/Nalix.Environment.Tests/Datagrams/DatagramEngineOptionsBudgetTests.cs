@@ -7,6 +7,8 @@ using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Environment.Options;
 using Xunit;
 
+using Nalix.Environment.Tests.TestSupport;
+
 namespace Nalix.Environment.Tests.Datagrams;
 
 public sealed class DatagramEngineOptionsBudgetTests

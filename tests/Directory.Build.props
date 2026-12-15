@@ -30,6 +30,12 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <!-- Per-process isolated configuration directory so parallel test processes never trigger file watchers on shared default.ini.
+       Listed before TestRuntimeBootstrap.cs so its [ModuleInitializer] runs before any code touches Directories or ConfigurationManager. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Nalix.Network.Tests' Or '$(MSBuildProjectName)' == 'Nalix.Integration.Tests' Or '$(MSBuildProjectName)' == 'Nalix.Runtime.Tests' Or '$(MSBuildProjectName)' == 'Nalix.SDK.Tests' Or '$(MSBuildProjectName)' == 'Nalix.Hosting.Tests'">
+    <Compile Include="$(MSBuildThisFileDirectory)Shared\IsolatedConfigurationDirectory.cs" Link="TestSupport\IsolatedConfigurationDirectory.cs" />
+  </ItemGroup>
+
   <!-- Runtime bootstrap shared by the test assemblies that exercise Nalix.Network (module initializer, no test code). -->
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'Nalix.Network.Tests' Or '$(MSBuildProjectName)' == 'Nalix.Integration.Tests' Or '$(MSBuildProjectName)' == 'Nalix.Runtime.Tests' Or '$(MSBuildProjectName)' == 'Nalix.SDK.Tests'">
     <Compile Include="$(MSBuildThisFileDirectory)Shared\TestRuntimeBootstrap.cs" Link="TestSupport\TestRuntimeBootstrap.cs" />

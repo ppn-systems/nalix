@@ -14,8 +14,9 @@ public sealed partial class LiteSerializerUnmanagedTupleMemberTests
     {
         NullableUnmanagedTupleHolder input = new() { Pair = (7, -3), Wide = (200, long.MinValue) };
 
-        NullableUnmanagedTupleHolder output = LiteSerializer.Deserialize<NullableUnmanagedTupleHolder>(LiteSerializer.Serialize(input), out _);
+        NullableUnmanagedTupleHolder? output = LiteSerializer.Deserialize<NullableUnmanagedTupleHolder>(LiteSerializer.Serialize(input), out _);
 
+        Assert.NotNull(output);
         Assert.Equal((7, -3), output.Pair);
         Assert.Equal(((byte)200, long.MinValue), output.Wide);
     }
@@ -25,8 +26,9 @@ public sealed partial class LiteSerializerUnmanagedTupleMemberTests
     {
         NullableUnmanagedTupleHolder input = new() { Pair = null, Wide = null };
 
-        NullableUnmanagedTupleHolder output = LiteSerializer.Deserialize<NullableUnmanagedTupleHolder>(LiteSerializer.Serialize(input), out _);
+        NullableUnmanagedTupleHolder? output = LiteSerializer.Deserialize<NullableUnmanagedTupleHolder>(LiteSerializer.Serialize(input), out _);
 
+        Assert.NotNull(output);
         Assert.Null(output.Pair);
         Assert.Null(output.Wide);
     }
@@ -41,8 +43,9 @@ public sealed partial class LiteSerializerUnmanagedTupleMemberTests
             Map = new Dictionary<int, (byte, long)> { [4] = (9, 10L) },
         };
 
-        UnmanagedTupleCollectionHolder output = LiteSerializer.Deserialize<UnmanagedTupleCollectionHolder>(LiteSerializer.Serialize(input), out _);
+        UnmanagedTupleCollectionHolder? output = LiteSerializer.Deserialize<UnmanagedTupleCollectionHolder>(LiteSerializer.Serialize(input), out _);
 
+        Assert.NotNull(output);
         Assert.Equal(input.List, output.List);
         Assert.Equal(input.Array, output.Array);
         Assert.Equal(((byte)9, 10L), output.Map![4]);

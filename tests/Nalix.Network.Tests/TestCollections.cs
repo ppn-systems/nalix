@@ -16,9 +16,6 @@ public static class TestCollections
 
     /// <summary>Tests that observe the process-wide AsyncCallback dispatcher statistics.</summary>
     public const string AsyncCallback = "AsyncCallback serial";
-
-    /// <summary>Dispatch busy-spin regression tests that need the whole machine to themselves.</summary>
-    public const string DispatchChurn = "Dispatch churn serial";
 }
 
 [CollectionDefinition(TestCollections.NetworkConfig)]
@@ -26,6 +23,3 @@ public sealed class NetworkConfigCollection;
 
 [CollectionDefinition(TestCollections.AsyncCallback, DisableParallelization = true)]
 public sealed class AsyncCallbackCollection;
-
-[CollectionDefinition(TestCollections.DispatchChurn, DisableParallelization = true)]
-public sealed class DispatchChurnCollection;

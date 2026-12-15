@@ -22,9 +22,6 @@
     <ProjectReference Include="..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
     <ProjectReference Include="..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
     <ProjectReference Include="..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
-
-    <ProjectReference Include="..\..\src\Nalix.Runtime\Nalix.Runtime.csproj" />
-    <ProjectReference Include="..\..\src\Nalix.SDK\Nalix.SDK.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,144 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.Runtime.CompilerServices;
+using Nalix.Environment.Configuration;
+using Nalix.Framework.Injection;
+using Nalix.Hosting.Tests.TestSupport;
+using Nalix.Network.Options;
+
+namespace Nalix.Hosting.Tests;
+
+/// <summary>
+/// Verifies how often <see cref="INetworkApplicationBuilder.Configure{TOptions}"/> callbacks run
+/// against the process-wide options instance across Build and repeated activations.
+/// </summary>
+[Collection(TestCollections.RealServer)]
+public sealed class NetworkApplicationBuilderConfigureTests : IDisposable
+{
+    private readonly int _savedMaxPerIp;
+    private readonly int _savedMaxPerWindow;
+
+    public NetworkApplicationBuilderConfigureTests()
+    {
+        WaitForStartupConfigReload();
+
+        TestAssemblySetup.EnsureHighLimits();
+        ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();
+        _savedMaxPerIp = quota.MaxConnectionsPerIpAddress;
+        _savedMaxPerWindow = quota.MaxConnectionsPerWindow;
+
+        InstanceManager.Instance.Clear(dispose: false);
+    }
+
+    [Fact]
+    public async Task Configure_WhenActivatedRepeatedly_RunsCallbackOnce()
+    {
+        ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();
+        quota.MaxConnectionsPerIpAddress = 100;
+        int calls = 0;
+
+        int port = TestUtils.GetFreePort();
+        var builder = NetworkApplication.CreateBuilder();
+        builder.Configure<ConnectionQuotaOptions>(o =>
+        {
+            calls++;
+            o.MaxConnectionsPerIpAddress += 10;
+        });
+        builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
+
+        await using NetworkApplication app = builder.Build();
+        await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+        await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+        await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+        await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+
+        Assert.Equal(1, calls);
+        Assert.Equal(110, quota.MaxConnectionsPerIpAddress);
+    }
+
+    [Fact]
+    public async Task Configure_WhenOptionsReloadedBeforeActivation_ReappliesCallbackToReloadedValues()
+    {
+        ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();
+        quota.MaxConnectionsPerIpAddress = 100;
+        int calls = 0;
+
+        int port = TestUtils.GetFreePort();
+        var builder = NetworkApplication.CreateBuilder();
+        builder.Configure<ConnectionQuotaOptions>(o =>
+        {
+            calls++;
+            o.MaxConnectionsPerIpAddress += 10;
+        });
+        builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
+
+        await using NetworkApplication app = builder.Build();
+
+        // A reload re-binds the same instance from the INI file and discards the callback's change.
+        ConfigurationManager.Instance.ReloadAll();
+        int reloaded = quota.MaxConnectionsPerIpAddress;
+        quota.MaxConnectionsPerWindow = _savedMaxPerWindow;
+
+        await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+        await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+
+        Assert.Equal(2, calls);
+        Assert.Equal(reloaded + 10, quota.MaxConnectionsPerIpAddress);
+    }
+
+    [Fact]
+    public void Configure_WhenValidationFails_RejectsTheSameValuesOnTheNextBuild()
+    {
+        int calls = 0;
+
+        var builder = NetworkApplication.CreateBuilder();
+        builder.Configure<ConnectionQuotaOptions>(o =>
+        {
+            calls++;
+            o.MaxConnectionsPerIpAddress = 0; // outside [1, 10000]
+        });
+        builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)TestUtils.GetFreePort());
+
+        _ = Assert.ThrowsAny<Exception>(() => builder.Build());
+
+        // The options still hold the invalid value, so a second Build must reject them again rather than
+        // treat them as already applied and validated.
+        Exception? second = Record.Exception(() =>
+        {
+            using NetworkApplication app = builder.Build();
+        });
+
+        Assert.NotNull(second);
+        Assert.Equal(1, calls);
+    }
+
+    public void Dispose()
+    {
+        ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();
+        quota.MaxConnectionsPerIpAddress = _savedMaxPerIp;
+        quota.MaxConnectionsPerWindow = _savedMaxPerWindow;
+        InstanceManager.Instance.Clear(dispose: false);
+    }
+
+    /// <summary>
+    /// Loading Nalix.Hosting writes server.ini, and the file watcher re-binds every option from it about
+    /// 300 ms later. Waits for that reload so it cannot reset the options in the middle of a test.
+    /// </summary>
+    private static void WaitForStartupConfigReload()
+    {
+        RuntimeHelpers.RunModuleConstructor(typeof(NetworkApplication).Module.ModuleHandle);
+
+        string path = ConfigurationManager.Instance.ConfigFilePath;
+        ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();
+        DateTime deadline = DateTime.UtcNow + TestUtils.Timeout;
+
+        // The watcher reload comes well over 100 ms after the write; the initial load comes before it.
+        while (File.Exists(path)
+            && quota.LastInitializationTime < File.GetLastWriteTimeUtc(path) + TimeSpan.FromMilliseconds(100)
+            && DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(10);
+        }
+    }
+}
