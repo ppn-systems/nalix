@@ -91,6 +91,61 @@ public sealed class TcpFrameReaderTests
     }
 
     [Fact]
+    public async Task ReceiveLoopAsync_FrameLargerThanBufferSize_IsDeliveredWithoutError()
+    {
+        // BufferSize is documented as the socket buffer size and allows values down to 2048, while the server sends
+        // unfragmented frames of up to MaxChunkSize (32,000) bytes. A frame larger than BufferSize is still a valid
+        // frame and must be delivered, not treated as a protocol violation.
+        TransportOptions options = new() { BufferSize = 4096 };
+        using TcpSession session = new(options);
+        Exception? fatalError = null;
+        int deliveredLength = -1;
+        TaskCompletionSource<bool> deliveredTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        using Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Task<Socket> accept = listener.AcceptSocketAsync();
+        await client.ConnectAsync(IPAddress.Loopback, port, TestContext.Current.CancellationToken);
+        using Socket server = await accept.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        using TcpFrameReader reader = new(
+            () => client,
+            options,
+            session.State,
+            lease =>
+            {
+                // The lease is borrowed: the reader releases it after this callback returns.
+                deliveredLength = lease.Length;
+                _ = deliveredTcs.TrySetResult(true);
+            },
+            (ex, failedSocket) =>
+            {
+                fatalError = ex;
+                _ = deliveredTcs.TrySetResult(false);
+            });
+
+        byte[] payload = new byte[10_000];
+        byte[] framed = new byte[TcpSession.HeaderSize + payload.Length];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(framed, (ushort)framed.Length);
+        payload.CopyTo(framed.AsSpan(TcpSession.HeaderSize));
+
+        using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        Task loop = reader.ReceiveLoopAsync(cts.Token);
+
+        _ = await server.SendAsync(framed, SocketFlags.None, TestContext.Current.CancellationToken);
+        bool delivered = await deliveredTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await cts.CancelAsync();
+        await loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Null(fatalError);
+        Assert.True(delivered);
+        Assert.Equal(payload.Length, deliveredLength);
+    }
+
+    [Fact]
     public async Task ReceiveLoopAsync_AfterCompletedLoop_CanStillReassembleFragments()
     {
         TransportOptions options = new();

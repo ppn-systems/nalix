@@ -31,6 +31,16 @@ public sealed class ProviderRegistry
         {
             // Bind lifecycle: release the channel when its owning connection closes
             connection.ConnectionClosed += (s, e) => _ = this.TryUnregister(channelId, connection);
+
+            // A connection that closed before the handler was added never raises ConnectionClosed again, so the
+            // channel would stay bound to it for good. The handler is added first and the flag read after, so a
+            // close signaled later still reaches the handler.
+            if (connection.IsDisposed)
+            {
+                _ = this.TryUnregister(channelId, connection);
+                return false;
+            }
+
             return true;
         }
 

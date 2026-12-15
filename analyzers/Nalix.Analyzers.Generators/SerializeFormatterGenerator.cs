@@ -199,7 +199,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
     }
 
     /// <summary>
-    /// Recursively collects all enum types, ValueTuples containing enums or complex/nested types,
+    /// Recursively collects all enum types, ValueTuples of up to five items,
     /// nested/extended collection element types, dictionaries, and closed generic DTOs used within a type symbol.
     /// Handles: direct enum, Nullable&lt;Enum&gt;, arrays, List&lt;T&gt;, IReadOnlyList&lt;T&gt;,
     /// ImmutableArray&lt;T&gt;, HashSet&lt;T&gt;, Queue&lt;T&gt;, Stack&lt;T&gt;, Dictionary&lt;K,V&gt;,
@@ -290,6 +290,15 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                 {
                     _ = meta.ExtraCollectionElements.Add(elem);
                 }
+
+                // FormatterProvider pre-registers only List<T?> and T?[] for built-in value types and enums. The other
+                // collections of a nullable value type come from RegisterNullable<T>(), which registers the whole family.
+                if (origDefName is not ("global::System.Collections.Generic.List<T>" or "global::System.Memory<T>" or "global::System.ReadOnlyMemory<T>") &&
+                    IsNullableValueType(elem) &&
+                    !ContainsTypeParameter(elem))
+                {
+                    _ = meta.NullableValueTypes.Add(((INamedTypeSymbol)elem).TypeArguments[0]);
+                }
                 return;
             }
 
@@ -311,14 +320,12 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             // ValueTuple — use IsTupleType for reliable detection
             if (named.IsTupleType)
             {
-                // A tuple member that is not all-unmanaged (a string item, for example) is written
-                // through FormatterProvider, so it needs a registered tuple formatter even when it
-                // holds no enum or complex type. FormatterProvider only pre-builds a few shapes.
+                // A tuple is written through FormatterProvider whenever it is not written as raw bytes:
+                // a member that is not all-unmanaged (a string item, for example), and also an
+                // all-unmanaged tuple used as T?, as a collection or dictionary item, or inside another
+                // tuple. FormatterProvider only pre-builds a few shapes, so register every tuple it can take.
                 if (named.TypeArguments.Length <= 5 &&
-                    !ContainsTypeParameter(named) &&
-                    (named.TypeArguments.Any(ContainsEnumType) ||
-                     named.TypeArguments.Any(ContainsComplexOrNestedType) ||
-                     !named.IsUnmanagedType))
+                    !ContainsTypeParameter(named))
                 {
                     _ = meta.TupleTypes.Add(named);
                 }
@@ -335,7 +342,7 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
 
     /// <summary>
     /// Returns true for the underlying type of a <c>T?</c> member whose own formatter is registered
-    /// elsewhere (a <c>[GenerateFormatter]</c> struct or a non-unmanaged tuple), but whose nullable
+    /// elsewhere (a <c>[GenerateFormatter]</c> struct or a tuple of up to five items), but whose nullable
     /// formatter is not: FormatterProvider only pre-registers nullable formatters for built-in
     /// primitives and for types passed to RegisterAllFormatters (enums).
     /// </summary>
@@ -352,10 +359,9 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
             return true;
         }
 
-        // An all-unmanaged tuple has no registered tuple formatter to wrap, so leave it alone.
+        // CollectTypeMetadata registers the formatter of every tuple of up to five items, so wrap it.
         return underlying is INamedTypeSymbol { IsTupleType: true } tuple &&
-               tuple.TypeArguments.Length <= 5 &&
-               !tuple.IsUnmanagedType;
+               tuple.TypeArguments.Length <= 5;
     }
 
     private static bool NeedsExtraCollectionRegistration(ITypeSymbol elem)
@@ -430,65 +436,6 @@ public sealed class SerializeFormatterGenerator : IIncrementalGenerator
                     return true;
                 }
             }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Returns true if the type contains an enum type at any nesting level.
-    /// </summary>
-    private static bool ContainsEnumType(ITypeSymbol type)
-    {
-        if (type.TypeKind == TypeKind.Enum)
-        {
-            return true;
-        }
-
-        if (type is INamedTypeSymbol namedNullable && namedNullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T && namedNullable.TypeArguments.Length == 1)
-        {
-            return ContainsEnumType(namedNullable.TypeArguments[0]);
-        }
-
-        if (type is IArrayTypeSymbol arrayType)
-        {
-            return ContainsEnumType(arrayType.ElementType);
-        }
-
-        if (type is INamedTypeSymbol named && !named.TypeArguments.IsDefaultOrEmpty)
-        {
-            foreach (ITypeSymbol arg in named.TypeArguments)
-            {
-                if (ContainsEnumType(arg))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static bool ContainsComplexOrNestedType(ITypeSymbol type)
-    {
-        if (HasGenerateFormatterAttribute(type))
-        {
-            return true;
-        }
-
-        if (type is IArrayTypeSymbol)
-        {
-            return true;
-        }
-
-        if (type is INamedTypeSymbol named && !named.TypeArguments.IsDefaultOrEmpty)
-        {
-            if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
-            {
-                return ContainsComplexOrNestedType(named.TypeArguments[0]);
-            }
-
-            return true;
         }
 
         return false;

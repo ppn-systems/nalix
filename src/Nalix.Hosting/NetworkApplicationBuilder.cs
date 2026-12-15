@@ -341,6 +341,11 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
         // are captured in the dispatch closure.
         ApplyOptions(_state);
 
+        if (_state.SessionsEnabled)
+        {
+            ServiceRegistrar.RegisterSessions();
+        }
+
         IPacketDispatch DispatchFactory() => CreatePacketDispatch(_state);
 
         List<Func<IPacketDispatch, ListenerBinding>> serverFactories = [];

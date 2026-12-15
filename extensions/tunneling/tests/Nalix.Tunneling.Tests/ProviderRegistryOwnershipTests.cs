@@ -65,6 +65,36 @@ public sealed class ProviderRegistryOwnershipTests
     }
 
     [Fact]
+    public void TryRegister_WhenConnectionAlreadyClosed_ReturnsFalse()
+    {
+        ProviderRegistry registry = new();
+        FakeConnection closed = new();
+        closed.Dispose();
+
+        bool registered = registry.TryRegister(7, closed);
+
+        Assert.False(registered);
+    }
+
+    [Fact]
+    public void TryRegister_WhenConnectionAlreadyClosed_LeavesChannelFreeForNextProvider()
+    {
+        // A closed connection raises ConnectionClosed only once, before this handler could be added, so a channel
+        // it took would never be released.
+        ProviderRegistry registry = new();
+        FakeConnection closed = new();
+        FakeConnection next = new();
+        closed.Dispose();
+        _ = registry.TryRegister(7, closed);
+
+        bool registered = registry.TryRegister(7, next);
+
+        Assert.True(registered);
+        Assert.True(registry.TryGetProvider(7, out IConnection? connection));
+        Assert.Same(next, connection);
+    }
+
+    [Fact]
     public void TryUnregister_WhenCallerIsNotOwner_LeavesChannelOwned()
     {
         ProviderRegistry registry = new();

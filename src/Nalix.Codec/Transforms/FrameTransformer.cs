@@ -138,6 +138,13 @@ public static class FrameTransformer
     }
 
     /// <summary>
+    /// Gets the largest payload a compressed frame may inflate to: the configured
+    /// <see cref="CompressionOptions.MaxDecompressedSize"/>, capped by the LZ4 block limit.
+    /// </summary>
+    internal static int MaxDecompressedPayloadSize
+        => Math.Min(s_compressionOptions.MaxDecompressedSize, LZ4CompressionConstants.MaxBlockSize);
+
+    /// <summary>
     /// Attempts to get the uncompressed payload length from an LZ4 block header without throwing.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -150,9 +157,7 @@ public static class FrameTransformer
         }
 
         // Validate OriginalLength against both configured MaxDecompressedSize and hard LZ4 MaxBlockSize.
-        int limit = Math.Min(s_compressionOptions.MaxDecompressedSize, LZ4CompressionConstants.MaxBlockSize);
-
-        if (header.OriginalLength <= 0 || header.OriginalLength > limit)
+        if (header.OriginalLength <= 0 || header.OriginalLength > MaxDecompressedPayloadSize)
         {
             return false;
         }

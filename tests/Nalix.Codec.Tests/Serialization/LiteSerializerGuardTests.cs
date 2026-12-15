@@ -345,6 +345,58 @@ public sealed class LiteSerializerGuardTests
     }
 
     [Fact]
+    public void Serialize_TopLevelNullableDecimal_MatchesFormatterWireFormat()
+    {
+        decimal? sample = -123456.78901234m;
+        var writer = new Nalix.Environment.Memory.DataWriter(32);
+        Nalix.Codec.Serialization.FormatterProvider.Get<decimal?>().Serialize(ref writer, in sample);
+        byte[] formatterBytes = writer.ToArray();
+        writer.Dispose();
+
+        byte[] topLevelBytes = LiteSerializer.Serialize(in sample);
+
+        Assert.Equal(formatterBytes, topLevelBytes);
+        Assert.Equal(sample, LiteSerializer.Deserialize<decimal?>(topLevelBytes, out _));
+        Assert.Null(LiteSerializer.Deserialize<decimal?>(LiteSerializer.Serialize<decimal?>(null), out _));
+    }
+
+    [Fact]
+    public void Serialize_TopLevelNullableDateTimeOffset_MatchesFormatterWireFormat()
+    {
+        DateTimeOffset? sample = new DateTimeOffset(2026, 6, 15, 10, 30, 45, TimeSpan.FromHours(7));
+        var writer = new Nalix.Environment.Memory.DataWriter(32);
+        Nalix.Codec.Serialization.FormatterProvider.Get<DateTimeOffset?>().Serialize(ref writer, in sample);
+        byte[] formatterBytes = writer.ToArray();
+        writer.Dispose();
+
+        byte[] topLevelBytes = LiteSerializer.Serialize(in sample);
+
+        Assert.Equal(formatterBytes, topLevelBytes);
+        Assert.Equal(sample, LiteSerializer.Deserialize<DateTimeOffset?>(topLevelBytes, out _));
+    }
+
+    [Fact]
+    public void Deserialize_TopLevelNullableDecimalWithInvalidFlags_ThrowsSerializationFailureException()
+    {
+        byte[] payload = new byte[24];
+        payload.AsSpan().Fill(0x7F);
+        payload[0] = 1;
+
+        _ = Assert.Throws<SerializationFailureException>(
+            () => LiteSerializer.Deserialize<decimal?>(payload, out _));
+    }
+
+    [Fact]
+    public void Deserialize_TopLevelNullableDateTimeOffsetWithInvalidPresenceByte_ThrowsSerializationFailureException()
+    {
+        byte[] payload = new byte[24];
+        payload[0] = 2;
+
+        _ = Assert.Throws<SerializationFailureException>(
+            () => LiteSerializer.Deserialize<DateTimeOffset?>(payload, out _));
+    }
+
+    [Fact]
     public void UnmanagedFormatter_Custom12ByteAnd32ByteStructs_RoundTrip()
     {
         Nalix.Codec.Serialization.FormatterProvider.RegisterAllFormatters<Vec3Struct>();

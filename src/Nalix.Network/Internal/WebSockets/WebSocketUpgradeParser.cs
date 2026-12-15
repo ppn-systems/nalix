@@ -315,6 +315,7 @@ internal static class WebSocketUpgradeParser
         bool isValid = !isMalformed &&
                        isHttp11 &&
                        method.SequenceEqual(GetMethod) &&
+                       hasHost &&
                        contentLength == 0 &&
                        hasUpgrade &&
                        hasConnection &&

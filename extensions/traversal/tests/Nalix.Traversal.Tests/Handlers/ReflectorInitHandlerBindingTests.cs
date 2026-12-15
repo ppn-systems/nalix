@@ -27,6 +27,7 @@ public sealed class ReflectorInitHandlerBindingTests
     public async Task HandleAsync_WhenRequested_ReplyEchoesNonceAndNamesTargetPeer()
     {
         FakeConnection requester = new() { Level = PermissionLevel.USER };
+        AttachHub(requester, CreateTarget());
         FakePacketSender sender = new();
         ReflectorInitHandler handler = new(new ReflectorManager());
 
@@ -45,15 +46,8 @@ public sealed class ReflectorInitHandlerBindingTests
     public async Task HandleAsync_WhenTargetIsConnected_SendsNotificationToTarget()
     {
         FakeConnection requester = new() { Level = PermissionLevel.USER };
-        FakeConnection target = new("198.51.100.20")
-        {
-            Level = PermissionLevel.USER,
-            Algorithm = CipherSuiteType.Chacha20Poly1305,
-            Secret = new Bytes32(Enumerable.Repeat((byte)0x42, 32).ToArray()),
-        };
-        IConnectionHub hub = Substitute.For<IConnectionHub>();
-        _ = hub.GetConnection(TargetPeerId).Returns(target);
-        requester.Attributes[ConnectionAttributes.OwnerHub] = hub;
+        FakeConnection target = CreateTarget();
+        AttachHub(requester, target);
         FakePacketSender sender = new();
         ReflectorInitHandler handler = new(new ReflectorManager());
 
@@ -65,5 +59,88 @@ public sealed class ReflectorInitHandlerBindingTests
         // The notification is encrypted on the wire, so its PeerId and RequestNonce are covered by the contract round-trip tests.
         Assert.Single(target.FakeTcp.SentMessages);
         Assert.Single(sender.Sent); // the requester still gets its own reply
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenTargetIsNotConnected_RepliesFailureAndAllocatesNoSession()
+    {
+        FakeConnection requester = new() { Level = PermissionLevel.USER };
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        _ = hub.GetConnection(TargetPeerId).Returns((IConnection?)null);
+        requester.Attributes[ConnectionAttributes.OwnerHub] = hub;
+        FakePacketSender sender = new();
+        ReflectorManager manager = new();
+        ReflectorInitHandler handler = new(manager);
+
+        await handler.HandleAsync(new FakePacketContext<ReflectorInit>(
+            new ReflectorInit { TargetPeerId = TargetPeerId, RequestNonce = NonceFromClient },
+            requester,
+            sender));
+
+        AssertFailureReply(sender);
+        Assert.Equal(0, manager.Count);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenConnectionHasNoHub_RepliesFailureAndAllocatesNoSession()
+    {
+        FakeConnection requester = new() { Level = PermissionLevel.USER };
+        FakePacketSender sender = new();
+        ReflectorManager manager = new();
+        ReflectorInitHandler handler = new(manager);
+
+        await handler.HandleAsync(new FakePacketContext<ReflectorInit>(
+            new ReflectorInit { TargetPeerId = TargetPeerId, RequestNonce = NonceFromClient },
+            requester,
+            sender));
+
+        AssertFailureReply(sender);
+        Assert.Equal(0, manager.Count);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenTargetIsTheRequester_RepliesFailureAndAllocatesNoSession()
+    {
+        FakeConnection requester = new() { Level = PermissionLevel.USER };
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        _ = hub.GetConnection(requester.ConnectionId).Returns(requester);
+        requester.Attributes[ConnectionAttributes.OwnerHub] = hub;
+        FakePacketSender sender = new();
+        ReflectorManager manager = new();
+        ReflectorInitHandler handler = new(manager);
+
+        await handler.HandleAsync(new FakePacketContext<ReflectorInit>(
+            new ReflectorInit { TargetPeerId = requester.ConnectionId, RequestNonce = NonceFromClient },
+            requester,
+            sender));
+
+        ReflectorAllocated reply = Assert.IsType<ReflectorAllocated>(Assert.Single(sender.Sent));
+        Assert.False(reply.Success);
+        Assert.Equal(0UL, reply.ReflectorToken);
+        Assert.Equal(0, manager.Count);
+        Assert.Empty(requester.FakeTcp.SentMessages);
+    }
+
+    private static FakeConnection CreateTarget() => new("198.51.100.20")
+    {
+        Level = PermissionLevel.USER,
+        Algorithm = CipherSuiteType.Chacha20Poly1305,
+        Secret = new Bytes32(Enumerable.Repeat((byte)0x42, 32).ToArray()),
+    };
+
+    private static void AttachHub(FakeConnection requester, FakeConnection target)
+    {
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        _ = hub.GetConnection(TargetPeerId).Returns(target);
+        requester.Attributes[ConnectionAttributes.OwnerHub] = hub;
+    }
+
+    private static void AssertFailureReply(FakePacketSender sender)
+    {
+        ReflectorAllocated reply = Assert.IsType<ReflectorAllocated>(Assert.Single(sender.Sent));
+        Assert.False(reply.Success);
+        Assert.Equal(0UL, reply.ReflectorToken);
+        Assert.Equal(TargetPeerId, reply.PeerId);
+        Assert.Equal(NonceFromClient, reply.RequestNonce);
     }
 }

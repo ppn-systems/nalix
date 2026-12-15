@@ -152,6 +152,14 @@ internal sealed partial class UnmanagedFormatter<
             ref byte start1 = ref reader.GetSpanReference(sizeof(byte));
             byte b = start1;
             reader.Advance(sizeof(byte));
+
+            // Any non-zero byte means true, as DataReaderExtensions.ReadBoolean reads it. Reinterpreting the raw byte
+            // would build a bool that is neither true nor false for Equals, GetHashCode and set or key lookups.
+            if (typeof(T) == typeof(bool) && b > 1)
+            {
+                b = 1;
+            }
+
             return System.Runtime.CompilerServices.Unsafe.As<byte, T>(ref b);
         }
 

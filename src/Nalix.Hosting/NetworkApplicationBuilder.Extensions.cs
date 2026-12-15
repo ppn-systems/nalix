@@ -115,7 +115,16 @@ public static class NetworkApplicationBuilderExtensions
 
         _ = builder.MapHandlers(typeof(SessionHandlers));
 
-        ServiceRegistrar.RegisterSessions();
+        if (builder is NetworkApplicationBuilder concrete)
+        {
+            // Build() creates the session service, so UseSessionStore/UseSessionFactory/UseSessionService
+            // are honoured whether they are called before or after this method.
+            concrete._state.SessionsEnabled = true;
+        }
+        else
+        {
+            ServiceRegistrar.RegisterSessions();
+        }
 
         return builder;
     }

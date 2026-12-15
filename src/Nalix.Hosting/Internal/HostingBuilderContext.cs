@@ -96,6 +96,12 @@ internal sealed class HostingBuilderContext
     public bool HasCustomObjectPoolManager { get; set; }
 
     /// <summary>
+    /// Indicates whether <c>UseSessions</c> was called. The session service is then created in <c>Build()</c>,
+    /// after every <c>UseSessionStore</c>, <c>UseSessionFactory</c> and <c>UseSessionService</c> call.
+    /// </summary>
+    public bool SessionsEnabled { get; set; }
+
+    /// <summary>
     /// A custom factory for creating the packet dispatcher.
     /// </summary>
     public Func<Action<PacketDispatchOptions<IPacket>>, IPacketDispatch>? CustomDispatchFactory { get; set; }

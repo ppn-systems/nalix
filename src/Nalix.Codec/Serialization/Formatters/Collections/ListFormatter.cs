@@ -26,6 +26,7 @@ internal sealed class ListFormatter<
         System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.NonPublicProperties)] T> : IFillableFormatter<System.Collections.Generic.List<T>>
 {
     private static readonly int s_elementSize = TypeMetadata.SizeOf<T>();
+    private static readonly bool s_elementwise = CollectionGuard.HasCanonicalWireForm<T>();
     private static string DebuggerDisplay => $"ListFormatter<{typeof(T).FullName}>";
 
     /// <summary>
@@ -51,6 +52,17 @@ internal sealed class ListFormatter<
         }
 
         ReadOnlySpan<T> span = CollectionsMarshal.AsSpan(value);
+        if (s_elementwise)
+        {
+            IFormatter<T> elem = FormatterProvider.Get<T>();
+            for (int i = 0; i < span.Length; i++)
+            {
+                elem.Serialize(ref writer, span[i]);
+            }
+
+            return;
+        }
+
         long totalBytesLong = (long)span.Length * s_elementSize;
         if (totalBytesLong > int.MaxValue)
         {
@@ -101,6 +113,11 @@ internal sealed class ListFormatter<
         CollectionsMarshal.SetCount(list, length);
 
         Span<T> span = CollectionsMarshal.AsSpan(list);
+        if (s_elementwise)
+        {
+            return ReadElements(ref reader, span) ? list : null!;
+        }
+
         ref byte source = ref reader.GetSpanReference(totalBytes);
         ref T destination = ref MemoryMarshal.GetReference(span);
 
@@ -136,6 +153,12 @@ internal sealed class ListFormatter<
         CollectionsMarshal.SetCount(value, length);
 
         Span<T> span = CollectionsMarshal.AsSpan(value);
+        if (s_elementwise)
+        {
+            _ = ReadElements(ref reader, span);
+            return;
+        }
+
         ref byte source = ref reader.GetSpanReference(totalBytes);
         ref T destination = ref MemoryMarshal.GetReference(span);
 
@@ -145,5 +168,20 @@ internal sealed class ListFormatter<
             (uint)totalBytes);
 
         reader.Advance(totalBytes);
+    }
+
+    private static bool ReadElements(ref DataReader reader, Span<T> destination)
+    {
+        IFormatter<T> elem = FormatterProvider.Get<T>();
+        for (int i = 0; i < destination.Length; i++)
+        {
+            destination[i] = elem.Deserialize(ref reader);
+            if (reader.IsFailed)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
