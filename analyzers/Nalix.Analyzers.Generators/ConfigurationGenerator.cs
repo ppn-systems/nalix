@@ -210,6 +210,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
         foreach (IPropertySymbol p in props)
         {
             string propName = p.Name;
+            string member = SerializationMember.AccessName(p);
             string method = GetIniMethod(p.Type);
             bool isString = p.Type.SpecialType == SpecialType.System_String;
             bool isEnum = p.Type.TypeKind == TypeKind.Enum;
@@ -279,14 +280,14 @@ public class ConfigurationGenerator : IIncrementalGenerator
                         if (attr.ConstructorArguments[0].Value is double) { minVal += "d"; maxVal += "d"; }
                     }
 
-                    validationSnippets.Add($"if (this.{p.Name} < {minVal} || this.{p.Name} > {maxVal}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
+                    validationSnippets.Add($"if (this.{member} < {minVal} || this.{member} > {maxVal}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
                 }
                 else if (attrName == KnownNames.DurationRangeAttributeName && attrNs == KnownNames.ValidationNamespace)
                 {
                     // [DurationRange("00:00:01", "1.00:00:00")] — string TimeSpan args
                     string minStr = attr.ConstructorArguments[0].Value?.ToString() ?? "00:00:00";
                     string maxStr = attr.ConstructorArguments[1].Value?.ToString() ?? "00:00:00";
-                    validationSnippets.Add($"if (this.{p.Name} < global::System.TimeSpan.Parse(\"{minStr}\") || this.{p.Name} > global::System.TimeSpan.Parse(\"{maxStr}\")) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
+                    validationSnippets.Add($"if (this.{member} < global::System.TimeSpan.Parse(\"{minStr}\") || this.{member} > global::System.TimeSpan.Parse(\"{maxStr}\")) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
                 }
                 else if (attrName == KnownNames.LengthAttributeName && attrNs == KnownNames.ValidationNamespace)
                 {
@@ -294,12 +295,12 @@ public class ConfigurationGenerator : IIncrementalGenerator
                     string minLen = FormatConstant(attr.ConstructorArguments[0].Value);
                     if (p.Type.SpecialType == SpecialType.System_String || p.Type is IArrayTypeSymbol)
                     {
-                        validationSnippets.Add($"if (this.{p.Name} is not null && this.{p.Name}.Length < {minLen}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} length must be at least {minLen}.\");");
+                        validationSnippets.Add($"if (this.{member} is not null && this.{member}.Length < {minLen}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} length must be at least {minLen}.\");");
                     }
                     else
                     {
                         // ICollection<T> / IReadOnlyCollection<T> — try .Count
-                        validationSnippets.Add($"if (this.{p.Name} is not null && this.{p.Name}.Count < {minLen}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} count must be at least {minLen}.\");");
+                        validationSnippets.Add($"if (this.{member} is not null && this.{member}.Count < {minLen}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} count must be at least {minLen}.\");");
                     }
                 }
                 else if (attrName == "RangeAttribute" && attrNs is "System.ComponentModel.DataAnnotations")
@@ -336,14 +337,14 @@ public class ConfigurationGenerator : IIncrementalGenerator
                         else if (attr.ConstructorArguments[0].Value is float) { minVal += "f"; maxVal += "f"; }
                     }
 
-                    validationSnippets.Add($"if (this.{p.Name} < {minVal} || this.{p.Name} > {maxVal}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
+                    validationSnippets.Add($"if (this.{member} < {minVal} || this.{member} > {maxVal}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
                 }
                 else if ((attrName == "RequiredAttribute" && attrNs is "System.ComponentModel.DataAnnotations") || (attrName == KnownNames.RequiredAttributeName && attrNs == KnownNames.ValidationNamespace))
                 {
                     // Legacy DataAnnotations RequiredAttribute — kept for backward compatibility
                     if (!p.Type.IsValueType || p.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
                     {
-                        validationSnippets.Add($"if (this.{p.Name} == null) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} is required.\");");
+                        validationSnippets.Add($"if (this.{member} == null) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} is required.\");");
                     }
                 }
                 else if (attrName == KnownNames.AllowedEnumAttributeName && attrNs == KnownNames.ValidationNamespace)
@@ -352,7 +353,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
                     if (p.Type.TypeKind == TypeKind.Enum)
                     {
                         string enumType = p.Type.ToDisplayString();
-                        validationSnippets.Add($"if (!global::System.Enum.IsDefined(typeof({enumType}), this.{p.Name})) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} is not a valid {enumType} value.\");");
+                        validationSnippets.Add($"if (!global::System.Enum.IsDefined(typeof({enumType}), this.{member})) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} is not a valid {enumType} value.\");");
                     }
                 }
             }
@@ -416,7 +417,8 @@ public class ConfigurationGenerator : IIncrementalGenerator
         _ = sb.AppendLine($"{i}    {{");
         foreach (ConfigPropertyModel p in model.Properties)
         {
-            _ = sb.AppendLine($"{i}        t.{p.Name} = this.{p.Name};");
+            string member = SerializationMember.AccessName(p.Name);
+            _ = sb.AppendLine($"{i}        t.{member} = this.{member};");
         }
         _ = sb.AppendLine($"{i}    }}");
         _ = sb.AppendLine($"{i}}}");
@@ -435,6 +437,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
         foreach (ConfigPropertyModel p in model.Properties)
         {
             string propName = p.Name;
+            string member = SerializationMember.AccessName(propName);
             string varName = $"_v_{propName}";
             string method = p.IniMethod;
 
@@ -445,7 +448,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
             {
                 _ = sb.AppendLine($"{i}        var {varName} = configFile.{method}(section, \"{propName}\");");
                 _ = sb.AppendLine($"{i}        if (!string.IsNullOrEmpty({varName}))");
-                _ = sb.AppendLine($"{i}            this.{propName} = {varName};");
+                _ = sb.AppendLine($"{i}            this.{member} = {varName};");
                 _ = sb.AppendLine($"{i}        else");
                 _ = sb.AppendLine($"{i}        {{");
                 EmitWriteDefault(sb, p, i + "            ");
@@ -455,7 +458,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
             {
                 _ = sb.AppendLine($"{i}        var {varName} = configFile.{method}(section, \"{propName}\");");
                 _ = sb.AppendLine($"{i}        if ({varName} != null)");
-                _ = sb.AppendLine($"{i}            this.{propName} = {varName}.Value;");
+                _ = sb.AppendLine($"{i}            this.{member} = {varName}.Value;");
                 _ = sb.AppendLine($"{i}        else");
                 _ = sb.AppendLine($"{i}        {{");
                 EmitWriteDefault(sb, p, i + "            ");
@@ -465,7 +468,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
             {
                 _ = sb.AppendLine($"{i}        var {varName} = configFile.{method}(section, \"{propName}\");");
                 _ = sb.AppendLine($"{i}        if ({varName}.HasValue)");
-                _ = sb.AppendLine($"{i}            this.{propName} = {varName}.Value;");
+                _ = sb.AppendLine($"{i}            this.{member} = {varName}.Value;");
                 _ = sb.AppendLine($"{i}        else");
                 _ = sb.AppendLine($"{i}        {{");
                 EmitWriteDefault(sb, p, i + "            ");
@@ -512,6 +515,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
     private static void EmitWriteDefault(StringBuilder sb, ConfigPropertyModel p, string ind)
     {
         string propName = p.Name;
+        string member = SerializationMember.AccessName(propName);
         if (p.Comment != null)
         {
             _ = sb.AppendLine($"{ind}configFile.WriteComment(section, \"{propName}\", \"{Escape(p.Comment)}\");");
@@ -520,8 +524,8 @@ public class ConfigurationGenerator : IIncrementalGenerator
         // Format with the invariant culture: the Get* readers parse numbers and dates with it, so a default written
         // in the current culture (for example "0,5" under de-DE) would not read back, or would read back wrong.
         string valueExpr = p.IsString
-            ? $"this.{propName} ?? string.Empty"
-            : $"global::System.Convert.ToString(this.{propName}, global::System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty";
+            ? $"this.{member} ?? string.Empty"
+            : $"global::System.Convert.ToString(this.{member}, global::System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty";
         _ = sb.AppendLine($"{ind}configFile.WriteValue(section, \"{propName}\", {valueExpr});");
     }
 
