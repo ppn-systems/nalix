@@ -20,6 +20,7 @@ public sealed class PacketOpcodeCodeFixProvider : CodeFixProvider
 {
     private const string Title = "Add [PacketOpcode(...)]";
     private const string EquivalenceKey = "Nalix.PacketOpcode.Add";
+    private const ushort FirstUserOpcode = 0x0100;
 
     public override ImmutableArray<string> FixableDiagnosticIds => ["NALIX002"];
 
@@ -110,7 +111,8 @@ public sealed class PacketOpcodeCodeFixProvider : CodeFixProvider
             }
         }
 
-        for (ushort candidate = 0; candidate < ushort.MaxValue; candidate++)
+        // 0x0000-0x00FF is reserved for the framework's own handlers (NALIX035), so suggest from the first user opcode.
+        for (ushort candidate = FirstUserOpcode; candidate < ushort.MaxValue; candidate++)
         {
             if (!used[candidate])
             {
