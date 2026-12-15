@@ -120,6 +120,45 @@ public sealed class PacketDispatchOptionsTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteResolvedHandlerAsync_WhenErrorHandlerThrows_StillSendsFailReply(bool handlerFailsAsynchronously)
+    {
+        int hookCalls = 0;
+        PacketDispatchOptions<TestPacket> options = new PacketDispatchOptions<TestPacket>()
+            .WithErrorHandling((_, _) =>
+            {
+                hookCalls++;
+                throw new InvalidOperationException("hook boom");
+            });
+
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(async (_, _) =>
+        {
+            if (handlerFailsAsynchronously)
+            {
+                await Task.Yield();
+            }
+
+            throw new InvalidOperationException("handler boom");
+        });
+
+        FakeConnection connection = new();
+        try
+        {
+            await options.ExecuteResolvedHandlerAsync(
+                descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+            hookCalls.Should().Be(1);
+            connection.FakeTcp.SentMessages.Should().NotBeEmpty(
+                "a throwing error hook must not stop the FAIL reply the client is waiting for");
+        }
+        finally
+        {
+            connection.Dispose();
+        }
+    }
+
     /// <summary>
     /// A handler whose permission the connection does not hold is denied before it runs. Each denial must count
     /// toward the connection's error budget so MaxErrorThreshold can disconnect a peer that keeps probing.

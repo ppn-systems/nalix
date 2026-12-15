@@ -473,7 +473,24 @@ public sealed partial class PacketDispatchOptions<TPacket>
 
         // Custom error hooks run before the control reply so an application can record
         // the failure even if the outbound control message later cannot be delivered.
-        _errorHandler?.Invoke(exception, descriptor.OpCode);
+        // A throwing hook must not stop the FAIL reply (the client would wait for its own timeout)
+        // or replace the handler's exception.
+        try
+        {
+            _errorHandler?.Invoke(exception, descriptor.OpCode);
+        }
+        catch (Exception hookException) when (ExceptionClassifier.IsNonFatal(hookException))
+        {
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Error))
+            {
+                DiagnosticsEvents.Write(
+                    DiagnosticsEvents.Internal.Error,
+                    new DiagnosticLog(
+                        "RT.PacketDispatchOptions:HandleDispatchExceptionAsync",
+                        $"error-handler-failed opcode={descriptor.OpCode}",
+                        hookException));
+            }
+        }
 
         (ProtocolReason reason, ProtocolAdvice action, ControlFlags flags) = MapExceptionToProtocol(exception);
 
