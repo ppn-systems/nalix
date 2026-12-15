@@ -232,7 +232,10 @@ public static class FramePipeline
 
         int payloadSize = current.Length - FrameTransformer.Offset;
         // A receiver rejects a compressed frame that inflates past MaxDecompressedSize, so a larger payload goes raw.
+        // A header-only frame has nothing to compress (and an empty LZ4 block is rejected on receive), so it goes raw
+        // too, even when minSizeToCompress is zero or negative.
         bool doCompress = enableCompress
+            && payloadSize > 0
             && payloadSize >= minSizeToCompress
             && payloadSize <= FrameTransformer.MaxDecompressedPayloadSize;
         ushort opCode = 0;
