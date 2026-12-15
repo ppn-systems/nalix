@@ -231,7 +231,8 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
         _ = this.TRY_RELEASE_CONNECTION_SLOT(key, now);
 
         // Zero-alloc subnet release: extract subnet key from raw bytes.
-        if (key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
+        // Endpoints exempt from the subnet quota never took a subnet slot, so they must not release one.
+        if (!this.IS_SUBNET_QUOTA_EXEMPT(key) && key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
         {
             if (isV6)
             {
@@ -369,7 +370,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 
         ConnectionAllowResult result = this.TRY_ACQUIRE_CONNECTION_SLOT(key, now, endPoint.Address);
 
-        if (result.Allowed && !this.IS_EXEMPT_LOOPBACK(key))
+        if (result.Allowed && !this.IS_SUBNET_QUOTA_EXEMPT(key))
         {
             SubnetAllowResult subnetResult = this.TRY_ACQUIRE_SUBNET_SLOT(endPoint.Address, now.Ticks);
             if (!subnetResult.Allowed)
@@ -490,7 +491,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
         // Zero-alloc connection slot: trusted-proxy check uses SocketEndpoint directly.
         ConnectionAllowResult result = this.TRY_ACQUIRE_CONNECTION_SLOT(endpoint, now);
 
-        if (result.Allowed && !this.IS_EXEMPT_LOOPBACK(endpoint))
+        if (result.Allowed && !this.IS_SUBNET_QUOTA_EXEMPT(endpoint))
         {
             // Zero-alloc subnet slot: extract subnet key from raw bytes via TryGetSubnetKey.
             SubnetAllowResult subnetResult = this.TRY_ACQUIRE_SUBNET_SLOT(endpoint, now.Ticks);
@@ -588,7 +589,8 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 
         // Zero-alloc subnet release: extract subnet key from raw bytes instead of
         // materializing key.Address -> string -> IPAddress.TryParse -> IPAddress.
-        if (key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
+        // Endpoints exempt from the subnet quota never took a subnet slot, so they must not release one.
+        if (!this.IS_SUBNET_QUOTA_EXEMPT(key) && key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
         {
             if (isV6)
             {
