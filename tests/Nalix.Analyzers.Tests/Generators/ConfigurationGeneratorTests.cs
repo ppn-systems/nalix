@@ -121,6 +121,65 @@ public sealed class ConfigurationGeneratorTests
     }
 
     [Fact]
+    public void Generate_KeywordNamedProperties_EscapesIdentifiers()
+    {
+        const string source = """
+            using System;
+            using Nalix.Abstractions.Validation;
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.Keywords;
+
+            public enum Mode
+            {
+                Off,
+                On,
+            }
+
+            // Neither a string nor an array, so [Length] checks Count; it binds from the INI string by the conversion.
+            public sealed class Tags
+            {
+                public int Count => 1;
+
+                public static implicit operator Tags(string value) => new();
+            }
+
+            public sealed partial class KeywordConfig : ConfigurationLoader
+            {
+                [ValueRange(1, 100)]
+                public int @checked { get; set; } = 10;
+
+                [System.ComponentModel.DataAnnotations.Range(1, 100)]
+                public int @int { get; set; } = 10;
+
+                [DurationRange("00:00:01", "01:00:00")]
+                public TimeSpan @fixed { get; set; } = TimeSpan.FromSeconds(5);
+
+                [Length(1)]
+                [Nalix.Abstractions.Validation.Required]
+                public string @string { get; set; } = "value";
+
+                [Length(1)]
+                public Tags @lock { get; set; } = new();
+
+                [AllowedEnum]
+                public Mode @enum { get; set; } = Mode.On;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        // Identifiers are escaped; the INI keys and validation messages keep the plain name.
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains("t.@checked = this.@checked;", generated.Text);
+        Assert.Contains("configFile.GetInt32(section, \"checked\")", generated.Text);
+        Assert.Contains("\"checked must be between 1 and 100.\"", generated.Text);
+    }
+
+    [Fact]
     public void Generate_FractionalValueRangeUnderCommaDecimalCulture_EmitsInvariantLiterals()
     {
         const string source = """

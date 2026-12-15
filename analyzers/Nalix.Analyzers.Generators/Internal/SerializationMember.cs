@@ -93,10 +93,16 @@ internal static class SerializationMember
     /// Returns the member's name as it must be written in generated code: a reserved keyword such as
     /// <c>class</c> (declared as <c>@class</c>) needs its verbatim <c>@</c> prefix back.
     /// </summary>
-    public static string AccessName(ISymbol member) =>
-        Microsoft.CodeAnalysis.CSharp.SyntaxFacts.GetKeywordKind(member.Name) != Microsoft.CodeAnalysis.CSharp.SyntaxKind.None
-            ? "@" + member.Name
-            : member.Name;
+    public static string AccessName(ISymbol member) => AccessName(member.Name);
+
+    /// <summary>
+    /// Returns <paramref name="name"/> as it must be written in generated code, for a model that keeps only the
+    /// member's name: a reserved keyword gets its verbatim <c>@</c> prefix back.
+    /// </summary>
+    public static string AccessName(string name) =>
+        Microsoft.CodeAnalysis.CSharp.SyntaxFacts.GetKeywordKind(name) != Microsoft.CodeAnalysis.CSharp.SyntaxKind.None
+            ? "@" + name
+            : name;
 
     private static bool IsPublicOrInternal(ISymbol member) =>
         member.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal;
