@@ -137,6 +137,45 @@ public sealed class WebSocketSessionTests
     }
 
     [Fact]
+    public async Task SendAsync_WhenTheCallerHasCancelled_ThrowsOperationCanceledException()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task serverTask = Task.Run(async () =>
+        {
+            using TcpClient client = await listener.AcceptTcpClientAsync();
+            using NetworkStream stream = client.GetStream();
+            await CompleteHandshakeAsync(stream);
+            await release.Task;
+        }, TestContext.Current.CancellationToken);
+
+        await using var session = new WebSocketSession(
+            new TransportOptions { Address = "127.0.0.1", Port = port, AutoReconnectEnabled = false },
+            new WebSocketTransportOptions { SubProtocol = string.Empty });
+
+        try
+        {
+            await session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+
+            using CancellationTokenSource cts = new();
+            await cts.CancelAsync();
+
+            // The caller's own cancellation is not a network failure: it surfaces as OperationCanceledException.
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => session.SendAsync(new Nalix.Codec.ProtocolFrames.Control(), cts.Token));
+            Assert.True(session.IsConnected);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
     public async Task ConnectAsync_WithIPv6LoopbackLiteral_UsesBracketedHostInsteadOfUriFormatException()
     {
         using var listener = new TcpListener(IPAddress.IPv6Loopback, 0);
