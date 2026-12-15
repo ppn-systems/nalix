@@ -363,9 +363,12 @@ public static class FormatterProvider
         => Register(new ValueTupleFormatter<T1, T2, T3, T4, T5>());
 
     /// <summary>
-    /// Pre-registers a <see cref="Nullable{T}"/> formatter for a struct whose own formatter is
-    /// registered separately (a <c>[GenerateFormatter]</c> struct or a tuple).
-    /// Called by source-generated bootstrapper code, because the nullable formatter is internal.
+    /// Pre-registers the <see cref="Nullable{T}"/> formatter for a struct whose own formatter is
+    /// registered separately (a <c>[GenerateFormatter]</c> struct or a tuple), together with the
+    /// collection formatters for <c>T?</c> elements (<c>T?[]</c>, <see cref="List{T}"/>,
+    /// <see cref="IReadOnlyList{T}"/>, <see cref="System.Collections.Immutable.ImmutableArray{T}"/>,
+    /// <see cref="HashSet{T}"/>, <see cref="Queue{T}"/>, and <see cref="Stack{T}"/>).
+    /// Called by source-generated bootstrapper code, because these formatters are internal.
     /// </summary>
     /// <typeparam name="T">The underlying struct type.</typeparam>
     public static void RegisterNullable<
@@ -373,7 +376,19 @@ public static class FormatterProvider
             DynamicallyAccessedMemberTypes.PublicConstructors |
             DynamicallyAccessedMemberTypes.PublicProperties |
             DynamicallyAccessedMemberTypes.NonPublicProperties)] T>() where T : struct
-        => Register(new NullableFormatter<T>());
+    {
+        Register(new NullableFormatter<T>());
+        Register(new NullableArrayFormatter<T>());
+        Register(new NullableValueListFormatter<T>());
+        Register(new ReadOnlyListFormatter<T?>());
+        Register(new ImmutableArrayFormatter<T?>());
+        // HashSet<T?> holds null like any other value; the formatter's notnull constraint is only a nullable annotation.
+#pragma warning disable CS8714
+        Register(new HashSetFormatter<T?>());
+#pragma warning restore CS8714
+        Register(new QueueFormatter<T?>());
+        Register(new StackFormatter<T?>());
+    }
 
     #endregion Public Registration Helpers
 
