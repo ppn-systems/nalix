@@ -68,4 +68,47 @@ public static class DispatchSetup
 
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
     }
+
+    [Fact]
+    public async Task Analyze_ShippedPacketDispatchOptionsLoopCountOutOfRange_ReportsNalix047()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Runtime.Routing;
+
+public static class DispatchSetup
+{
+    public static void Configure()
+    {
+        _ = new PacketDispatchOptions<IPacket>().WithDispatchLoopCount(0);
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertRealApiDiagnosticIdsAsync(source, "NALIX047");
+    }
+
+    [Fact]
+    public async Task Analyze_ShippedPacketDispatchOptionsLoopCountInRangeOrNull_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Runtime.Routing;
+
+public static class DispatchSetup
+{
+    public static void Configure()
+    {
+        _ = new PacketDispatchOptions<IPacket>()
+            .WithDispatchLoopCount(null)
+            .WithDispatchLoopCount(1)
+            .WithDispatchLoopCount(64);
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertRealApiDiagnosticIdsAsync(source);
+    }
 }

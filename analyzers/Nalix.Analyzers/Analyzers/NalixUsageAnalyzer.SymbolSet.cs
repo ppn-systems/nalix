@@ -178,8 +178,10 @@ public sealed partial class NalixUsageAnalyzer
             INamedTypeSymbol? packetContextType = compilation.GetTypeByMetadataName("Nalix.Runtime.Dispatching.PacketContext`1");
             INamedTypeSymbol? packetContextInterface = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.IPacketContext`1");
             INamedTypeSymbol? connectionType = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.IConnection");
+            // The shipped type lives in Nalix.Runtime.Routing; the older names are still honoured when declared.
             INamedTypeSymbol? packetDispatchOptionsType = compilation.GetTypeByMetadataName("Nalix.Network.Routing.PacketDispatchOptions`1")
-                ?? compilation.GetTypeByMetadataName("Nalix.Runtime.Dispatching.PacketDispatchOptions`1");
+                ?? compilation.GetTypeByMetadataName("Nalix.Runtime.Dispatching.PacketDispatchOptions`1")
+                ?? compilation.GetTypeByMetadataName("Nalix.Runtime.Routing.PacketDispatchOptions`1");
             INamedTypeSymbol? packetRegistryFactoryType = compilation.GetTypeByMetadataName("Nalix.Codec.DataFrames.PacketRegistryFactory");
             INamedTypeSymbol? packetDeserializerType = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.IPacketDeserializer`1");
             INamedTypeSymbol? packetMiddlewareType = compilation.GetTypeByMetadataName("Nalix.Abstractions.Middleware.IPacketMiddleware`1");

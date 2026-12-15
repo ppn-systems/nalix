@@ -62,6 +62,40 @@ internal static class Verifier<TCodeFix>
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>
+    /// Runs the analyzer over <paramref name="source"/> compiled against the real Nalix assemblies only, without the
+    /// stub prelude, so the analyzer has to resolve the shipped type names.
+    /// </summary>
+    public static async Task VerifyAnalyzerAgainstRealAssembliesAsync(string source, params string[] expectedDiagnosticIds)
+    {
+        string[] trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            ?? [];
+
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview), path: "Test0.cs");
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            "RealApiTestProject",
+            [tree],
+            [.. trustedAssemblies.Distinct(StringComparer.OrdinalIgnoreCase).Select(static path => MetadataReference.CreateFromFile(path))],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        Diagnostic[] compilationErrors = [.. compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)];
+        Assert.True(compilationErrors.Length == 0, string.Join(System.Environment.NewLine, compilationErrors.Select(static d => d.ToString())));
+
+        ImmutableArray<Diagnostic> diagnostics = await compilation
+            .WithAnalyzers([new NalixUsageAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync()
+            .ConfigureAwait(false);
+
+        string[] actual = [.. diagnostics
+            .Where(d => d.Location.SourceTree == tree)
+            .Select(d => d.Id)
+            .OrderBy(x => x, StringComparer.Ordinal)];
+
+        string[] expected = [.. expectedDiagnosticIds.OrderBy(x => x, StringComparer.Ordinal)];
+        Assert.Equal(expected, actual);
+    }
+
     public static async Task VerifyCodeFixAsync(string source, string fixedSource, string diagnosticId)
         => await VerifyCodeFixAsync(source, fixedSource, diagnosticId, 0).ConfigureAwait(false);
 
