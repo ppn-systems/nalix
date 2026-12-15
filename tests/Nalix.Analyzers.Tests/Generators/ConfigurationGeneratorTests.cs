@@ -217,6 +217,40 @@ public sealed class ConfigurationGeneratorTests
         GeneratorDriverHarness.AssertNoCompileErrors(result);
     }
 
+    [Theory]
+    [InlineData("public partial struct Outer", "partial struct Outer")]
+    [InlineData("public readonly ref partial struct Outer", "partial struct Outer")]
+    [InlineData("public partial record Outer", "partial record Outer")]
+    [InlineData("public partial record class Outer", "partial record Outer")]
+    [InlineData("public partial record struct Outer", "partial record struct Outer")]
+    [InlineData("public partial interface Outer", "partial interface Outer")]
+    [InlineData("public static partial class Outer", "partial class Outer")]
+    [InlineData("public partial class Outer<TKey> where TKey : notnull", "partial class Outer<TKey>")]
+    public void Generate_ConfigNestedInContainer_ReopensContainerWithItsOwnKind(string containerDeclaration, string expectedOpener)
+    {
+        string source = $$"""
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.Nested;
+
+            {{containerDeclaration}}
+            {
+                public sealed partial class InnerConfig : ConfigurationLoader
+                {
+                    public int Port { get; set; } = 8080;
+                }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains(expectedOpener + System.Environment.NewLine, generated.Text);
+    }
+
     [Fact]
     public void Generate_ConfigDerivedFromAnotherConfig_ChainsToInheritedBinding()
     {

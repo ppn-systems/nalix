@@ -221,7 +221,7 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         _ = sb.AppendLine();
 
         // Nesting support
-        List<ITypeSymbol> nesting = new();
+        List<INamedTypeSymbol> nesting = new();
         INamedTypeSymbol? parent = type.ContainingType;
         while (parent != null)
         {
@@ -229,9 +229,9 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
             parent = parent.ContainingType;
         }
 
-        foreach (ITypeSymbol parentType in nesting)
+        foreach (INamedTypeSymbol parentType in nesting)
         {
-            _ = sb.AppendLine($"partial class {parentType.Name}");
+            _ = sb.AppendLine(PartialTypeDeclaration.GetOpener(parentType));
             _ = sb.AppendLine("{");
         }
 
