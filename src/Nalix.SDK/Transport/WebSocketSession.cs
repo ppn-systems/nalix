@@ -532,7 +532,7 @@ public class WebSocketSession : TransportSession
     private protected override async Task FaultFromKeepAliveAsync(Exception ex)
     {
         this.DispatchEvent(this.OnError, ex);
-        await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true).ConfigureAwait(false);
+        await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true, cause: ex).ConfigureAwait(false);
     }
 
     #endregion APIs

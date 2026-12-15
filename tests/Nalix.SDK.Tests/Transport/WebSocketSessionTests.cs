@@ -176,6 +176,52 @@ public sealed class WebSocketSessionTests
     }
 
     [Fact]
+    public async Task KeepAlive_WhenServerIsBlackholed_RaisesOnDisconnectedWithTheKeepaliveFailure()
+    {
+        using TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Completes the upgrade, then never answers a PING.
+        Task serverTask = Task.Run(async () =>
+        {
+            using TcpClient client = await listener.AcceptTcpClientAsync();
+            using NetworkStream stream = client.GetStream();
+            await CompleteHandshakeAsync(stream);
+            await release.Task;
+        }, TestContext.Current.CancellationToken);
+
+        await using WebSocketSession session = new WebSocketSession(
+            new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = port,
+                AutoReconnectEnabled = false,
+                KeepAliveIntervalMillis = 100,
+                KeepAliveTimeoutMillis = 100,
+                KeepAliveMissThreshold = 1
+            },
+            new WebSocketTransportOptions { SubProtocol = string.Empty });
+
+        TaskCompletionSource<Exception> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.OnDisconnected += (_, ex) => _ = disconnected.TrySetResult(ex);
+
+        try
+        {
+            await session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+
+            Exception ex = await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Contains("Keepalive failed", ex.InnerException?.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
     public async Task ConnectAsync_WithIPv6LoopbackLiteral_UsesBracketedHostInsteadOfUriFormatException()
     {
         using TcpListener listener = new TcpListener(IPAddress.IPv6Loopback, 0);
