@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "Microsoft.CodeAnalysis.PublicApiAnalyzers": {
+        "type": "Direct",
+        "requested": "[5.6.0, )",
+        "resolved": "5.6.0",
+        "contentHash": "W4kJGezNIKLzo0Ak5FAQDFvkMf2U7DtGL4THmHyRSApfKsKt5V+eX/bU0ZLKAt/uf9Bb2o1bi0YDKj/GRB/vYQ=="
+      },
+      "Microsoft.NET.ILLink.Tasks": {
+        "type": "Direct",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "Q9Ipt6b/cL2Kf6bxu432xjUUccvzBcsUq/4Ki8a+ZcDvs2Vz4U4jmVzt/iOKfFooEXmiLS4NQPgp/GmOny8y/Q=="
+      },
+      "nalix.abstractions": {
+        "type": "Project"
+      },
+      "nalix.environment": {
+        "type": "Project",
+        "dependencies": {
+          "Nalix.Abstractions": "[14.4.2, )"
+        }
+      },
+      "nalix.framework": {
+        "type": "Project",
+        "dependencies": {
+          "Nalix.Abstractions": "[14.4.2, )",
+          "Nalix.Environment": "[14.4.2, )"
+        }
+      }
+    },
+    "net10.0/linux-x64": {},
+    "net10.0/win-x64": {},
+    "net11.0": {
+      "Microsoft.CodeAnalysis.PublicApiAnalyzers": {
+        "type": "Direct",
+        "requested": "[5.6.0, )",
+        "resolved": "5.6.0",
+        "contentHash": "W4kJGezNIKLzo0Ak5FAQDFvkMf2U7DtGL4THmHyRSApfKsKt5V+eX/bU0ZLKAt/uf9Bb2o1bi0YDKj/GRB/vYQ=="
+      },
+      "Microsoft.NET.ILLink.Tasks": {
+        "type": "Direct",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "ip8/LkbVXCEuHXMQnySmDfEk0ggxwmpE91sv5gyiDr0V9YHocO2Sy0GqrT6RYunyuIMpIjse5To5t3mom8NtSg=="
+      },
+      "nalix.abstractions": {
+        "type": "Project"
+      },
+      "nalix.environment": {
+        "type": "Project",
+        "dependencies": {
+          "Nalix.Abstractions": "[14.4.2, )"
+        }
+      },
+      "nalix.framework": {
+        "type": "Project",
+        "dependencies": {
+          "Nalix.Abstractions": "[14.4.2, )",
+          "Nalix.Environment": "[14.4.2, )"
+        }
+      }
+    },
+    "net11.0/linux-x64": {},
+    "net11.0/win-x64": {}
+  }
+}

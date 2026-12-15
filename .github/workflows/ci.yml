@@ -184,7 +184,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for solution in src/Nalix.sln extensions/*/*.sln; do
+          dotnet restore src/Nalix.sln --locked-mode
+          dotnet build src/Nalix.sln -c Release -m -warnaserror --no-restore
+          for solution in extensions/*/*.sln; do
             dotnet build "$solution" -c Release -m -warnaserror
           done
 

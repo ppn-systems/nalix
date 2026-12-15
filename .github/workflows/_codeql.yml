@@ -44,8 +44,6 @@ jobs:
   # ---------------------------------------------------------------------------
   analyze:
     name: "Analyze: C# (CodeQL)"
-    # Skipped when the pull request is labelled as documentation-only.
-    if: github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'documentation')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -72,6 +70,7 @@ jobs:
         with:
           languages: csharp
           build-mode: manual
+          queries: security-extended
 
       - name: Restore & build source and extensions
         shell: bash
