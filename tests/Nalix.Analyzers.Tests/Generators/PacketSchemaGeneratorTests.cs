@@ -181,6 +181,42 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_PacketOverridingBaseProperty_CountsItOnceInLength()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            public abstract class CodedPacket<TSelf> : PacketBase<TSelf>
+                where TSelf : CodedPacket<TSelf>, IPacketStaticOpcode, new()
+            {
+                [SerializeOrder(0)]
+                public abstract int Code { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class OverridingPacket : CodedPacket<OverridingPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6012;
+
+                public override int Code { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("OverridingPacket"));
+        _ = Assert.Single(text.Split('\n'), static l => l.Contains("size += 4; // Int32 Code", System.StringComparison.Ordinal));
+        Assert.Contains("StaticSize = 10;", result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+    }
+
+    [Fact]
     public void Generate_ReadOnlyListAndImmutableArrayMembers_EmitsDynamicLengthExpression()
     {
         const string source = """
