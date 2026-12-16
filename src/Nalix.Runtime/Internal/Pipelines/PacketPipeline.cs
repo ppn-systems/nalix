@@ -60,6 +60,19 @@ internal static class PacketPipeline
     }
 
     /// <summary>
+    /// [SECURITY] Refuses to encrypt for a connection that has no session key (it has not finished the handshake, or
+    /// it was disposed): the frame would be sealed under the all-zero key, which anyone can open.
+    /// </summary>
+    /// <exception cref="CipherException">The frame must be encrypted and the connection has no session key.</exception>
+    private static void ThrowIfNoSessionKey(IConnection connection, bool needEncrypt)
+    {
+        if (needEncrypt && connection.Secret.IsZero)
+        {
+            throw new CipherException("The connection has no session key; complete the handshake before sending encrypted frames.");
+        }
+    }
+
+    /// <summary>
     /// Applies FramePipeline.ProcessOutbound + UDP signing (if applicable) per-connection,
     /// then sends via the specified transport.
     /// </summary>
@@ -88,6 +101,8 @@ internal static class PacketPipeline
 
         try
         {
+            ThrowIfNoSessionKey(connection, needEncrypt);
+
             if (needEncrypt && transport.SendSequence.IsApproachingOverflow())
             {
                 connection.Disconnect("Send sequence counter approaching overflow; reconnect required.");
@@ -226,6 +241,8 @@ internal static class PacketPipeline
                 {
                     for (; prepared < count; prepared++)
                     {
+                        ThrowIfNoSessionKey(connection, needEncrypt);
+
                         if (needEncrypt && transport.SendSequence.IsApproachingOverflow())
                         {
                             connection.Disconnect("Send sequence counter approaching overflow; reconnect required.");

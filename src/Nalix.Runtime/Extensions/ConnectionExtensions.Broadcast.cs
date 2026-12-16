@@ -236,13 +236,22 @@ public static partial class ConnectionExtensions
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ValueTask SendAsync(IConnection connection, ref BroadcastState state, CancellationToken ct)
         {
+            bool needEncrypt = PacketSender.NeedsEncryption(connection, state.EnableEncrypt);
+
+            // [SECURITY] The hub also holds connections that have not finished the handshake: they have no session
+            // key yet, so an encrypted broadcast skips them instead of sending them a frame they cannot decrypt.
+            if (needEncrypt && connection.Secret.IsZero)
+            {
+                return default;
+            }
+
             IConnection.ITransport targetTransport = connection.Transport;
 
             return PacketPipeline.ProcessAndSendAsync(
                 connection,
                 targetTransport,
                 state.RawLease,
-                PacketSender.NeedsEncryption(connection, state.EnableEncrypt),
+                needEncrypt,
                 state.EnableCompress,
                 state.MinSizeToCompress,
                 ct);

@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Injection;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Datagrams;
@@ -219,6 +220,49 @@ public sealed class PacketSenderTests
         Assert.Equal(2, connection.FakeTcp.SentMessages.Count);
         Assert.Equal(1, connection.Disconnects);
         Assert.Equal(1, connection.FakeTcp.LockReleases);
+    }
+
+    [Fact]
+    public async Task SendAsync_WithEncryptionAndNoSessionKey_ThrowsAndSendsNothing()
+    {
+        // A connection that has not finished the handshake has no session key: an encrypted frame would be sealed
+        // under the all-zero key, which anyone can open.
+        FakeConnection connection = new() { Algorithm = CipherSuiteType.Chacha20Poly1305 };
+        PacketSender sender = new();
+        sender.Initialize(new FakeContext(connection, new TestPacket(), encrypted: true));
+
+        _ = await Assert.ThrowsAsync<CipherException>(async () => await sender.SendAsync(new MarkerPacket(1)));
+
+        Assert.Empty(connection.FakeTcp.SentMessages);
+        Assert.Equal(0u, connection.FakeTcp.SendSequence.Current());
+        Assert.Equal(connection.FakeTcp.LockAcquisitions, connection.FakeTcp.LockReleases);
+    }
+
+    [Fact]
+    public async Task SendBatch_WithEncryptionAndNoSessionKey_ThrowsAndSendsNothing()
+    {
+        FakeConnection connection = new() { Algorithm = CipherSuiteType.Chacha20Poly1305 };
+        PacketSender sender = new();
+        sender.Initialize(new FakeContext(connection, new TestPacket(), encrypted: true));
+
+        _ = await Assert.ThrowsAsync<CipherException>(async () => await sender.SendAsync<MarkerPacket>([new(1), new(2)]));
+
+        Assert.Empty(connection.FakeTcp.SentMessages);
+        Assert.Equal(0u, connection.FakeTcp.SendSequence.Current());
+        Assert.Equal(1, connection.FakeTcp.LockReleases);
+    }
+
+    [Fact]
+    public async Task SendAsync_WithoutEncryptionAndNoSessionKey_SendsTheFrame()
+    {
+        FakeConnection connection = new();
+        PacketSender sender = new();
+        sender.Initialize(new FakeContext(connection, new TestPacket()));
+
+        await sender.SendAsync(new MarkerPacket(5));
+
+        byte[] message = Assert.Single(connection.FakeTcp.SentMessages);
+        Assert.Equal((byte)5, message[^1]);
     }
 
     [Fact]
