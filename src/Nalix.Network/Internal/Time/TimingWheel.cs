@@ -486,17 +486,6 @@ internal sealed class TimingWheel : IActivatable
 
             connection.IsRegisteredInWheel = true;
 
-            int newCount = Interlocked.Increment(ref _registeredCount);
-            _ = Interlocked.Increment(ref _totalRegistrations);
-            int peak;
-            while (newCount > (peak = Volatile.Read(ref _peakRegistered)))
-            {
-                if (Interlocked.CompareExchange(ref _peakRegistered, newCount, peak) == peak)
-                {
-                    break;
-                }
-            }
-
             TimeoutTask? task = null;
             bool subscribed = false;
             bool queued = false;
@@ -533,6 +522,20 @@ internal sealed class TimingWheel : IActivatable
 
                 // Link the task to the connection for instant cleanup during Dispose.
                 connection.TimeoutTask = task;
+
+                // Counted only once the registration has succeeded: a throw above leaves the connection
+                // unregistered, and nothing would take it off the count again. The loop only decrements
+                // under this same lock, so it cannot act on the task before it is counted.
+                int newCount = Interlocked.Increment(ref _registeredCount);
+                _ = Interlocked.Increment(ref _totalRegistrations);
+                int peak;
+                while (newCount > (peak = Volatile.Read(ref _peakRegistered)))
+                {
+                    if (Interlocked.CompareExchange(ref _peakRegistered, newCount, peak) == peak)
+                    {
+                        break;
+                    }
+                }
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
