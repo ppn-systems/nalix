@@ -190,6 +190,56 @@ public sealed class TcpSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task OnDisconnected_WhenServerClosesOrKeepaliveFails_CarriesTheTransportCause()
+    {
+        // The WebSocket session keeps the transport's reason as the disconnect error's inner exception; the TCP
+        // session must too, so OnDisconnected and in-flight requests can tell a reset from a keepalive failure.
+        int port = TestEnvironment.GetFreePort();
+        TcpListener listener = new(IPAddress.Loopback, port);
+        listener.Start();
+
+        try
+        {
+            using TcpSession closed = new(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
+            TaskCompletionSource<Exception> closedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            closed.OnDisconnected += (_, ex) => closedTcs.TrySetResult(ex);
+
+            Task<Socket> acceptTask = listener.AcceptSocketAsync(TestContext.Current.CancellationToken).AsTask();
+            await closed.ConnectAsync(ct: TestContext.Current.CancellationToken);
+            using (Socket serverSide = await acceptTask)
+            {
+                serverSide.Shutdown(SocketShutdown.Both);
+            }
+
+            Exception reset = await closedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            _ = Assert.IsType<Nalix.Abstractions.Exceptions.NetworkException>(reset);
+            _ = Assert.IsType<SocketException>(reset.InnerException);
+
+            using TcpSession blackholed = new(new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = (ushort)port,
+                KeepAliveIntervalMillis = 100,
+                KeepAliveTimeoutMillis = 100,
+                KeepAliveMissThreshold = 1
+            });
+            TaskCompletionSource<Exception> blackholedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            blackholed.OnDisconnected += (_, ex) => blackholedTcs.TrySetResult(ex);
+
+            acceptTask = listener.AcceptSocketAsync(TestContext.Current.CancellationToken).AsTask();
+            await blackholed.ConnectAsync(ct: TestContext.Current.CancellationToken);
+            using Socket silentServer = await acceptTask;
+
+            Exception keepalive = await blackholedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Contains("Keepalive failed", keepalive.InnerException?.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
     public async Task KeepAlive_WhenFaultedWithDispatcher_RaisesOnErrorThroughDispatcherAndDisconnects()
     {
         int port = TestEnvironment.GetFreePort();
