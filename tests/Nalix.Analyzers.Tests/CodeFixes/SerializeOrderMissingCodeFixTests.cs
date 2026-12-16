@@ -37,6 +37,50 @@ public sealed class Example
 {
     [SerializeOrder(0)]
     public int A { get; set; }
+
+    [SerializeOrder(1)]
+    public int Value { get; set; }
+}
+""";
+
+        await Verifier<SerializeOrderMissingCodeFixProvider>.VerifyCodeFixAsync(
+            source,
+            fixedSource,
+            "NALIX013",
+            actionIndex: 1);
+    }
+
+    [Fact]
+    public async Task Fix_MissingSerializeOrderOnDocumentedMember_KeepsDocCommentAboveAttribute()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    /// <summary>The first value.</summary>
+    [SerializeOrder(0)]
+    public int A { get; set; }
+
+    /// <summary>The second value.</summary>
+    public int Value { get; set; }
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    /// <summary>The first value.</summary>
+    [SerializeOrder(0)]
+    public int A { get; set; }
+
+    /// <summary>The second value.</summary>
     [SerializeOrder(1)]
     public int Value { get; set; }
 }
@@ -201,6 +245,7 @@ public sealed class Example
 {
     [SerializeOrderAttribute(0)]
     public int A { get; set; }
+
     [SerializeOrder(1)]
     public int Value { get; set; }
 }
@@ -242,8 +287,10 @@ public sealed class Example
 {
     [SerializeOrder(0)]
     public int A { get; set; }
+
     [SerializeOrder(1)]
     public int B { get; set; }
+
     [SerializeOrder(2)]
     public int C { get; set; }
 }
@@ -282,6 +329,7 @@ public sealed class Example
 {
     [SerializeIgnore]
     public int B { get; set; }
+
     [SerializeIgnore]
     public int C { get; set; }
 }

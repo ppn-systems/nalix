@@ -64,7 +64,9 @@ public sealed class SerializeOrderMissingCodeFixProvider : CodeFixProvider
     private static async Task<Document> AddSerializeIgnoreAsync(Document document, MemberDeclarationSyntax member, CancellationToken cancellationToken)
     {
         DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        editor.ReplaceNode(member, AddAttributeList(member, CreateSerializeIgnoreAttributeList()));
+
+        // AddAttribute keeps the member's leading trivia (its doc comment and blank line) above the new attribute.
+        editor.AddAttribute(member, CreateSerializeIgnoreAttributeList());
         return editor.GetChangedDocument();
     }
 
@@ -95,7 +97,7 @@ public sealed class SerializeOrderMissingCodeFixProvider : CodeFixProvider
             DocumentEditor editor = await DocumentEditor.CreateAsync(document, fixAllContext.CancellationToken).ConfigureAwait(false);
             foreach (MemberDeclarationSyntax member in members)
             {
-                editor.ReplaceNode(member, AddAttributeList(member, CreateSerializeIgnoreAttributeList()));
+                editor.AddAttribute(member, CreateSerializeIgnoreAttributeList());
             }
 
             return editor.GetChangedDocument();
@@ -130,7 +132,7 @@ public sealed class SerializeOrderMissingCodeFixProvider : CodeFixProvider
                     SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("SerializeOrder"))
                         .WithArgumentList(SerializeOrderAllocator.CreateArgumentList(allocator.Next(typeSymbol)))));
 
-            editor.ReplaceNode(member, AddAttributeList(member, attributeList));
+            editor.AddAttribute(member, attributeList);
             changed = true;
         }
 
@@ -141,12 +143,4 @@ public sealed class SerializeOrderMissingCodeFixProvider : CodeFixProvider
         => SyntaxFactory.AttributeList(
             SyntaxFactory.SingletonSeparatedList(
                 SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("SerializeIgnore"))));
-
-    private static MemberDeclarationSyntax AddAttributeList(MemberDeclarationSyntax member, AttributeListSyntax attributeList)
-        => member switch
-        {
-            PropertyDeclarationSyntax property => property.AddAttributeLists(attributeList),
-            FieldDeclarationSyntax field => field.AddAttributeLists(attributeList),
-            _ => member
-        };
 }

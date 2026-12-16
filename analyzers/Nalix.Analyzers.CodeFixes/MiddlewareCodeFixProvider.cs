@@ -86,7 +86,7 @@ public sealed class MiddlewareCodeFixProvider : CodeFixProvider
                                         SyntaxKind.NumericLiteralExpression,
                                         SyntaxFactory.Literal(0))))))));
 
-        editor.ReplaceNode(typeDeclaration, typeDeclaration.AddAttributeLists(attributeList));
+        editor.AddAttribute(typeDeclaration, attributeList);
         return editor.GetChangedDocument();
     }
 
