@@ -46,6 +46,40 @@ public sealed class DemoOptions : ConfigurationLoader
     }
 
     [Fact]
+    public async Task Fix_UnsupportedDocumentedConfigurationProperty_KeepsDocCommentAboveAttribute()
+    {
+        const string source = """
+namespace Demo;
+using System.Collections.Generic;
+using Nalix.Environment.Configuration.Binding;
+
+public sealed class DemoOptions : ConfigurationLoader
+{
+    /// <summary>Values read at startup.</summary>
+    public List<int> Values { get; set; } = [];
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using System.Collections.Generic;
+using Nalix.Environment.Configuration.Binding;
+
+public sealed class DemoOptions : ConfigurationLoader
+{
+    /// <summary>Values read at startup.</summary>
+    [Nalix.Abstractions.ConfiguredIgnore]
+    public List<int> Values { get; set; } = [];
+}
+""";
+
+        await Verifier<ConfigurationIgnoreCodeFixProvider>.VerifyCodeFixAsync(
+            source,
+            fixedSource,
+            "NALIX023");
+    }
+
+    [Fact]
     public async Task Fix_GetterOnlyProperty_AddsConfigurationIgnore()
     {
         const string source = """

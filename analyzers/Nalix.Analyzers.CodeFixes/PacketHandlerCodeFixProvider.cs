@@ -71,7 +71,7 @@ public sealed class PacketHandlerCodeFixProvider : CodeFixProvider
             SyntaxFactory.SingletonSeparatedList(
                 SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("PacketHandler"))));
 
-        editor.ReplaceNode(typeDeclaration, typeDeclaration.AddAttributeLists(attributeList));
+        editor.AddAttribute(typeDeclaration, attributeList);
         return editor.GetChangedDocument();
     }
 }

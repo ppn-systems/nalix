@@ -69,7 +69,7 @@ public sealed class ConfigurationIgnoreCodeFixProvider : CodeFixProvider
                 SyntaxFactory.Attribute(
                     SyntaxFactory.ParseName("Nalix.Abstractions.ConfiguredIgnore"))));
 
-        editor.ReplaceNode(property, property.AddAttributeLists(attributeList));
+        editor.AddAttribute(property, attributeList);
         return editor.GetChangedDocument();
     }
 

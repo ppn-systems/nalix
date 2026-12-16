@@ -66,6 +66,60 @@ public sealed class DemoMiddleware : IPacketMiddleware<LoginPacket>
     }
 
     [Fact]
+    public async Task Fix_DocumentedPacketMiddlewareWithoutOrder_KeepsDocCommentAboveAttribute()
+    {
+        const string source = """
+namespace Demo;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Middleware;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Runtime.Middleware;
+using Nalix.Network.Routing; using Nalix.Runtime.Dispatching;
+
+public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
+{
+    public static new LoginPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<LoginPacket>.Deserialize(buffer);
+}
+
+/// <summary>Checks login packets.</summary>
+public sealed class DemoMiddleware : IPacketMiddleware<LoginPacket>
+{
+    public ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next) => next(CancellationToken.None);
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Middleware;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Runtime.Middleware;
+using Nalix.Network.Routing; using Nalix.Runtime.Dispatching;
+
+public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
+{
+    public static new LoginPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<LoginPacket>.Deserialize(buffer);
+}
+
+/// <summary>Checks login packets.</summary>
+[MiddlewareOrder(0)]
+public sealed class DemoMiddleware : IPacketMiddleware<LoginPacket>
+{
+    public ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next) => next(CancellationToken.None);
+}
+""";
+
+        await Verifier<MiddlewareCodeFixProvider>.VerifyCodeFixAsync(
+            source,
+            fixedSource,
+            "NALIX030");
+    }
+
+    [Fact]
     public async Task Fix_InboundMiddlewareWithAlwaysExecute_RemovesFlag()
     {
         const string source = """
