@@ -454,4 +454,136 @@ public static class DispatchSetup
 
         await AnalyzerTestHarness.AssertRealApiDiagnosticIdsAsync(source, "NALIX056");
     }
+
+    [Fact]
+    public async Task Analyze_MiddlewareInheritingOrderFromAbstractBase_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Middleware;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Runtime.Middleware;
+using Nalix.Network.Routing; using Nalix.Runtime.Dispatching;
+
+public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
+{
+    public static new LoginPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<LoginPacket>.Deserialize(buffer);
+}
+
+[MiddlewareOrder(5)]
+public abstract class OrderedMiddlewareBase : IPacketMiddleware<LoginPacket>
+{
+    public abstract ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next);
+}
+
+public sealed class DemoMiddleware : OrderedMiddlewareBase
+{
+    public override ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next) => next(CancellationToken.None);
+}
+""";
+
+        await Verifier<MiddlewareCodeFixProvider>.VerifyAnalyzerAsync(source);
+    }
+
+    [Fact]
+    public async Task Analyze_DuplicateInheritedOrderInSingleChain_ReportsNalix033()
+    {
+        const string source = """
+namespace Demo;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Middleware;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Runtime.Middleware;
+using Nalix.Network.Routing; using Nalix.Runtime.Dispatching;
+
+public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
+{
+    public static new LoginPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<LoginPacket>.Deserialize(buffer);
+}
+
+[MiddlewareOrder(10)]
+public abstract class OrderedMiddlewareBase : IPacketMiddleware<LoginPacket>
+{
+    public abstract ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next);
+}
+
+public sealed class FirstMiddleware : OrderedMiddlewareBase
+{
+    public override ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next) => next(CancellationToken.None);
+}
+
+[MiddlewareOrder(10)]
+public sealed class SecondMiddleware : IPacketMiddleware<LoginPacket>
+{
+    public ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next) => next(CancellationToken.None);
+}
+
+public sealed class Example
+{
+    public void Run()
+    {
+        _ = new PacketDispatchOptions<LoginPacket>()
+            .WithMiddleware(new SecondMiddleware())
+            .WithMiddleware(new FirstMiddleware());
+    }
+}
+""";
+
+        await Verifier<MiddlewareCodeFixProvider>.VerifyAnalyzerAsync(source, "NALIX033");
+    }
+
+    [Fact]
+    public async Task Analyze_DerivedMiddlewareOverridingInheritedOrder_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Middleware;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Runtime.Middleware;
+using Nalix.Network.Routing; using Nalix.Runtime.Dispatching;
+
+public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
+{
+    public static new LoginPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<LoginPacket>.Deserialize(buffer);
+}
+
+[MiddlewareOrder(10)]
+public abstract class OrderedMiddlewareBase : IPacketMiddleware<LoginPacket>
+{
+    public abstract ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next);
+}
+
+[MiddlewareOrder(20)]
+public sealed class FirstMiddleware : OrderedMiddlewareBase
+{
+    public override ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next) => next(CancellationToken.None);
+}
+
+[MiddlewareOrder(10)]
+public sealed class SecondMiddleware : IPacketMiddleware<LoginPacket>
+{
+    public ValueTask InvokeAsync(IPacketContext<LoginPacket> context, Func<CancellationToken, ValueTask> next) => next(CancellationToken.None);
+}
+
+public sealed class Example
+{
+    public void Run()
+    {
+        _ = new PacketDispatchOptions<LoginPacket>()
+            .WithMiddleware(new SecondMiddleware())
+            .WithMiddleware(new FirstMiddleware());
+    }
+}
+""";
+
+        await Verifier<MiddlewareCodeFixProvider>.VerifyAnalyzerAsync(source);
+    }
 }

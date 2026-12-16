@@ -257,8 +257,7 @@ public sealed partial class NalixUsageAnalyzer
 
     private static int? GetMiddlewareOrder(ITypeSymbol typeSymbol, INamedTypeSymbol? middlewareOrderAttribute)
     {
-        AttributeData? attribute = typeSymbol.GetAttributes()
-            .FirstOrDefault(a => IsSymbol(a.AttributeClass, middlewareOrderAttribute));
+        AttributeData? attribute = FindInheritedAttribute(typeSymbol, middlewareOrderAttribute);
 
         if (attribute?.ConstructorArguments.Length != 1)
         {
@@ -274,6 +273,26 @@ public sealed partial class NalixUsageAnalyzer
             sbyte sbyteValue => sbyteValue,
             _ => null
         };
+    }
+
+    /// <summary>
+    /// Returns the attribute declared on <paramref name="typeSymbol"/> or, failing that, on its nearest base type.
+    /// <c>MiddlewareOrderAttribute</c> is inherited and the pipeline reads it with
+    /// <c>Attribute.GetCustomAttribute(type, ...)</c>, so a middleware takes its order from its base class.
+    /// </summary>
+    private static AttributeData? FindInheritedAttribute(ITypeSymbol typeSymbol, INamedTypeSymbol? attributeSymbol)
+    {
+        for (ITypeSymbol? current = typeSymbol; current is not null; current = current.BaseType)
+        {
+            AttributeData? attribute = current.GetAttributes()
+                .FirstOrDefault(a => IsSymbol(a.AttributeClass, attributeSymbol));
+            if (attribute is not null)
+            {
+                return attribute;
+            }
+        }
+
+        return null;
     }
 
     private static bool IsFixedSizeSerializationType(ITypeSymbol typeSymbol)
