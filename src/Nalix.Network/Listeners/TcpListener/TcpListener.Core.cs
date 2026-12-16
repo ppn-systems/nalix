@@ -124,6 +124,10 @@ public abstract partial class TcpListenerBase : IListener
 
         _config.Validate();
 
+        // The accept path trusts PROXY headers only when RequireTrustedProxy is set, so options changed in code
+        // (not loaded from the INI file, which validates them) must not enable the protocol without it.
+        _proxyConfig.Validate();
+
         _lock = new SemaphoreSlim(1, 1);
 
         _ = nameof(NetworkPoolInitializer);
