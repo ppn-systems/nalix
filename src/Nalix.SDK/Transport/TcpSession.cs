@@ -472,8 +472,7 @@ public class TcpSession : TransportSession
         ArgumentNullException.ThrowIfNull(packet);
         _ = this.StampSequenceId(packet);
 
-        BufferLease lease = BufferLease.Rent(packet.Length);
-        lease.CommitLength(packet.Serialize(lease.SpanFull));
+        BufferLease lease = SerializeToLease(packet);
         bool sent = await _sender.SendAsync(lease, encrypt, ct).ConfigureAwait(false);
 
         if (!sent)
@@ -496,8 +495,7 @@ public class TcpSession : TransportSession
         ArgumentNullException.ThrowIfNull(packet);
         _ = this.StampSequenceId(packet);
 
-        BufferLease lease = BufferLease.Rent(packet.Length);
-        lease.CommitLength(packet.Serialize(lease.SpanFull));
+        BufferLease lease = SerializeToLease(packet);
         if (!await _sender.SendThenAsync(lease, this.State.EncryptionEnabled, afterWrite, ct).ConfigureAwait(false))
         {
             ct.ThrowIfCancellationRequested();
