@@ -293,4 +293,68 @@ public sealed class Example
             "NALIX013",
             actionIndex: 0);
     }
+
+    [Fact]
+    public async Task Fix_MissingSerializeOrderInBaseTypeWithOrdersUsedInDerivedType_AssignsOrderUnusedInDerivedType()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public class BaseExample
+{
+    [SerializeOrder(0)]
+    public int X;
+
+    [SerializeOrder(1)]
+    public int Z;
+    public int Added;
+}
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example : BaseExample
+{
+    [SerializeOrder(2)]
+    public int Y;
+
+    [SerializeOrder(3)]
+    public int W;
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public class BaseExample
+{
+    [SerializeOrder(0)]
+    public int X;
+
+    [SerializeOrder(1)]
+    public int Z;
+    [SerializeOrder(4)]
+    public int Added;
+}
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example : BaseExample
+{
+    [SerializeOrder(2)]
+    public int Y;
+
+    [SerializeOrder(3)]
+    public int W;
+}
+""";
+
+        await Verifier<SerializeOrderMissingCodeFixProvider>.VerifyCodeFixAsync(
+            source,
+            fixedSource,
+            "NALIX013",
+            actionIndex: 1);
+        await Verifier<SerializeOrderMissingCodeFixProvider>.VerifyAnalyzerAsync(fixedSource);
+    }
 }

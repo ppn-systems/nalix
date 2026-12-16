@@ -194,4 +194,66 @@ public sealed class Example
             actionIndex: 0);
         await Verifier<DuplicateSerializeOrderCodeFixProvider>.VerifyAnalyzerAsync(fixedSource);
     }
+
+    [Fact]
+    public async Task Fix_DuplicateSerializeOrderOnBaseMemberWithOrdersUsedInDerivedType_AssignsOrderUnusedInDerivedType()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public class BaseExample
+{
+    [SerializeOrder(0)]
+    public int X;
+
+    [SerializeOrder(1)]
+    public int Z;
+}
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example : BaseExample
+{
+    [SerializeOrder(1)]
+    public int Y;
+
+    [SerializeOrder(2)]
+    public int W;
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public class BaseExample
+{
+    [SerializeOrder(0)]
+    public int X;
+
+    [SerializeOrder(3)]
+    public int Z;
+}
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example : BaseExample
+{
+    [SerializeOrder(1)]
+    public int Y;
+
+    [SerializeOrder(2)]
+    public int W;
+}
+""";
+
+        await Verifier<DuplicateSerializeOrderCodeFixProvider>.VerifyCodeFixWithSyntheticDiagnosticAsync(
+            source,
+            fixedSource,
+            "NALIX014",
+            "Member 'Z' uses SerializeOrder 1, which is already used by another member in type 'Example'",
+            "Z;");
+        await Verifier<DuplicateSerializeOrderCodeFixProvider>.VerifyAnalyzerAsync(fixedSource);
+    }
 }
