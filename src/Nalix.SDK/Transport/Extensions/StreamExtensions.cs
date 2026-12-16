@@ -324,7 +324,7 @@ public static class StreamExtensions
                             continue;
                         }
 
-                        if (seen.Add(keySelector(item)))
+                        if (seen.Add(SelectKeyOrDispose(item, keySelector)))
                         {
                             items.Add(item);
                         }
@@ -435,7 +435,7 @@ public static class StreamExtensions
                         continue;
                     }
 
-                    if (!seen.Add(keySelector(item)))
+                    if (!seen.Add(SelectKeyOrDispose(item, keySelector)))
                     {
                         DisposePacket(item);
                         continue;
@@ -503,6 +503,22 @@ public static class StreamExtensions
         if (maxAttempts <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(maxAttempts), maxAttempts, $"{nameof(maxAttempts)} must be > 0.");
+        }
+    }
+
+    // The item is not in any list yet when its key is read, so if the selector throws the item
+    // would reach neither the caller nor a cleanup path; it goes back to the pool here instead.
+    private static TKey SelectKeyOrDispose<TResponse, TKey>(TResponse item, Func<TResponse, TKey> keySelector)
+        where TResponse : IPacket
+    {
+        try
+        {
+            return keySelector(item);
+        }
+        catch
+        {
+            DisposePacket(item);
+            throw;
         }
     }
 
