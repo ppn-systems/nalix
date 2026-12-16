@@ -78,6 +78,44 @@ public sealed class ConsumerHandlerTests
     }
 
     [Fact]
+    public async Task TunnelConnect_WhenConsumerConnectIsStillPending_AcksAlreadyTunnelingWithoutRequestingProvider()
+    {
+        // The dispatcher does not wait for an async handler before the next packet of the same connection, so a
+        // second TUNNEL_CONNECT can arrive while the first one still waits for the provider.
+        Harness harness = new();
+        FakeConnection consumer = new();
+        _ = harness.Providers.TryRegister(3, harness.Provider);
+        Task first = StartConnectAsync(harness, consumer);
+        await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
+        FakePacketSender secondSender = new();
+
+        await CreateHandler(harness).HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, consumer, secondSender)).AsTask().WaitAsync(s_wait);
+
+        TunnelConnectAck ack = Assert.IsType<TunnelConnectAck>(Assert.Single(secondSender.Sent));
+        Assert.False(ack.Success);
+        Assert.Equal(4, ack.Reason);
+        Assert.Single(harness.Provider.FakeTcp.SentMessages);
+        Assert.Equal(1, harness.Tunnels.PendingCount);
+        await CompleteConnectAsync(harness, first);
+    }
+
+    [Fact]
+    public async Task TunnelConnect_WhenEarlierConnectFailed_AllowsNewConnect()
+    {
+        Harness harness = new();
+        FakeConnection consumer = new();
+        FakePacketSender firstSender = new();
+        await CreateHandler(harness).HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, consumer, firstSender));
+        _ = harness.Providers.TryRegister(3, harness.Provider);
+
+        Task second = StartConnectAsync(harness, consumer);
+        await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
+
+        Assert.Equal(1, Assert.IsType<TunnelConnectAck>(Assert.Single(firstSender.Sent)).Reason);
+        await CompleteConnectAsync(harness, second);
+    }
+
+    [Fact]
     public async Task TunnelConnect_WhenPendingTunnelsReachLimit_AcksTunnelLimitReachedWithoutRequestingProvider()
     {
         Harness harness = new() { Options = { MaxConcurrentTunnels = 1 } };

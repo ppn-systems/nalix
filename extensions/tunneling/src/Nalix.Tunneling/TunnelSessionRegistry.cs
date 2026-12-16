@@ -15,6 +15,9 @@ namespace Nalix.Tunneling;
 public sealed class TunnelSessionRegistry
 {
     private readonly ConcurrentDictionary<ulong, TunnelSession> _sessions = new();
+
+    // Consumer connections whose TUNNEL_CONNECT is still being handled (waiting for the provider).
+    private readonly ConcurrentDictionary<ulong, byte> _connecting = new();
     private readonly ILogger? _logger;
 
     public TunnelSessionRegistry(ILogger? logger = null) => _logger = logger;
@@ -22,6 +25,34 @@ public sealed class TunnelSessionRegistry
     public int Count => _sessions.Count;
 
     public bool Contains(ulong connectionId) => _sessions.ContainsKey(connectionId);
+
+    /// <summary>
+    /// Reserves <paramref name="connectionId"/> for one tunnel connect. Fails while another connect of the same
+    /// connection is in progress or once the connection has a session.
+    /// </summary>
+    /// <returns><see langword="true"/> if the caller holds the reservation and must end it with <see cref="EndConnect"/>.</returns>
+    internal bool TryBeginConnect(ulong connectionId)
+    {
+        if (!_connecting.TryAdd(connectionId, 0))
+        {
+            return false;
+        }
+
+        // Read after the reservation is taken: a connect registers its session before it ends its reservation,
+        // so a session made by an earlier connect is always seen here.
+        if (_sessions.ContainsKey(connectionId))
+        {
+            _ = _connecting.TryRemove(connectionId, out _);
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Ends a reservation taken by <see cref="TryBeginConnect"/>.
+    /// </summary>
+    internal void EndConnect(ulong connectionId) => _ = _connecting.TryRemove(connectionId, out _);
 
     public void Register(ulong connectionId, TunnelSession session)
     {
