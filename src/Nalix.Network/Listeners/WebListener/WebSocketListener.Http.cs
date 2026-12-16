@@ -11,6 +11,7 @@ using System.Text;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Environment.Memory;
 using Nalix.Network.Internal.WebSockets;
+using Nalix.Network.RateLimiting;
 
 #pragma warning disable IDE0079
 #pragma warning disable CA1031
@@ -207,6 +208,14 @@ public abstract partial class WebSocketListenerBase
 
             if (forwardedEndpoint is not null)
             {
+                // The accept-time guard only saw the proxy, so refuse a banned or blacklisted client here.
+                if (_limiter is ConnectionGuard guard && guard.IsBannedOrBlacklisted(forwardedEndpoint.Address))
+                {
+                    this.Metrics.RECORD_LIMITER_REJECTION();
+                    this.SEND_STATIC_RESPONSE(state, args, ForbiddenOriginResponse);
+                    return;
+                }
+
                 remoteEndPoint = forwardedEndpoint;
             }
         }
