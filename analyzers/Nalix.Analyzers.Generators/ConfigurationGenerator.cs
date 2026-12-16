@@ -385,6 +385,13 @@ public class ConfigurationGenerator : IIncrementalGenerator
 
     private static bool IsBindableProperty(IPropertySymbol p)
     {
+        // Only instance properties hold a section's values. A static property cannot be reached through `this.` or
+        // `t.` (CS0176), and an indexer has no name to emit or key to read.
+        if (p.IsStatic || p.IsIndexer)
+        {
+            return false;
+        }
+
         if (p.GetMethod == null || p.SetMethod == null)
         {
             return false;

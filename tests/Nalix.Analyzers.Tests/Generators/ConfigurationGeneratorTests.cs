@@ -180,6 +180,35 @@ public sealed class ConfigurationGeneratorTests
         GeneratorDriverHarness.AssertNoCompileErrors(result);
     }
 
+    [Theory]
+    [InlineData("public static string ConfigPath { get; set; } = \"server.ini\";", "ConfigPath")]
+    [InlineData("public string this[int index] { get => \"\"; set { } }", "this[]")]
+    public void Generate_StaticPropertyOrIndexer_SkipsMemberAndCompiles(string memberDeclaration, string memberName)
+    {
+        string source = $$"""
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.NonInstance;
+
+            public sealed partial class HostConfig : ConfigurationLoader
+            {
+                {{memberDeclaration}}
+
+                public int Port { get; set; } = 8080;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        // Only the instance property is bound; neither member can be named through `this.` or `t.`.
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains("t.Port = this.Port;", generated.Text);
+        Assert.DoesNotContain(memberName, generated.Text);
+    }
+
     [Fact]
     public void Generate_KeywordNamedProperties_EscapesIdentifiers()
     {
