@@ -7,6 +7,7 @@ using System.Net;
 using FluentAssertions;
 using Nalix.Environment.IO;
 using Nalix.Network.Internal.Security;
+using Nalix.Network.Internal.Transport;
 using Nalix.Network.Options;
 using Nalix.Network.Tests.TestSupport;
 using Xunit;
@@ -160,6 +161,103 @@ public sealed class NetworkAccessListTests
             {
                 File.Delete(blacklistPath);
             }
+            if (File.Exists(proxyPath))
+            {
+                File.Delete(proxyPath);
+            }
+        }
+    }
+
+    [Fact]
+    public void IsBlacklisted_WhenEntryIsIpv4MappedAndClientIsIpv4_ReturnsTrueOnBothOverloads()
+    {
+        using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
+        ConnectionBlacklistStoreOptions blacklistOptions = blacklistScope.Options;
+        blacklistOptions.Enabled = true;
+        blacklistOptions.StoreFileName = $"blacklist_mapped_entry_nal_test_{Guid.NewGuid():N}.txt";
+        blacklistOptions.MaxBlacklistedIps = 10;
+
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        TrustedProxyOptions proxyOptions = proxyScope.Options;
+        proxyOptions.StoreFileName = $"trusted_proxies_nal_test_{Guid.NewGuid():N}.txt";
+
+        string blacklistPath = Path.Combine(Directories.ConfigurationDirectory, blacklistOptions.StoreFileName);
+        string proxyPath = Path.Combine(Directories.ConfigurationDirectory, proxyOptions.StoreFileName);
+        string? dir = Path.GetDirectoryName(blacklistPath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+        {
+            _ = Directory.CreateDirectory(dir);
+        }
+
+        // Entries copied from a dual-stack listener's logs are written in the IPv4-mapped form.
+        File.WriteAllLines(blacklistPath, new[]
+        {
+            "::ffff:1.2.3.4",
+            "::ffff:192.168.1.0/120"
+        });
+
+        try
+        {
+            NetworkAccessList accessList = new(proxyOptions);
+
+            // TryAccept(IPEndPoint) checks the IPAddress overload; an IPv4-only listener reports plain IPv4 clients.
+            accessList.IsBlacklisted(IPAddress.Parse("1.2.3.4")).Should().BeTrue();
+            accessList.IsBlacklisted(IPAddress.Parse("192.168.1.5")).Should().BeTrue();
+            accessList.IsBlacklisted(IPAddress.Parse("::ffff:1.2.3.4")).Should().BeTrue();
+            accessList.IsBlacklisted(IPAddress.Parse("::ffff:192.168.1.5")).Should().BeTrue();
+            accessList.IsBlacklisted(IPAddress.Parse("192.168.2.1")).Should().BeFalse();
+
+            // The SocketEndpoint overload already matched these; both must agree.
+            accessList.IsBlacklisted(SocketEndpoint.FromIpAddress(IPAddress.Parse("1.2.3.4"))).Should().BeTrue();
+            accessList.IsBlacklisted(SocketEndpoint.FromIpAddress(IPAddress.Parse("192.168.1.5"))).Should().BeTrue();
+            accessList.IsBlacklisted(SocketEndpoint.FromIpAddress(IPAddress.Parse("192.168.2.1"))).Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(blacklistPath))
+            {
+                File.Delete(blacklistPath);
+            }
+            if (File.Exists(proxyPath))
+            {
+                File.Delete(proxyPath);
+            }
+        }
+    }
+
+    [Fact]
+    public void IsTrustedProxy_WhenEntryIsIpv4MappedAndProxyIsIpv4_ReturnsTrueOnBothOverloads()
+    {
+        using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
+        ConnectionBlacklistStoreOptions blacklistOptions = blacklistScope.Options;
+        blacklistOptions.Enabled = false;
+        blacklistOptions.StoreFileName = $"blacklist_nal_test_{Guid.NewGuid():N}.txt";
+
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        TrustedProxyOptions proxyOptions = proxyScope.Options;
+        proxyOptions.StoreFileName = $"trusted_proxies_mapped_entry_nal_test_{Guid.NewGuid():N}.txt";
+        proxyOptions.MaxTrustedProxies = 10;
+
+        string proxyPath = Path.Combine(Directories.ConfigurationDirectory, proxyOptions.StoreFileName);
+        string? dir = Path.GetDirectoryName(proxyPath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+        {
+            _ = Directory.CreateDirectory(dir);
+        }
+
+        File.WriteAllLines(proxyPath, new[] { "::ffff:10.0.0.0/120" });
+
+        try
+        {
+            NetworkAccessList accessList = new(proxyOptions);
+
+            accessList.IsTrustedProxy(IPAddress.Parse("10.0.0.50")).Should().BeTrue();
+            accessList.IsTrustedProxy(IPAddress.Parse("::ffff:10.0.0.50")).Should().BeTrue();
+            accessList.IsTrustedProxy(IPAddress.Parse("10.0.1.50")).Should().BeFalse();
+            accessList.IsTrustedProxy(SocketEndpoint.FromIpAddress(IPAddress.Parse("10.0.0.50"))).Should().BeTrue();
+        }
+        finally
+        {
             if (File.Exists(proxyPath))
             {
                 File.Delete(proxyPath);
