@@ -3,7 +3,6 @@
 
 using System.Collections.Immutable;
 using System.Composition;
-using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -35,21 +34,24 @@ public sealed class PacketHandlerCodeFixProvider : CodeFixProvider
             return;
         }
 
+        // Resolve the controller from the WithHandler<TController>() call the diagnostic is reported on, not by its
+        // simple name, so a nested or same-named type declared earlier in the document is not the one changed.
         Diagnostic diagnostic = context.Diagnostics[0];
-        string? controllerName = diagnostic.GetMessage(CultureInfo.InvariantCulture).Split('\'').Skip(1).FirstOrDefault();
-
-        if (string.IsNullOrWhiteSpace(controllerName))
+        SyntaxNode node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
+        InvocationExpressionSyntax? invocation = node.FirstAncestorOrSelf<InvocationExpressionSyntax>();
+        if (invocation is null
+            || semanticModel.GetSymbolInfo(invocation, context.CancellationToken).Symbol is not IMethodSymbol method
+            || method.TypeArguments.Length != 1
+            || method.TypeArguments[0] is not INamedTypeSymbol controllerType)
         {
             return;
         }
 
-        TypeDeclarationSyntax? targetType = root.DescendantNodes()
+        TypeDeclarationSyntax? targetType = controllerType.OriginalDefinition.DeclaringSyntaxReferences
+            .Where(reference => reference.SyntaxTree == root.SyntaxTree)
+            .Select(reference => reference.GetSyntax(context.CancellationToken))
             .OfType<TypeDeclarationSyntax>()
-            .FirstOrDefault(type =>
-            {
-                INamedTypeSymbol? symbol = semanticModel.GetDeclaredSymbol(type, context.CancellationToken);
-                return symbol?.Name == controllerName;
-            });
+            .FirstOrDefault();
 
         if (targetType is null)
         {
