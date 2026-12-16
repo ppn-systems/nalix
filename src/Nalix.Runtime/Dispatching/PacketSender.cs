@@ -87,6 +87,10 @@ public sealed class PacketSender : IPacketSender
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// On a datagram session the frame is never encrypted again: the session already protects every datagram with its
+    /// own AEAD, as for the other send paths.
+    /// </remarks>
     public ValueTask SendAsync(IPacket packet, bool forceEncrypt, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(packet);
@@ -96,7 +100,7 @@ public sealed class PacketSender : IPacketSender
 
         CancellationToken safeToken = ct == default ? _token : ct;
 
-        return SEND_CORE_ASYNC(connection, transport, packet, forceEncrypt, safeToken);
+        return SEND_CORE_ASYNC(connection, transport, packet, NeedsEncryption(connection, forceEncrypt), safeToken);
     }
 
     /// <inheritdoc/>

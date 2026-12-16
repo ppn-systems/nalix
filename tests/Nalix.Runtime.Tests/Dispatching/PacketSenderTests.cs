@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Injection;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
@@ -140,6 +141,24 @@ public sealed class PacketSenderTests
                 original.Dispose();
             }
         }
+    }
+
+    [Fact]
+    public async Task SendAsync_WithForceEncryptOnDatagramTransport_SendsFrameUnencrypted()
+    {
+        FakeConnection connection = CreateEncryptedConnection();
+        connection.Datagram = new FakeDatagramTransport();
+        PacketSender sender = new();
+        sender.Initialize(new FakeContext(connection, new TestPacket()));
+
+        // A datagram session protects every datagram with its own AEAD, so the frame is not encrypted
+        // again under the secret copied from the stream connection, as on every other send path.
+        await sender.SendAsync(new MarkerPacket(9), forceEncrypt: true);
+
+        byte[] message = Assert.Single(connection.Datagram.SentMessages);
+        Assert.Equal(MarkerPacket.Size, message.Length);
+        Assert.Equal((byte)9, message[^1]);
+        Assert.Equal(0u, connection.Datagram.SendSequence.Current());
     }
 
     [Fact]
@@ -328,9 +347,33 @@ public sealed class PacketSenderTests
         }
     }
 
+    private sealed class FakeDatagramTransport : IDatagramTransport
+    {
+        public System.Collections.Generic.List<byte[]> SentMessages { get; } = [];
+        public TransportFraming Framing => TransportFraming.UInt16LengthPrefixed;
+        public ISequenceCounter SendSequence { get; } = new FakeSequenceCounter();
+        public ISequenceCounter ReceiveSequence { get; } = new FakeSequenceCounter();
+        public uint NextSendSequence() => SendSequence.Next();
+        public uint NextReceiveSequence() => ReceiveSequence.Next();
+        public uint CurrentSendSequence => SendSequence.Current();
+        public uint CurrentReceiveSequence => ReceiveSequence.Current();
+        public void Send(ReadOnlySpan<byte> message) => SentMessages.Add(message.ToArray());
+        public ValueTask SendAsync(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default)
+        {
+            SentMessages.Add(message.ToArray());
+            return ValueTask.CompletedTask;
+        }
+        public ValueTask SendAsync(ReadOnlyMemory<byte> message, DeliveryMethod method, byte channel, CancellationToken cancellationToken = default)
+            => this.SendAsync(message, cancellationToken);
+        public IConnection.ITransport WithDelivery(DeliveryMethod method, byte channel) => this;
+        public void BeginReceive(CancellationToken cancellationToken = default) { }
+        public void UseFraming(TransportFraming framing) { }
+    }
+
     private sealed class FakeConnection : IConnection
     {
         public FakeTransport FakeTcp { get; } = new();
+        public FakeDatagramTransport? Datagram { get; set; }
         public bool IsDisposed { get; private set; }
         public ulong ConnectionId => 1;
         public string? UserId { get; set; }
@@ -351,7 +394,7 @@ public sealed class PacketSenderTests
             set => _algorithm = value;
         }
         public int Disconnects { get; private set; }
-        public IConnection.ITransport Transport => FakeTcp;
+        public IConnection.ITransport Transport => (IConnection.ITransport?)Datagram ?? FakeTcp;
         public event EventHandler<IConnectionEventArgs>? ConnectionClosed { add { } remove { } }
         public event EventHandler<IConnectionEventArgs>? MessageProcessing { add { } remove { } }
         public event EventHandler<IConnectionEventArgs>? MessageProcessed { add { } remove { } }
