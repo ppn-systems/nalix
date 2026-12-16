@@ -469,6 +469,11 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         private bool _continueOnError;
         private CancellationToken _startToken;
         private CancellationToken _rootCt;
+
+        // The token handed down the current stage so far. A middleware has no incoming token and usually
+        // continues with next(context.CancellationToken), which would drop a narrower token that an earlier
+        // middleware passed on (TimeoutMiddleware's timeout token, for one). Such a step keeps this token.
+        private CancellationToken _flowToken;
         private PacketContext<TPacket>? _context;
         private MiddlewareEntry[] _middlewares = [];
         private Action<Exception, Type>? _errorHandler;
@@ -525,6 +530,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             _stepEntries = 0;
             _startToken = default;
             _rootCt = default;
+            _flowToken = default;
             _continueOnError = false;
             _errorHandler = null;
             _owner = null;
@@ -543,6 +549,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         private void SET_STAGE(PipelineStage stage)
         {
             _currentStage = stage;
+            _flowToken = _startToken;
             _middlewares = stage switch
             {
                 PipelineStage.Inbound => _snapshot!.Inbound,
@@ -577,6 +584,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         private ValueTask INVOKE_ASYNC(int index, CancellationToken token)
         {
             long stepEntry = ++_stepEntries;
+            token = this.RESOLVE_STEP_TOKEN(token);
 
             if ((uint)index >= (uint)_middlewares.Length)
             {
@@ -642,6 +650,17 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                 // Skip only the failing middleware: if it already entered next, the rest of the chain has run.
                 return _stepEntries == stepEntry ? next(token) : ValueTask.CompletedTask;
             }
+        }
+
+        private CancellationToken RESOLVE_STEP_TOKEN(CancellationToken token)
+        {
+            if (!token.CanBeCanceled || token.Equals(_rootCt) || (_context is not null && token.Equals(_context.CancellationToken)))
+            {
+                return _flowToken;
+            }
+
+            _flowToken = token;
+            return token;
         }
 
         private ValueTask TRANSITION_ASYNC(CancellationToken token)
