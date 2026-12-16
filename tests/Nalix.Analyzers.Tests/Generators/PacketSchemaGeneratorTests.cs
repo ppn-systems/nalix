@@ -321,4 +321,56 @@ public sealed class PacketSchemaGeneratorTests
         (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("IndexedPacket"));
         Assert.DoesNotContain("this[]", text, System.StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Generate_RawUnmanagedStructMembersWithoutStaticLayout_EmitsUnsafeSizeOf()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            // Shaped like a framework reference-assembly struct whose real fields are hidden.
+            public readonly struct OpaqueStruct
+            {
+                private readonly int _dummyPrimitive;
+            }
+
+            public struct TupleFieldStruct
+            {
+                public byte Tag;
+                public (int, int) Pair;
+            }
+
+            [Packet]
+            public sealed partial class RawStructPacket : PacketBase<RawStructPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6011;
+
+                [SerializeOrder(0)]
+                public nint Pointer { get; set; }
+
+                [SerializeOrder(1)]
+                public OpaqueStruct Opaque { get; set; }
+
+                [SerializeOrder(2)]
+                public TupleFieldStruct Padded { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("RawStructPacket"));
+        Assert.Contains("Unsafe.SizeOf<nint>()", text, System.StringComparison.Ordinal);
+        Assert.Contains("Unsafe.SizeOf<global::GenHarness.Schema.OpaqueStruct>()", text, System.StringComparison.Ordinal);
+        Assert.Contains("Unsafe.SizeOf<global::GenHarness.Schema.TupleFieldStruct>()", text, System.StringComparison.Ordinal);
+
+        // StaticSize is a lower bound: header plus one byte per runtime-sized struct.
+        Assert.Contains("StaticSize = 9;", result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+    }
 }
