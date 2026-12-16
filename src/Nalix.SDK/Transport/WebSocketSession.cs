@@ -29,7 +29,9 @@ public class WebSocketSession : TransportSession
 
     private readonly WsFrameSender _sender;
     private readonly WsFrameReader _reader;
+#pragma warning disable CA2213 // Never allocates an OS WaitHandle; left undisposed so callers queued on it when the session is disposed still get it and finish.
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
+#pragma warning restore CA2213
     private readonly Lock _connectCoalesceLock = new();
 
 #pragma warning disable CA2213
@@ -175,6 +177,12 @@ public class WebSocketSession : TransportSession
     private async Task ConnectCoreAsync(string effectiveHost, ushort effectivePort, bool raiseConnected, CancellationToken ct)
     {
         await _connectionLock.WaitAsync(ct).ConfigureAwait(false);
+        if (Volatile.Read(ref _disposed) == 1)
+        {
+            // Disposed while this call waited for the lock: do not open a connection on a disposed session.
+            _ = _connectionLock.Release();
+            throw new ObjectDisposedException(nameof(WebSocketSession));
+        }
 
         // #393: tracks whether THIS attempt's socket ever reached OnConnected, so the catch below
         // knows whether a raised OnDisconnected would have a matching "connected" event to pair with.
@@ -523,7 +531,6 @@ public class WebSocketSession : TransportSession
         _ = this.DisconnectInternalAsync();
         _sender.Dispose();
         _reader.Dispose();
-        _connectionLock.Dispose();
     }
 
     /// <inheritdoc/>

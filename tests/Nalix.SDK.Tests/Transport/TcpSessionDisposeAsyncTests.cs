@@ -2,7 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Codec.DataFrames;
 using Nalix.Hosting;
@@ -61,5 +65,45 @@ public sealed class TcpSessionDisposeAsyncTests : IDisposable
         {
             await app.DeactivateAsync();
         }
+    }
+
+    [Fact]
+    public async Task Dispose_WhenDisconnectWaitsBehindDisposeAsync_LetsDisconnectFinish()
+    {
+        CancellationToken testCt = TestContext.Current.CancellationToken;
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
+
+        TcpSession session = new(new TransportOptions { Address = "127.0.0.1", Port = port, AutoReconnectEnabled = false });
+        Task<Socket> acceptTask = listener.AcceptSocketAsync(testCt).AsTask();
+        await session.ConnectAsync(ct: testCt);
+        using Socket serverSide = await acceptTask.WaitAsync(TimeSpan.FromSeconds(10), testCt);
+
+        using ManualResetEventSlim releaseHandler = new(initialState: false);
+        TaskCompletionSource handlerEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.OnMessageReceived += (_, _) =>
+        {
+            _ = handlerEntered.TrySetResult();
+            _ = releaseHandler.Wait(TimeSpan.FromSeconds(30));
+        };
+
+        // A plain header-only frame: the receive loop delivers it to OnMessageReceived and stays in the handler.
+        byte[] frame = new byte[2 + 6];
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(0, 2), (ushort)frame.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(2, 2), 0xFFFF);
+        _ = await serverSide.SendAsync(frame, SocketFlags.None, testCt);
+        await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), testCt);
+
+        // DisposeAsync holds the connection lock until the receive loop stops; the disconnect queues behind it.
+        Task disposeAsync = session.DisposeAsync().AsTask();
+        Task disconnect = session.DisconnectAsync();
+        Assert.False(disconnect.IsCompleted);
+
+        session.Dispose();
+        releaseHandler.Set();
+
+        await disposeAsync.WaitAsync(TimeSpan.FromSeconds(10), testCt);
+        await disconnect.WaitAsync(TimeSpan.FromSeconds(10), testCt);
     }
 }
