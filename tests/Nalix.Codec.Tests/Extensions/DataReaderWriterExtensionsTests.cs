@@ -151,6 +151,21 @@ public sealed class DataReaderWriterExtensionsTests
     }
 
     [Fact]
+    public void ReadUnmanaged_WhenBooleanByteIsAboveOne_ReadsTrueLikeReadBoolean()
+    {
+        byte[] payload = [2];
+        DataReader unmanagedReader = new(payload);
+        DataReader booleanReader = new(payload);
+
+        bool viaUnmanaged = unmanagedReader.ReadUnmanaged<bool>();
+        bool viaBoolean = booleanReader.ReadBoolean();
+
+        Assert.Equal(viaBoolean, viaUnmanaged);
+        Assert.Equal(true.GetHashCode(), viaUnmanaged.GetHashCode());
+        Assert.False(unmanagedReader.IsFailed);
+    }
+
+    [Fact]
     public void ReadUInt64_WhenNotEnoughData_MarksReaderFailed()
     {
         DataReader reader = new([1, 2, 3]);

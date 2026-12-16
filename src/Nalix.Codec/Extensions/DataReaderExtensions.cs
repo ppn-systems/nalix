@@ -337,6 +337,10 @@ public static class DataReaderExtensions
             return default;
         }
 
+        // Any non-zero byte means true, as ReadBoolean reads it; a raw byte of 2 would build a bool that is
+        // neither true nor false for Equals, GetHashCode and set or key lookups.
+        CollectionGuard.NormalizeBooleans(new Span<T>(ref value));
+
         return value;
     }
 
