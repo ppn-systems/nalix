@@ -65,6 +65,35 @@ public sealed class PeerSignalHandlerTests
         Assert.Equal(SignalType.Result, result.Type);
     }
 
+    [Theory]
+    [InlineData(SignalType.Request)]
+    [InlineData(SignalType.CandidateOffer)]
+    public async Task PeerSignal_WhenTargetIsTheSenderItself_RepliesResultWithoutRelaying(SignalType type)
+    {
+        // The hub knows the sender under its own id, as it knows every connected peer.
+        FakeConnection sender = new(SenderAddress)
+        {
+            Level = PermissionLevel.USER,
+            Algorithm = CipherSuiteType.Chacha20Poly1305,
+            Secret = new Bytes32(Enumerable.Repeat((byte)0x42, 32).ToArray()),
+        };
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        _ = hub.GetConnection(sender.ConnectionId).Returns(sender);
+        sender.Attributes[ConnectionAttributes.OwnerHub] = hub;
+        FakePacketSender senderSender = new();
+
+        PeerSignal signal = type == SignalType.Request
+            ? new PeerSignal { Type = SignalType.Request, TargetPeerId = sender.ConnectionId }
+            : Offer(IPAddress.Parse(SenderAddress), 40000, sender.ConnectionId);
+
+        await PeerSignalHandler.HandleAsync(new FakePacketContext<PeerSignal>(signal, sender, senderSender));
+
+        Assert.Empty(sender.FakeTcp.SentMessages);
+        PeerSignal result = Assert.IsType<PeerSignal>(Assert.Single(senderSender.Sent));
+        Assert.Equal(SignalType.Result, result.Type);
+        Assert.Equal(sender.ConnectionId, result.TargetPeerId);
+    }
+
     [Fact]
     public async Task PeerSignal_WhenOfferHasPortZero_DoesNotRelay()
     {
