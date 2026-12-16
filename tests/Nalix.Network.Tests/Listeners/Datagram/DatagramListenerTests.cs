@@ -134,6 +134,37 @@ public sealed class DatagramListenerTests
         Assert.Equal(1, listener.PendingTicketCount);
     }
 
+    [Fact]
+    public void IssueTicket_WhenTheStreamConnectionCloses_DiscardsItsTicket()
+    {
+        using DatagramListener listener = CreateListener(0);
+        listener.Activate();
+        IConnection stream = CreateStreamConnection(1);
+
+        _ = listener.IssueTicket(stream);
+        _ = listener.IssueTicket(CreateStreamConnection(2));
+        Assert.Equal(2, listener.PendingTicketCount);
+
+        IConnectionEventArgs closed = Substitute.For<IConnectionEventArgs>();
+        _ = closed.Connection.Returns(stream);
+        stream.ConnectionClosed += Raise.Event<EventHandler<IConnectionEventArgs>>(stream, closed);
+
+        // A disconnected (or kicked) stream connection must not open a datagram session afterwards.
+        Assert.Equal(1, listener.PendingTicketCount);
+    }
+
+    [Fact]
+    public void IssueTicket_WhenTheStreamConnectionIsAlreadyClosed_RefusesTheTicket()
+    {
+        using DatagramListener listener = CreateListener(0);
+        listener.Activate();
+        IConnection stream = CreateStreamConnection(1);
+        _ = stream.IsDisposed.Returns(true);
+
+        _ = Assert.Throws<InvalidOperationException>(() => listener.IssueTicket(stream));
+        Assert.Equal(0, listener.PendingTicketCount);
+    }
+
     private static IConnection CreateStreamConnection(ulong id)
     {
         byte[] secret = new byte[32];
