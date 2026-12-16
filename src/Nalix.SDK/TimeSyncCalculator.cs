@@ -41,17 +41,24 @@ public static class TimeSyncCalculator
             throw new ArgumentException("Server Unix timestamp cannot be negative", nameof(serverUnixMs));
         }
 
+        // NaN fails every comparison, so it would slip past the range checks below and silently turn off
+        // the clamp and the hard reject; an infinite RTT overflows the corrected timestamp.
+        if (!double.IsFinite(rttMs))
+        {
+            throw new ArgumentException("RTT must be a finite number", nameof(rttMs));
+        }
+
         if (rttMs < 0)
         {
             throw new ArgumentException("RTT cannot be negative", nameof(rttMs));
         }
 
-        if (maxAllowedDriftMs <= 0)
+        if (double.IsNaN(maxAllowedDriftMs) || maxAllowedDriftMs <= 0)
         {
             throw new ArgumentException("Max allowed drift must be positive", nameof(maxAllowedDriftMs));
         }
 
-        if (maxHardAdjustMs <= 0)
+        if (double.IsNaN(maxHardAdjustMs) || maxHardAdjustMs <= 0)
         {
             throw new ArgumentException("Max hard adjust must be positive", nameof(maxHardAdjustMs));
         }
