@@ -124,6 +124,7 @@ internal static class WebSocketUpgradeParser
         bool hasUpgrade = false;
         bool hasConnection = false;
         bool hasVersion = false;
+        bool hasUnsupportedVersion = false;
         bool hasSecWebSocketKey = false;
         bool hasOrigin = false;
         bool hasContentLength = false;
@@ -196,12 +197,22 @@ internal static class WebSocketUpgradeParser
             }
             else if (lowerKey.SequenceEqual(SecWebSocketVersionKey[..^1]))
             {
-                if (hasVersion || !value.SequenceEqual(Version13Value))
+                if (hasVersion || hasUnsupportedVersion)
                 {
                     isMalformed = true;
                     break;
                 }
-                hasVersion = true;
+
+                // RFC 6455 section 4.4: another version is a well-formed request this server cannot serve. It is
+                // answered with 426 and the supported version, not rejected as a malformed request.
+                if (value.SequenceEqual(Version13Value))
+                {
+                    hasVersion = true;
+                }
+                else
+                {
+                    hasUnsupportedVersion = true;
+                }
             }
             else if (lowerKey.SequenceEqual(SecWebSocketKeyKey[..^1]))
             {
@@ -351,7 +362,8 @@ internal static class WebSocketUpgradeParser
             XRealIp = xRealIp,
             XForwardedFor = xForwardedFor,
             Authorization = authorization,
-            BytesConsumed = totalBytesConsumed
+            BytesConsumed = totalBytesConsumed,
+            HasUnsupportedVersion = hasUnsupportedVersion
         };
     }
 

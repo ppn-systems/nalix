@@ -16,6 +16,12 @@ internal readonly ref struct WebSocketUpgradeResult
     public int BytesConsumed { get; init; }
     public int ContentLength { get; init; }
 
+    /// <summary>
+    /// Gets whether the request carries a <c>Sec-WebSocket-Version</c> other than 13, which RFC 6455 section 4.4
+    /// answers with <c>426 Upgrade Required</c> and the supported version.
+    /// </summary>
+    public bool HasUnsupportedVersion { get; init; }
+
     public ReadOnlySpan<byte> Path { get; init; }
     public ReadOnlySpan<byte> Query { get; init; }
     public ReadOnlySpan<byte> Origin { get; init; }

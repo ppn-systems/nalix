@@ -41,6 +41,10 @@ public abstract partial class WebSocketListenerBase
     private static ReadOnlySpan<byte> InternalServerErrorResponse =>
         "HTTP/1.1 500 Internal Server Error\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: 21\r\nConnection: close\r\n\r\nInternal Server Error"u8;
 
+    // RFC 6455 section 4.4: a version mismatch is answered with the version(s) this server understands.
+    private static ReadOnlySpan<byte> UpgradeRequiredResponse =>
+        "HTTP/1.1 426 Upgrade Required\r\nSec-WebSocket-Version: 13\r\nContent-Type: text/plain\r\nContent-Length: 16\r\nConnection: close\r\n\r\nUpgrade Required"u8;
+
     private static ReadOnlySpan<byte> ServiceUnavailableResponse =>
         "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 19\r\nConnection: close\r\n\r\nService Unavailable"u8;
 }

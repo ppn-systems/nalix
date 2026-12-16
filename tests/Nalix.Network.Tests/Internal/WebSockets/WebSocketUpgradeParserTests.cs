@@ -324,6 +324,50 @@ public sealed class WebSocketUpgradeParserTests
         Assert.False(result.IsValid);
     }
 
+    [Theory]
+    [InlineData("8")]
+    [InlineData("12")]
+    [InlineData("14")]
+    public void Parse_UpgradeWithOtherWebSocketVersion_ReportsUnsupportedVersionInsteadOfMalformed(string version)
+    {
+        byte[] request = Encoding.ASCII.GetBytes(
+            "GET /ws/ HTTP/1.1\r\n" +
+            "Host: example.com\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            $"Sec-WebSocket-Version: {version}\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.False(result.IsMalformed);
+        Assert.False(result.IsValid);
+        Assert.True(result.HasUnsupportedVersion);
+    }
+
+    [Theory]
+    [InlineData("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Version: 13\r\n")]
+    [InlineData("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Version: 8\r\n")]
+    [InlineData("Sec-WebSocket-Version: 8\r\nSec-WebSocket-Version: 13\r\n")]
+    public void Parse_WithRepeatedWebSocketVersion_ReturnsMalformed(string versionHeaders)
+    {
+        byte[] request = Encoding.ASCII.GetBytes(
+            "GET /ws/ HTTP/1.1\r\n" +
+            "Host: example.com\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            versionHeaders +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsMalformed);
+        Assert.False(result.IsValid);
+    }
+
     [Fact]
     public void FormatHttpResponseHeader_WithCrlfInContentType_SanitizesToPreventResponseSplitting()
     {
