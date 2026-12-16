@@ -99,6 +99,87 @@ public sealed class InstanceGeneratorTests
     }
 
     [Fact]
+    public void Generate_InjectableWithRequiredMember_CallsOnlyConstructorThatSetsRequiredMembers()
+    {
+        const string source = """
+            using System.Diagnostics.CodeAnalysis;
+            using Nalix.Abstractions.Injection;
+
+            namespace GenHarness.Instance;
+
+            public abstract class NamedBase
+            {
+                public required string Name { get; init; }
+            }
+
+            [Injectable]
+            public sealed class RequiredMemberService : NamedBase
+            {
+                public RequiredMemberService() { }
+
+                [SetsRequiredMembers]
+                public RequiredMemberService(string name) => this.Name = name;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new InstanceGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains("RequiredMemberService((string)args[0]!)", generated.Text);
+        Assert.DoesNotContain("RequiredMemberService()", generated.Text);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Theory]
+    [InlineData("[Injectable] public sealed class RequiredOnly { public required int Port; }", "NALIX063")]
+    [InlineData("public sealed class RequiredOnly : SingletonBase<RequiredOnly> { public required string Name { get; init; } }", "NALIX065")]
+    public void Generate_RequiredMembersWithoutSetsRequiredMembersConstructor_ReportsDiagnosticAndEmitsNothing(string declaration, string expectedId)
+    {
+        string source = $$"""
+            using Nalix.Abstractions.Injection;
+            using Nalix.Framework.Injection.DI;
+
+            namespace GenHarness.Instance;
+
+            {{declaration}}
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new InstanceGenerator(), source);
+
+        Assert.Contains(expectedId, result.GeneratorDiagnostics.Select(static d => d.Id));
+        Assert.Empty(result.GeneratedSources);
+    }
+
+    [Fact]
+    public void Generate_SingletonWithRequiredMemberAndSetsRequiredMembersConstructor_EmitsFactoryAndCompiles()
+    {
+        const string source = """
+            using System.Diagnostics.CodeAnalysis;
+            using Nalix.Framework.Injection.DI;
+
+            namespace GenHarness.Instance;
+
+            public sealed class RequiredSingleton : SingletonBase<RequiredSingleton>
+            {
+                [SetsRequiredMembers]
+                public RequiredSingleton() => this.Name = "default";
+
+                public required string Name { get; init; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new InstanceGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Contains("RequiredSingleton()", result.GeneratedSources.Single().Text);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Fact]
     public void Generate_AmbiguousConstructors_ReportsNalix064()
     {
         GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new InstanceGenerator(), AmbiguousCtorSource);
