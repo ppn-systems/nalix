@@ -71,6 +71,35 @@ public sealed class WebSocketConnectionTimeoutTests : IDisposable
     }
 
     [Fact]
+    public void UpdateIdleTimeout_WhenNotRegisteredInWheel_DoesNotRegister()
+    {
+        using TimingWheel wheel = new();
+        using StubWebSocket socket = new();
+        using WebSocketConnection connection = new(socket, _extractor, new IPEndPoint(IPAddress.Loopback, 8080), wheel);
+
+        connection.UpdateIdleTimeout(5000);
+
+        connection.IdleTimeoutMs.Should().Be(5000);
+        connection.IsRegisteredInWheel.Should().BeFalse("a listener with idle timeouts disabled never registered the connection");
+        wheel.GetStatistics().RegisteredCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void UpdateIdleTimeout_AfterDispose_DoesNotRegisterAgain()
+    {
+        using TimingWheel wheel = new();
+        using StubWebSocket socket = new();
+        WebSocketConnection connection = new(socket, _extractor, new IPEndPoint(IPAddress.Loopback, 8080), wheel);
+        wheel.Register(connection);
+
+        connection.Dispose();
+        connection.UpdateIdleTimeout(5000);
+
+        connection.IsRegisteredInWheel.Should().BeFalse("a closed connection must not be put back into the wheel");
+        wheel.GetStatistics().RegisteredCount.Should().Be(0);
+    }
+
+    [Fact]
     public void ResetIdleTimeout_AfterUpdate_RestoresConfiguredIdleTimeout()
     {
         TimingWheel wheel = InstanceManager.Instance.GetOrCreateInstance<TimingWheel>();
