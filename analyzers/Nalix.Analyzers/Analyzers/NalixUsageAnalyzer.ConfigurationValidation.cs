@@ -42,8 +42,9 @@ public sealed partial class NalixUsageAnalyzer
                     => property.Type.TypeKind == TypeKind.Enum
                         ? null
                         : $"has no effect: only a property whose type is an enum is checked, not '{DisplayType(property.Type)}'",
+                // Like the generator, which emits the null check for a reference type and for a T? such as an enum?.
                 "RequiredAttribute" when IsInNamespace(attributeClass, ValidationNamespace) || IsInNamespace(attributeClass, DataAnnotationsNamespace)
-                    => property.Type.IsValueType
+                    => property.Type.IsValueType && property.Type.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T
                         ? $"has no effect on the value type '{DisplayType(property.Type)}', which can never be null"
                         : null,
                 _ => null,
