@@ -84,6 +84,19 @@ public sealed class ConnectionGuardTests
             "an unspecified source address is not a client and must not share one quota bucket");
     }
 
+    [Theory]
+    [InlineData("::ffff:0.0.0.0")]
+    [InlineData("::ffff:0:0")]
+    public void TryAccept_WhenSourceIsIPv4MappedUnspecified_RejectsLikeThePlainUnspecifiedAddress(string address)
+    {
+        using ConnectionGuard guard = new(new ConnectionQuotaOptions());
+        IPEndPoint endpoint = new(IPAddress.Parse(address), 40000);
+
+        // A dual-stack peer or a forwarded header can carry 0.0.0.0 in its IPv4-mapped form; it is still no client.
+        guard.TryAccept(endpoint).Should().BeFalse();
+        guard.TryAccept(Nalix.Network.Internal.Transport.SocketEndpoint.FromEndPoint(endpoint)).Should().BeFalse();
+    }
+
     [Fact]
     public void TryAcceptSocketEndpoint_WhenEndpointIsEmpty_CountsTheAttemptItRejects()
     {
