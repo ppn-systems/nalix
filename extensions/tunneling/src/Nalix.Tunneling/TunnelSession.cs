@@ -146,14 +146,15 @@ public sealed class TunnelSession : IAsyncDisposable
 
     private async Task StartTunnelAndCleanupAsync(Socket consumerSocket, Socket providerSocket, IConnection providerDataConnection)
     {
+        // Each receive loop ends only when its peer sends or closes, so a side may never finish before the other has
+        // had its reply. Each direction therefore starts as soon as its own source has been recovered: the stolen bytes
+        // go out first, then the pump reads the socket.
+        Task recoverConsumer = RecoverStolenDataAsync(_consumerConnection, providerSocket);
+        Task recoverProvider = RecoverStolenDataAsync(providerDataConnection, consumerSocket);
+
         try
         {
-            // Recover stolen packets from the sockets concurrently and wait for them to finish before piping starts
-            Task recoverConsumer = RecoverStolenDataAsync(_consumerConnection, providerSocket);
-            Task recoverProvider = RecoverStolenDataAsync(providerDataConnection, consumerSocket);
-            await Task.WhenAll(recoverConsumer, recoverProvider).ConfigureAwait(false);
-
-            await TunnelPipe.StartAsync(consumerSocket, providerSocket, _options, _cts.Token).ConfigureAwait(false);
+            await TunnelPipe.StartAsync(consumerSocket, providerSocket, _options, recoverConsumer, recoverProvider, _cts.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
@@ -164,6 +165,8 @@ public sealed class TunnelSession : IAsyncDisposable
         }
         finally
         {
+            // The pipe closed both sockets, which ends any receive loop still waiting on them.
+            await Task.WhenAll(recoverConsumer, recoverProvider).ConfigureAwait(false);
             await this.CleanupAsync(waitForPipe: false).ConfigureAwait(false);
         }
     }

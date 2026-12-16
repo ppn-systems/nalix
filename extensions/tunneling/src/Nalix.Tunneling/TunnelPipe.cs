@@ -21,10 +21,22 @@ public static class TunnelPipe
     /// <param name="options">The tunnel options, containing bandwidth and buffer settings.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task representing the completed piping operation.</returns>
-    public static async Task StartAsync(
+    public static Task StartAsync(
         Socket client, Socket backend,
         TunnelOptions options,
         CancellationToken cancellationToken = default)
+        => StartAsync(client, backend, options, Task.CompletedTask, Task.CompletedTask, cancellationToken);
+
+    /// <summary>
+    /// Pipes data bi-directionally like <see cref="StartAsync(Socket, Socket, TunnelOptions, CancellationToken)"/>, but
+    /// reads from each socket only once its own <paramref name="clientReady"/> or <paramref name="backendReady"/> task
+    /// has completed. Each direction starts on its own, so a side that has not spoken yet never holds up the other.
+    /// </summary>
+    internal static async Task StartAsync(
+        Socket client, Socket backend,
+        TunnelOptions options,
+        Task clientReady, Task backendReady,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(backend);
@@ -35,8 +47,8 @@ public static class TunnelPipe
         long bandwidth = options.MaxBytesPerSecond;
         int bufferSize = options.BufferSize <= 0 ? 8192 : options.BufferSize;
 
-        Task<bool> toBackend = PumpAsync(client, backend, bandwidth, bufferSize, cts.Token);
-        Task<bool> toClient = PumpAsync(backend, client, bandwidth, bufferSize, cts.Token);
+        Task<bool> toBackend = PumpWhenReadyAsync(clientReady, client, backend, bandwidth, bufferSize, cts.Token);
+        Task<bool> toClient = PumpWhenReadyAsync(backendReady, backend, client, bandwidth, bufferSize, cts.Token);
 
         try
         {
@@ -178,5 +190,30 @@ public static class TunnelPipe
             try { socket.Close(); }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { }
         }
+    }
+
+    // Waits until nothing else reads from the source any more, then pumps it. Gives up like a cancelled pump when the
+    // tunnel ends first.
+    private static async Task<bool> PumpWhenReadyAsync(
+        Task sourceReady,
+        Socket source,
+        Socket destination,
+        long maxBytesPerSecond,
+        int bufferSize,
+        CancellationToken cancellationToken)
+    {
+        if (!sourceReady.IsCompletedSuccessfully)
+        {
+            try
+            {
+                await sourceReady.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                return false;
+            }
+        }
+
+        return await PumpAsync(source, destination, maxBytesPerSecond, bufferSize, cancellationToken).ConfigureAwait(false);
     }
 }
