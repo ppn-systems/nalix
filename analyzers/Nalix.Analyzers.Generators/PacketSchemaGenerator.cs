@@ -212,6 +212,13 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         context.AddSource("PacketSchemaGenerated.g.cs", SourceText.From(initBuilder.ToString(), Encoding.UTF8));
     }
 
+    // Mirrors SerializeFormatterGenerator.CanUseDirectUnmanagedSerialization: such members go through WriteUnmanaged.
+    private static bool IS_WRITTEN_RAW(ITypeSymbol type)
+        => type.TypeKind == TypeKind.Struct
+        && type.IsUnmanagedType
+        && type is INamedTypeSymbol { OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T }
+        && !type.GetAttributes().Any(a => a.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName);
+
     private static string GENERATE_PACKET_PARTIAL(ITypeSymbol type, out int staticSize)
     {
         string ns = type.ContainingNamespace.IsGlobalNamespace
@@ -258,19 +265,38 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
 
         if (isFixedSize)
         {
+            // Members written raw whose size the generator cannot compute (an all-unmanaged tuple, a struct
+            // holding one) still have a fixed size: Unsafe.SizeOf<T>(), padding included.
+            List<string> runtimeSizes = new();
+            int constantSize = 0;
             foreach (ISymbol member in members)
             {
                 ITypeSymbol memberType = GET_MEMBER_TYPE(member);
                 int fixedMemberSize = GET_FIXED_SIZE(memberType);
 
-                staticSize += fixedMemberSize > 0
+                if (fixedMemberSize == 0 && IS_WRITTEN_RAW(memberType))
+                {
+                    runtimeSizes.Add($"global::System.Runtime.CompilerServices.Unsafe.SizeOf<{memberType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()");
+
+                    // StaticSize is a lower bound on the wire size; the items of a tuple are never padded away.
+                    staticSize += memberType.IsTupleType ? GET_MIN_SIZE(memberType) : 1;
+                    continue;
+                }
+
+                int size = fixedMemberSize > 0
                     ? fixedMemberSize
                     : 4; // minimum length-prefix for dynamic fields
+                constantSize += size;
+                staticSize += size;
             }
+
+            string sizeExpression = runtimeSizes.Count == 0
+                ? constantSize.ToString()
+                : $"{constantSize} + {string.Join(" + ", runtimeSizes)}";
 
             _ = sb.AppendLine("    /// <inheritdoc/>");
             _ = sb.AppendLine($"    [global::{KnownNames.SerializationAbstractionsNamespace}.{KnownNames.SerializeIgnoreShortName}]");
-            _ = sb.AppendLine($"    public static int Size => {staticSize};");
+            _ = sb.AppendLine($"    public static int Size => {sizeExpression};");
             _ = sb.AppendLine();
             _ = sb.AppendLine("    /// <inheritdoc/>");
             _ = sb.AppendLine($"    [global::{KnownNames.SerializationAbstractionsNamespace}.{KnownNames.SerializeIgnoreShortName}]");
