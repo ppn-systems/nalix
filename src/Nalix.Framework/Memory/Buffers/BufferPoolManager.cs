@@ -314,7 +314,18 @@ public sealed partial class BufferPoolManager : IBufferPoolManager, IDisposable
             }
         }
 
-        ArrayPool<byte>.Shared.Return(array, clearArray: false);
+        try
+        {
+            ArrayPool<byte>.Shared.Return(array, clearArray: false);
+        }
+        catch (ArgumentException)
+        {
+            // The shared pool refused a buffer it did not hand out, so it was never pooled: drop the record taken
+            // above, or it stays in the table and every later return of a buffer with that hash looks doubled.
+            this.UntrackFree(array);
+            throw;
+        }
+
         _ = Interlocked.Increment(ref this.Counters.Returns);
     }
 
