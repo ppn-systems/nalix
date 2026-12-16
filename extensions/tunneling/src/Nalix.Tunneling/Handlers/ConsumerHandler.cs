@@ -35,7 +35,6 @@ public sealed class ConsumerHandler
 
     [PacketPermission(PermissionLevel.USER)]
     [PacketOpcode(ProtocolOpCode.TUNNEL_CONNECT)]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The TunnelSession is owned by the session registry once registered; it is disposed explicitly if startup fails.")]
     public async ValueTask HandleConnectAsync(IPacketContext<TunnelConnect> context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -43,13 +42,27 @@ public sealed class ConsumerHandler
         ushort channelId = context.Packet.ChannelId;
         IConnection consumerConnection = context.Connection;
 
-        // One active tunnel per consumer connection.
-        if (_sessionRegistry.Contains(consumerConnection.ConnectionId))
+        // One active tunnel per consumer connection. The dispatcher does not wait for this handler before the next
+        // packet of the connection, so a connect still waiting for the provider counts as well.
+        if (!_sessionRegistry.TryBeginConnect(consumerConnection.ConnectionId))
         {
             await SendAsync(context, false, 4).ConfigureAwait(false); // 4 = AlreadyTunneling
             return;
         }
 
+        try
+        {
+            await this.ConnectAsync(context, channelId, consumerConnection).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sessionRegistry.EndConnect(consumerConnection.ConnectionId);
+        }
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The TunnelSession is owned by the session registry once registered; it is disposed explicitly if startup fails.")]
+    private async ValueTask ConnectAsync(IPacketContext<TunnelConnect> context, ushort channelId, IConnection consumerConnection)
+    {
         // 1. Find the Provider for this channel
         if (!_providerRegistry.TryGetProvider(channelId, out IConnection? providerControlConnection))
         {
