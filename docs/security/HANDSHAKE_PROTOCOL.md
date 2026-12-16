@@ -244,7 +244,10 @@ sequenceDiagram
     Note over S: proof == HMAC-Keccak256(Secret, SessionToken || floor(UnixSeconds/30))<br/>Check windows t-1, t, t+1<br/>Atomic ConsumeAsync(token, predicate)
     Note over S: Restore Secret, Algorithm, Level, UserId, Attributes<br/>Restore SendSequence & ReceiveSequence + mark 32-slot bitmap<br/>Save rotated token = ConnectionId
     S->>C: [AEAD: restored Secret] SESSION_SIGNAL(RESPONSE, newToken, NONE, ackProof)
+    Note over C: ackProof == HMAC-Keccak256(Secret, "nalix.resume.response" || newToken || floor(UnixSeconds/30))<br/>Check windows t-1, t, t+1
 ```
+
+The `"nalix.resume.response"` label (ASCII) separates the response proof from the request proof. Without it, a client's own request proof would also be a valid response proof for a response that echoes the same token, so an on-path attacker could reflect it back and make the client accept a resume the server never performed.
 
 ---
 

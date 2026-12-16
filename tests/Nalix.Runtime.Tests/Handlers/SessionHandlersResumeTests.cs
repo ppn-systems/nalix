@@ -228,6 +228,44 @@ public sealed class SessionHandlersResumeTests : IDisposable
     }
 
     [Fact]
+    public async Task HandleAsync_WhenResumed_ResponseProofIsLabelledAndDiffersFromRequestForm()
+    {
+        Bytes32 secret = NewSecret(0x4F);
+        FakeConnection connection = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()));
+
+        await StoreSessionAsync(secret);
+        await ResumeAsync(connection, secret);
+
+        byte[] frame = Assert.Single(connection.FakeTcp.SentMessages);
+        using BufferLease lease = BufferLease.CopyFrom(frame);
+        IBufferLease current = lease;
+        Assert.True(FramePipeline.TryProcessInbound(ref current, secret.AsSpan(), CipherSuiteType.Chacha20Poly1305, out _));
+        try
+        {
+            using SessionResume reply = SessionResume.Deserialize(current.Span);
+            byte[] proof = reply.Proof.AsSpan().ToArray();
+            long window = Clock.UnixSecondsNow() / 30;
+            bool labelled = false;
+
+            // A request-form proof for the new token would let a client's own request proof pass as a response.
+            for (long w = window - 1; w <= window + 1; w++)
+            {
+                Assert.NotEqual(RequestProof(secret, connection.ConnectionId, w), proof);
+                labelled |= proof.AsSpan().SequenceEqual(ResponseProof(secret, connection.ConnectionId, w));
+            }
+
+            Assert.True(labelled, "response proof must be HMAC(secret, label || token || window)");
+        }
+        finally
+        {
+            if (!ReferenceEquals(current, lease))
+            {
+                current.Dispose();
+            }
+        }
+    }
+
+    [Fact]
     public async Task HandleAsync_WhenSnapshotHasNoCipherSuite_RejectsAndKeepsToken()
     {
         Bytes32 secret = NewSecret(0x2E);
@@ -244,12 +282,24 @@ public sealed class SessionHandlersResumeTests : IDisposable
         Assert.True(scope.IsValid);
     }
 
-    private static byte[] ResponseProof(Bytes32 secret, ulong token, long window)
+    private static byte[] RequestProof(Bytes32 secret, ulong token, long window)
     {
         Span<byte> messageBytes = stackalloc byte[16];
         byte[] proof = new byte[32];
         BinaryPrimitives.WriteUInt64LittleEndian(messageBytes, token);
         BinaryPrimitives.WriteInt64LittleEndian(messageBytes[8..], window);
+        HmacKeccak256.Compute(secret.AsSpan(), messageBytes, proof);
+        return proof;
+    }
+
+    private static byte[] ResponseProof(Bytes32 secret, ulong token, long window)
+    {
+        ReadOnlySpan<byte> label = "nalix.resume.response"u8;
+        Span<byte> messageBytes = stackalloc byte[label.Length + 16];
+        byte[] proof = new byte[32];
+        label.CopyTo(messageBytes);
+        BinaryPrimitives.WriteUInt64LittleEndian(messageBytes[label.Length..], token);
+        BinaryPrimitives.WriteInt64LittleEndian(messageBytes[(label.Length + 8)..], window);
         HmacKeccak256.Compute(secret.AsSpan(), messageBytes, proof);
         return proof;
     }
@@ -289,12 +339,7 @@ public sealed class SessionHandlersResumeTests : IDisposable
         using SessionResume request = new();
         request.Initialize(SessionResumeStage.REQUEST, token);
 
-        Span<byte> messageBytes = stackalloc byte[16];
-        Span<byte> proofBytes = stackalloc byte[32];
-        BinaryPrimitives.WriteUInt64LittleEndian(messageBytes, token);
-        BinaryPrimitives.WriteInt64LittleEndian(messageBytes[8..], Clock.UnixSecondsNow() / 30);
-        HmacKeccak256.Compute(secret.AsSpan(), messageBytes, proofBytes);
-        request.Proof = new Bytes32(proofBytes);
+        request.Proof = new Bytes32(RequestProof(secret, token, Clock.UnixSecondsNow() / 30));
 
         PacketContext<SessionResume> context = PacketContextFactory.Create(request, connection, encryptedOnWire: false);
         await SessionHandlers.HandleAsync(context);
