@@ -20,6 +20,7 @@ using Nalix.Framework.Injection;
 using Nalix.Framework.Options;
 using Nalix.Framework.Tasks;
 using Nalix.Network.Connections;
+using Nalix.Network.Internal.Connections;
 
 namespace Nalix.Network.Listeners.Datagram;
 
@@ -242,6 +243,18 @@ public sealed partial class DatagramListener
             while (connectionId == 0 || _sessions.ContainsKey(connectionId) || !_pending.TryAdd(connectionId, ticket));
 
             _ticketByStream[streamConnection.ConnectionId] = connectionId;
+        }
+
+        // The ticket is redeemable only while its stream connection is open: closing that connection (a disconnect
+        // or a kick) discards it. Otherwise it could still open a datagram session, with the identity and secret of a
+        // connection that no longer exists, for the rest of its lifetime.
+        streamConnection.ConnectionClosed -= this.HandleStreamConnectionClosed;
+        streamConnection.ConnectionClosed += this.HandleStreamConnectionClosed;
+        if (streamConnection.IsDisposed || streamConnection is ICloseSignaledConnection { IsCloseSignaled: true })
+        {
+            // It closed before the handler was attached, so the handler may never run.
+            _ = this.RemoveTicket(connectionId, ticket);
+            throw new InvalidOperationException("The stream connection is closed.");
         }
 
         this.Metrics.RECORD_TICKET_ISSUED();

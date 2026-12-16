@@ -349,6 +349,24 @@ public sealed partial class DatagramListener
         }
     }
 
+    /// <summary>Discards the outstanding ticket of a stream connection that closed.</summary>
+    private void HandleStreamConnectionClosed(object? sender, IConnectionEventArgs args)
+    {
+        if (args?.Connection is not { } stream)
+        {
+            return;
+        }
+
+        stream.ConnectionClosed -= this.HandleStreamConnectionClosed;
+
+        if (_ticketByStream.TryGetValue(stream.ConnectionId, out ulong connectionId) &&
+            _pending.TryGetValue(connectionId, out PendingTicket? ticket) &&
+            ticket.StreamConnectionId == stream.ConnectionId)
+        {
+            _ = this.RemoveTicket(connectionId, ticket);
+        }
+    }
+
     /// <summary>Removes a pending ticket and wipes it; returns <see langword="false"/> when it was already gone.</summary>
     private bool RemoveTicket(ulong connectionId, PendingTicket ticket)
     {
