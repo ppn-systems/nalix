@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Middleware;
+using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Codec.Pooling;
@@ -23,6 +24,15 @@ namespace Nalix.Runtime.Middleware.Standard;
 [MiddlewareStage(MiddlewareStage.Inbound)]
 public class RateLimitMiddleware : IPacketMiddleware<IPacket>
 {
+    // Same soft denial PolicyRateLimiter returns for a connection without an endpoint.
+    private static readonly TokenBucketLimiter.RateLimitDecision s_missingEndpointDecision = new()
+    {
+        Allowed = false,
+        RetryAfterMs = 1000,
+        Credit = 0,
+        Reason = TokenBucketLimiter.RateLimitReason.SoftThrottle
+    };
+
     private readonly PolicyRateLimiter _policy;
     private readonly TokenBucketLimiter _global;
 
@@ -73,8 +83,10 @@ public class RateLimitMiddleware : IPacketMiddleware<IPacket>
             }
             else
             {
-                // No attribute: fallback to a global per-endpoint limiter
-                decision = _global.Evaluate(context.Connection.NetworkEndpoint);
+                // No attribute: fallback to a global per-endpoint limiter. A connection without an endpoint
+                // cannot be keyed there; deny it like the attribute path does instead of throwing.
+                INetworkEndpoint? endpoint = context.Connection.NetworkEndpoint;
+                decision = endpoint is null ? s_missingEndpointDecision : _global.Evaluate(endpoint);
             }
         }
         catch (ObjectDisposedException)
