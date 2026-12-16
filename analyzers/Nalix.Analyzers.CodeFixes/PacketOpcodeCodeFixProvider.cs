@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Composition;
 using System.Linq;
@@ -24,7 +25,8 @@ public sealed class PacketOpcodeCodeFixProvider : CodeFixProvider
 
     public override ImmutableArray<string> FixableDiagnosticIds => ["NALIX002"];
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    // The batch fixer computes each fix against the original document, so every handler would get the same opcode.
+    public override FixAllProvider GetFixAllProvider() => FixAllProvider.Create(FixAllInDocumentAsync);
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -51,66 +53,129 @@ public sealed class PacketOpcodeCodeFixProvider : CodeFixProvider
     }
 
     private static async Task<Document> AddPacketOpcodeAsync(Document document, MethodDeclarationSyntax method, CancellationToken cancellationToken)
+        => await AddPacketOpcodesAsync(document, [method], cancellationToken).ConfigureAwait(false) ?? document;
+
+    private static async Task<Document?> FixAllInDocumentAsync(FixAllContext fixAllContext, Document document, ImmutableArray<Diagnostic> diagnostics)
     {
-        DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        SemanticModel semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false)
-            ?? throw new System.InvalidOperationException("Semantic model is required to add PacketOpcode.");
-
-        ushort suggestedOpcode = GetSuggestedOpcode(method, semanticModel, cancellationToken);
-        string opcodeText = $"0x{suggestedOpcode:X4}";
-
-        AttributeListSyntax attributeList = SyntaxFactory.AttributeList(
-            SyntaxFactory.SingletonSeparatedList(
-                SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("PacketOpcode"))
-                    .WithArgumentList(
-                        SyntaxFactory.AttributeArgumentList(
-                            SyntaxFactory.SingletonSeparatedList(
-                                SyntaxFactory.AttributeArgument(
-                                    SyntaxFactory.LiteralExpression(
-                                        SyntaxKind.NumericLiteralExpression,
-                                        SyntaxFactory.Literal(opcodeText, suggestedOpcode))))))));
-
-        editor.ReplaceNode(method, method.AddAttributeLists(attributeList));
-        return editor.GetChangedDocument();
-    }
-
-    private static ushort GetSuggestedOpcode(MethodDeclarationSyntax method, SemanticModel semanticModel, CancellationToken cancellationToken)
-    {
-        if (method.Parent is not TypeDeclarationSyntax containingType)
+        SyntaxNode? root = await document.GetSyntaxRootAsync(fixAllContext.CancellationToken).ConfigureAwait(false);
+        if (root is null)
         {
-            return 0;
+            return null;
         }
 
-        bool[] used = new bool[ushort.MaxValue + 1];
+        List<MethodDeclarationSyntax> methods = [.. diagnostics
+            .Select(diagnostic => root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true).FirstAncestorOrSelf<MethodDeclarationSyntax>())
+            .OfType<MethodDeclarationSyntax>()
+            .Distinct()
+            .OrderBy(static method => method.SpanStart)];
 
-        foreach (MethodDeclarationSyntax siblingMethod in containingType.Members.OfType<MethodDeclarationSyntax>())
+        return methods.Count == 0
+            ? null
+            : await AddPacketOpcodesAsync(document, methods, fixAllContext.CancellationToken).ConfigureAwait(false);
+    }
+
+    // Every opcode handed out in this pass counts as used, so a Fix All gives each handler its own opcode.
+    private static async Task<Document?> AddPacketOpcodesAsync(Document document, IReadOnlyList<MethodDeclarationSyntax> methods, CancellationToken cancellationToken)
+    {
+        SemanticModel? semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        if (semanticModel is null)
         {
-            foreach (AttributeSyntax attribute in siblingMethod.AttributeLists.SelectMany(static list => list.Attributes))
+            return null;
+        }
+
+        DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
+        Dictionary<INamespaceSymbol, bool[]> usedByNamespace = new(SymbolEqualityComparer.Default);
+        bool changed = false;
+        foreach (MethodDeclarationSyntax method in methods)
+        {
+            if (semanticModel.GetDeclaredSymbol(method, cancellationToken) is not IMethodSymbol { ContainingType: INamedTypeSymbol controllerType })
             {
-                SymbolInfo symbolInfo = semanticModel.GetSymbolInfo(attribute, cancellationToken);
-                if (symbolInfo.Symbol is not IMethodSymbol ctor
-                    || ctor.ContainingType.Name != "PacketOpcodeAttribute")
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                if (attribute.ArgumentList?.Arguments.Count != 1)
-                {
-                    continue;
-                }
+            INamespaceSymbol containingNamespace = controllerType.ContainingNamespace;
+            if (!usedByNamespace.TryGetValue(containingNamespace, out bool[]? used))
+            {
+                used = CollectUsedOpcodes(controllerType);
+                usedByNamespace.Add(containingNamespace, used);
+            }
 
-                Optional<object?> constantValue = semanticModel.GetConstantValue(attribute.ArgumentList.Arguments[0].Expression, cancellationToken);
-                if (constantValue.HasValue && constantValue.Value is ushort ushortValue)
-                {
-                    used[ushortValue] = true;
-                }
-                else if (constantValue.HasValue && constantValue.Value is int intValue && intValue >= ushort.MinValue && intValue <= ushort.MaxValue)
-                {
-                    used[(ushort)intValue] = true;
-                }
+            ushort suggestedOpcode = NextFreeOpcode(used);
+            used[suggestedOpcode] = true;
+            string opcodeText = $"0x{suggestedOpcode:X4}";
+
+            AttributeListSyntax attributeList = SyntaxFactory.AttributeList(
+                SyntaxFactory.SingletonSeparatedList(
+                    SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("PacketOpcode"))
+                        .WithArgumentList(
+                            SyntaxFactory.AttributeArgumentList(
+                                SyntaxFactory.SingletonSeparatedList(
+                                    SyntaxFactory.AttributeArgument(
+                                        SyntaxFactory.LiteralExpression(
+                                            SyntaxKind.NumericLiteralExpression,
+                                            SyntaxFactory.Literal(opcodeText, suggestedOpcode))))))));
+
+            editor.ReplaceNode(method, method.AddAttributeLists(attributeList));
+            changed = true;
+        }
+
+        return changed ? editor.GetChangedDocument() : null;
+    }
+
+    // Opcodes must be unique within a controller (NALIX001) and across the controllers of one namespace (NALIX036).
+    // Reading them from symbols covers every partial part of a controller, wherever it is declared.
+    private static bool[] CollectUsedOpcodes(INamedTypeSymbol controllerType)
+    {
+        bool[] used = new bool[ushort.MaxValue + 1];
+        MarkUsedOpcodes(controllerType, used);
+
+        Stack<INamedTypeSymbol> pending = new(controllerType.ContainingNamespace.GetTypeMembers());
+        while (pending.Count > 0)
+        {
+            INamedTypeSymbol type = pending.Pop();
+            foreach (INamedTypeSymbol nestedType in type.GetTypeMembers())
+            {
+                pending.Push(nestedType);
+            }
+
+            if (type.Locations.Any(static location => location.IsInSource)
+                && type.GetAttributes().Any(static attribute => attribute.AttributeClass?.Name == "PacketHandlerAttribute"))
+            {
+                MarkUsedOpcodes(type, used);
             }
         }
 
+        return used;
+    }
+
+    private static void MarkUsedOpcodes(INamedTypeSymbol type, bool[] used)
+    {
+        foreach (IMethodSymbol method in type.GetMembers().OfType<IMethodSymbol>())
+        {
+            foreach (AttributeData attribute in method.GetAttributes())
+            {
+                if (attribute.AttributeClass?.Name != "PacketOpcodeAttribute" || attribute.ConstructorArguments.Length != 1)
+                {
+                    continue;
+                }
+
+                switch (attribute.ConstructorArguments[0].Value)
+                {
+                    case ushort ushortValue:
+                        used[ushortValue] = true;
+                        break;
+                    case int intValue when intValue is >= ushort.MinValue and <= ushort.MaxValue:
+                        used[intValue] = true;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+    }
+
+    private static ushort NextFreeOpcode(bool[] used)
+    {
         // 0x0000-0x00FF is reserved for the framework's own handlers (NALIX035), so suggest from the first user opcode.
         for (ushort candidate = FirstUserOpcode; candidate < ushort.MaxValue; candidate++)
         {
