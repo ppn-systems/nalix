@@ -30,6 +30,10 @@ public sealed class DataConnectionHandler
 {
     private static readonly AttributeKey ChallengeKey = AttributeKey.FromName("nalix.tunnel.data_challenge");
 
+    // Set once a connection has resolved a tunnel. The connection is handed to that tunnel's session, so it never
+    // takes part in another handshake.
+    private static readonly AttributeKey ResolvedKey = AttributeKey.FromName("nalix.tunnel.data_resolved");
+
     private readonly ILogger _logger;
     private readonly TunnelRegistry _registry;
 
@@ -50,6 +54,11 @@ public sealed class DataConnectionHandler
         // The connection sending this packet is the NEW Data Connection from the Provider
         IConnection dataConnection = context.Connection;
         Bytes32 tunnelId = context.Packet.Token;
+
+        if (this.IsResolved(dataConnection))
+        {
+            return;
+        }
 
         if (dataConnection.Attributes.ContainsKey(ChallengeKey) || !_registry.TryGetToken(tunnelId, out _))
         {
@@ -75,6 +84,11 @@ public sealed class DataConnectionHandler
 
         IConnection dataConnection = context.Connection;
 
+        if (this.IsResolved(dataConnection))
+        {
+            return ValueTask.CompletedTask;
+        }
+
         if (!dataConnection.Attributes.TryGetValue(ChallengeKey, out object? state) || state is not DataChallenge challenge)
         {
             this.Reject(dataConnection, "Unexpected tunnel proof");
@@ -99,6 +113,9 @@ public sealed class DataConnectionHandler
             return ValueTask.CompletedTask;
         }
 
+        // Marked before the tunnel can pick the connection up.
+        dataConnection.Attributes[ResolvedKey] = true;
+
         if (!_registry.Resolve(challenge.TunnelId, dataConnection))
         {
             this.Reject(dataConnection, "Invalid tunnel token");
@@ -111,6 +128,22 @@ public sealed class DataConnectionHandler
         }
 
         return ValueTask.CompletedTask;
+    }
+
+    // A resolved connection belongs to its tunnel: later handshake packets on it are dropped, without closing it.
+    private bool IsResolved(IConnection dataConnection)
+    {
+        if (!dataConnection.Attributes.ContainsKey(ResolvedKey))
+        {
+            return false;
+        }
+
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug("[Tunneling.DataConnectionHandler] ignored-handshake-on-resolved-connection connection={ConnectionId}", dataConnection.ConnectionId);
+        }
+
+        return true;
     }
 
     private void Reject(IConnection dataConnection, string reason)

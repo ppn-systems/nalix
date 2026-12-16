@@ -164,6 +164,47 @@ public sealed class DataConnectionHandlerTests
     }
 
     [Fact]
+    public async Task TunnelReady_WhenConnectionAlreadyResolvedATunnel_IgnoresItWithoutResolvingSecond()
+    {
+        // A data connection carries exactly one tunnel: resolving a second one would hand the same socket to two sessions.
+        TunnelRegistry registry = new();
+        (_, Bytes32 firstToken) = registry.Register();
+        (Task<IConnection> second, Bytes32 secondToken) = registry.Register();
+        FakeConnection dataConnection = new();
+        DataConnectionHandler handler = CreateHandler(registry);
+        Bytes32 firstNonce = await ChallengeAsync(registry, firstToken, dataConnection);
+        await handler.HandleProofAsync(CreateProofContext(ComputeMac(firstToken, firstNonce), dataConnection));
+
+        (FakePacketContext<TunnelReady> context, FakePacketSender sender) = CreateContext(TunnelRegistry.ComputeTunnelId(secondToken), dataConnection);
+        await handler.HandleReadyAsync(context);
+        if (sender.Sent.Count == 1 && sender.Sent[0] is TunnelChallenge challenge)
+        {
+            await handler.HandleProofAsync(CreateProofContext(ComputeMac(secondToken, challenge.Nonce), dataConnection));
+        }
+
+        Assert.False(second.IsCompleted);
+        Assert.Empty(sender.Sent);
+        // The connection already belongs to the first tunnel, which must keep it.
+        Assert.False(dataConnection.Disconnected);
+    }
+
+    [Fact]
+    public async Task TunnelProof_WhenConnectionAlreadyResolvedATunnel_LeavesConnectionToThatTunnel()
+    {
+        TunnelRegistry registry = new();
+        (Task<IConnection> pending, Bytes32 token) = registry.Register();
+        FakeConnection dataConnection = new();
+        DataConnectionHandler handler = CreateHandler(registry);
+        Bytes32 nonce = await ChallengeAsync(registry, token, dataConnection);
+        await handler.HandleProofAsync(CreateProofContext(ComputeMac(token, nonce), dataConnection));
+
+        await handler.HandleProofAsync(CreateProofContext(ComputeMac(token, nonce), dataConnection));
+
+        Assert.Same(dataConnection, pending.Result);
+        Assert.False(dataConnection.Disconnected);
+    }
+
+    [Fact]
     public async Task TunnelReady_WhenTunnelIdIsUnknown_DisconnectsWithoutChallenge()
     {
         TunnelRegistry registry = new();
