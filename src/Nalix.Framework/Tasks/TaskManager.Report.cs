@@ -76,7 +76,7 @@ public sealed partial class TaskManager
             _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Handles                           : {proc.HandleCount:N0}");
             _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Collections                    : Gen0={GC.CollectionCount(0):N0} | Gen1={GC.CollectionCount(1):N0} | Gen2={GC.CollectionCount(2):N0}");
             _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Managed Heap                      : {GC.GetTotalMemory(false) / 1048576:N0} MB");
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Uptime                            : {uptime.TotalDays:F1} days ({proc.StartTime:yyyy-MM-dd HH:mm:ss} UTC)");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Uptime                            : {uptime.TotalDays:F1} days ({startUtc:yyyy-MM-dd HH:mm:ss} UTC)");
             _ = sb.AppendLine("---------------------------------------------------------------------");
             _ = sb.AppendLine();
         }
