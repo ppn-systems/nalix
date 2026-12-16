@@ -112,7 +112,8 @@ public sealed class InstanceGenerator : IIncrementalGenerator
             return default;
         }
 
-        if (symbol.IsAbstract || symbol.TypeKind == TypeKind.Interface || symbol.IsGenericType)
+        if (symbol.IsAbstract || symbol.TypeKind == TypeKind.Interface || symbol.IsGenericType ||
+            !IS_ACCESSIBLE_FROM_GENERATED_CODE(symbol, context.SemanticModel.Compilation))
         {
             return default;
         }
@@ -249,7 +250,7 @@ public sealed class InstanceGenerator : IIncrementalGenerator
             return default;
         }
 
-        if (symbol.IsAbstract || symbol.IsGenericType || symbol.DeclaredAccessibility == Accessibility.Private)
+        if (symbol.IsAbstract || symbol.IsGenericType || !IS_ACCESSIBLE_FROM_GENERATED_CODE(symbol, context.SemanticModel.Compilation))
         {
             return default;
         }
@@ -283,6 +284,14 @@ public sealed class InstanceGenerator : IIncrementalGenerator
 
         return new RegistrationResultModel(classFullName, sb.ToString(), generatedNamespace, null);
     }
+
+    /// <summary>
+    /// Returns whether the generated <c>InstanceGenerated</c> class, a top-level type of the same assembly, can name
+    /// <paramref name="symbol"/>. A private, protected or private protected nested type, or any type nested in one,
+    /// cannot be named there (CS0122), so it gets no generated factory.
+    /// </summary>
+    private static bool IS_ACCESSIBLE_FROM_GENERATED_CODE(INamedTypeSymbol symbol, Compilation compilation)
+        => compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly);
 
     private static bool IS_SINGLETON_BASE_SUBCLASS(INamedTypeSymbol symbol)
     {
