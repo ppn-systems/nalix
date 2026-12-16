@@ -203,6 +203,7 @@ public abstract partial class TcpListenerBase
                     new DiagnosticLog("NW.TcpListenerBase:Activate", $"cancel port={_port}"));
             }
 
+            this.RELEASE_FAILED_STARTUP();
             _ = Interlocked.Exchange(ref _state, (int)ListenerState.STOPPED);
         }
         catch (SocketException ex)
@@ -213,6 +214,7 @@ public abstract partial class TcpListenerBase
                     new DiagnosticLog("NW.TcpListenerBase:Activate", $"start-failed port={_port}", ex));
             }
 
+            this.RELEASE_FAILED_STARTUP();
             _ = Interlocked.Exchange(ref _state, (int)ListenerState.STOPPED);
             throw;
         }
@@ -224,6 +226,7 @@ public abstract partial class TcpListenerBase
                     new DiagnosticLog("NW.TcpListenerBase:Activate", $"critical-error port={_port}", ex));
             }
 
+            this.RELEASE_FAILED_STARTUP();
             _ = Interlocked.Exchange(ref _state, (int)ListenerState.STOPPED);
             throw;
         }
@@ -404,6 +407,25 @@ public abstract partial class TcpListenerBase
                 new DiagnosticLog("NW.TcpListenerBase:Activate", $"activate-aborted stop-requested port={_port}"));
         }
 
+        this.RELEASE_STARTUP_RESOURCES();
+    }
+
+    /// <summary>
+    /// Releases what a failed <see cref="Activate"/> created before it threw. The state is then set to
+    /// <c>STOPPED</c>, so <see cref="Deactivate"/> would skip this listener and leave its socket bound.
+    /// </summary>
+    private void RELEASE_FAILED_STARTUP()
+    {
+        // Accept workers are created last and run on the token cancelled here, so only the channel is left to stop.
+        this.RELEASE_STARTUP_RESOURCES();
+        this.STOP_PROCESS_CHANNEL();
+    }
+
+    /// <summary>
+    /// Gives back the timing wheel activation, the cancellation source and the listening socket of a startup.
+    /// </summary>
+    private void RELEASE_STARTUP_RESOURCES()
+    {
         this.RELEASE_TIMING_WHEEL();
 
         try
