@@ -105,6 +105,56 @@ public sealed class TokenBucketLimiterTests
     }
 
     [Fact]
+    public void Evaluate_WithHardLockoutDisabled_KeepsSoftThrottleWithRealRetryAfter()
+    {
+        TokenBucketOptions options = CreateOptions();
+        options.CapacityTokens = 1;
+        options.InitialTokens = 1;
+        options.MaxSoftViolations = 1;
+        options.SoftViolationWindowSeconds = 10;
+        options.HardLockoutSeconds = 0; // 0 = hard lockout disabled
+        options.RefillTokensPerSecond = 1;
+
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+        TestEndpoint endpoint = new TestEndpoint("3.3.3.4");
+
+        limiter.Evaluate(endpoint).Allowed.Should().BeTrue();
+
+        for (int i = 0; i < 3; i++)
+        {
+            TokenBucketLimiter.RateLimitDecision denied = limiter.Evaluate(endpoint);
+            denied.Allowed.Should().BeFalse();
+            denied.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.SoftThrottle);
+            denied.RetryAfterMs.Should().BeInRange(1, 1000, "the client must wait for the next token, not retry at once");
+        }
+    }
+
+    [Fact]
+    public void Evaluate_WithDynamicPolicyAndHardLockoutDisabled_KeepsSoftThrottleWithRealRetryAfter()
+    {
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(CreateOptions());
+        TestEndpoint endpoint = new TestEndpoint("4.4.4.5");
+
+        TokenBucketLimiter.RateLimitPolicy policy = new TokenBucketLimiter.RateLimitPolicy(
+            rps: 1,
+            burst: 1.0,
+            tokenScale: 1000,
+            swFreq: System.Diagnostics.Stopwatch.Frequency,
+            hardLockoutSec: 0,
+            maxSoftViolations: 1);
+
+        limiter.Evaluate(endpoint, policy).Allowed.Should().BeTrue();
+
+        for (int i = 0; i < 3; i++)
+        {
+            TokenBucketLimiter.RateLimitDecision denied = limiter.Evaluate(endpoint, policy);
+            denied.Allowed.Should().BeFalse();
+            denied.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.SoftThrottle);
+            denied.RetryAfterMs.Should().BeInRange(1, 1000);
+        }
+    }
+
+    [Fact]
     public void Evaluate_WithDynamicPolicy_UsesProvidedPolicy()
     {
         using TokenBucketLimiter limiter = new TokenBucketLimiter(CreateOptions());
