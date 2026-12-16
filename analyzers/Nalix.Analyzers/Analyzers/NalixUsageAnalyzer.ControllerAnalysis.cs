@@ -242,17 +242,27 @@ public sealed partial class NalixUsageAnalyzer
             return;
         }
 
-        // Look for 0xXXXX patterns
-        Match match = Regex.Match(xml, @"0x([0-9A-Fa-f]{1,4})");
-        if (match.Success)
+        // Look for standalone 0xXXXX values: a longer literal such as a 32-bit magic number is not an opcode, and the
+        // documentation is in sync as long as one of the values it mentions is the attribute's opcode.
+        ushort? firstDocOpcode = null;
+        foreach (Match match in Regex.Matches(xml, @"\b0x([0-9A-Fa-f]{1,4})\b"))
         {
-            if (ushort.TryParse(match.Groups[1].Value, NumberStyles.HexNumber, null, out ushort docOpcode))
+            if (!ushort.TryParse(match.Groups[1].Value, NumberStyles.HexNumber, null, out ushort docOpcode))
             {
-                if (docOpcode != opcode.Value)
-                {
-                    Report(context, DiagnosticDescriptors.OpCodeDocMismatch, method, method.Name, docOpcode, opcode.Value);
-                }
+                continue;
             }
+
+            if (docOpcode == opcode.Value)
+            {
+                return;
+            }
+
+            firstDocOpcode ??= docOpcode;
+        }
+
+        if (firstDocOpcode.HasValue)
+        {
+            Report(context, DiagnosticDescriptors.OpCodeDocMismatch, method, method.Name, firstDocOpcode.Value, opcode.Value);
         }
     }
 }
