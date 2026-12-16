@@ -35,9 +35,19 @@ internal static class PacketPipeline
         // clear arrays on return, so the plaintext must be scrubbed by its owner even if the send
         // bails out before FramePipeline.ProcessOutbound runs (cancellation, sequence overflow).
         BufferLease lease = BufferLease.Rent(packetLength, zeroOnDispose, BufferLease.TransportHeadroom);
-        int written = packet.Serialize(lease.SpanFull);
-        lease.CommitLength(written);
-        return lease;
+        try
+        {
+            int written = packet.Serialize(lease.SpanFull);
+            lease.CommitLength(written);
+            return lease;
+        }
+        catch
+        {
+            // The caller never receives a lease that failed to serialize, so release it here: otherwise its array
+            // never goes back to the pool, and a zeroOnDispose lease keeps the bytes written before the failure.
+            lease.Dispose();
+            throw;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
