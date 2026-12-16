@@ -462,6 +462,33 @@ public sealed partial class ConnectionHub : IConnectionBroadcaster
 
     #region Private Helpers
 
+    /// <summary>
+    /// Gets the transport of a connection taken from a snapshot. A connection that closed after the snapshot was taken
+    /// (for instance while an earlier batch was awaited) is skipped: its <see cref="IConnection.Transport"/> throws
+    /// <see cref="ObjectDisposedException"/> once it is disposed, which would otherwise end the whole broadcast.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryGetOpenTransport(IConnection connection, [NotNullWhen(true)] out IConnection.ITransport? transport)
+    {
+        transport = null;
+        if (connection.IsDisposed)
+        {
+            return false;
+        }
+
+        try
+        {
+            transport = connection.Transport;
+        }
+        catch (ObjectDisposedException)
+        {
+            // Closed between the check above and the read.
+            return false;
+        }
+
+        return transport is not null;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void QueueSend(
         IConnection connection,
@@ -472,15 +499,7 @@ public sealed partial class ConnectionHub : IConnectionBroadcaster
         ref IConnection[]? owners,
         ref int taskCount)
     {
-        if (connection.IsDisposed)
-        {
-            return;
-        }
-
-        IConnection.ITransport? targetTransport =
-            connection.Transport;
-
-        if (targetTransport is null)
+        if (!TryGetOpenTransport(connection, out IConnection.ITransport? targetTransport))
         {
             return;
         }
@@ -615,8 +634,7 @@ public sealed partial class ConnectionHub : IConnectionBroadcaster
                     continue;
                 }
 
-                IConnection.ITransport? targetTransport = connection.Transport;
-                if (targetTransport == null)
+                if (!TryGetOpenTransport(connection, out IConnection.ITransport? targetTransport))
                 {
                     continue;
                 }
@@ -679,8 +697,7 @@ public sealed partial class ConnectionHub : IConnectionBroadcaster
 
                 IConnection connection = snapshot[i];
 
-                IConnection.ITransport? targetTransport = connection.Transport;
-                if (targetTransport == null)
+                if (!TryGetOpenTransport(connection, out IConnection.ITransport? targetTransport))
                 {
                     continue;
                 }

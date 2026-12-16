@@ -126,6 +126,83 @@ public sealed class ConnectionHubTests
     }
 
     [Fact]
+    public async Task BroadcastWhereAsync_WhenConnectionsCloseAfterSnapshot_SkipsThemAndSendsToTheRest()
+    {
+        using ConnectionHub hub = new();
+        using ConnectedSocketScope scope1 = await ConnectedSocketScope.CreateAsync();
+        using ConnectedSocketScope scope2 = await ConnectedSocketScope.CreateAsync();
+        using ConnectedSocketScope scope3 = await ConnectedSocketScope.CreateAsync();
+        using Connection conn1 = new(scope1.ServerSocket, s_testOpCodeExtractor);
+        using Connection conn2 = new(scope2.ServerSocket, s_testOpCodeExtractor);
+        using Connection conn3 = new(scope3.ServerSocket, s_testOpCodeExtractor);
+        Connection[] connections = [conn1, conn2, conn3];
+        ConnectedSocketScope[] scopes = [scope1, scope2, scope3];
+
+        foreach (Connection connection in connections)
+        {
+            hub.RegisterConnection(connection);
+        }
+
+        // The first connection the broadcast visits closes every other one: they are still in its snapshot.
+        IConnection? first = null;
+        bool Predicate(IConnection connection)
+        {
+            if (first is null)
+            {
+                first = connection;
+                foreach (Connection other in connections)
+                {
+                    if (!ReferenceEquals(other, connection))
+                    {
+                        other.Dispose();
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        byte[] message = [1, 0, 2, 0, 3, 4, 5, 6];
+#pragma warning disable NALIX_NET001
+        Func<Task> broadcast = () => hub.BroadcastWhereAsync(message, Predicate);
+#pragma warning restore NALIX_NET001
+
+        await broadcast.Should().NotThrowAsync("a connection that closed after the snapshot is skipped, not a broadcast failure");
+
+        ConnectedSocketScope firstScope = scopes[Array.IndexOf(connections, first)];
+        byte[] buf = new byte[16];
+        int read = await firstScope.ClientSocket.ReceiveAsync(buf).WaitAsync(TimeSpan.FromSeconds(5));
+        read.Should().BeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task MulticastAsync_BufferWhenMemberClosesDuringTransportRead_SendsToTheOtherMembers()
+    {
+        using ConnectionHub hub = new();
+
+        // Still reports open, but its backing is already gone: it closed between the check and the read.
+        IConnection closing = Substitute.For<IConnection>();
+        closing.ConnectionId.Returns(1UL);
+        closing.Transport.Returns(_ => throw new ObjectDisposedException(nameof(Connection)));
+
+        IConnection.ITransport healthyTransport = Substitute.For<IConnection.ITransport>();
+        IConnection healthy = Substitute.For<IConnection>();
+        healthy.ConnectionId.Returns(2UL);
+        healthy.Transport.Returns(healthyTransport);
+
+        IConnectionGroupRegistry groups = Substitute.For<IConnectionGroupRegistry>();
+        groups.GetGroupMembers("room").Returns(new IConnection[] { closing, healthy });
+
+        byte[] message = [1, 0, 2, 0];
+#pragma warning disable NALIX_NET001
+        Func<Task> multicast = () => hub.MulticastAsync(groups, "room", message);
+#pragma warning restore NALIX_NET001
+
+        await multicast.Should().NotThrowAsync("a member that closed while the multicast reached it is skipped");
+        _ = healthyTransport.Received(1).SendAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task UnregisterConnection_WhenSessionStoreFails_ReclaimsSessionSnapshot()
     {
         ISessionPersistencePolicy testPolicy = NSubstitute.Substitute.For<ISessionPersistencePolicy>();
