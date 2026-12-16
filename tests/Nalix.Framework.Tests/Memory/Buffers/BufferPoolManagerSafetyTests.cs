@@ -32,6 +32,20 @@ public sealed class BufferPoolManagerSafetyTests
     }
 
     [Fact]
+    public void Return_WhenSharedPoolRejectsForeignBuffer_DoesNotRecordBufferAsPooled()
+    {
+        BufferPoolManager manager = new(new BufferOptions());
+
+        // 100 bytes is not a bucket size of the shared pool, so it refuses the buffer.
+        byte[] foreign = new byte[100];
+
+        _ = Assert.Throws<ArgumentException>(() => manager.Return(foreign));
+
+        // The buffer never reached the pool: a second return must be refused the same way, not dropped as a double return.
+        _ = Assert.Throws<ArgumentException>(() => manager.Return(foreign));
+    }
+
+    [Fact]
     public void Rent_WhenLeakDetectionEnabledAndBuffersReturned_BoundsTrackerGrowth()
     {
         BufferOptions options = new() { EnableBufferLeakDetection = true };
