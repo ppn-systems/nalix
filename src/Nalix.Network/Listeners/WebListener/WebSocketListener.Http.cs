@@ -261,14 +261,16 @@ public abstract partial class WebSocketListenerBase
             {
                 // Same 1s bound as the handshake response: a peer that stopped reading must not pin this thread.
                 state.Socket.SendTimeout = 1000;
-                // A 204 response ends at its header (RFC 9110, section 15.3.5), so a body the handler wrote is dropped.
-                ReadOnlySpan<byte> bodySpan = writer.StatusCode == 204 ? default : writer.WrittenSpan;
+                // A 204 or 304 response ends at its header (RFC 9110, sections 15.3.5 and 15.4.5), so a body the
+                // handler wrote is dropped.
+                int statusCode = NormalizeStatusCode(writer.StatusCode);
+                ReadOnlySpan<byte> bodySpan = IsHeaderOnlyStatus(statusCode) ? default : writer.WrittenSpan;
                 ReadOnlySpan<byte> contentType = writer.ContentType.IsEmpty
                     ? "text/plain; charset=utf-8"u8
                     : writer.ContentType;
 
                 Span<byte> headerBuffer = stackalloc byte[512];
-                int headerWritten = FormatHttpResponseHeader(writer.StatusCode, contentType, bodySpan.Length, headerBuffer, allowAnyOrigin);
+                int headerWritten = FormatHttpResponseHeader(statusCode, contentType, bodySpan.Length, headerBuffer, allowAnyOrigin);
                 ReadOnlySpan<byte> headerSpan = headerBuffer[..headerWritten];
 
                 int totalLen = headerSpan.Length + bodySpan.Length;
@@ -332,10 +334,7 @@ public abstract partial class WebSocketListenerBase
 
     internal static int FormatHttpResponseHeader(int statusCode, ReadOnlySpan<byte> contentType, int contentLength, Span<byte> destination, bool allowAnyOrigin)
     {
-        if (statusCode is < 100 or > 599)
-        {
-            statusCode = 500;
-        }
+        statusCode = NormalizeStatusCode(statusCode);
 
         ReadOnlySpan<byte> statusLine = GetStatusLinePrefix(statusCode);
         int offset = 0;
@@ -353,13 +352,14 @@ public abstract partial class WebSocketListenerBase
             {
                 offset += codeWritten;
             }
-            " OK\r\n"u8.CopyTo(destination[offset..]);
-            offset += 5;
+            // The reason phrase is optional (RFC 9112, section 4), and "OK" would misdescribe any other status.
+            " \r\n"u8.CopyTo(destination[offset..]);
+            offset += 3;
         }
 
-        // RFC 9110 (section 8.6): a server MUST NOT send Content-Length in a 204 response,
-        // which also carries no content to describe with Content-Type.
-        if (statusCode == 204)
+        // RFC 9110 (section 8.6): a server MUST NOT send Content-Length in a 204 response, and a 304 carries no
+        // content either (section 15.4.5), so neither has a Content-Length or Content-Type to send.
+        if (IsHeaderOnlyStatus(statusCode))
         {
             if (allowAnyOrigin)
             {
@@ -419,6 +419,16 @@ public abstract partial class WebSocketListenerBase
         return offset;
     }
 
+    /// <summary>
+    /// Maps a status that cannot end a response to 500: anything outside 1xx-5xx, and a 1xx, which is only an
+    /// interim response (RFC 9110, section 15.2) while a route handler writes the final one.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int NormalizeStatusCode(int statusCode) => statusCode is < 200 or > 599 ? 500 : statusCode;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsHeaderOnlyStatus(int statusCode) => statusCode is 204 or 304;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ReadOnlySpan<byte> GetStatusLinePrefix(int statusCode) => statusCode switch
     {
@@ -426,6 +436,7 @@ public abstract partial class WebSocketListenerBase
         201 => "HTTP/1.1 201 Created\r\n"u8,
         202 => "HTTP/1.1 202 Accepted\r\n"u8,
         204 => "HTTP/1.1 204 No Content\r\n"u8,
+        304 => "HTTP/1.1 304 Not Modified\r\n"u8,
         400 => "HTTP/1.1 400 Bad Request\r\n"u8,
         401 => "HTTP/1.1 401 Unauthorized\r\n"u8,
         403 => "HTTP/1.1 403 Forbidden\r\n"u8,

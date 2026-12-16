@@ -435,6 +435,66 @@ public sealed class WebSocketUpgradeParserTests
         Assert.Equal(expected, formatted);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FormatHttpResponseHeader_With304_OmitsContentLengthAndContentType(bool allowAnyOrigin)
+    {
+        System.Span<byte> dest = stackalloc byte[512];
+
+        int written = Nalix.Network.Listeners.Web.WebSocketListenerBase.FormatHttpResponseHeader(
+            304,
+            "text/plain; charset=utf-8"u8,
+            5,
+            dest,
+            allowAnyOrigin);
+
+        string formatted = Encoding.ASCII.GetString(dest[..written]);
+        string expected = allowAnyOrigin
+            ? "HTTP/1.1 304 Not Modified\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            : "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n";
+        Assert.Equal(expected, formatted);
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(101)]
+    [InlineData(199)]
+    public void FormatHttpResponseHeader_WithInformationalStatus_WritesInternalServerError(int statusCode)
+    {
+        System.Span<byte> dest = stackalloc byte[512];
+
+        int written = Nalix.Network.Listeners.Web.WebSocketListenerBase.FormatHttpResponseHeader(
+            statusCode,
+            "text/plain; charset=utf-8"u8,
+            2,
+            dest,
+            allowAnyOrigin: false);
+
+        string formatted = Encoding.ASCII.GetString(dest[..written]);
+        Assert.StartsWith("HTTP/1.1 500 Internal Server Error\r\n", formatted);
+        Assert.Contains("Content-Length: 2\r\n", formatted);
+    }
+
+    [Theory]
+    [InlineData(302)]
+    [InlineData(418)]
+    [InlineData(502)]
+    public void FormatHttpResponseHeader_WithStatusWithoutKnownReason_WritesEmptyReasonPhrase(int statusCode)
+    {
+        System.Span<byte> dest = stackalloc byte[512];
+
+        int written = Nalix.Network.Listeners.Web.WebSocketListenerBase.FormatHttpResponseHeader(
+            statusCode,
+            "text/plain; charset=utf-8"u8,
+            0,
+            dest,
+            allowAnyOrigin: false);
+
+        string formatted = Encoding.ASCII.GetString(dest[..written]);
+        Assert.StartsWith($"HTTP/1.1 {statusCode} \r\nContent-Type: ", formatted);
+    }
+
     [Fact]
     public void ComputeAcceptKey_WithRfc6455SampleKey_ReturnsExpectedAcceptKey()
     {
