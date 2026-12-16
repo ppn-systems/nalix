@@ -142,7 +142,7 @@ public static class RequestExtensions
 
             ushort expectedSeqId = request.Header.SequenceId;
             Exception? lastException = null;
-            int totalAttempts = options.RetryCount + 1;
+            int totalAttempts = options.TotalAttempts;
             // Without a caller predicate the reply is matched by SequenceId on the raw header (see PendingRequest),
             // so no closure is allocated and frames for other pending requests are never deserialized.
             Func<TResponse, bool> effectivePredicate = predicate ?? (static _ => true);
@@ -271,7 +271,7 @@ public static class RequestExtensions
 
             ushort expectedSeqId = request.Header.SequenceId;
             Exception? lastException = null;
-            int totalAttempts = options.RetryCount + 1;
+            int totalAttempts = options.TotalAttempts;
             // Without a caller predicate the reply is matched by SequenceId on the raw header (see PendingRequest),
             // so no closure is allocated and frames for other pending requests are never deserialized.
             Func<TResponse, bool> effectivePredicate = predicate ?? (static _ => true);
