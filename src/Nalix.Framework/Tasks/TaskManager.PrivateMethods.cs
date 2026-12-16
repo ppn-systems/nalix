@@ -590,7 +590,8 @@ public partial class TaskManager
             executionStartTicks = _options.IsEnableLatency ? Stopwatch.GetTimestamp() : 0;
             WorkerContext ctx = new(st, this);
 
-            if (options.ExecutionTimeout is { } to && to > TimeSpan.Zero)
+            // A timeout past the timer range (about 49.7 days) cannot be armed by CancelAfter; it is treated as none.
+            if (options.ExecutionTimeout is { } to && to > TimeSpan.Zero && to <= s_maxTimerDuration)
             {
                 using CancellationTokenSource wcts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 wcts.CancelAfter(to);
@@ -778,6 +779,12 @@ public partial class TaskManager
                     {
                         BusyWait(next, ct);
                     }
+                    else if (delaySeconds > s_maxTimerDuration.TotalSeconds)
+                    {
+                        // Task.Delay rejects delays past its timer range: wait in slices and re-check the deadline.
+                        await Task.Delay(s_maxTimerDuration, ct).ConfigureAwait(false);
+                        continue;
+                    }
                     else
                     {
                         TimeSpan ts = TimeSpan.FromSeconds(delaySeconds);
@@ -820,7 +827,8 @@ public partial class TaskManager
                     s.MarkStart();
                     executionStartTicks = _options.IsEnableLatency ? Stopwatch.GetTimestamp() : 0;
 
-                    if (s.Options.ExecutionTimeout is { } to && to > TimeSpan.Zero)
+                    // A timeout past the timer range cannot be armed by CancelAfter; it is treated as none.
+                    if (s.Options.ExecutionTimeout is { } to && to > TimeSpan.Zero && to <= s_maxTimerDuration)
                     {
                         using CancellationTokenSource rcts =
                             CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1105,7 +1113,9 @@ public partial class TaskManager
                 ctx.Beat();
                 ctx.Advance(1);
 
-                await Task.Delay(options.ObservingInterval, ct).ConfigureAwait(false);
+                // Task.Delay rejects delays past its timer range: a longer interval samples at the longest delay it accepts.
+                TimeSpan observingDelay = options.ObservingInterval > s_maxTimerDuration ? s_maxTimerDuration : options.ObservingInterval;
+                await Task.Delay(observingDelay, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))

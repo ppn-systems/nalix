@@ -406,6 +406,35 @@ public sealed partial class TaskManagerTests
     }
 
     [Fact]
+    public async Task MonitorConcurrency_WhenObservingIntervalExceedsDelayLimit_DoesNotSpin()
+    {
+        // 60 days is past the ~49.7-day limit of Task.Delay. Created off the test thread: the monitor starts inside
+        // the constructor, so a monitor that never yields would never let the constructor return.
+        using TaskManager manager = await Task.Run(() => this.CreateManager(new TaskManagerOptions
+        {
+            DynamicAdjustmentEnabled = true,
+            CpuWarmupDuration = TimeSpan.Zero,
+            ObservingInterval = TimeSpan.FromDays(60),
+            ThresholdHighCpu = 90.0,
+            ThresholdLowCpu = 5.0,
+            MaxWorkers = 4
+        })).WaitAsync(TimeSpan.FromSeconds(10));
+
+        int samples = 0;
+        typeof(TaskManager)
+            .GetProperty("CpuUsageSampler", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(manager, (Func<double>)(() =>
+            {
+                _ = Interlocked.Increment(ref samples);
+                return 50.0;
+            }));
+
+        await Task.Delay(300);
+
+        Assert.True(Volatile.Read(ref samples) <= 1, $"Expected at most one sample, got {Volatile.Read(ref samples)}.");
+    }
+
+    [Fact]
     public async Task ScheduleWorker_WhenDynamicAdjustmentEnabledWithSingleWorkerSlot_RunsUserWorker()
     {
         // The concurrency monitor runs for the manager's whole lifetime. It must not hold one of the

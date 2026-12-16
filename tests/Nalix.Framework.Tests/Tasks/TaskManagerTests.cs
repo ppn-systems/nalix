@@ -524,6 +524,48 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public void Constructor_WhenCleanupIntervalExceedsTimerLimit_DoesNotThrow()
+    {
+        // 60 days is past the ~49.7-day limit of PeriodicTimer.
+        Exception? ex = Record.Exception(() =>
+        {
+            using TaskManager manager = this.CreateManager(new TaskManagerOptions
+            {
+                CleanupInterval = TimeSpan.FromDays(60),
+                DynamicAdjustmentEnabled = false
+            });
+        });
+
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public async Task ScheduleWorker_WhenExecutionTimeoutExceedsTimerLimit_RunsWorkWithoutFailing()
+    {
+        using TaskManager manager = this.CreateManager();
+        TaskCompletionSource<bool> completed = TaskManagerTestHost.CreateCompletionSource<bool>();
+        int failedCalls = 0;
+
+        // 60 days is past the ~49.7-day limit of CancellationTokenSource.CancelAfter.
+        _ = manager.ScheduleWorker(
+            "worker.execution.timeout.long",
+            "group-timeout-long",
+            (_, _) => ValueTask.CompletedTask,
+            new WorkerOptions
+            {
+                RetainFor = TimeSpan.FromMinutes(1),
+                ExecutionTimeout = TimeSpan.FromDays(60),
+                OnCompleted = _ => completed.TrySetResult(true),
+                OnFailed = (_, _) => Interlocked.Increment(ref failedCalls)
+            });
+
+        _ = await completed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.Equal(0, Volatile.Read(ref failedCalls));
+        Assert.Equal(0, manager.WorkerErrorCount);
+    }
+
+    [Fact]
     public async Task ScheduleWorker_WhenGroupFullAndTryAcquireSlotImmediately_DoesNotRunWorkOrInvokeOnCompleted()
     {
         using TaskManager manager = this.CreateManager(new TaskManagerOptions
