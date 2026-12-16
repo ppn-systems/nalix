@@ -54,6 +54,8 @@ public sealed partial class PacketHandlerGenerator
 
             string instanceCast = method.IsStatic ? "" : $"(({controller.FullyQualifiedName})instance!).";
             string typeCall = method.IsStatic ? $"{controller.FullyQualifiedName}." : instanceCast;
+            // A keyword-named handler such as @event must keep its verbatim prefix where it is called.
+            string invocationTarget = typeCall + SerializationMember.AccessName(method.MethodName);
             string contextCast;
 
             bool isBridged = method.IsGenericContext && method.PacketTypeStr != null;
@@ -98,7 +100,7 @@ public sealed partial class PacketHandlerGenerator
                     {
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                    return default;");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
@@ -114,7 +116,7 @@ public sealed partial class PacketHandlerGenerator
                     {
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                    return default;");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
@@ -130,7 +132,7 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                global::System.Threading.Tasks.ValueTask __vt;");
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    __vt = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    __vt = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
                         _ = sb.AppendLine($"                {{");
@@ -175,7 +177,7 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                global::System.Threading.Tasks.ValueTask __vt;");
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    __vt = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    __vt = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
                         _ = sb.AppendLine($"                {{");
@@ -209,7 +211,7 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                {method.ReturnTypeStr} __vt;");
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    __vt = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    __vt = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
                         _ = sb.AppendLine($"                {{");
@@ -252,7 +254,7 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                {method.ReturnTypeStr} __vt;");
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    __vt = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    __vt = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
                         _ = sb.AppendLine($"                {{");
@@ -284,7 +286,7 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                global::System.Threading.Tasks.Task __task;");
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    __task = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    __task = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
                         _ = sb.AppendLine($"                {{");
@@ -318,7 +320,7 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                global::System.Threading.Tasks.Task __task;");
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    __task = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    __task = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
                         _ = sb.AppendLine($"                {{");
@@ -344,7 +346,7 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                {method.ReturnTypeStr} __task;");
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    __task = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    __task = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
                         _ = sb.AppendLine($"                {{");
@@ -387,7 +389,7 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                {method.ReturnTypeStr} __task;");
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    __task = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    __task = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
                         _ = sb.AppendLine($"                {{");
@@ -420,7 +422,7 @@ public sealed partial class PacketHandlerGenerator
                         // the instant this (lazy, not-yet-started) enumerable object is constructed.
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    var __stream = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    var __stream = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                    var __wrapped = global::Nalix.Runtime.Dispatching.PacketContextBridge.WrapStream(__stream, concreteContext);");
                         _ = sb.AppendLine($"                    return new global::System.Threading.Tasks.ValueTask<object?>(__wrapped);");
                         _ = sb.AppendLine($"                }}");
@@ -434,7 +436,7 @@ public sealed partial class PacketHandlerGenerator
                     {
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    var __stream = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    var __stream = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                    return new global::System.Threading.Tasks.ValueTask<object?>(__stream);");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
@@ -450,7 +452,7 @@ public sealed partial class PacketHandlerGenerator
                     {
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    var __res = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    var __res = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                    return new global::System.Threading.Tasks.ValueTask<object?>(__res);");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
@@ -466,7 +468,7 @@ public sealed partial class PacketHandlerGenerator
                     {
                         _ = sb.AppendLine($"                try");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    var __res = {typeCall}{method.MethodName}({invocationArgs});");
+                        _ = sb.AppendLine($"                    var __res = {invocationTarget}({invocationArgs});");
                         _ = sb.AppendLine($"                    return new global::System.Threading.Tasks.ValueTask<object?>(__res);");
                         _ = sb.AppendLine($"                }}");
                         _ = sb.AppendLine($"                catch (global::System.Exception ex)");
