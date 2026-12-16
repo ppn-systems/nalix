@@ -87,6 +87,26 @@ public sealed class PacketDispatchChannelLifecycleTests
         Assert.Equal(1, connection.ErrorCount);
     }
 
+    /// <summary>
+    /// A disposed channel has no workers left to drain its queues, so a packet the transport still delivers
+    /// during shutdown must be dropped instead of retained, or its lease is never released.
+    /// </summary>
+    [Fact]
+    public void HandlePacket_AfterDispose_DropsPacketWithoutRetainingLease()
+    {
+        PacketDispatchChannel channel = new(_ => { });
+        channel.Activate();
+        channel.Dispose();
+
+        using FakeConnection connection = new();
+        FakeBufferLease lease = CreateLease();
+
+        channel.HandlePacket(lease, connection);
+
+        Assert.Equal(0, lease.RetainCount);
+        Assert.False(lease.IsDisposed);
+    }
+
     private static FakeBufferLease CreateLease()
     {
         byte[] buffer = new byte[PacketHeader.Size];
@@ -101,6 +121,7 @@ public sealed class PacketDispatchChannelLifecycleTests
     private sealed class FakeBufferLease(byte[] buffer) : IBufferLease
     {
         private int _disposed;
+        private int _retained;
 
         public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
@@ -117,7 +138,9 @@ public sealed class PacketDispatchChannelLifecycleTests
 
         public ReadOnlyMemory<byte> Memory => buffer;
 
-        public void Retain() { }
+        public int RetainCount => Volatile.Read(ref _retained);
+
+        public void Retain() => Interlocked.Increment(ref _retained);
 
         public void CommitLength(int length) { }
 

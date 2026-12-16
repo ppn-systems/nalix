@@ -56,6 +56,7 @@ public sealed class PacketDispatchChannel
     private int _wakeCursor;
 
     private int _running;
+    private int _disposed;
     private LoopGeneration _loops = new();
     private int _dispatchLoops;
     private long _deserializationErrors;
@@ -267,6 +268,12 @@ public sealed class PacketDispatchChannel
     {
         // The lease is borrowed: the caller releases its own reference, so the early returns must not dispose it.
         if (lease is null || connection is null)
+        {
+            return;
+        }
+
+        // A disposed channel has no workers left to drain it: a packet queued now would keep its lease forever.
+        if (Volatile.Read(ref _disposed) != 0)
         {
             return;
         }
@@ -815,6 +822,8 @@ public sealed class PacketDispatchChannel
     [DebuggerNonUserCode]
     public void Dispose()
     {
+        _ = Interlocked.Exchange(ref _disposed, 1);
+
         this.Deactivate();
         _dispatch.Dispose();
         _linkedCts?.Dispose();
