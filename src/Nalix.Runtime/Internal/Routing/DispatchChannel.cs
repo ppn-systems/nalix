@@ -462,7 +462,9 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         }
 
         int priority = ClassifyPriorityIndex(raw.Span);
-        if (connection.Level < PermissionLevel.USER && priority > (int)PacketPriority.LOW)
+        // The scheduler serves queue indices from high to low, so LOW (index 1) still runs ahead of
+        // NONE. Unauthenticated peers get only the lowest queue.
+        if (connection.Level < PermissionLevel.USER && priority > LowestPriorityIndex)
         {
             priority = LowestPriorityIndex;
         }
