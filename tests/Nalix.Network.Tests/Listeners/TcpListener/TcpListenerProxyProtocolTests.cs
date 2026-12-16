@@ -157,6 +157,52 @@ public sealed class TcpListenerProxyProtocolTests
         }
     }
 
+    [Theory]
+    [InlineData("v2-bad-command")]
+    [InlineData("v2-bad-family")]
+    [InlineData("v1-bad-address")]
+    [InlineData("not-a-proxy-header")]
+    public async Task OnProxyReadCompleted_CompleteInvalidHeader_ClosesSocketWithoutWaitingForMoreBytes(string kind)
+    {
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(true);
+        using RecordingProxyTcpListener listener = new RecordingProxyTcpListener(protocol, hub, guard);
+
+        byte[] header = BuildV2Ipv4HeaderWithNoopTlv(noopValueLength: 0);
+        switch (kind)
+        {
+            case "v2-bad-command":
+                header[12] = 0x22; // version 2, command 2 (undefined)
+                break;
+            case "v2-bad-family":
+                header[13] = 0x41; // address family 4 (undefined), STREAM
+                break;
+            case "v1-bad-address":
+                header = Encoding.ASCII.GetBytes("PROXY TCP4 203.0.113.256 198.51.100.1 40000 443\r\n");
+                break;
+            default:
+                header = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+                break;
+        }
+
+        (Socket client, Socket server) = await ConnectPairAsync();
+        using (client)
+        using (server)
+        {
+            // The listener is not activated, so no timeout sweep runs: only the header check itself can close the socket.
+            listener.BeginProxyHeaderRead(server);
+            _ = await client.SendAsync(header, SocketFlags.None);
+
+            Task<int> closed = client.ReceiveAsync(new byte[1], SocketFlags.None);
+            Task completed = await Task.WhenAny(listener.Accepted.Task, closed, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            completed.Should().BeSameAs(closed, "a complete header that cannot be parsed must be rejected at once");
+            listener.Accepted.Task.IsCompleted.Should().BeFalse();
+        }
+    }
+
     [Fact]
     public async Task OnProxyReadCompleted_ProxiedAddressRejectedByLimiter_RecordsLimiterRejection()
     {

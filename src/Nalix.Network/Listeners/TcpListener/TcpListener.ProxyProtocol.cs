@@ -208,9 +208,12 @@ public abstract partial class TcpListenerBase
         // On the reject path, no IPAddress/IPEndPoint heap allocation occurs.
         if (!ProxyProtocolParser.TryParse(buffer, out SocketEndpoint parsedEndpoint, out int consumed))
         {
+            // A complete header that failed to parse stays invalid whatever follows it: drop it now instead of
+            // waiting for the read limit or the header timeout.
+            int readLimit = ProxyProtocolParser.IsHeaderIncomplete(buffer) ? ProxyHeaderInitialReadBytes : 0;
+
             // V2 headers carry their own length (addresses plus TLVs), which may exceed the initial read.
-            int readLimit = ProxyHeaderInitialReadBytes;
-            if (ProxyProtocolParser.TryGetV2HeaderLength(buffer, out int v2HeaderLength))
+            if (readLimit != 0 && ProxyProtocolParser.TryGetV2HeaderLength(buffer, out int v2HeaderLength))
             {
                 readLimit = v2HeaderLength > ProxyHeaderMaxV2Bytes ? 0 : Math.Max(readLimit, v2HeaderLength);
             }
