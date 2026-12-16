@@ -631,6 +631,70 @@ public sealed partial class TaskManagerTests
         Assert.Equal(SnowflakeType.System, handle.Id.Type);
     }
 
+    [Theory]
+    [InlineData(0, 0, 1UL)]
+    [InlineData(63, 0, 1UL << 63)]
+    [InlineData(64, 1, 1UL)]
+    [InlineData(130, 2, 1UL << 2)]
+    public void BuildAffinityMask_ForCore_SetsOnlyThatCoresBit(int coreIndex, int expectedWord, ulong expectedBits)
+    {
+        ulong[] mask = TaskManager.BUILD_AFFINITY_MASK(coreIndex);
+
+        // One bit per core, 64 cores per word: core 64 must not wrap around to core 0.
+        Assert.Equal(expectedWord + 1, mask.Length);
+        for (int i = 0; i < mask.Length; i++)
+        {
+            Assert.Equal(i == expectedWord ? expectedBits : 0UL, mask[i]);
+        }
+    }
+
+    [Fact]
+    public void BuildAffinityMask_WhenCoreIsNegative_Throws()
+        => _ = Assert.Throws<ArgumentOutOfRangeException>(() => TaskManager.BUILD_AFFINITY_MASK(-1));
+
+    [Fact]
+    public async Task ScheduleWorker_WithOSPriorityAndProcessorAffinity_RunsWorkPinnedToThatCore()
+    {
+        using TaskManager manager = this.CreateManager();
+        TaskCompletionSource<string?> ran = TaskManagerTestHost.CreateCompletionSource<string?>();
+
+        _ = manager.ScheduleWorker(
+            "worker.affinity",
+            "group-affinity",
+            (_, _) =>
+            {
+                // The work starts on the dedicated thread whose affinity was just set.
+                _ = ran.TrySetResult(OperatingSystem.IsLinux() ? ReadAllowedCpus() : null);
+                return ValueTask.CompletedTask;
+            },
+            new WorkerOptions
+            {
+                OSPriority = ThreadPriority.Normal,
+                ProcessorAffinity = 0,
+                RetainFor = TimeSpan.Zero
+            });
+
+        string? allowedCpus = await ran.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.Equal("0", allowedCpus);
+        }
+
+        static string? ReadAllowedCpus()
+        {
+            foreach (string line in System.IO.File.ReadLines("/proc/thread-self/status"))
+            {
+                if (line.StartsWith("Cpus_allowed_list:", StringComparison.Ordinal))
+                {
+                    return line["Cpus_allowed_list:".Length..].Trim();
+                }
+            }
+
+            return null;
+        }
+    }
+
     private sealed class PlainWorker : IWorker
     {
         public ValueTask ExecuteAsync(IWorkerContext context, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;

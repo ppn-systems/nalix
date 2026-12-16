@@ -18,13 +18,16 @@ public partial class TaskManager
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void SET_THREAD_AFFINITY(int coreIndex, string workerName)
     {
+        // SetThreadAffinityMask takes one pointer-sized mask (the thread's processor group): a shift past its width
+        // would wrap around and pin the thread to a low core, so a core it cannot name is skipped.
         int processorCount = System.Environment.ProcessorCount;
-        if (coreIndex < 0 || coreIndex >= processorCount)
+        int coreLimit = OperatingSystem.IsWindows() ? Math.Min(processorCount, IntPtr.Size * 8) : processorCount;
+        if (coreIndex < 0 || coreIndex >= coreLimit)
         {
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Dispatcher,
-                    new DiagnosticLog("FW.TaskManager:Internal", $"affinity-skip name={workerName} core={coreIndex} max={processorCount}"));
+                    new DiagnosticLog("FW.TaskManager:Internal", $"affinity-skip name={workerName} core={coreIndex} max={coreLimit}"));
             }
             return;
         }
@@ -54,9 +57,10 @@ public partial class TaskManager
             }
             else if (OperatingSystem.IsLinux())
             {
-                // sched_setaffinity expects the mask passed by reference, size in bytes.
-                ulong mask = 1UL << coreIndex;
-                int result = sched_setaffinity(0, sizeof(ulong), ref mask);
+                // sched_setaffinity takes a CPU set of any length in bytes; a single 64-bit word would wrap
+                // core 64 and above around to a low core.
+                ulong[] mask = BUILD_AFFINITY_MASK(coreIndex);
+                int result = sched_setaffinity(0, (nuint)(mask.Length * sizeof(ulong)), mask);
 
                 if (result != 0)
                 {
@@ -92,6 +96,20 @@ public partial class TaskManager
         }
     }
 
+    /// <summary>
+    /// Builds a CPU set that holds only <paramref name="coreIndex"/>: one bit per core, 64 cores per word.
+    /// </summary>
+    /// <param name="coreIndex">The zero-based core index; must not be negative.</param>
+    /// <returns>The CPU set words, just long enough to hold the core's bit.</returns>
+    internal static ulong[] BUILD_AFFINITY_MASK(int coreIndex)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(coreIndex);
+
+        ulong[] mask = new ulong[(coreIndex >> 6) + 1];
+        mask[coreIndex >> 6] = 1UL << (coreIndex & 63);
+        return mask;
+    }
+
     // Windows P/Invoke
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial nint SetThreadAffinityMask(nint hThread, nint dwThreadAffinityMask);
@@ -101,5 +119,5 @@ public partial class TaskManager
 
     // Linux P/Invoke
     [LibraryImport("libc", SetLastError = true)]
-    private static partial int sched_setaffinity(int pid, nuint cpusetsize, ref ulong mask);
+    private static partial int sched_setaffinity(int pid, nuint cpusetsize, [In] ulong[] mask);
 }
