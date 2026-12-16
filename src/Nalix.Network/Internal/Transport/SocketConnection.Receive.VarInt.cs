@@ -79,6 +79,13 @@ internal sealed partial class SocketConnection
                     // 3. We have the full frame. Dispatch it.
                     this.PROCESS_VARINT_FRAME_FROM_BUFFER(consumed + varIntBytesRead, payloadLen);
 
+                    if (!this.IS_CURRENT_GENERATION(generation))
+                    {
+                        // An inline frame processor closed the connection, and DISPOSE returned this instance to the
+                        // pool on this thread. Nothing below may touch it any more.
+                        return;
+                    }
+
                     consumed += totalFrameSize;
                     parsedAtLeastOne = true;
                 }
