@@ -82,8 +82,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.CANCEL_RECEIVE_ONCE();
-                this.INVOKE_CLOSE_ONCE();
+                this.ON_SYNC_WRITE_FAILED();
                 return result;
             }
 
@@ -142,8 +141,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.CANCEL_RECEIVE_ONCE();
-                this.INVOKE_CLOSE_ONCE();
+                this.ON_SYNC_WRITE_FAILED();
                 return result;
             }
 
