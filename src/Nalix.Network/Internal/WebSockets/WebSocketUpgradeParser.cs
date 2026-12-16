@@ -9,7 +9,8 @@ using Nalix.Environment.Hashing;
 namespace Nalix.Network.Internal.WebSockets;
 
 /// <summary>
-/// Zero-allocation parser for HTTP/1.1 WebSocket upgrade and minimal HTTP requests.
+/// Zero-allocation parser for HTTP/1.1 WebSocket upgrade and minimal HTTP requests (a repeated
+/// <c>Sec-WebSocket-Protocol</c> field is the one case that allocates, to join its values).
 /// </summary>
 internal static class WebSocketUpgradeParser
 {
@@ -136,6 +137,7 @@ internal static class WebSocketUpgradeParser
         ReadOnlySpan<byte> secWebSocketKey = default;
         ReadOnlySpan<byte> origin = default;
         ReadOnlySpan<byte> subProtocol = default;
+        bool subProtocolJoined = false;
         ReadOnlySpan<byte> contentType = default;
         ReadOnlySpan<byte> cfConnectingIp = default;
         ReadOnlySpan<byte> xRealIp = default;
@@ -223,7 +225,17 @@ internal static class WebSocketUpgradeParser
             }
             else if (lowerKey.SequenceEqual(SecWebSocketProtocolKey[..^1]))
             {
-                subProtocol = value;
+                // RFC 6455 §11.3.4: the field may appear more than once, which means the same as one field
+                // listing every value. The first repeat joins this and every later line in one pass.
+                if (subProtocol.IsEmpty)
+                {
+                    subProtocol = value;
+                }
+                else if (!subProtocolJoined && !value.IsEmpty)
+                {
+                    subProtocol = JoinRepeatedField(subProtocol, headersSpan, SecWebSocketProtocolKey[..^1]);
+                    subProtocolJoined = true;
+                }
             }
             else if (lowerKey.SequenceEqual(CfConnectingIpKey[..^1]))
             {
@@ -439,6 +451,63 @@ internal static class WebSocketUpgradeParser
             }
         }
 
+        return false;
+    }
+
+    /// <summary>
+    /// Joins <paramref name="first"/> with the non-empty values of every <paramref name="lowerKey"/> field in
+    /// <paramref name="remaining"/>, separated by <c>", "</c>. The only allocation of the parser, made when a client
+    /// repeats the field.
+    /// </summary>
+    private static byte[] JoinRepeatedField(ReadOnlySpan<byte> first, ReadOnlySpan<byte> remaining, ReadOnlySpan<byte> lowerKey)
+    {
+        int length = first.Length;
+        ReadOnlySpan<byte> rest = remaining;
+        while (TryReadNextFieldValue(ref rest, lowerKey, out ReadOnlySpan<byte> value))
+        {
+            length += 2 + value.Length;
+        }
+
+        byte[] joined = new byte[length];
+        first.CopyTo(joined);
+        int offset = first.Length;
+
+        rest = remaining;
+        while (TryReadNextFieldValue(ref rest, lowerKey, out ReadOnlySpan<byte> value))
+        {
+            joined[offset++] = (byte)',';
+            joined[offset++] = (byte)' ';
+            value.CopyTo(joined.AsSpan(offset));
+            offset += value.Length;
+        }
+
+        return joined;
+    }
+
+    /// <summary>
+    /// Advances <paramref name="source"/> past the next header line named <paramref name="lowerKey"/> (compared
+    /// ignoring case) whose trimmed value is not empty.
+    /// </summary>
+    private static bool TryReadNextFieldValue(ref ReadOnlySpan<byte> source, ReadOnlySpan<byte> lowerKey, out ReadOnlySpan<byte> value)
+    {
+        while (!source.IsEmpty)
+        {
+            int lineEnd = source.IndexOf(Crlf);
+            ReadOnlySpan<byte> line = lineEnd >= 0 ? source[..lineEnd] : source;
+            source = lineEnd >= 0 ? source[(lineEnd + 2)..] : default;
+
+            int colonIndex = line.IndexOf((byte)':');
+            if (System.Text.Ascii.EqualsIgnoreCase(line[..Math.Max(colonIndex, 0)], lowerKey))
+            {
+                value = TrimSpace(line[(colonIndex + 1)..]);
+                if (!value.IsEmpty)
+                {
+                    return true;
+                }
+            }
+        }
+
+        value = default;
         return false;
     }
 
