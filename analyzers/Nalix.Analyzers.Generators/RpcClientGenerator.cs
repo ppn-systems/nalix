@@ -146,6 +146,22 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
+        // A generic interface (or one nested in a generic type) has no closed type to register a client factory
+        // for, and a client emitted for it would refer to unbound type parameters, so it is reported and skipped.
+        IncrementalValuesProvider<(string Name, Location Location)> genericRpcServices = context.SyntaxProvider
+            .ForAttributeWithMetadataName(
+                KnownNames.RpcServiceAttributeMetadataName,
+                predicate: static (node, _) => node is InterfaceDeclarationSyntax,
+                transform: static (ctx, _) => ((INamedTypeSymbol)ctx.TargetSymbol).IsGenericType
+                    ? (Name: ctx.TargetSymbol.ToDisplayString(), Location: ctx.TargetSymbol.Locations[0])
+                    : (Name: null!, Location: null!))
+            .Where(static g => g.Name is not null);
+
+        context.RegisterSourceOutput(genericRpcServices, static (spc, generic) => spc.ReportDiagnostic(Diagnostic.Create(
+            GeneratorDiagnosticDescriptors.RpcServiceGenericInterfaceNotSupported,
+            generic.Location,
+            generic.Name)));
+
         IncrementalValuesProvider<RpcServiceModel> rpcServiceDeclarations = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 KnownNames.RpcServiceAttributeMetadataName,
@@ -158,7 +174,7 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
 
     private static RpcServiceModel GetRpcServiceModel(GeneratorAttributeSyntaxContext context)
     {
-        if (context.TargetSymbol is not INamedTypeSymbol symbol)
+        if (context.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsGenericType)
         {
             return default;
         }

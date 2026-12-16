@@ -280,6 +280,58 @@ public sealed class RpcClientGeneratorTests
     }
 
     [Fact]
+    public void Generate_GenericRpcServiceInterface_ReportsNalix069AndEmitsNoClient()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.Abstractions.Networking.Packets;
+
+            namespace GenHarness.Rpc.Generic;
+
+            public sealed class GenReq : Nalix.Codec.DataFrames.PacketBase<GenReq>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0551;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            [RpcService]
+            public interface IGenericService<TRequest> where TRequest : IPacket
+            {
+                ValueTask SendAsync(TRequest request);
+            }
+
+            public static class Contracts<TTag>
+            {
+                [RpcService]
+                public interface INestedService
+                {
+                    ValueTask SendAsync(GenReq request);
+                }
+            }
+
+            [RpcService]
+            public interface IClosedService : IGenericService<GenReq>
+            {
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Microsoft.CodeAnalysis.Diagnostic[] nalix069 = [.. result.GeneratorDiagnostics.Where(static d => d.Id == "NALIX069")];
+        Assert.Equal(2, nalix069.Length);
+        Assert.Equal(result.GeneratorDiagnostics.Length, nalix069.Length);
+        Assert.All(nalix069, static d => Assert.True(d.Location.IsInSource));
+        Assert.Contains(nalix069, static d => d.GetMessage().Contains("'GenHarness.Rpc.Generic.IGenericService<TRequest>'"));
+        Assert.Contains(nalix069, static d => d.GetMessage().Contains("'GenHarness.Rpc.Generic.Contracts<TTag>.INestedService'"));
+
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
+        Assert.Contains("class ClosedService_RpcClient : global::GenHarness.Rpc.Generic.IClosedService", generated.Text);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Fact]
     public void Generate_InterfaceWithoutRpcServiceAttribute_EmitsNothing()
     {
         const string source = """
