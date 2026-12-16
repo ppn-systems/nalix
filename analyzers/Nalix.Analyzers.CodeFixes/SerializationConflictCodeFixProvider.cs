@@ -18,6 +18,7 @@ public sealed class SerializationConflictCodeFixProvider : CodeFixProvider
 {
     private const string Title = "Remove [SerializeOrder(...)]";
     private const string EquivalenceKey = "Nalix.Serialization.SerializeOrder.Remove";
+    private const string SerializeOrderAttributeMetadataName = "Nalix.Abstractions.Serialization.SerializeOrderAttribute";
 
     public override ImmutableArray<string> FixableDiagnosticIds => ["NALIX015"];
 
@@ -51,28 +52,26 @@ public sealed class SerializationConflictCodeFixProvider : CodeFixProvider
     private static async Task<Document> RemoveSerializeOrderAsync(Document document, MemberDeclarationSyntax member, CancellationToken cancellationToken)
     {
         DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
+        INamedTypeSymbol? serializeOrderAttribute = editor.SemanticModel.Compilation.GetTypeByMetadataName(SerializeOrderAttributeMetadataName);
+        if (serializeOrderAttribute is null)
+        {
+            return document;
+        }
 
+        // Match by the bound attribute type, so [SerializeOrderAttribute(...)], qualified and aliased spellings are
+        // removed too, and an unrelated attribute that is only named SerializeOrder is kept.
         foreach (AttributeListSyntax list in member.AttributeLists)
         {
             foreach (AttributeSyntax attribute in list.Attributes)
             {
-                if (GetAttributeName(attribute) == "SerializeOrder")
+                if (SymbolEqualityComparer.Default.Equals(
+                        editor.SemanticModel.GetSymbolInfo(attribute, cancellationToken).Symbol?.ContainingType,
+                        serializeOrderAttribute))
                 {
                     editor.RemoveNode(attribute);
                 }
             }
         }
         return editor.GetChangedDocument();
-    }
-
-    private static string GetAttributeName(AttributeSyntax attribute)
-    {
-        return attribute.Name switch
-        {
-            IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
-            QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
-            AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name.Identifier.ValueText,
-            _ => attribute.Name.ToString()
-        };
     }
 }
