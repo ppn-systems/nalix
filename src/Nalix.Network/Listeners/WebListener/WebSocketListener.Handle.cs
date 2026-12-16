@@ -311,7 +311,7 @@ public abstract partial class WebSocketListenerBase
                 return;
             }
             this.Metrics.RECORD_ERROR();
-            this.SEND_STATIC_RESPONSE(state, args, NotFoundResponse);
+            this.SEND_STATIC_RESPONSE(state, args, result.HasUnsupportedVersion ? UpgradeRequiredResponse : NotFoundResponse);
             return;
         }
 
