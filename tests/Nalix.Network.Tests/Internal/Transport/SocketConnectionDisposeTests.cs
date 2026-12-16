@@ -3,10 +3,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Moq;
@@ -127,6 +129,46 @@ public sealed class SocketConnectionDisposeTests : IDisposable
         instance.Generation.Should().NotBe(generation, "once the send ends, the disposed instance must be returned to the pool");
         ReadFlag(instance, "_closeSignaled").Should().Be(0, "the next connection that rents the instance must still get its close callback");
         ReadFlag(instance, "_cancelSignaled").Should().Be(0, "the next connection that rents the instance must still receive");
+    }
+
+    [Fact]
+    public async Task Dispose_AfterUnwrapWithPendingReceive_KeepsReceiveBufferUntilReceiveEnds()
+    {
+        (Socket server, Socket client) = CreatePair();
+
+        Mock<IConnection> owner = new();
+        _ = owner.Setup(o => o.NetworkEndpoint).Returns(new Mock<INetworkEndpoint>().Object);
+
+        SocketConnection instance = new();
+        instance.Initialize(server, owner.Object);
+
+        // No data has arrived, so the loop leaves a receive posted on the socket.
+        instance.BeginReceive();
+        Task receiveLoop = instance.ReceiveLoopTask!;
+        receiveLoop.IsCompleted.Should().BeFalse();
+
+        // The detached socket stays open, so nothing aborts that receive.
+        Socket detached = instance.Unwrap();
+        int generation = instance.Generation;
+        byte[] receiveBuffer = (byte[])typeof(SocketConnection)
+            .GetField("_buffer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!;
+
+        Stopwatch elapsed = Stopwatch.StartNew();
+        instance.Dispose();
+        elapsed.Stop();
+
+        elapsed.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2), "Dispose must not wait for a receive that only the new owner's peer can end");
+        typeof(SocketConnection).GetField("_buffer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)
+            .Should().BeSameAs(receiveBuffer, "the kernel may still write into the buffer of the posted receive, so it must not go back to the pool");
+        instance.Generation.Should().Be(generation, "the instance must stay out of the pool while its receive is still posted");
+
+        // The peer's bytes end the posted receive; only then may the instance be released.
+        _ = client.Send(new byte[] { 1, 2, 3, 4 });
+        await receiveLoop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        SpinWait.SpinUntil(() => instance.Generation != generation, TimeSpan.FromSeconds(10))
+            .Should().BeTrue("once the receive loop ends, the disposed instance must be returned to the pool");
+        detached.Connected.Should().BeTrue("disposing the connection must not close the detached socket");
     }
 
     private static int ReadFlag(SocketConnection instance, string name)

@@ -962,6 +962,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         // DISPOSE holds a send count for its whole duration. An admitted send that finishes while DISPOSE is still
         // running must not return the instance to the pool; only this method's final EXIT_SEND can do that.
         _ = Interlocked.Increment(ref _sendsInFlight);
+        bool deferReceiveRelease = false;
 
         if (disposing)
         {
@@ -1043,9 +1044,20 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                 this.OBSERVE_RECEIVE_LOOP_SHUTDOWN(receiveLoopTask);
             }
 
+            // A detached socket stays open, so a receive posted on it ends only when the new owner's peer sends or
+            // closes, and the kernel writes into the receive buffer until then. Keep the buffer, the context and the
+            // instance until the loop ends instead of waiting for it here and recycling a buffer still in use.
+            deferReceiveRelease = receiveLoopTask is { IsCompleted: false } && Volatile.Read(ref _socketDetached) != 0;
+            if (deferReceiveRelease)
+            {
+                _ = Interlocked.Increment(ref _sendsInFlight);
+                _ = receiveLoopTask!.ContinueWith(static (_, state) => ((SocketConnection)state!).RELEASE_RECEIVE_AFTER_LOOP(),
+                    this, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+
             // 3. Return the pooled receive context only after the socket can no
             //    longer use it.
-            if (_recvCtx is not null)
+            if (_recvCtx is not null && !deferReceiveRelease)
             {
                 // Always dispose/return context. PooledSocketReceiveContext.Dispose()
                 // contains defensive wait logic to ensure kernel marks SAEA as idle.
@@ -1080,10 +1092,13 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         //    IMPORTANT: We move this OUTSIDE the 'if (disposing)' block to ensure
         //    the pooled buffer is returned even if the connection object is leaked
         //    and GC'd without an explicit Dispose() call.
-        byte[]? bufToReturn = Interlocked.Exchange(ref _buffer, null!);
-        if (bufToReturn is not null)
+        if (!deferReceiveRelease)
         {
-            BufferLease.ByteArrayPool.Return(bufToReturn);
+            byte[]? bufToReturn = Interlocked.Exchange(ref _buffer, null!);
+            if (bufToReturn is not null)
+            {
+                BufferLease.ByteArrayPool.Return(bufToReturn);
+            }
         }
 
 #if DEBUG
@@ -1094,6 +1109,28 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
 #endif
 
         // Releases the count taken above. The instance is returned here if no send is still in flight.
+        this.EXIT_SEND();
+    }
+
+    /// <summary>
+    /// Releases what <see cref="DISPOSE"/> kept for the receive loop of a detached socket, once that loop has ended.
+    /// </summary>
+    private void RELEASE_RECEIVE_AFTER_LOOP()
+    {
+        PooledSocketReceiveContext? recvCtx = Interlocked.Exchange(ref _recvCtx, null!);
+        if (recvCtx is not null)
+        {
+            recvCtx.Dispose();
+            s_pool.Return(recvCtx);
+        }
+
+        byte[]? bufToReturn = Interlocked.Exchange(ref _buffer, null!);
+        if (bufToReturn is not null)
+        {
+            BufferLease.ByteArrayPool.Return(bufToReturn);
+        }
+
+        // Releases the count DISPOSE took for the loop; the instance goes back to the pool here.
         this.EXIT_SEND();
     }
 
