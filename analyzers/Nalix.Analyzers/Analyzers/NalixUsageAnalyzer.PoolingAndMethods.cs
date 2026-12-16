@@ -357,9 +357,9 @@ public sealed partial class NalixUsageAnalyzer
             return;
         }
 
+        // The canonical handler takes IPacketContext<T>, whose Packet is typed T just like PacketContext<T>.Packet.
         if (methodSymbol.Parameters[0].Type is not INamedTypeSymbol firstParamType
-            || !firstParamType.IsGenericType
-            || !IsSymbol(firstParamType.ConstructedFrom, symbols.PacketContextType)
+            || !IsPacketContext(firstParamType, symbols)
             || firstParamType.TypeArguments.Length != 1)
         {
             return;
