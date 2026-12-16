@@ -217,6 +217,14 @@ internal sealed class DiagnosticChannel :
             return;
         }
 
+        // A bare string payload (e.g. the packet type name of Packet.Malformed) is the message itself; reading it
+        // through reflection would hit its indexer.
+        if (value.Value is string text)
+        {
+            _logger.Log(level, default, null, "{Message}", $"[{GetCategory(value.Key)}] {text}");
+            return;
+        }
+
         Type type = value.Value.GetType();
         ObjectAccessor accessor = s_accessors.GetOrAdd(type, t => new ObjectAccessor(t));
 
@@ -314,6 +322,12 @@ internal sealed class DiagnosticChannel :
 
             foreach (System.Reflection.PropertyInfo p in props)
             {
+                // An indexer cannot be read without arguments: GetValue would throw.
+                if (p.GetIndexParameters().Length > 0)
+                {
+                    continue;
+                }
+
                 if ((p.Name == "Message" || p.Name == "Action") && p.PropertyType == typeof(string))
                 {
                     MessageProperty ??= p;
