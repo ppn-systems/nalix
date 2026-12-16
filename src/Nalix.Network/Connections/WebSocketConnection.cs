@@ -541,6 +541,13 @@ public sealed partial class WebSocketConnection :
 
         this.IdleTimeoutMs = newTimeoutMs;
 
+        // Only reschedule a connection the wheel is tracking. One that was never registered (its listener has
+        // idle timeouts disabled) or has already closed must not be put into the wheel by a timeout change.
+        if (!this.IsRegisteredInWheel)
+        {
+            return;
+        }
+
         _timingWheel.Unregister(this);
         _timingWheel.Register(this);
     }
