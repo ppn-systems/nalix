@@ -37,6 +37,26 @@ internal sealed partial class SocketConnection
             throw new ArgumentException("Data must not be empty.", nameof(data));
         }
 
+        // Holds a send count until the write's result has been acted on, as SendAsync does. A Dispose that runs once
+        // the write lock is released must not return the instance to the pool while this send can still signal close
+        // or raise the sent callback: those would reach the connection that rents the instance next.
+        if (!this.ENTER_SEND(generation))
+        {
+            return SendResult.SessionClosed;
+        }
+
+        try
+        {
+            return this.SEND_ADMITTED(data, generation, sendTimeoutMs);
+        }
+        finally
+        {
+            this.EXIT_SEND();
+        }
+    }
+
+    private SendResult SEND_ADMITTED(ReadOnlySpan<byte> data, int generation, int sendTimeoutMs)
+    {
         if (_framing == TransportFraming.VarIntLengthPrefixed)
         {
             return this.SEND_VARINT(data, generation, sendTimeoutMs);
@@ -60,6 +80,17 @@ internal sealed partial class SocketConnection
         int totalLength = (int)totalLengthLong;
 
         return this.SEND_SAFE(data, totalLength, generation, sendTimeoutMs);
+    }
+
+    /// <summary>Test seam: invoked after a synchronous write failed and released the write lock, before the session is closed.</summary>
+    internal static Action<SocketConnection>? s_afterSyncWriteFailedHook;
+
+    /// <summary>Closes the session after a synchronous write failed. Called after the write lock is released.</summary>
+    private void ON_SYNC_WRITE_FAILED()
+    {
+        s_afterSyncWriteFailedHook?.Invoke(this);
+        this.CANCEL_RECEIVE_ONCE();
+        this.INVOKE_CLOSE_ONCE();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -132,8 +163,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.CANCEL_RECEIVE_ONCE();
-                this.INVOKE_CLOSE_ONCE();
+                this.ON_SYNC_WRITE_FAILED();
                 return result;
             }
 
@@ -200,8 +230,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.CANCEL_RECEIVE_ONCE();
-                this.INVOKE_CLOSE_ONCE();
+                this.ON_SYNC_WRITE_FAILED();
                 return result;
             }
 
@@ -674,8 +703,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.CANCEL_RECEIVE_ONCE();
-                this.INVOKE_CLOSE_ONCE();
+                this.ON_SYNC_WRITE_FAILED();
             }
             return result;
         }

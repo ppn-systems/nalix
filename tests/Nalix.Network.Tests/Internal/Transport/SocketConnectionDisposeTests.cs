@@ -6,8 +6,11 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Moq;
+using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Network.Connections;
 using Nalix.Network.Internal.Transport;
@@ -29,6 +32,7 @@ public sealed class SocketConnectionDisposeTests : IDisposable
     public void Dispose()
     {
         SocketConnection.s_afterShutdownHook = null;
+        SocketConnection.s_afterSyncWriteFailedHook = null;
 
         foreach (IDisposable resource in _resources)
         {
@@ -86,6 +90,47 @@ public sealed class SocketConnectionDisposeTests : IDisposable
         instance!.Generation.Should().NotBe(generationDuringDispose,
             "once DISPOSE finishes, the instance must be returned to the pool");
     }
+
+    [Fact]
+    public void Send_WhenDisposedAfterFailedWriteReleasesLock_DoesNotReturnInstanceBeforeSendEnds()
+    {
+        (Socket server, Socket _) = CreatePair();
+
+        // A write on a socket shut down for sending fails, so the send takes its close path.
+        server.Shutdown(SocketShutdown.Send);
+
+        Mock<IConnection> owner = new();
+        _ = owner.Setup(o => o.NetworkEndpoint).Returns(new Mock<INetworkEndpoint>().Object);
+
+        SocketConnection instance = new();
+        instance.Initialize(server, owner.Object);
+        int generation = instance.Generation;
+
+        int generationAfterDispose = 0;
+        SocketConnection.s_afterSyncWriteFailedHook = socket =>
+        {
+            if (!ReferenceEquals(socket, instance))
+            {
+                return;
+            }
+
+            // Another thread closes the connection once the failed write has released the write lock.
+            socket.Dispose();
+            generationAfterDispose = socket.Generation;
+        };
+
+        SocketConnection.SendResult result = instance.Send(new byte[] { 1, 2, 3 }, generation);
+
+        result.Should().Be(SocketConnection.SendResult.Aborted);
+        generationAfterDispose.Should().Be(generation,
+            "the instance must not be returned to the pool while the failed send is still closing its session");
+        instance.Generation.Should().NotBe(generation, "once the send ends, the disposed instance must be returned to the pool");
+        ReadFlag(instance, "_closeSignaled").Should().Be(0, "the next connection that rents the instance must still get its close callback");
+        ReadFlag(instance, "_cancelSignaled").Should().Be(0, "the next connection that rents the instance must still receive");
+    }
+
+    private static int ReadFlag(SocketConnection instance, string name)
+        => (int)typeof(SocketConnection).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!;
 
     private (Socket Server, Socket Client) CreatePair()
     {
