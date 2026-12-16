@@ -5,8 +5,11 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Threading.Tasks.Sources;
 using FluentAssertions;
+using Nalix.Abstractions.Middleware;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Primitives;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
 using Nalix.Runtime.Middleware.Standard;
@@ -90,6 +93,109 @@ public sealed class PacketDispatchOptionsTimeoutLifetimeTests
     }
 
     /// <summary>
+    /// When the dispatch token is cancelled while the handler is still running, the dispatch stops waiting and the
+    /// packet the handler returns later is never sent. It must still be released, as a sent response would be.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerReturnsAfterCancellation_ReleasesReturnedPacket()
+    {
+        PacketDispatchOptions<IPacket> options = new();
+        TaskCompletionSource<object?> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PacketHandler<IPacket> slow = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, _) => new ValueTask<object?>(result.Task));
+
+        DisposeCountingPacket response = new();
+        FakeConnection connection = new();
+        using CancellationTokenSource cts = new();
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                slow, new TestPacket(), connection, encryptedOnWire: false, cts.Token).AsTask();
+
+            await cts.CancelAsync();
+            result.SetResult(response);
+
+            Func<Task> act = () => dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await act.Should().ThrowAsync<OperationCanceledException>();
+
+            response.DisposeCount.Should().Be(1, "a response the dispatch abandoned must not leak");
+            connection.FakeTcp.SentMessages.Should().BeEmpty();
+        }
+        finally
+        {
+            result.TrySetResult(null);
+            connection.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The context owns and releases the request packet, so a handler that returns its own request after the
+    /// dispatch stopped waiting must not have that packet released a second time.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerReturnsRequestAfterCancellation_ReleasesRequestOnce()
+    {
+        PacketDispatchOptions<IPacket> options = new();
+        TaskCompletionSource<object?> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PacketHandler<IPacket> slow = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, _) => new ValueTask<object?>(result.Task));
+
+        DisposeCountingPacket request = new();
+        FakeConnection connection = new();
+        using CancellationTokenSource cts = new();
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                slow, request, connection, encryptedOnWire: false, cts.Token).AsTask();
+
+            await cts.CancelAsync();
+            result.SetResult(request);
+
+            Func<Task> act = () => dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await act.Should().ThrowAsync<OperationCanceledException>();
+
+            request.DisposeCount.Should().Be(1);
+        }
+        finally
+        {
+            result.TrySetResult(null);
+            connection.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerReturnsNonDisposableAfterCancellation_CompletesDispatch(bool returnsNull)
+    {
+        PacketDispatchOptions<IPacket> options = new();
+        TaskCompletionSource<object?> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PacketHandler<IPacket> slow = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, _) => new ValueTask<object?>(result.Task));
+
+        FakeConnection connection = new();
+        using CancellationTokenSource cts = new();
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                slow, new TestPacket(), connection, encryptedOnWire: false, cts.Token).AsTask();
+
+            await cts.CancelAsync();
+            result.SetResult(returnsNull ? null : new TestPacket());
+
+            Func<Task> act = () => dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await act.Should().ThrowAsync<OperationCanceledException>();
+
+            connection.FakeTcp.SentMessages.Should().BeEmpty();
+        }
+        finally
+        {
+            result.TrySetResult(null);
+            connection.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Same lifetime rule when the timeout fires while the handler is still in its synchronous part: the whole
     /// pipeline can then finish synchronously (timeout caught, directive sent inline) while the handler's task is
     /// still pending, and the context must still wait for that task.
@@ -154,5 +260,121 @@ public sealed class PacketDispatchOptionsTimeoutLifetimeTests
             connA.Dispose();
             connB.Dispose();
         }
+    }
+
+    /// <summary>
+    /// If the handler transitions to completed-success right after <c>ExecuteTerminalHandler</c> checks
+    /// <c>IsCompletedSuccessfully</c> and the token is cancelled before <c>AwaitHandlerResultAsync</c> reads
+    /// <c>pending.Result</c>, the completed response must still be disposed.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerCompletesRightAsTokenCancels_ReleasesReturnedPacket()
+    {
+        PacketDispatchOptions<IPacket> options = new();
+        DisposeCountingPacket response = new();
+        FakeConnection connection = new();
+        using CancellationTokenSource cts = new();
+        FlippingValueTaskSource source = new(response, cts);
+
+        PacketHandler<IPacket> handler = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, _) => new ValueTask<object?>(source, 0));
+
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                handler, new TestPacket(), connection, encryptedOnWire: false, cts.Token).AsTask();
+
+            Func<Task> act = () => dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await act.Should().ThrowAsync<OperationCanceledException>();
+
+            response.DisposeCount.Should().Be(1, "a fast-path result abandoned on cancellation must not leak");
+            connection.FakeTcp.SentMessages.Should().BeEmpty();
+        }
+        finally
+        {
+            connection.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// When <c>SkipOutbound</c> is set (e.g. by middleware or void/Task handler shapes), the dispatcher does
+    /// not own outbound packet results and must not dispose a packet returned after cancellation.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenSkipOutboundIsSetAndHandlerReturnsAfterCancellation_DoesNotDisposeReturnedPacket()
+    {
+        PacketDispatchOptions<IPacket> options = new PacketDispatchOptions<IPacket>()
+            .WithMiddleware(new SkipOutboundMiddleware());
+
+        TaskCompletionSource<object?> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PacketHandler<IPacket> slow = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, _) => new ValueTask<object?>(result.Task));
+
+        DisposeCountingPacket response = new();
+        FakeConnection connection = new();
+        using CancellationTokenSource cts = new();
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                slow, new TestPacket(), connection, encryptedOnWire: false, cts.Token).AsTask();
+
+            await cts.CancelAsync();
+            result.SetResult(response);
+
+            Func<Task> act = () => dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await act.Should().ThrowAsync<OperationCanceledException>();
+
+            response.DisposeCount.Should().Be(0);
+            connection.FakeTcp.SentMessages.Should().BeEmpty();
+        }
+        finally
+        {
+            result.TrySetResult(null);
+            connection.Dispose();
+        }
+    }
+
+    private sealed class SkipOutboundMiddleware : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            ((PacketContext<IPacket>)context).SkipOutbound = true;
+            return next(context.CancellationToken);
+        }
+    }
+
+    private sealed class FlippingValueTaskSource(object? result, CancellationTokenSource cts) : IValueTaskSource<object?>
+    {
+        private int _statusCalls;
+
+        public object? GetResult(short token) => result;
+
+        public ValueTaskSourceStatus GetStatus(short token)
+        {
+            int call = Interlocked.Increment(ref _statusCalls);
+            if (call == 1)
+            {
+                return ValueTaskSourceStatus.Pending;
+            }
+
+            cts.Cancel();
+            return ValueTaskSourceStatus.Succeeded;
+        }
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
+        {
+        }
+    }
+
+    private sealed class DisposeCountingPacket : IPacket, IDisposable
+    {
+        private int _disposeCount;
+
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+        public int Length => 0;
+        public PacketHeader Header { get; set; }
+        public byte[] Serialize() => [];
+        public int Serialize(Span<byte> buffer) => 0;
+        public void Dispose() => _ = Interlocked.Increment(ref _disposeCount);
     }
 }
