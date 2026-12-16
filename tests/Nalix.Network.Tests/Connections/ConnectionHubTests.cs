@@ -48,6 +48,53 @@ public sealed class ConnectionHubTests
     }
 
     [Fact]
+    public async Task GetConnection_WithSerializedId_ReturnsRegisteredConnection()
+    {
+        using ConnectionHub hub = new();
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync();
+        using Connection connection = new(scope.ServerSocket, s_testOpCodeExtractor);
+        hub.RegisterConnection(connection);
+
+        byte[] id = new byte[sizeof(ulong)];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(id, connection.ConnectionId);
+
+        hub.GetConnection(id).Should().BeSameAs(connection);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    [InlineData(7)]
+    public async Task GetConnection_WithSerializedIdShorterThanEightBytes_ReturnsNull(int length)
+    {
+        using ConnectionHub hub = new();
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync();
+        using Connection connection = new(scope.ServerSocket, s_testOpCodeExtractor);
+        hub.RegisterConnection(connection);
+
+        byte[] id = new byte[sizeof(ulong)];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(id, connection.ConnectionId);
+
+        hub.GetConnection(id.AsSpan(0, length)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetConnection_WithSerializedIdLongerThanEightBytes_ReturnsNull()
+    {
+        using ConnectionHub hub = new();
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync();
+        using Connection connection = new(scope.ServerSocket, s_testOpCodeExtractor);
+        hub.RegisterConnection(connection);
+
+        // The first eight bytes are this connection's id, but a 16-byte identifier is not that id.
+        byte[] id = new byte[16];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(id, connection.ConnectionId);
+        id[8] = 0x5A;
+
+        hub.GetConnection(id).Should().BeNull();
+    }
+
+    [Fact]
     public async Task RegisterConnection_WhenAlreadyRegistered_KeepsOwnerHub()
     {
         using ConnectionHub hub = new();

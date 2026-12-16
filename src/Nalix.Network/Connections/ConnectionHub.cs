@@ -194,6 +194,13 @@ public sealed partial class ConnectionHub : IConnectionHub
     [return: MaybeNull]
     public IConnection? GetConnection(ReadOnlySpan<byte> id)
     {
+        // A serialized identifier is exactly 8 bytes: anything else names no connection. Reading a shorter span
+        // threw, and a longer one was matched on its first 8 bytes alone.
+        if (id.Length != sizeof(ulong))
+        {
+            return null;
+        }
+
         ulong key = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(id);
         return _registry.GetConnection(key);
     }
