@@ -32,6 +32,12 @@ public static partial class SessionHandlers
     private static ISessionService s_sessionService = null!;
 
     /// <summary>
+    /// Domain-separation label prefixed to the message of the session resume RESPONSE proof.
+    /// Must match <c>ResumeResponseProofLabel</c> in <c>Nalix.SDK.Transport.Extensions.ResumeExtensions</c>.
+    /// </summary>
+    private static ReadOnlySpan<byte> ResumeResponseProofLabel => "nalix.resume.response"u8;
+
+    /// <summary>
     /// Handles a session resume request and restores the connection state when the token is valid.
     /// </summary>
     /// <param name="context">The typed packet context for the incoming session signal.</param>
@@ -111,9 +117,13 @@ public static partial class SessionHandlers
 
         ulong newToken = connection.ConnectionId;
 
-        Span<byte> responseMessageBytes = stackalloc byte[16];
-        BinaryPrimitives.WriteUInt64LittleEndian(responseMessageBytes, newToken);
-        BinaryPrimitives.WriteInt64LittleEndian(responseMessageBytes[8..], Clock.UnixSecondsNow() / 30);
+        // The response proof is HMAC-Keccak256(Secret, label || NewToken || TimeWindow). The label keeps it apart from
+        // a request proof, so a client's own request proof cannot be reflected back to it as a resume response.
+        ReadOnlySpan<byte> label = ResumeResponseProofLabel;
+        Span<byte> responseMessageBytes = stackalloc byte[ResumeResponseProofLabel.Length + 16];
+        label.CopyTo(responseMessageBytes);
+        BinaryPrimitives.WriteUInt64LittleEndian(responseMessageBytes[label.Length..], newToken);
+        BinaryPrimitives.WriteInt64LittleEndian(responseMessageBytes[(label.Length + 8)..], Clock.UnixSecondsNow() / 30);
         Span<byte> responseProofBytes = stackalloc byte[32];
         HmacKeccak256.Compute(session.Snapshot.Secret.AsSpan(), responseMessageBytes, responseProofBytes);
 
@@ -126,8 +136,8 @@ public static partial class SessionHandlers
             proof: new Bytes32(responseProofBytes),
             flags: packet.Flags);
 
-        // The response proof has the same form as a request proof for the new token, so it must not be readable
-        // on the wire. The client already holds the restored session key and decrypts the response with it.
+        // The response proof is a MAC over the new token, so it must not be readable on the wire either.
+        // The client already holds the restored session key and decrypts the response with it.
         await context.Sender.SendAsync(ack, forceEncrypt: true).ConfigureAwait(false);
     }
 

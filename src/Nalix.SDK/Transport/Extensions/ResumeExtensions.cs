@@ -22,6 +22,12 @@ namespace Nalix.SDK.Transport.Extensions;
 public static class ResumeExtensions
 {
     /// <summary>
+    /// Domain-separation label prefixed to the message of the session resume RESPONSE proof.
+    /// Must match <c>ResumeResponseProofLabel</c> in <c>Nalix.Runtime.Handlers.SessionHandlers</c>.
+    /// </summary>
+    private static ReadOnlySpan<byte> ResumeResponseProofLabel => "nalix.resume.response"u8;
+
+    /// <summary>
     /// Attempts to resume the existing session state on an already connected TCP session.
     /// </summary>
     /// <param name="session">The connected TCP session to resume.</param>
@@ -82,15 +88,20 @@ public static class ResumeExtensions
                 return response.Reason;
             }
 
-            Span<byte> responseMessageBytes = stackalloc byte[16];
-            BinaryPrimitives.WriteUInt64LittleEndian(responseMessageBytes, response.SessionToken);
+            // The response proof is HMAC-Keccak256(Secret, label || NewToken || TimeWindow). The label keeps it apart
+            // from a request proof, which would otherwise be a valid response proof for a response echoing the same token.
+            ReadOnlySpan<byte> label = ResumeResponseProofLabel;
+            Span<byte> responseMessageBytes = stackalloc byte[ResumeResponseProofLabel.Length + 16];
+            label.CopyTo(responseMessageBytes);
+            BinaryPrimitives.WriteUInt64LittleEndian(responseMessageBytes[label.Length..], response.SessionToken);
+            Span<byte> windowBytes = responseMessageBytes[(label.Length + 8)..];
             Span<byte> expectedResponseProofBytes = stackalloc byte[Bytes32.Size];
             long currentWindow = Clock.UnixSecondsNow() / 30;
             bool proofValid = false;
 
             for (long w = currentWindow - 1; w <= currentWindow + 1; w++)
             {
-                BinaryPrimitives.WriteInt64LittleEndian(responseMessageBytes[8..], w);
+                BinaryPrimitives.WriteInt64LittleEndian(windowBytes, w);
                 HmacKeccak256.Compute(session.State.Secret.AsSpan(), responseMessageBytes, expectedResponseProofBytes);
 
                 if (response.Proof == new Bytes32(expectedResponseProofBytes))

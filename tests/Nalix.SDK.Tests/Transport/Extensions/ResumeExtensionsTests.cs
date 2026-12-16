@@ -318,14 +318,69 @@ TestEnvironment.SetupCertificate();
     [Fact]
     public async Task ResumeSessionAsync_WhenResponseProofUsesAdjacentTimeWindow_AcceptsResponse()
     {
-        using System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        ulong token = Snowflake.NewId(SnowflakeType.Session).ToUInt64();
+        Bytes32 secret = FakeServerSecret(0x55);
+
+        (ProtocolReason reason, SessionState state) = await ResumeAgainstFakeServerAsync(secret, token, _ =>
+        {
+            ulong newToken = token + 1;
+            long prevWindow = (Nalix.Environment.Time.Clock.UnixSecondsNow() / 30) - 1;
+            return (newToken, ResumeProofs.Response(secret, newToken, prevWindow));
+        });
+
+        Assert.Equal(ProtocolReason.NONE, reason);
+        Assert.Equal(token + 1, state.SessionToken);
+        Assert.True(state.EncryptionEnabled);
+    }
+
+    [Fact]
+    public async Task ResumeSessionAsync_WhenResponseReflectsRequestProof_RejectsResponse()
+    {
+        ulong token = Snowflake.NewId(SnowflakeType.Session).ToUInt64();
+        Bytes32 secret = FakeServerSecret(0x66);
+
+        // An on-path attacker drops the request and answers with its own token and proof, in plaintext.
+        (ProtocolReason reason, SessionState state) = await ResumeAgainstFakeServerAsync(
+            secret, token, request => (request.SessionToken, request.Proof));
+
+        Assert.Equal(ProtocolReason.NETWORK_ERROR, reason);
+        Assert.Equal(token, state.SessionToken);
+        Assert.False(state.EncryptionEnabled);
+    }
+
+    [Fact]
+    public async Task ResumeSessionAsync_WhenResponseProofLacksDirectionLabel_RejectsResponse()
+    {
+        ulong token = Snowflake.NewId(SnowflakeType.Session).ToUInt64();
+        Bytes32 secret = FakeServerSecret(0x77);
+
+        // A proof in the request form for a new token is not a response proof, whichever window it uses.
+        (ProtocolReason reason, SessionState state) = await ResumeAgainstFakeServerAsync(secret, token, _ =>
+        {
+            ulong newToken = token + 1;
+            return (newToken, ResumeProofs.Request(secret, newToken, Nalix.Environment.Time.Clock.UnixSecondsNow() / 30));
+        });
+
+        Assert.Equal(ProtocolReason.NETWORK_ERROR, reason);
+        Assert.Equal(token, state.SessionToken);
+        Assert.False(state.EncryptionEnabled);
+    }
+
+    private static Bytes32 FakeServerSecret(byte first)
+    {
+        byte[] secretBytes = new byte[32];
+        secretBytes[0] = first;
+        return new Bytes32(secretBytes);
+    }
+
+    // Runs ResumeSessionAsync against a raw socket that reads the plaintext request and answers with one
+    // plaintext RESPONSE (Reason = NONE) whose token and proof come from respond.
+    private static async Task<(ProtocolReason Reason, SessionState State)> ResumeAgainstFakeServerAsync(
+        Bytes32 secret, ulong token, Func<SessionResume, (ulong Token, Bytes32 Proof)> respond)
+    {
+        using System.Net.Sockets.TcpListener listener = new(IPAddress.Loopback, 0);
         listener.Start();
         ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
-
-        ulong token = Snowflake.NewId(SnowflakeType.Session).ToUInt64();
-        byte[] secretBytes = new byte[32];
-        secretBytes[0] = 0x55;
-        Bytes32 secret = new(secretBytes);
 
         Task serverTask = Task.Run(async () =>
         {
@@ -338,16 +393,11 @@ TestEnvironment.SetupCertificate();
             byte[] reqBytes = new byte[reqLen - 2];
             await stream.ReadExactlyAsync(reqBytes);
 
-            ulong newToken = token + 1;
-            long prevWindow = (Nalix.Environment.Time.Clock.UnixSecondsNow() / 30) - 1;
-            byte[] msg = new byte[16];
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(msg, newToken);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(msg.AsSpan(8), prevWindow);
-            byte[] proof = new byte[32];
-            Nalix.Codec.Security.Hashing.HmacKeccak256.Compute(secret.AsSpan(), msg, proof);
+            using SessionResume request = SessionResume.Deserialize(reqBytes);
+            (ulong responseToken, Bytes32 proof) = respond(request);
 
             using SessionResume ack = new();
-            ack.Initialize(SessionResumeStage.RESPONSE, newToken, ProtocolReason.NONE, new Bytes32(proof));
+            ack.Initialize(SessionResumeStage.RESPONSE, responseToken, ProtocolReason.NONE, proof);
             byte[] body = ack.Serialize();
             byte[] framed = new byte[2 + body.Length];
             System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(framed, (ushort)framed.Length);
@@ -373,8 +423,9 @@ TestEnvironment.SetupCertificate();
 #pragma warning restore CS0612
 
         await serverTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        Assert.Equal(ProtocolReason.NONE, reason);
+        return (reason, session.State);
     }
+
     public class RobustIntegrationTestProtocol : IntegrationTestProtocol
     {
         private readonly IConnectionHub _hub;

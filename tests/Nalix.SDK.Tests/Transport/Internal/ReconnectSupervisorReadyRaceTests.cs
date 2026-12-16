@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers.Binary;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
@@ -9,10 +8,10 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.ProtocolFrames;
-using Nalix.Codec.Security.Hashing;
 using Nalix.Environment.Memory;
 using Nalix.Environment.Time;
 using Nalix.SDK.Options;
+using Nalix.SDK.Tests.TestSupport;
 using Nalix.SDK.Transport;
 
 namespace Nalix.SDK.Tests.Transport.Internal;
@@ -167,15 +166,10 @@ public sealed class ReconnectSupervisorReadyRaceTests : IDisposable
 
         private void RespondToResume()
         {
-            Span<byte> message = stackalloc byte[16];
-            BinaryPrimitives.WriteUInt64LittleEndian(message, this.State.SessionToken);
-            BinaryPrimitives.WriteInt64LittleEndian(message[8..], Clock.UnixSecondsNow() / 30);
-
-            Span<byte> proof = stackalloc byte[Bytes32.Size];
-            HmacKeccak256.Compute(this.State.Secret.AsSpan(), message, proof);
+            Bytes32 proof = ResumeProofs.Response(this.State.Secret, this.State.SessionToken, Clock.UnixSecondsNow() / 30);
 
             using SessionResume response = new();
-            response.Initialize(SessionResumeStage.RESPONSE, this.State.SessionToken, ProtocolReason.NONE, new Bytes32(proof));
+            response.Initialize(SessionResumeStage.RESPONSE, this.State.SessionToken, ProtocolReason.NONE, proof);
 
             byte[] data = response.Serialize();
             using BufferLease lease = BufferLease.CopyFrom(data);
