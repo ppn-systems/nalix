@@ -50,12 +50,16 @@ public abstract partial class WebSocketListenerBase
             return new AcceptResult(AcceptConnectionResult.Failed, null);
         }
 
+        if (!this.BeginWebSocketHandshake(socket, null, null, 0, 0))
+        {
+            // The caller returns the context for every result other than Pending/Accepted.
+            // Returning it here as well put the same instance in the pool twice.
+            return new AcceptResult(AcceptConnectionResult.RejectedByLimiter, null);
+        }
+
         // Return context to pool since we don't need it for WS handshake
         ObjectPoolManager.Shared.Return(context);
-
-        return this.BeginWebSocketHandshake(socket, null, null, 0, 0)
-            ? new AcceptResult(AcceptConnectionResult.Pending, null)
-            : new AcceptResult(AcceptConnectionResult.RejectedByLimiter, null);
+        return new AcceptResult(AcceptConnectionResult.Pending, null);
     }
 
     [DebuggerStepThrough]
