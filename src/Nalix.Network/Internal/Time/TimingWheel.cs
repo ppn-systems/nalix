@@ -779,7 +779,17 @@ internal sealed class TimingWheel : IActivatable
                         long nowMs = Clock.UnixMillisecondsNow();
                         long idleMs = nowMs - connection.LastPingTime;
                         long idleRemainingMs = connection.IdleTimeoutMs - idleMs;
-                        long handshakeRemainingMs = this.HandshakeRemainingMs(connection, nowMs);
+                        long handshakeRemainingMs;
+                        try
+                        {
+                            handshakeRemainingMs = this.HandshakeRemainingMs(connection, nowMs);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // The connection closed while being checked (its attributes are gone): release it as
+                            // timed out, instead of the exception ending the loop and every other connection's timeouts.
+                            handshakeRemainingMs = 0;
+                        }
 
                         if (idleRemainingMs <= 0 || handshakeRemainingMs <= 0)
                         {
