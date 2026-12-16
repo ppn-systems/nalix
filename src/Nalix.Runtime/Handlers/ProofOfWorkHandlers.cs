@@ -46,12 +46,15 @@ public static class ProofOfWorkHandlers
         ProofOfWorkProof p = context.Packet;
         long currentTime = System.Environment.TickCount64;
 
-        // Validate difficulty and timestamp bounds safely without signed subtraction overflow
+        // Validate difficulty and timestamp bounds safely without signed subtraction overflow. A challenge stays
+        // valid for 30 s, so one issued while the server asked for less work must not satisfy the gate after the
+        // required difficulty has been raised (e.g. under attack).
         if (p.Difficulty == 0 ||
             p.Difficulty > 32 ||
             p.TimestampTicks <= 0 ||
             currentTime < p.TimestampTicks - 5000 ||
-            currentTime - p.TimestampTicks > 30000)
+            currentTime - p.TimestampTicks > 30000 ||
+            p.Difficulty < SystemControlHandlers.GetRequiredPowDifficulty())
         {
             context.Connection.Disconnect(ProtocolReason.POW_INVALID.ToString());
             return;

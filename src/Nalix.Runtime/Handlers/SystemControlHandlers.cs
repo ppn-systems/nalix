@@ -139,14 +139,7 @@ public static partial class SystemControlHandlers
             return default;
         }
 
-        byte diff = 12; // Fallback
-
-        if (s_powPolicy is not null)
-        {
-            // The policy may report 0 (AdaptivePowMinDifficulty = 0 under normal load), but the proof handler
-            // rejects difficulty 0, so a client answering this challenge would be disconnected. Issue at least 1.
-            diff = Math.Max((byte)1, s_powPolicy.CurrentDifficulty);
-        }
+        byte diff = GetRequiredPowDifficulty();
 
         long ts = System.Environment.TickCount64; // Using ticks as simple timestamp
         (Bytes32 nonce, Bytes32 mac) = ProofOfWork.CreateChallenge(diff, context.Connection.ConnectionId, ts);
@@ -165,6 +158,23 @@ public static partial class SystemControlHandlers
             lease.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Gets the Proof-of-Work difficulty the server currently requires: the difficulty a new challenge is
+    /// issued at, and the minimum difficulty an answered challenge must carry to be accepted.
+    /// </summary>
+    internal static byte GetRequiredPowDifficulty()
+    {
+        IProofOfWorkPolicy? policy = s_powPolicy;
+        if (policy is null)
+        {
+            return 12; // Fallback
+        }
+
+        // The policy may report 0 (AdaptivePowMinDifficulty = 0 under normal load), but the proof handler
+        // rejects difficulty 0, so a client answering this challenge would be disconnected. Require at least 1.
+        return Math.Max((byte)1, policy.CurrentDifficulty);
     }
 
     private static ValueTask HandleCipherUpdate(IPacketContext<Control> context, Control packet)

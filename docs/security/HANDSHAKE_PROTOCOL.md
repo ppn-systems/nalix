@@ -219,7 +219,7 @@ sequenceDiagram
     S->>C: [plain] POW_CHALLENGE(nonce, diff, ts, mac)
     Note over C: Solve Keccak256(nonce || diff || ts || solution)<br/>for >= diff leading zero bits
     C->>S: [plain] POW_PROOF(nonce, diff, ts, mac, solution)
-    Note over S: Check diff in [1..32], ts in [-5s..+30s],<br/>FixedTimeEquals(mac), HasLeadingZeroBits<br/>Elevate connection.Level = POW_VERIFIED
+    Note over S: Check diff in [1..32] and >= currently required diff,<br/>ts in [-5s..+30s], FixedTimeEquals(mac), HasLeadingZeroBits<br/>Elevate connection.Level = POW_VERIFIED
     C->>S: [plain] SESSION_INIT(C_epk, C_nonce)
 ```
 
