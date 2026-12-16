@@ -54,6 +54,37 @@ public sealed class DatagramSessionDispatchTests
     }
 
     [Fact]
+    public async Task ConnectAsync_OverLiveSession_FailsInFlightRequestWithoutRaisingOnDisconnected()
+    {
+        // ConnectAsync tears the current engine down without raising OnDisconnected; a request still waiting on
+        // that engine can never be answered and must fail now, as on a TCP or WebSocket session, not time out.
+        using Nalix.SDK.Tests.TestSupport.FakeSession stream = new(false);
+        using DatagramSession session = new(stream);
+        int disconnects = 0;
+        session.OnDisconnected += (_, _) => Interlocked.Increment(ref disconnects);
+
+#pragma warning disable CA2000 // Teardown disposes the socket it takes over.
+        System.Net.Sockets.Socket live = new(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+#pragma warning restore CA2000
+        typeof(DatagramSession).GetField("_socket", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, live);
+
+        ValueTask<Nalix.Codec.ProtocolFrames.Control> pending = Nalix.SDK.Transport.Internal.PacketAwaiter.AwaitAsync<Nalix.Codec.ProtocolFrames.Control>(
+            session,
+            static _ => true,
+            timeoutMs: 0,
+            sendAsync: static _ => Task.CompletedTask,
+            TestContext.Current.CancellationToken);
+
+        // The stream is not connected, so the ticket request fails after the old engine was torn down.
+        _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(
+            () => session.ConnectAsync(ct: TestContext.Current.CancellationToken));
+
+        _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(
+            () => pending.AsTask().WaitAsync(s_timeout, TestContext.Current.CancellationToken));
+        Assert.Equal(0, Volatile.Read(ref disconnects));
+    }
+
+    [Fact]
     public void SupportsAutoReconnect_OnDatagramSession_ReturnsFalse()
     {
         using Nalix.SDK.Tests.TestSupport.FakeSession stream = new Nalix.SDK.Tests.TestSupport.FakeSession(true);
