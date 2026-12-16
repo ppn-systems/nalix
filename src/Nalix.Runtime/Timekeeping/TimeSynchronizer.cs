@@ -97,9 +97,10 @@ public sealed class TimeSynchronizer : IDisposable, IActivatable
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         set
         {
-            if (value <= TimeSpan.Zero)
+            // PeriodicTimer only takes 1 ms to 0xFFFFFFFE ms; anything else would kill the loop on start.
+            if ((long)value.TotalMilliseconds is < 1 or > 0xFFFFFFFE)
             {
-                throw new ArgumentOutOfRangeException(nameof(value), "Period must be positive.");
+                throw new ArgumentOutOfRangeException(nameof(value), "Period must be between 1 ms and 0xFFFFFFFE ms.");
             }
 
             field = value;

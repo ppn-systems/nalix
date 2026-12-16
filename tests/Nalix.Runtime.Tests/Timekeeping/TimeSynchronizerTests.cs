@@ -80,6 +80,32 @@ public sealed class TimeSynchronizerTests : IDisposable
         Assert.Equal(TimeSpan.FromMilliseconds(100), _synchronizer.Period);
     }
 
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(0.999)]
+    public void Period_WhenBelowOneMillisecond_ThrowsArgumentOutOfRangeException(double milliseconds)
+    {
+        // PeriodicTimer rejects these, which used to stop the loop silently on the next Activate.
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => _synchronizer.Period = TimeSpan.FromMilliseconds(milliseconds));
+        Assert.Equal(TimeSynchronizer.DefaultPeriod, _synchronizer.Period);
+    }
+
+    [Fact]
+    public void Period_WhenAbovePeriodicTimerMaximum_ThrowsArgumentOutOfRangeException()
+    {
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => _synchronizer.Period = TimeSpan.FromMilliseconds(0xFFFFFFFFL));
+    }
+
+    [Fact]
+    public void Period_AtPeriodicTimerLimits_IsAccepted()
+    {
+        _synchronizer.Period = TimeSpan.FromMilliseconds(0xFFFFFFFEL);
+        Assert.Equal(TimeSpan.FromMilliseconds(0xFFFFFFFEL), _synchronizer.Period);
+
+        _synchronizer.Period = TimeSpan.FromMilliseconds(1);
+        Assert.Equal(TimeSpan.FromMilliseconds(1), _synchronizer.Period);
+    }
+
     [Fact]
     public async Task Activate_AfterQuickDeactivateWhilePreviousLoopIsStillExiting_StaysRunning()
     {
