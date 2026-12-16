@@ -550,4 +550,65 @@ public static class Setup
 
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX004");
     }
+
+    [Fact]
+    public async Task Analyze_RedundantInterfaceContextPacketCast_ReportsNalix055()
+    {
+        // IPacketContext<T> is the canonical handler parameter, and its Packet is already typed T.
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[PacketHandler]
+public sealed class ControllerA
+{
+    [PacketOpcode(0x1247)]
+    [PacketPermission]
+    public void Handle(IPacketContext<DemoPacket> context)
+    {
+        _ = (DemoPacket)context.Packet;
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX055");
+    }
+
+    [Fact]
+    public async Task Analyze_InterfaceContextPacketCastToOtherType_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[PacketHandler]
+public sealed class ControllerA
+{
+    [PacketOpcode(0x1248)]
+    [PacketPermission]
+    public void Handle(IPacketContext<DemoPacket> context)
+    {
+        _ = (IPacket)context.Packet;
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
 }
