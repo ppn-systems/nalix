@@ -44,6 +44,23 @@ public sealed class HandshakeExtensionsProofOfWorkTests
             "HandshakeAsync did not finish within ConnectTimeoutMillis (500 ms): the proof-of-work solver ignored the timeout.");
     }
 
+    [Fact]
+    public async Task HandshakeAsync_WhenProofOfWorkOutlastsConnectTimeout_ThrowsTimeoutException()
+    {
+        if (!PacketRegistry.IsBuilt)
+        {
+            PacketRegistry.Build();
+        }
+
+        using PowDemandingSession session = new();
+        session.Options.ServerPublicKey = new string('0', 64);
+        session.Options.ConnectTimeoutMillis = 300;
+
+        // The caller never cancels: the solver stopping at ConnectTimeoutMillis is a timeout, not a cancellation.
+        _ = await Assert.ThrowsAsync<TimeoutException>(() => Task.Run(() => session.HandshakeAsync().AsTask()))
+            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
     /// <summary>
     /// Replies to the client's <see cref="SessionInit"/> with POW_REQUIRED and, when asked for the PoW
     /// challenge, returns a challenge with difficulty 40. Replies echo the request's SequenceId.

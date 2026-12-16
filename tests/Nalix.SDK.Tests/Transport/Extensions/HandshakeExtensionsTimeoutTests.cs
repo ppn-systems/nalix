@@ -27,4 +27,17 @@ public sealed class HandshakeExtensionsTimeoutTests
         await caller.CancelAsync();
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handshake);
     }
+
+    [Fact]
+    public async Task HandshakeAsync_WhenServerSilentPastConnectTimeout_ThrowsTimeoutException()
+    {
+        using RaisableFakeSession session = new();
+        session.EnsureRegistry();
+        session.Options.ServerPublicKey = new string('0', 64);
+        session.Options.ConnectTimeoutMillis = 200;
+
+        // The caller never cancels: running out of ConnectTimeoutMillis is a timeout, not a cancellation.
+        _ = await Assert.ThrowsAsync<TimeoutException>(() => session.HandshakeAsync().AsTask())
+            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
 }
