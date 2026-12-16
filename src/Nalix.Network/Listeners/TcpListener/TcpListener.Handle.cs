@@ -381,7 +381,7 @@ public abstract partial class TcpListenerBase
     ///   </item>
     ///   <item>
     ///     <see cref="NetworkException"/> — a rate-limited or limiter-rejected connection;
-    ///     the loop pauses for 10 ms and continues.
+    ///     the loop continues without pausing.
     ///   </item>
     ///   <item>
     ///     <see cref="SocketException"/> with an ignorable error code
@@ -459,13 +459,16 @@ public abstract partial class TcpListenerBase
                     break;
 
                 case AcceptConnectionResult.RejectedByLimiter:
+                    // No pause: the rejection is about that peer (ban, per-IP quota, untrusted proxy), and its socket
+                    // is already closed. Pausing here would let one rejected peer slow accepts for every other client.
+                    break;
+
                 case AcceptConnectionResult.ProcessChannelFull:
                     if (cancellationToken.IsCancellationRequested || this.State != ListenerState.RUNNING)
                     {
                         break;
                     }
-                    // Rate-limited or limiter rejects -> short delay and then try again.
-                    // WHY 10ms: Enough for the limiter to "cool down" but not too long -> responsive.
+                    // The consumer is behind -> short delay so it can drain before the next accept.
                     // WHY CancellationToken.None: This delay must be completed completely (without interruptions).
                     await Task.Delay(10, CancellationToken.None).ConfigureAwait(false);
                     break;
