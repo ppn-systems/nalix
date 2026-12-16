@@ -66,4 +66,91 @@ public sealed class SystemControlHandlersPowDifficultyTests
             s_policyField.SetValue(null, original);
         }
     }
+
+    [Fact]
+    public async Task HandleAsync_ProofBelowCurrentlyRequiredDifficulty_DisconnectsWithoutVerifying()
+    {
+        IProofOfWorkPolicy policy = Substitute.For<IProofOfWorkPolicy>();
+        _ = policy.CurrentDifficulty.Returns((byte)1);
+
+        object? original = s_policyField.GetValue(null);
+        s_policyField.SetValue(null, policy);
+        try
+        {
+            using FakeConnection connection = new() { IdleTimeoutMs = 15_000 };
+
+            Control powReq = new();
+            powReq.Initialize(ControlType.POW_REQUEST, sequenceId: 1);
+            using (PacketContext<Control> requestContext = PacketContextFactory.Create(powReq, connection, encryptedOnWire: false))
+            {
+                await SystemControlHandlers.HandleAsync(requestContext);
+            }
+
+            connection.FakeTcp.SentMessages.Should().ContainSingle();
+            using ProofOfWorkChallenge challenge = ProofOfWorkChallenge.Deserialize(connection.FakeTcp.SentMessages[0]);
+            challenge.Difficulty.Should().Be(1);
+
+            Bytes32 nonce = challenge.Nonce;
+            long solution = ProofOfWorkSolver.SolveChallenge(nonce.AsSpan(), challenge.Difficulty, challenge.TimestampTicks);
+
+            // The server raises the required difficulty while the cheap challenge is still inside its validity window.
+            _ = policy.CurrentDifficulty.Returns((byte)20);
+
+            ProofOfWorkProof proof = new();
+            proof.Initialize(challenge.Nonce, challenge.Difficulty, challenge.TimestampTicks, challenge.Mac, solution);
+            using (PacketContext<ProofOfWorkProof> proofContext = PacketContextFactory.Create(proof, connection))
+            {
+                ProofOfWorkHandlers.HandleAsync(proofContext);
+            }
+
+            connection.Disconnected.Should().BeTrue("a challenge issued below the difficulty the server now requires must not pass the gate");
+            connection.Level.Should().NotBe(PermissionLevel.POW_VERIFIED);
+        }
+        finally
+        {
+            s_policyField.SetValue(null, original);
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_ProofAboveCurrentlyRequiredDifficulty_IsAccepted()
+    {
+        IProofOfWorkPolicy policy = Substitute.For<IProofOfWorkPolicy>();
+        _ = policy.CurrentDifficulty.Returns((byte)4);
+
+        object? original = s_policyField.GetValue(null);
+        s_policyField.SetValue(null, policy);
+        try
+        {
+            using FakeConnection connection = new() { IdleTimeoutMs = 15_000 };
+
+            Control powReq = new();
+            powReq.Initialize(ControlType.POW_REQUEST, sequenceId: 1);
+            using (PacketContext<Control> requestContext = PacketContextFactory.Create(powReq, connection, encryptedOnWire: false))
+            {
+                await SystemControlHandlers.HandleAsync(requestContext);
+            }
+
+            using ProofOfWorkChallenge challenge = ProofOfWorkChallenge.Deserialize(connection.FakeTcp.SentMessages[0]);
+            Bytes32 nonce = challenge.Nonce;
+            long solution = ProofOfWorkSolver.SolveChallenge(nonce.AsSpan(), challenge.Difficulty, challenge.TimestampTicks);
+
+            // Load drops while the client is solving: the harder answer still satisfies the lower requirement.
+            _ = policy.CurrentDifficulty.Returns((byte)0);
+
+            ProofOfWorkProof proof = new();
+            proof.Initialize(challenge.Nonce, challenge.Difficulty, challenge.TimestampTicks, challenge.Mac, solution);
+            using (PacketContext<ProofOfWorkProof> proofContext = PacketContextFactory.Create(proof, connection))
+            {
+                ProofOfWorkHandlers.HandleAsync(proofContext);
+            }
+
+            connection.Disconnected.Should().BeFalse();
+            connection.Level.Should().Be(PermissionLevel.POW_VERIFIED);
+        }
+        finally
+        {
+            s_policyField.SetValue(null, original);
+        }
+    }
 }
