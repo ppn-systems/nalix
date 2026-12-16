@@ -27,6 +27,12 @@ internal sealed class ConnectionRegistry
     // (a datagram session follows its client across NAT rebindings), so removal must use this address.
     private readonly ConcurrentDictionary<ulong, string> _indexedAddress;
 
+    // Serializes adding to an address bucket against dropping that bucket once it is empty. Without it, an add
+    // can land in a bucket that a concurrent removal has just unlinked, hiding a live connection from lookups.
+    private readonly Lock[] _endpointLocks;
+
+    private const int EndpointLockCount = 64;
+
     private int _count;
     private static readonly System.Buffers.ArrayPool<IConnection> s_connectionPool = System.Buffers.ArrayPool<IConnection>.Shared;
 
@@ -49,6 +55,11 @@ internal sealed class ConnectionRegistry
         _shards = new ConcurrentDictionary<ulong, IConnection>[_shardCount];
         _endpointIndex = new ConcurrentDictionary<string, ConcurrentDictionary<ulong, IConnection>>(StringComparer.Ordinal);
         _indexedAddress = new ConcurrentDictionary<ulong, string>();
+        _endpointLocks = new Lock[EndpointLockCount];
+        for (int i = 0; i < EndpointLockCount; i++)
+        {
+            _endpointLocks[i] = new Lock();
+        }
 
         for (int i = 0; i < _shardCount; i++)
         {
@@ -228,11 +239,14 @@ internal sealed class ConnectionRegistry
         string address = connection.NetworkEndpoint.Address;
         _indexedAddress[connectionKey] = address;
 
-        ConcurrentDictionary<ulong, IConnection> endpointConnections = _endpointIndex.GetOrAdd(
-            address,
-            static _ => new ConcurrentDictionary<ulong, IConnection>());
+        lock (this.GetEndpointLock(address))
+        {
+            ConcurrentDictionary<ulong, IConnection> endpointConnections = _endpointIndex.GetOrAdd(
+                address,
+                static _ => new ConcurrentDictionary<ulong, IConnection>());
 
-        endpointConnections[connectionKey] = connection;
+            endpointConnections[connectionKey] = connection;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -243,15 +257,22 @@ internal sealed class ConnectionRegistry
             address = connection.NetworkEndpoint.Address;
         }
 
-        if (!_endpointIndex.TryGetValue(address, out ConcurrentDictionary<ulong, IConnection>? endpointConnections))
+        lock (this.GetEndpointLock(address))
         {
-            return;
-        }
+            if (!_endpointIndex.TryGetValue(address, out ConcurrentDictionary<ulong, IConnection>? endpointConnections))
+            {
+                return;
+            }
 
-        _ = endpointConnections.TryRemove(connectionKey, out _);
-        if (endpointConnections.IsEmpty)
-        {
-            _ = _endpointIndex.TryRemove(new KeyValuePair<string, ConcurrentDictionary<ulong, IConnection>>(address, endpointConnections));
+            _ = endpointConnections.TryRemove(connectionKey, out _);
+            if (endpointConnections.IsEmpty)
+            {
+                _ = _endpointIndex.TryRemove(new KeyValuePair<string, ConcurrentDictionary<ulong, IConnection>>(address, endpointConnections));
+            }
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Lock GetEndpointLock(string address)
+        => _endpointLocks[(StringComparer.Ordinal.GetHashCode(address) & int.MaxValue) % EndpointLockCount];
 }
