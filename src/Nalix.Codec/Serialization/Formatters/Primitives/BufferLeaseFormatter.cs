@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Serialization;
 using Nalix.Codec.Extensions;
 using Nalix.Codec.Serialization.Internal;
@@ -33,6 +34,14 @@ internal sealed class BufferLeaseFormatter : IFormatter<BufferLease?>
         }
 
         System.ReadOnlySpan<byte> bytes = value.Span;
+
+        // The reader refuses a payload longer than the array limit, so refuse to write one it cannot read back.
+        if (bytes.Length > SerializationStaticOptions.Instance.MaxArrayLength)
+        {
+            throw new SerializationFailureException(
+                $"The buffer lease length {bytes.Length} exceeds the allowed limit of {SerializationStaticOptions.Instance.MaxArrayLength} (Config: Serialization.MaxArrayLength).");
+        }
+
         writer.Write(bytes.Length);
         if (bytes.Length == 0)
         {
@@ -48,7 +57,9 @@ internal sealed class BufferLeaseFormatter : IFormatter<BufferLease?>
     public BufferLease? Deserialize(ref DataReader reader)
     {
         int length = reader.ReadInt32();
-        if (length < 0)
+
+        // Only the sentinel means null; any other negative length is malformed and is rejected below.
+        if (length == SerializerBounds.Null || reader.IsFailed)
         {
             return null;
         }
