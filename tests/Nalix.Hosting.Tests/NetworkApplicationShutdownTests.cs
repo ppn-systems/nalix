@@ -35,7 +35,14 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
     {
         public int DisposeCalls;
         public bool ThrowOnDeactivate;
-        public void Activate(CancellationToken cancellationToken = default) { }
+        public bool ThrowOnActivate;
+        public void Activate(CancellationToken cancellationToken = default)
+        {
+            if (this.ThrowOnActivate)
+            {
+                throw new InvalidOperationException("dispatch activate failure");
+            }
+        }
         public void Deactivate(CancellationToken cancellationToken = default)
         {
             if (this.ThrowOnDeactivate)
@@ -212,6 +219,32 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
         _ = await act.Should().ThrowAsync<InvalidOperationException>();
 
         dispatch.DisposeCalls.Should().Be(1, "CleanupPartialActivation must dispose _packetDispatch");
+    }
+
+    [Fact]
+    public async Task ActivateAsync_WhenPacketDispatchActivateThrows_DisposesDispatchAndSkipsListeners()
+    {
+        DisposablePacketDispatch dispatch = new() { ThrowOnActivate = true };
+        int listenerFactoryCalls = 0;
+
+        NetworkApplication app = new(
+            NullLogger.Instance,
+            static () => { },
+            () => dispatch,
+            [_ =>
+            {
+                listenerFactoryCalls++;
+                return new ListenerBinding(Substitute.For<IListener>(), null, null, null);
+            }]);
+
+        Func<Task> act = () => app.ActivateAsync();
+        _ = await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("dispatch activate failure");
+
+        // The application never started, so disposing it does not reach the dispatch: the failed start must.
+        await app.DisposeAsync();
+
+        dispatch.DisposeCalls.Should().Be(1, "a dispatch whose Activate throws must be disposed by the failed start");
+        listenerFactoryCalls.Should().Be(0, "no listener may be created for a dispatch that failed to start");
     }
 
     [Fact]
