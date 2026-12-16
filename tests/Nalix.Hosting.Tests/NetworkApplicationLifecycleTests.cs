@@ -2,10 +2,15 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Net.Sockets;
+using Nalix.Abstractions.Exceptions;
+using Nalix.Abstractions.Networking;
+using Nalix.Environment.Configuration;
 using Nalix.Hosting;
+using Nalix.Network.Options;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.Hosting.Tests.TestSupport;
+using NSubstitute;
 
 namespace Nalix.Hosting.Tests;
 
@@ -63,6 +68,34 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
         Task completed = await Task.WhenAny(runTask, Task.Delay(TimeSpan.FromSeconds(10)));
         Assert.Same(runTask, completed);
         await runTask.WaitAsync(TestUtils.Timeout); // Should complete without throwing (OperationCanceledException swallowed internally).
+    }
+
+    // The protocol is created before its listener; when the listener constructor throws, the protocol is not yet
+    // tracked by the application, so the failed start must dispose it.
+    [Fact]
+    public async Task ActivateAsync_WhenListenerCannotBeCreated_DisposesProtocol()
+    {
+        IProtocol protocol = Substitute.For<IProtocol>();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
+        builder.MapWebSocket<TestUtils.IntegrationTestProtocol>().OnPort((ushort)TestUtils.GetFreePort()).WithFactory(_ => protocol);
+
+        // A bearer token shorter than 16 characters makes the WebSocket listener constructor reject its options.
+        NetworkWebSocketOptions wsOptions = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        string originalToken = wsOptions.DevOpsBearerToken;
+        wsOptions.DevOpsBearerToken = "short";
+
+        try
+        {
+            using NetworkApplication app = builder.Build();
+
+            _ = await Assert.ThrowsAsync<ValidationException>(() => app.ActivateAsync().WaitAsync(TestUtils.Timeout));
+        }
+        finally
+        {
+            wsOptions.DevOpsBearerToken = originalToken;
+        }
+
+        protocol.Received(1).Dispose();
     }
 
     [Fact]
