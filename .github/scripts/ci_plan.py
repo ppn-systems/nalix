@@ -61,7 +61,7 @@ SHARDS = [
 
 # Tracked files that cannot change a build or test result. `*` also matches `/`.
 NOT_INPUT = ("*.md", "LICENSE", ".gitignore", ".claude/*", ".github/*", "assets/*", "benchmarks/*", "samples/*",
-             "context7.json", "pack.cmd", "pack.ps1", "push-nuget.ps1")
+             "scripts/*")
 # ...except these, which define the CI run itself.
 CI_FILES = (".github/workflows/ci.yml", ".github/scripts/*")
 # Added to every project by src/, tests/ and extensions/ Directory.Build.props, so no csproj names it.

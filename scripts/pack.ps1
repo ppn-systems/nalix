@@ -1,17 +1,17 @@
 # Builds and packs NuGet packages for the solution.
-# Usage: pwsh .\pack.ps1
-# Optional: pwsh .\pack.ps1 -Solution ".\src\Nalix.sln" -Configuration Release -OutDir ".\artifacts\nuget" -Pause
+# Usage: pwsh .\scripts\pack.ps1
+# Optional: pwsh .\scripts\pack.ps1 -Solution ".\src\Nalix.sln" -Configuration Release -OutDir ".\artifacts\nuget" -Pause
 
 [CmdletBinding()]
 param(
-    [string]$Solution = ".\src\Nalix.sln",
+    [string]$Solution = (Join-Path $PSScriptRoot "..\src\Nalix.sln"),
     [ValidateSet("Debug", "Release")]
     [string]$Configuration = "Release",
-    [string]$OutDir = ".\artifacts\nuget",
+    [string]$OutDir = (Join-Path $PSScriptRoot "..\artifacts\nuget"),
     [switch]$Pause
 )
 
-$certPath = ".\cert\certificate.pfx"
+$certPath = Join-Path $PSScriptRoot "..\cert\certificate.pfx"
 $certPassword = $env:NUGET_CERT_PASSWORD
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest

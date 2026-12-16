@@ -14,24 +14,24 @@ Pushes NuGet packages (.nupkg) to a NuGet feed using nuget.exe.
 - Packages exist in the artifacts folder (default: .\artifacts\nuget)
 
 .USAGE
-pwsh .\push-nuget.ps1
-pwsh .\push-nuget.ps1 -Source "https://api.nuget.org/v3/index.json"
-pwsh .\push-nuget.ps1 -WhatIf
+pwsh .\scripts\push-nuget.ps1
+pwsh .\scripts\push-nuget.ps1 -Source "https://api.nuget.org/v3/index.json"
+pwsh .\scripts\push-nuget.ps1 -WhatIf
 #>
 
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $false)]
-    [string]$PackagesDir = ".\artifacts\nuget",
+    [string]$PackagesDir = (Join-Path $PSScriptRoot "..\artifacts\nuget"),
 
     [Parameter(Mandatory = $false)]
     [string]$Source = "https://api.nuget.org/v3/index.json",
 
     [Parameter(Mandatory = $false)]
-    [string]$NuGetExe = ".\nugets\nuget.exe",
+    [string]$NuGetExe = (Join-Path $PSScriptRoot "..\nugets\nuget.exe"),
 
     [Parameter(Mandatory = $false)]
-    [string]$ApiKeyFile = ".\nugets\nuget.key",
+    [string]$ApiKeyFile = (Join-Path $PSScriptRoot "..\nugets\nuget.key"),
 
     [Parameter(Mandatory = $false)]
     [switch]$SkipDuplicates,
@@ -117,7 +117,18 @@ try {
             $args += "-SkipDuplicate"
         }
 
-        $cmdLine = "nuget.exe " + ($args | ForEach-Object {
+        $displayArgs = @(
+            "push",
+            $p.FullName,
+            "-ApiKey", "***",
+            "-Source", $Source,
+            "-NonInteractive"
+        )
+        if ($SkipDuplicates.IsPresent) {
+            $displayArgs += "-SkipDuplicate"
+        }
+
+        $cmdLine = "nuget.exe " + ($displayArgs | ForEach-Object {
                 if ($_ -match '\s') { '"' + $_ + '"' } else { $_ }
             } | Join-String -Separator " ")
 
