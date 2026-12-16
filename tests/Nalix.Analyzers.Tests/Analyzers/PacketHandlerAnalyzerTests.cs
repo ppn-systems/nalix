@@ -407,6 +407,48 @@ public sealed class ControllerB
     }
 
     [Fact]
+    public async Task Analyze_NestedControllersWithSameSimpleNameAndNoExplicitName_DoesNotReportNalix054()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+public static class Lobby
+{
+    [PacketHandler]
+    public sealed class Handlers
+    {
+        [PacketOpcode(0x1243)]
+        [PacketPermission]
+        public void Handle(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context) { }
+    }
+}
+
+public static class Match
+{
+    [PacketHandler]
+    public sealed class Handlers
+    {
+        [PacketOpcode(0x1244)]
+        [PacketPermission]
+        public void Handle(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context) { }
+    }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
+
+    [Fact]
     public async Task Analyze_RedundantContextPacketCast_ReportsNalix055()
     {
         const string source = """
