@@ -1204,10 +1204,15 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         return false;
     }
 
-    /// <summary>Whether the session <paramref name="generation"/> is still the open session of this instance.</summary>
+    /// <summary>
+    /// Whether the session <paramref name="generation"/> is still the open session of this instance. A session whose
+    /// socket was handed out by <see cref="Unwrap"/> is over for sending: the socket now carries its new owner's bytes.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool IS_CURRENT_SESSION(int generation)
-        => Volatile.Read(ref _generation) == generation && Volatile.Read(ref _disposed) == 0;
+        => Volatile.Read(ref _generation) == generation
+           && Volatile.Read(ref _disposed) == 0
+           && Volatile.Read(ref _socketDetached) == 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EXIT_SEND()
