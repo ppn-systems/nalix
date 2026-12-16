@@ -28,17 +28,20 @@ internal static class DispatchProbe
     }
 
     public static bool CanExecute(PacketHandler<IPacket> handler, IPacket packet, IConnection connection, out ProtocolReason reason)
+        => CanExecute(handler, packet, connection, encryptedOnWire: false, out reason);
+
+    public static bool CanExecute(PacketHandler<IPacket> handler, IPacket packet, IConnection connection, bool encryptedOnWire, out ProtocolReason reason)
     {
-        PacketContext<IPacket> context = CreateContext(packet, connection, handler.Metadata);
+        PacketContext<IPacket> context = CreateContext(packet, connection, handler.Metadata, encryptedOnWire);
         return handler.CanExecute(context, out reason);
     }
 
-    private static PacketContext<IPacket> CreateContext(IPacket packet, IConnection connection, PacketMetadata metadata)
+    private static PacketContext<IPacket> CreateContext(IPacket packet, IConnection connection, PacketMetadata metadata, bool encryptedOnWire)
     {
         PacketContext<IPacket> context = new();
 
         MethodInfo initialize = typeof(PacketContext<IPacket>).GetMethod("Initialize", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        initialize.Invoke(context, [packet, connection, metadata, false, false, CancellationToken.None, null]);
+        initialize.Invoke(context, [packet, connection, metadata, encryptedOnWire, false, CancellationToken.None, null]);
 
         return context;
     }
