@@ -121,9 +121,10 @@ jobs:
           curl -sSfL "https://github.com/microsoft/sbom-tool/releases/download/v${SBOM_TOOL_VERSION}/sbom-tool-linux-x64" -o sbom-tool
           echo "${SBOM_TOOL_SHA256}  sbom-tool" | sha256sum -c -
           chmod +x sbom-tool
+          rm -rf ./sbom-ext-out && mkdir -p ./sbom-ext-out
           ./sbom-tool generate \
             -b ./release_assets \
-            -bc ./build/obj \
+            -bc ./extensions \
             -pn "Nalix.Extensions" \
             -pv "$RELEASE_TAG" \
             -ps "PPN Systems" \
