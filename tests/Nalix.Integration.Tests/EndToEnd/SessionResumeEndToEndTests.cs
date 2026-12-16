@@ -8,6 +8,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Identity;
+using Nalix.Abstractions.Networking;
 using Nalix.Codec.DataFrames;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Sequencing;
@@ -104,6 +105,45 @@ public sealed class SessionResumeEndToEndTests : IDisposable
         EchoPacket response = await client.RequestAsync<EchoPacket>(
             new EchoPacket { Sequence = 5, Text = "fallback" }, s_request).AsTask().WaitAsync(s_timeout);
         Assert.Equal("FALLBACK", response.Text);
+
+        await client.DisconnectAsync().WaitAsync(s_timeout);
+    }
+
+    [Fact]
+    public async Task ResumeSessionAsync_AfterReconnect_ResumesAndKeepsExchanging()
+    {
+        ushort port = (ushort)TestPorts.Next();
+        await using NetworkApplication app = await this.StartServerAsync(port);
+        IConnectionHub hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>()!;
+
+        using TcpSession client = new(CreateOptions(port));
+        await HandshakeAndExchangeAsync(client);
+        await client.DisconnectAsync().WaitAsync(s_timeout);
+
+        // Resume the session the server saved when it saw the disconnect.
+        Stopwatch waited = Stopwatch.StartNew();
+        while (hub.Count != 0 && waited.Elapsed < s_timeout)
+        {
+            await Task.Delay(20);
+        }
+
+        await client.ConnectAsync().WaitAsync(s_timeout);
+#pragma warning disable CS0612
+        ProtocolReason reason = await client.ResumeSessionAsync().AsTask().WaitAsync(s_timeout);
+#pragma warning restore CS0612
+        Assert.Equal(ProtocolReason.NONE, reason);
+
+        int received = 0;
+        TaskCompletionSource all = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using IDisposable subscription = client.On<EchoPacket>(packet =>
+        {
+            if (Interlocked.Increment(ref received) == 3)
+            {
+                _ = all.TrySetResult();
+            }
+        });
+        await client.SendAsync(new EchoBatchRequest { Count = 3 }, encrypt: true).WaitAsync(s_timeout);
+        await all.Task.WaitAsync(s_timeout);
 
         await client.DisconnectAsync().WaitAsync(s_timeout);
     }

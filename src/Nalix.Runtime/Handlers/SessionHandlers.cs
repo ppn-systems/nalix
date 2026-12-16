@@ -120,7 +120,9 @@ public static partial class SessionHandlers
             proof: new Bytes32(responseProofBytes),
             flags: packet.Flags);
 
-        await context.Sender.SendAsync(ack).ConfigureAwait(false);
+        // The response proof has the same form as a request proof for the new token, so it must not be readable
+        // on the wire. The client already holds the restored session key and decrypts the response with it.
+        await context.Sender.SendAsync(ack, forceEncrypt: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -142,7 +144,8 @@ public static partial class SessionHandlers
 
     private static bool IsResumeProofValid(SessionEntry session, ulong sessionToken, Bytes32 proof)
     {
-        if (session.Snapshot.Secret.IsZero)
+        // The response is encrypted under the restored session, which needs a negotiated cipher suite.
+        if (session.Snapshot.Secret.IsZero || session.Snapshot.Algorithm == CipherSuiteType.None)
         {
             return false;
         }
