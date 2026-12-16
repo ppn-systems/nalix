@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using System.Composition;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
@@ -40,12 +41,12 @@ public sealed class PacketDeserializeCodeFixProvider : CodeFixProvider
             return;
         }
 
-        string typeName = typeDeclaration.Identifier.ValueText;
+        TypeSyntax packetType = CreatePacketTypeSyntax(typeDeclaration);
         bool includeNewModifier = diagnostic.Id == "NALIX012";
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: Title,
-                createChangedDocument: cancellationToken => AddDeserializeMethodAsync(context.Document, typeDeclaration, typeName, includeNewModifier, cancellationToken),
+                createChangedDocument: cancellationToken => AddDeserializeMethodAsync(context.Document, typeDeclaration, packetType, includeNewModifier, cancellationToken),
                 equivalenceKey: EquivalenceKey),
             diagnostic);
     }
@@ -53,14 +54,14 @@ public sealed class PacketDeserializeCodeFixProvider : CodeFixProvider
     private static async Task<Document> AddDeserializeMethodAsync(
         Document document,
         TypeDeclarationSyntax typeDeclaration,
-        string typeName,
+        TypeSyntax packetType,
         bool includeNewModifier,
         CancellationToken cancellationToken)
     {
         DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
 
         MethodDeclarationSyntax method = SyntaxFactory.MethodDeclaration(
-                SyntaxFactory.IdentifierName(typeName),
+                packetType,
                 SyntaxFactory.Identifier("Deserialize"))
             .AddModifiers(
                 SyntaxFactory.Token(SyntaxKind.PublicKeyword),
@@ -81,7 +82,7 @@ public sealed class PacketDeserializeCodeFixProvider : CodeFixProvider
                                 SyntaxFactory.GenericName("PacketBase")
                                     .WithTypeArgumentList(
                                         SyntaxFactory.TypeArgumentList(
-                                            SyntaxFactory.SingletonSeparatedList<TypeSyntax>(SyntaxFactory.IdentifierName(typeName)))),
+                                            SyntaxFactory.SingletonSeparatedList(packetType))),
                                 SyntaxFactory.IdentifierName("Deserialize")))
                         .WithArgumentList(
                             SyntaxFactory.ArgumentList(
@@ -105,5 +106,24 @@ public sealed class PacketDeserializeCodeFixProvider : CodeFixProvider
 
         editor.InsertMembers(typeDeclaration, typeDeclaration.Members.Count, [method]);
         return editor.GetChangedDocument();
+    }
+
+    /// <summary>
+    /// Returns the packet type as it is written inside its own declaration: a generic packet needs its type
+    /// parameters (<c>P&lt;T&gt;</c>), because the bare name <c>P</c> names no type there.
+    /// </summary>
+    private static TypeSyntax CreatePacketTypeSyntax(TypeDeclarationSyntax typeDeclaration)
+    {
+        TypeParameterListSyntax? typeParameters = typeDeclaration.TypeParameterList;
+        if (typeParameters is null || typeParameters.Parameters.Count == 0)
+        {
+            return SyntaxFactory.IdentifierName(typeDeclaration.Identifier.ValueText);
+        }
+
+        return SyntaxFactory.GenericName(typeDeclaration.Identifier.ValueText)
+            .WithTypeArgumentList(
+                SyntaxFactory.TypeArgumentList(
+                    SyntaxFactory.SeparatedList<TypeSyntax>(
+                        typeParameters.Parameters.Select(static parameter => SyntaxFactory.IdentifierName(parameter.Identifier.ValueText)))));
     }
 }
