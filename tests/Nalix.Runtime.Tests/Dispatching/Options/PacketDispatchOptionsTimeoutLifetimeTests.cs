@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Primitives;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
 using Nalix.Runtime.Middleware.Standard;
@@ -90,6 +91,109 @@ public sealed class PacketDispatchOptionsTimeoutLifetimeTests
     }
 
     /// <summary>
+    /// When the dispatch token is cancelled while the handler is still running, the dispatch stops waiting and the
+    /// packet the handler returns later is never sent. It must still be released, as a sent response would be.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerReturnsAfterCancellation_ReleasesReturnedPacket()
+    {
+        PacketDispatchOptions<IPacket> options = new();
+        TaskCompletionSource<object?> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PacketHandler<IPacket> slow = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, _) => new ValueTask<object?>(result.Task));
+
+        DisposeCountingPacket response = new();
+        FakeConnection connection = new();
+        using CancellationTokenSource cts = new();
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                slow, new TestPacket(), connection, encryptedOnWire: false, cts.Token).AsTask();
+
+            await cts.CancelAsync();
+            result.SetResult(response);
+
+            Func<Task> act = () => dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await act.Should().ThrowAsync<OperationCanceledException>();
+
+            response.DisposeCount.Should().Be(1, "a response the dispatch abandoned must not leak");
+            connection.FakeTcp.SentMessages.Should().BeEmpty();
+        }
+        finally
+        {
+            result.TrySetResult(null);
+            connection.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The context owns and releases the request packet, so a handler that returns its own request after the
+    /// dispatch stopped waiting must not have that packet released a second time.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerReturnsRequestAfterCancellation_ReleasesRequestOnce()
+    {
+        PacketDispatchOptions<IPacket> options = new();
+        TaskCompletionSource<object?> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PacketHandler<IPacket> slow = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, _) => new ValueTask<object?>(result.Task));
+
+        DisposeCountingPacket request = new();
+        FakeConnection connection = new();
+        using CancellationTokenSource cts = new();
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                slow, request, connection, encryptedOnWire: false, cts.Token).AsTask();
+
+            await cts.CancelAsync();
+            result.SetResult(request);
+
+            Func<Task> act = () => dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await act.Should().ThrowAsync<OperationCanceledException>();
+
+            request.DisposeCount.Should().Be(1);
+        }
+        finally
+        {
+            result.TrySetResult(null);
+            connection.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerReturnsNonDisposableAfterCancellation_CompletesDispatch(bool returnsNull)
+    {
+        PacketDispatchOptions<IPacket> options = new();
+        TaskCompletionSource<object?> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PacketHandler<IPacket> slow = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            (_, _) => new ValueTask<object?>(result.Task));
+
+        FakeConnection connection = new();
+        using CancellationTokenSource cts = new();
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                slow, new TestPacket(), connection, encryptedOnWire: false, cts.Token).AsTask();
+
+            await cts.CancelAsync();
+            result.SetResult(returnsNull ? null : new TestPacket());
+
+            Func<Task> act = () => dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = await act.Should().ThrowAsync<OperationCanceledException>();
+
+            connection.FakeTcp.SentMessages.Should().BeEmpty();
+        }
+        finally
+        {
+            result.TrySetResult(null);
+            connection.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Same lifetime rule when the timeout fires while the handler is still in its synchronous part: the whole
     /// pipeline can then finish synchronously (timeout caught, directive sent inline) while the handler's task is
     /// still pending, and the context must still wait for that task.
@@ -154,5 +258,17 @@ public sealed class PacketDispatchOptionsTimeoutLifetimeTests
             connA.Dispose();
             connB.Dispose();
         }
+    }
+
+    private sealed class DisposeCountingPacket : IPacket, IDisposable
+    {
+        private int _disposeCount;
+
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+        public int Length => 0;
+        public PacketHeader Header { get; set; }
+        public byte[] Serialize() => [];
+        public int Serialize(Span<byte> buffer) => 0;
+        public void Dispose() => _ = Interlocked.Increment(ref _disposeCount);
     }
 }
