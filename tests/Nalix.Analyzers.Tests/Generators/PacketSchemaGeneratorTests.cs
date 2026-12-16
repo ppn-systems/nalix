@@ -255,6 +255,41 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_FixedSizePacketWithUnmanagedTuple_SizesTupleWithUnsafeSizeOf()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            [Packet]
+            public sealed partial class FixedTuplePacket : PacketBase<FixedTuplePacket>, IFixedSizeSerializable, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6013;
+
+                [SerializeOrder(0)]
+                public int Code { get; set; }
+
+                [SerializeOrder(1)]
+                public (byte, long) Padded { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("FixedTuplePacket"));
+        Assert.Contains("public static int Size => 10 + global::System.Runtime.CompilerServices.Unsafe.SizeOf<(byte, long)>();", text, System.StringComparison.Ordinal);
+
+        // StaticSize stays a lower bound: header, Code, and the tuple's unpadded items.
+        Assert.Contains("StaticSize = 19;", result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+    }
+
+    [Fact]
     public void Generate_ReadOnlyListAndImmutableArrayMembers_EmitsDynamicLengthExpression()
     {
         const string source = """
