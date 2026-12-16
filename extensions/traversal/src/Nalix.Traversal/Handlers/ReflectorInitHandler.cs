@@ -26,6 +26,11 @@ public sealed class ReflectorInitHandler
     /// <summary>
     /// Handles the Reflector request.
     /// </summary>
+    /// <remarks>
+    /// The response carries the session's Reflector Token, so the request must arrive encrypted and the response is
+    /// sent encrypted, as is the notification to the target.
+    /// </remarks>
+    [PacketEncryption(true)]
     [PacketPermission(PermissionLevel.USER)]
     [PacketOpcode(ProtocolOpCode.TRAVERSAL_REFLECTOR_INIT)]
     public async ValueTask HandleAsync(IPacketContext<ReflectorInit> context)

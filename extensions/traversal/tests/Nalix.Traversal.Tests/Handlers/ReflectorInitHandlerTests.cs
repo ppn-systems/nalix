@@ -28,13 +28,32 @@ public sealed class ReflectorInitHandlerTests
     }
 
     [Fact]
-    public void ReflectorInit_WhenLevelIsUser_IsAllowed()
+    public void ReflectorInit_WhenLevelIsUserAndFrameEncrypted_IsAllowed()
     {
         PacketHandler<IPacket> handler = Resolve();
 
-        bool allowed = DispatchProbe.CanExecute(handler, new ReflectorInit(), new FakeConnection { Level = PermissionLevel.USER }, out _);
+        bool allowed = DispatchProbe.CanExecute(handler, new ReflectorInit(), new FakeConnection { Level = PermissionLevel.USER }, encryptedOnWire: true, out _);
 
         Assert.True(allowed);
+    }
+
+    [Fact]
+    public void ReflectorInit_WhenFrameArrivedInPlaintext_ReturnsForbidden()
+    {
+        PacketHandler<IPacket> handler = Resolve();
+
+        bool allowed = DispatchProbe.CanExecute(handler, new ReflectorInit(), new FakeConnection { Level = PermissionLevel.USER }, encryptedOnWire: false, out ProtocolReason reason);
+
+        Assert.False(allowed);
+        Assert.Equal(ProtocolReason.FORBIDDEN, reason);
+    }
+
+    [Fact]
+    public void ReflectorInit_Metadata_RequiresEncryptionSoTheTokenIsSentEncrypted()
+    {
+        PacketHandler<IPacket> handler = Resolve();
+
+        Assert.True(handler.Metadata.Encryption?.IsEncrypted);
     }
 
     private static PacketHandler<IPacket> Resolve() =>
