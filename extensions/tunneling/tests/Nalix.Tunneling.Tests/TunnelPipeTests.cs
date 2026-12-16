@@ -126,6 +126,57 @@ public sealed class TunnelPipeTests
     }
 
     [Fact]
+    public async Task StartAsync_WhenBothDirectionsCarryData_SharesOneBandwidthCap()
+    {
+        // MaxBytesPerSecond = 1000 (initial burst = 1000) caps the session, not each direction: 1000 bytes each way
+        // is 2000 bytes, so the second 1000 must wait about a second for tokens. With a bucket per direction both
+        // halves go through on their own initial bursts at once.
+        using TcpListener clientIngress = new(IPAddress.Loopback, 0);
+        using TcpListener backendIngress = new(IPAddress.Loopback, 0);
+        clientIngress.Start();
+        backendIngress.Start();
+
+        using Socket outerClient = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using Socket pipeBackend = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+
+        await outerClient.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)clientIngress.LocalEndpoint).Port);
+        using Socket pipeClient = await clientIngress.AcceptSocketAsync();
+        await pipeBackend.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)backendIngress.LocalEndpoint).Port);
+        using Socket outerBackend = await backendIngress.AcceptSocketAsync();
+
+        TunnelOptions options = new TunnelOptions
+        {
+            BufferSize = 1000,
+            MaxBytesPerSecond = 1000
+        };
+
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+        Task pipeTask = TunnelPipe.StartAsync(pipeClient, pipeBackend, options, cts.Token);
+
+        byte[] request = new byte[1000];
+        byte[] reply = new byte[1000];
+        Random.Shared.NextBytes(request);
+        Random.Shared.NextBytes(reply);
+
+        Stopwatch sw = Stopwatch.StartNew();
+        _ = await outerClient.SendAsync(request, SocketFlags.None, cts.Token);
+        _ = await outerBackend.SendAsync(reply, SocketFlags.None, cts.Token);
+
+        byte[][] read = await Task.WhenAll(
+            ReadExactlyAsync(outerBackend, request.Length, cts.Token),
+            ReadExactlyAsync(outerClient, reply.Length, cts.Token));
+        sw.Stop();
+
+        await cts.CancelAsync();
+        try { await pipeTask; } catch (OperationCanceledException) { }
+
+        Assert.Equal(request, read[0]);
+        Assert.Equal(reply, read[1]);
+        Assert.True(sw.ElapsedMilliseconds >= 600,
+            $"TunnelPipe let each direction use the whole bandwidth cap: moved {request.Length + reply.Length}B in {sw.ElapsedMilliseconds}ms.");
+    }
+
+    [Fact]
     public async Task StartAsync_WhenClientSocketIsDisposedWhileThrottled_ClosesBackendAndCompletes()
     {
         using TcpListener clientIngress = new(IPAddress.Loopback, 0);
@@ -204,6 +255,24 @@ public sealed class TunnelPipeTests
 
         Assert.Equal(request, requestRead);
         Assert.Equal(reply, replyRead);
+    }
+
+    private static async Task<byte[]> ReadExactlyAsync(Socket socket, int length, CancellationToken cancellationToken)
+    {
+        byte[] received = new byte[length];
+        int total = 0;
+        while (total < length)
+        {
+            int n = await socket.ReceiveAsync(received.AsMemory(total), SocketFlags.None, cancellationToken);
+            if (n <= 0)
+            {
+                break;
+            }
+
+            total += n;
+        }
+
+        return received;
     }
 
     private static async Task<byte[]> ReadToEndAsync(Socket socket, CancellationToken cancellationToken)

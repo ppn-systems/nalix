@@ -47,8 +47,11 @@ public static class TunnelPipe
         long bandwidth = options.MaxBytesPerSecond;
         int bufferSize = options.BufferSize <= 0 ? 8192 : options.BufferSize;
 
-        Task<bool> toBackend = PumpWhenReadyAsync(clientReady, client, backend, bandwidth, bufferSize, cts.Token);
-        Task<bool> toClient = PumpWhenReadyAsync(backendReady, backend, client, bandwidth, bufferSize, cts.Token);
+        // MaxBytesPerSecond caps the whole session, so both directions draw from one bucket.
+        TokenBucket? bucket = bandwidth > 0 ? new TokenBucket(bandwidth, bandwidth) : null;
+
+        Task<bool> toBackend = PumpWhenReadyAsync(clientReady, client, backend, bucket, bandwidth, bufferSize, cts.Token);
+        Task<bool> toClient = PumpWhenReadyAsync(backendReady, backend, client, bucket, bandwidth, bufferSize, cts.Token);
 
         try
         {
@@ -77,14 +80,12 @@ public static class TunnelPipe
     private static async Task<bool> PumpAsync(
         Socket source,
         Socket destination,
+        TokenBucket? bucket,
         long maxBytesPerSecond,
         int bufferSize,
         CancellationToken cancellationToken)
     {
         byte[] buffer = BufferLease.ByteArrayPool.Rent(bufferSize);
-        TokenBucket? bucket = maxBytesPerSecond > 0
-            ? new TokenBucket(maxBytesPerSecond, maxBytesPerSecond)
-            : null;
 
         // The bucket can charge at most its capacity per call, so never read more than that at once
         // or a large buffer would let each read exceed the bandwidth cap.
@@ -198,6 +199,7 @@ public static class TunnelPipe
         Task sourceReady,
         Socket source,
         Socket destination,
+        TokenBucket? bucket,
         long maxBytesPerSecond,
         int bufferSize,
         CancellationToken cancellationToken)
@@ -214,6 +216,6 @@ public static class TunnelPipe
             }
         }
 
-        return await PumpAsync(source, destination, maxBytesPerSecond, bufferSize, cancellationToken).ConfigureAwait(false);
+        return await PumpAsync(source, destination, bucket, maxBytesPerSecond, bufferSize, cancellationToken).ConfigureAwait(false);
     }
 }
