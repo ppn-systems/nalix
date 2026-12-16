@@ -151,7 +151,9 @@ internal sealed class HttpRouteTable
     private static byte[] NormalizePathToUtf8(string path)
     {
         ReadOnlySpan<char> span = path.AsSpan().Trim();
-        if (span.Length > 1 && span[^1] == '/')
+
+        // Trim every trailing slash, as TryMatch does for the request path; trimming only one left "/a//" unreachable.
+        while (span.Length > 1 && span[^1] == '/')
         {
             span = span[..^1];
         }
