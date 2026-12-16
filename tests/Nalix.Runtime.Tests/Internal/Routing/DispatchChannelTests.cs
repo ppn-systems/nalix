@@ -575,6 +575,37 @@ public sealed partial class DispatchChannelTests
         Assert.Equal(1, pending[(int)PacketPriority.NONE]);
     }
 
+    [Fact]
+    public void Push_WithUnauthenticatedConnectionAndLowPriority_ClampsToStandardPriority()
+    {
+        using DispatchChannel<FakePacket> channel = new();
+        FakeConnection unauthenticated = new() { Level = PermissionLevel.NONE };
+
+        channel.Push(unauthenticated, CreatePacketLease(1, PacketPriority.LOW));
+
+        // LOW is served ahead of NONE (and has twice its weight), so it is not a level below the standard one.
+        int[] pending = channel.PendingPerPriority;
+        Assert.Equal(0, pending[(int)PacketPriority.LOW]);
+        Assert.Equal(1, pending[(int)PacketPriority.NONE]);
+    }
+
+    [Fact]
+    public void TryClaim_WithUnauthenticatedLowPacketQueuedAfterUserPacket_ClaimsUserPacketFirst()
+    {
+        using DispatchChannel<FakePacket> channel = new();
+        FakeConnection user = new() { Level = PermissionLevel.USER };
+        FakeConnection unauthenticated = new() { Level = PermissionLevel.NONE };
+
+        channel.Push(user, CreatePacketLease(1, PacketPriority.NONE));
+        channel.Push(unauthenticated, CreatePacketLease(2, PacketPriority.LOW));
+
+        Assert.True(channel.TryClaim(out IDispatchSession? session));
+        using (session)
+        {
+            Assert.Same(user, session!.Connection);
+        }
+    }
+
     #endregion
 
     #region Reflection Helpers (test-only access to private Node type)
