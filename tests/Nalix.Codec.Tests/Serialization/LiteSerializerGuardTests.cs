@@ -345,6 +345,53 @@ public sealed class LiteSerializerGuardTests
     }
 
     [Fact]
+    public void Deserialize_TemporalValuesOutOfRange_ThrowsSerializationFailureException()
+    {
+        byte[] dateTimeTicks = BitConverter.GetBytes(0x3FFF_FFFF_FFFF_FFFFUL);
+        byte[] dateOnlyNegative = BitConverter.GetBytes(-1);
+        byte[] dateOnlyTooLarge = BitConverter.GetBytes(int.MaxValue);
+        byte[] timeOnlyTicks = BitConverter.GetBytes(TimeSpan.TicksPerDay);
+
+        _ = Assert.Throws<SerializationFailureException>(() => LiteSerializer.Deserialize<DateTime>(dateTimeTicks, out _));
+        _ = Assert.Throws<SerializationFailureException>(() => LiteSerializer.Deserialize<DateOnly>(dateOnlyNegative, out _));
+        _ = Assert.Throws<SerializationFailureException>(() => LiteSerializer.Deserialize<DateOnly>(dateOnlyTooLarge, out _));
+        _ = Assert.Throws<SerializationFailureException>(() => LiteSerializer.Deserialize<TimeOnly>(timeOnlyTicks, out _));
+    }
+
+    [Fact]
+    public void Deserialize_TemporalCollectionWithOutOfRangeElement_ThrowsSerializationFailureException()
+    {
+        DateTime[] values = [DateTime.UnixEpoch, DateTime.UnixEpoch];
+        byte[] arrayBytes = LiteSerializer.Serialize(in values);
+        System.Collections.Generic.List<DateTime> list = [.. values];
+        byte[] listBytes = LiteSerializer.Serialize(in list);
+
+        // Each payload is a 4-byte count followed by the raw 8-byte elements; corrupt the second element.
+        global::System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(arrayBytes.AsSpan(12, 8), ulong.MaxValue);
+        global::System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(listBytes.AsSpan(12, 8), ulong.MaxValue);
+
+        _ = Assert.Throws<SerializationFailureException>(() => LiteSerializer.Deserialize<DateTime[]>(arrayBytes, out _));
+        _ = Assert.Throws<SerializationFailureException>(() => LiteSerializer.Deserialize<System.Collections.Generic.List<DateTime>>(listBytes, out _));
+    }
+
+    [Fact]
+    public void RoundTrip_TemporalValuesAtBounds_PreservesValuesAndWireFormat()
+    {
+        DateTime local = DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Local);
+        byte[] dateTimeBytes = LiteSerializer.Serialize(in local);
+        Assert.Equal(BitConverter.GetBytes((ulong)local.Ticks | (2UL << 62)), dateTimeBytes); // raw ticks plus the Local kind bits
+        DateTime readLocal = LiteSerializer.Deserialize<DateTime>(dateTimeBytes, out _);
+        Assert.Equal(local, readLocal);
+        Assert.Equal(DateTimeKind.Local, readLocal.Kind);
+
+        DateOnly[] days = [DateOnly.MinValue, DateOnly.MaxValue];
+        Assert.Equal(days, LiteSerializer.Deserialize<DateOnly[]>(LiteSerializer.Serialize(in days), out _));
+
+        System.Collections.Generic.List<TimeOnly> times = [TimeOnly.MinValue, TimeOnly.MaxValue];
+        Assert.Equal(times, LiteSerializer.Deserialize<System.Collections.Generic.List<TimeOnly>>(LiteSerializer.Serialize(in times), out _));
+    }
+
+    [Fact]
     public void Serialize_TopLevelNullableDecimal_MatchesFormatterWireFormat()
     {
         decimal? sample = -123456.78901234m;

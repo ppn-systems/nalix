@@ -50,12 +50,43 @@ internal static class CollectionGuard
 
     /// <summary>
     /// Whether <typeparamref name="T"/> has a canonical wire form that differs from its in-memory layout
-    /// (<see cref="decimal"/> and <see cref="DateTimeOffset"/>), so collections of it must be written and read
-    /// element by element through its formatter instead of as one raw block. The formatter also rejects
-    /// payloads that would build an invalid value, such as a decimal scale above 28 or an offset beyond 14 hours.
+    /// (<see cref="decimal"/> and <see cref="DateTimeOffset"/>), or raw bytes that can fall outside its range
+    /// (<see cref="DateTime"/>, <see cref="DateOnly"/> and <see cref="TimeOnly"/>), so collections of it must be
+    /// written and read element by element through its formatter instead of as one raw block. The formatter
+    /// rejects payloads that would build an invalid value, such as a decimal scale above 28, an offset beyond
+    /// 14 hours or a tick count past <see cref="DateTime.MaxValue"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool HasCanonicalWireForm<T>() => typeof(T) == typeof(decimal) || typeof(T) == typeof(DateTimeOffset);
+    public static bool HasCanonicalWireForm<T>()
+        => typeof(T) == typeof(decimal) || typeof(T) == typeof(DateTimeOffset)
+        || typeof(T) == typeof(DateTime) || typeof(T) == typeof(DateOnly) || typeof(T) == typeof(TimeOnly);
+
+    /// <summary>
+    /// Whether <paramref name="value"/>, read as raw bytes, is a <see cref="DateTime"/>, <see cref="DateOnly"/> or
+    /// <see cref="TimeOnly"/> outside its type's range. These types store a bare tick or day count and do not check
+    /// it, so such a value compares above <c>MaxValue</c>, formats as garbage and throws from later arithmetic.
+    /// Always false for any other <typeparamref name="T"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsOutOfRange<T>(in T value)
+    {
+        if (typeof(T) == typeof(DateTime))
+        {
+            return Unsafe.As<T, DateTime>(ref Unsafe.AsRef(in value)).Ticks > DateTime.MaxValue.Ticks;
+        }
+
+        if (typeof(T) == typeof(DateOnly))
+        {
+            return (uint)Unsafe.As<T, DateOnly>(ref Unsafe.AsRef(in value)).DayNumber > (uint)DateOnly.MaxValue.DayNumber;
+        }
+
+        if (typeof(T) == typeof(TimeOnly))
+        {
+            return (ulong)Unsafe.As<T, TimeOnly>(ref Unsafe.AsRef(in value)).Ticks > (ulong)TimeOnly.MaxValue.Ticks;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Rewrites every non-zero byte of a raw-copied <see cref="bool"/> block as 1, so each element reads the way

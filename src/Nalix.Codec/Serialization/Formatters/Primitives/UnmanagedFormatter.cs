@@ -178,7 +178,9 @@ internal sealed partial class UnmanagedFormatter<
             Span<byte> src4 = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref start4, sizeof(uint));
             uint v4 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(src4);
             reader.Advance(sizeof(uint));
-            return System.Runtime.CompilerServices.Unsafe.As<uint, T>(ref v4);
+
+            // DateOnly is a bare day number; reject one past DateOnly.MaxValue like decimal rejects bad flags.
+            return RejectOutOfRange(ref reader, System.Runtime.CompilerServices.Unsafe.As<uint, T>(ref v4));
         }
 
         if (size == sizeof(ulong))
@@ -187,7 +189,9 @@ internal sealed partial class UnmanagedFormatter<
             Span<byte> src8 = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref start8, sizeof(ulong));
             ulong v8 = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(src8);
             reader.Advance(sizeof(ulong));
-            return System.Runtime.CompilerServices.Unsafe.As<ulong, T>(ref v8);
+
+            // DateTime and TimeOnly are bare tick counts; reject one past their MaxValue.
+            return RejectOutOfRange(ref reader, System.Runtime.CompilerServices.Unsafe.As<ulong, T>(ref v8));
         }
 
         if (size == sizeof(decimal))
@@ -247,5 +251,18 @@ internal sealed partial class UnmanagedFormatter<
         T result = System.Runtime.CompilerServices.Unsafe.ReadUnaligned<T>(ref startBody);
         reader.Advance(size);
         return result;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static T RejectOutOfRange(ref DataReader reader, T value)
+    {
+        if (CollectionGuard.IsOutOfRange(in value))
+        {
+            SerializationDiagnostics.Poison(ref reader, "Temporal value out of range.");
+            return default;
+        }
+
+        return value;
     }
 }

@@ -55,14 +55,16 @@ internal static partial class TypeMetadata
            !IsReferenceOrContainsReferences(type);
 
     /// <summary>
-    /// Whether <paramref name="type"/> is <see cref="decimal"/> or <see cref="DateTimeOffset"/>, or a nullable of either.
-    /// Their formatters write a canonical form that differs from the in-memory layout and reject payloads
-    /// that would build an invalid value, so they must never take the raw-copy path.
+    /// Whether <paramref name="type"/> is <see cref="decimal"/>, <see cref="DateTimeOffset"/>, <see cref="DateTime"/>,
+    /// <see cref="DateOnly"/> or <see cref="TimeOnly"/>, or a nullable of one. Their formatters write a canonical form
+    /// that differs from the in-memory layout or reject raw values outside the type's range, so they must never take
+    /// the raw-copy path.
     /// </summary>
     private static bool HasCanonicalWireForm(Type type)
     {
         Type underlying = Nullable.GetUnderlyingType(type) ?? type;
-        return underlying == typeof(decimal) || underlying == typeof(DateTimeOffset);
+        return underlying == typeof(decimal) || underlying == typeof(DateTimeOffset)
+            || underlying == typeof(DateTime) || underlying == typeof(DateOnly) || underlying == typeof(TimeOnly);
     }
 
     /// <summary>

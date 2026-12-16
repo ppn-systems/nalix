@@ -121,6 +121,36 @@ public sealed class DataReaderWriterExtensionsTests
     }
 
     [Fact]
+    public void ReadUnmanaged_WhenTemporalValueIsOutOfRange_MarksReaderFailed()
+    {
+        DataReader dateTimeReader = new(BitConverter.GetBytes(0x3FFF_FFFF_FFFF_FFFFUL));
+        DataReader dateOnlyReader = new(BitConverter.GetBytes(-1));
+        DataReader timeOnlyReader = new(BitConverter.GetBytes(ulong.MaxValue));
+
+        Assert.Equal(default, dateTimeReader.ReadUnmanaged<DateTime>());
+        Assert.Equal(default, dateOnlyReader.ReadUnmanaged<DateOnly>());
+        Assert.Equal(default, timeOnlyReader.ReadUnmanaged<TimeOnly>());
+
+        Assert.True(dateTimeReader.IsFailed);
+        Assert.True(dateOnlyReader.IsFailed);
+        Assert.True(timeOnlyReader.IsFailed);
+    }
+
+    [Fact]
+    public void ReadUnmanaged_WhenTemporalValueIsAtItsBound_ReturnsValue()
+    {
+        DateTime utcMax = DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc);
+        DataReader dateTimeReader = new(BitConverter.GetBytes(utcMax.ToBinary()));
+        DataReader dateOnlyReader = new(BitConverter.GetBytes(DateOnly.MaxValue.DayNumber));
+        DataReader timeOnlyReader = new(BitConverter.GetBytes(TimeOnly.MaxValue.Ticks));
+
+        Assert.Equal(utcMax, dateTimeReader.ReadUnmanaged<DateTime>());
+        Assert.Equal(DateOnly.MaxValue, dateOnlyReader.ReadUnmanaged<DateOnly>());
+        Assert.Equal(TimeOnly.MaxValue, timeOnlyReader.ReadUnmanaged<TimeOnly>());
+        Assert.False(dateTimeReader.IsFailed || dateOnlyReader.IsFailed || timeOnlyReader.IsFailed);
+    }
+
+    [Fact]
     public void ReadUInt64_WhenNotEnoughData_MarksReaderFailed()
     {
         DataReader reader = new([1, 2, 3]);
