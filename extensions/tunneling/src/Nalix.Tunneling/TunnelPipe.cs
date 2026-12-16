@@ -61,7 +61,7 @@ public static class TunnelPipe
     }
 
     // Returns true when the source reached end of stream (passed on to the destination as a send shutdown), and
-    // false when the pump stopped because of cancellation or a socket error.
+    // false when the pump stopped because of cancellation, a socket error or a disposed socket.
     private static async Task<bool> PumpAsync(
         Socket source,
         Socket destination,
@@ -118,6 +118,9 @@ public static class TunnelPipe
         }
         catch (OperationCanceledException) { }
         catch (SocketException) { }
+        // A socket closed by its owner while the pump waits between calls (for example for bandwidth tokens)
+        // stops the pump like a socket error. Left uncaught, it faults StartAsync before the other socket is closed.
+        catch (ObjectDisposedException) { }
         finally
         {
             BufferLease.ByteArrayPool.Return(buffer);
