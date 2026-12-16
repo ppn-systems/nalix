@@ -103,7 +103,8 @@ public sealed class WebSocketSessionCloseHandshakeTests
         Exception error = await closeError.Task.WaitAsync(TimeSpan.FromSeconds(10), testCt);
         Assert.IsAssignableFrom<OperationCanceledException>(error);
         Assert.False(session.IsConnected);
-        await pendingSend.WaitAsync(TimeSpan.FromSeconds(10), testCt);
+        // The disconnect aborted the send, so it reports the frame as not delivered.
+        _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(() => pendingSend.WaitAsync(TimeSpan.FromSeconds(10), testCt));
     }
 
     private static async Task CompleteHandshakeAsync(NetworkStream stream, CancellationToken ct)

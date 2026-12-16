@@ -500,7 +500,14 @@ public class TcpSession : TransportSession
 
     /// <inheritdoc/>
     public override async Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
-        => await _sender.SendAsync(payload, encrypt, ct).ConfigureAwait(false);
+    {
+        if (!await _sender.SendAsync(payload, encrypt, ct).ConfigureAwait(false))
+        {
+            // As for a packet: the caller's cancellation surfaces as such, any other undelivered frame as a failure.
+            ct.ThrowIfCancellationRequested();
+            throw new NetworkException("Failed to send TCP payload: the frame was not delivered to the socket.");
+        }
+    }
 
     internal override bool DeliversRekeyReliably => true;
 
