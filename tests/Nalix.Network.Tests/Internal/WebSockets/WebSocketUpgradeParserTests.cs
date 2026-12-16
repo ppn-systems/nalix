@@ -36,6 +36,33 @@ public sealed class WebSocketUpgradeParserTests
         Assert.Equal("203.0.113.12, 10.0.0.1", Encoding.ASCII.GetString(result.XForwardedFor));
     }
 
+    [Theory]
+    [InlineData("websocket", "Upgrade", true)]
+    [InlineData("WebSocket", "keep-alive, Upgrade", true)]
+    [InlineData("h2c, websocket", "upgrade ,keep-alive", true)]
+    [InlineData("notwebsocket", "Upgrade", false)]
+    [InlineData("websocket2", "Upgrade", false)]
+    [InlineData("websockex", "Upgrade", false)]
+    [InlineData("websocket", "x-upgrade", false)]
+    [InlineData("websocket", "keep-alive, upgrades", false)]
+    public void Parse_UpgradeAndConnectionValues_MatchWholeListElementsOnly(string upgrade, string connection, bool expectedValid)
+    {
+        byte[] request = Encoding.ASCII.GetBytes(
+            "GET /ws/ HTTP/1.1\r\n" +
+            "Host: example.com\r\n" +
+            $"Upgrade: {upgrade}\r\n" +
+            $"Connection: {connection}\r\n" +
+            "Sec-WebSocket-Version: 13\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.False(result.IsMalformed);
+        Assert.Equal(expectedValid, result.IsValid);
+    }
+
     [Fact]
     public void Parse_UpgradeWithoutHostHeader_IsNotValid()
     {
