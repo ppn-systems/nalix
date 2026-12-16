@@ -87,6 +87,82 @@ public sealed class AsyncCallbackDispatchTests
     }
 
     [Fact]
+    public async Task Invoke_WhenEndpointChangesBeforeCallbackRuns_ReleasesReservedPerIpSlot()
+    {
+        EnsureLoggerRegistered();
+
+        System.Reflection.MethodInfo reserve = typeof(TransportAsyncCallback).GetMethod("TRY_RESERVE_ENDPOINT_SLOT", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        System.Reflection.MethodInfo release = typeof(TransportAsyncCallback).GetMethod("RELEASE_ENDPOINT_SLOT", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        int max = ConfigurationManager.Instance.Get<Nalix.Network.Options.NetworkCallbackOptions>().MaxPendingPerIp;
+
+        // The connection's endpoint moves (a datagram session following its client) after the callback was queued.
+        HashedEndpoint reserved = new(0x4C7C_0013);
+        EndpointChangingArgs args = new(reserved, new HashedEndpoint(0x5D8D_0029));
+
+        TaskCompletionSource ran = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool queued = TransportAsyncCallback.Invoke((_, _) => ran.TrySetResult(), sender: null, args, Nalix.Network.Internal.Transport.CallbackLane.Process);
+        _ = queued.Should().BeTrue();
+
+        // The endpoint slot is released before the callback body runs.
+        await ran.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        int held = 0;
+        try
+        {
+            for (; held < max; held++)
+            {
+                object?[] reserveArgs = [reserved, Nalix.Network.Internal.Transport.CallbackLane.Process, 0];
+                if (!(bool)reserve.Invoke(null, reserveArgs)!)
+                {
+                    break;
+                }
+            }
+
+            _ = held.Should().Be(max, "the slot taken for the queued callback must be given back to the endpoint it was taken for");
+        }
+        finally
+        {
+            for (; held > 0; held--)
+            {
+                _ = release.Invoke(null, [reserved, Nalix.Network.Internal.Transport.CallbackLane.Process]);
+            }
+        }
+    }
+
+    private sealed class HashedEndpoint(int hash) : Nalix.Abstractions.Networking.INetworkEndpoint
+    {
+        public string Address => "203.0.113.9";
+
+        public int Port => 0;
+
+        public bool HasPort => false;
+
+        public bool IsIPv6 => false;
+
+        public override int GetHashCode() => hash;
+
+        public override bool Equals(object? obj) => ReferenceEquals(this, obj);
+    }
+
+    private sealed class EndpointChangingArgs(
+        Nalix.Abstractions.Networking.INetworkEndpoint first,
+        Nalix.Abstractions.Networking.INetworkEndpoint later) : Nalix.Abstractions.Networking.IConnectionEventArgs
+    {
+        private int _reads;
+
+        public Nalix.Abstractions.Networking.IConnection Connection => throw new NotSupportedException();
+
+        public Nalix.Abstractions.IBufferLease? Lease => null;
+
+        public Nalix.Abstractions.Networking.INetworkEndpoint? NetworkEndpoint
+            => System.Threading.Interlocked.Increment(ref _reads) == 1 ? first : later;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [Fact]
     public async Task Send_WithMessageProcessedSubscriber_DoesNotConsumeReceivePendingSlot()
     {
         EnsureLoggerRegistered();

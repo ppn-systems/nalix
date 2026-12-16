@@ -49,6 +49,12 @@ internal sealed class PooledConnectEventContext : IPoolable, IThreadPoolWorkItem
     public bool ReleasePendingPacketOnCompletion;
 
     /// <summary>
+    /// The endpoint whose per-IP callback slot was reserved for this callback, captured when it was queued so the
+    /// slot is released under the same key even if the connection's endpoint changes meanwhile.
+    /// </summary>
+    public INetworkEndpoint? ReservedEndpoint;
+
+    /// <summary>
     /// For local pooling! If set, calling Dispose() will invoke this owner
     /// instead of returning to the global ObjectPoolManager.
     /// </summary>
@@ -125,6 +131,7 @@ internal sealed class PooledConnectEventContext : IPoolable, IThreadPoolWorkItem
         Sender = null;
         Callback = null;
         ReleasePendingPacketOnCompletion = false;
+        ReservedEndpoint = null;
         _threadPoolInvoker = null;
         this.LocalOwner = null;
     }
