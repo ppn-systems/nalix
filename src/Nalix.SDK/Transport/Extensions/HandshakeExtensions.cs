@@ -189,12 +189,7 @@ public static class HandshakeExtensions
                 throw new NetworkException($"Malformed SessionChallenge packet: {reason}");
             }
 
-            sharedSecretEE = X25519.Agreement(clientKey.PrivateKey, serverHello.PublicKey);
-
-            if (sharedSecretEE.IsZero)
-            {
-                throw new NetworkException("Handshake key agreement failed: Ephemeral shared secret is all zero.");
-            }
+            sharedSecretEE = AGREE(clientKey.PrivateKey, serverHello.PublicKey, "Ephemeral");
 
             Bytes32 pinnedServerKey;
             string? tofuFetchedKeyHex = null;
@@ -233,12 +228,7 @@ public static class HandshakeExtensions
                 pinnedServerKey = Bytes32.Parse(session.Options.ServerPublicKey);
             }
 
-            sharedSecretSE = X25519.Agreement(clientKey.PrivateKey, pinnedServerKey);
-
-            if (sharedSecretSE.IsZero)
-            {
-                throw new NetworkException("Handshake key agreement failed: Static shared secret is all zero.");
-            }
+            sharedSecretSE = AGREE(clientKey.PrivateKey, pinnedServerKey, "Static");
 
             masterSecret = HandshakeX25519.ComputeMasterSecret(sharedSecretEE, sharedSecretSE);
 
@@ -378,6 +368,20 @@ public static class HandshakeExtensions
             Bytes32.Wipe(ref sharedSecretSE);
             Bytes32.Wipe(ref masterSecret);
             Bytes32.Wipe(ref sessionKey);
+        }
+
+        // X25519.Agreement throws InvalidOperationException for a low-order point (an all-zero shared secret). The key
+        // comes from the server, so report it as the handshake failure it is, not as a session-state error.
+        static Bytes32 AGREE(Bytes32 privateKey, Bytes32 publicKey, string which)
+        {
+            try
+            {
+                return X25519.Agreement(privateKey, publicKey);
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new NetworkException($"Handshake key agreement failed: {which} shared secret is all zero.", ex);
+            }
         }
 
         static bool LOG_FAILURE(Exception ex)
