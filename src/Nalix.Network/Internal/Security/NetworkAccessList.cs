@@ -309,6 +309,10 @@ internal sealed class NetworkAccessList
             NetworkStore.Save(path, Array.Empty<IPNetwork>(), "Trusted Proxies");
         }
         List<IPNetwork> networks = NetworkStore.Load(path, proxyConfig.MaxTrustedProxies);
+        for (int i = 0; i < networks.Count; i++)
+        {
+            networks[i] = UnmapIPv4Network(networks[i]);
+        }
 
         bool hasChanges = existingProxies == null || !AreNetworksEqual(networks, existingProxies);
 
@@ -338,8 +342,9 @@ internal sealed class NetworkAccessList
         }
         List<IPNetwork> networks = NetworkStore.Load(path, blacklistConfig.MaxBlacklistedIps);
 
-        foreach (IPNetwork network in networks)
+        foreach (IPNetwork entry in networks)
         {
+            IPNetwork network = UnmapIPv4Network(entry);
             if ((network.BaseAddress.AddressFamily == AddressFamily.InterNetwork && network.PrefixLength == 32) ||
                 (network.BaseAddress.AddressFamily == AddressFamily.InterNetworkV6 && network.PrefixLength == 128))
             {
@@ -360,6 +365,23 @@ internal sealed class NetworkAccessList
         }
 
         return (ips, endpoints, netList);
+    }
+
+    /// <summary>
+    /// Rewrites an IPv4-mapped IPv6 entry (<c>::ffff:a.b.c.d</c>, <c>::ffff:a.b.c.0/120</c>) as the IPv4 entry it
+    /// stands for. Both lookup paths then match it for IPv4 and IPv4-mapped clients alike: <see cref="IPNetwork.Contains"/>
+    /// matches an IPv4-mapped address against an IPv4 network, but not an IPv4 address against an IPv4-mapped network.
+    /// </summary>
+    /// <remarks>
+    /// A valid network with an IPv4-mapped base address always has a prefix of at least 96 bits: a shorter one
+    /// would leave the <c>ffff</c> marker in its host bits, which <see cref="IPNetwork"/> does not allow.
+    /// </remarks>
+    private static IPNetwork UnmapIPv4Network(IPNetwork network)
+    {
+        IPAddress baseAddress = network.BaseAddress;
+        return baseAddress.IsIPv4MappedToIPv6
+            ? new IPNetwork(baseAddress.MapToIPv4(), network.PrefixLength - 96)
+            : network;
     }
 
     private static bool AreNetworksEqual(List<IPNetwork> a, List<IPNetwork> b)
