@@ -103,6 +103,44 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_PacketNestedInGenericContainer_SkipsStaticSizeRegistrationAndCompiles()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema.Nested;
+
+            public static partial class Channel<TState>
+            {
+                [Packet]
+                public sealed partial class StatePacket : PacketBase<StatePacket>, IPacketStaticOpcode
+                {
+                    public static ushort StaticOpCode => 6021;
+
+                    public int Value { get; set; }
+                }
+            }
+
+            [Packet]
+            public sealed partial class PlainPacket : PacketBase<PlainPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6022;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string initializer = result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text;
+        Assert.DoesNotContain("StatePacket", initializer);
+        Assert.Contains("PacketSchema<global::GenHarness.Schema.Nested.PlainPacket>.StaticSize = 6;", initializer);
+        Assert.Contains("partial class Channel<TState>", result.GeneratedSources.Single(static s => s.HintName.Contains("StatePacket")).Text);
+    }
+
+    [Fact]
     public void Generate_IgnoredAndSkipCleanMembers_EmitsSelectiveResetForPool()
     {
         const string source = """
