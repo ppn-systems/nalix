@@ -244,6 +244,81 @@ public sealed class RpcClientGeneratorTests
     }
 
     [Fact]
+    public void Generate_InterfacesMappingToSameClientName_EmitDistinctClients()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.Abstractions.Networking.Packets;
+
+            namespace GenHarness.Rpc.NameClash
+            {
+                public sealed class ClashReq : Nalix.Codec.DataFrames.PacketBase<ClashReq>, IPacketStaticOpcode
+                {
+                    public static ushort StaticOpCode => 0x0531;
+                    public override int Length => PacketConstants.HeaderSize;
+                }
+
+                [RpcService]
+                public interface IChat
+                {
+                    ValueTask SendAsync(ClashReq request);
+                }
+
+                [RpcService]
+                public interface Chat
+                {
+                    ValueTask PostAsync(ClashReq request);
+                }
+
+                [RpcService]
+                public interface ILobby
+                {
+                    ValueTask JoinAsync(ClashReq request);
+                }
+
+                namespace Sub
+                {
+                    [RpcService]
+                    public interface IRoom
+                    {
+                        ValueTask EnterAsync(ClashReq request);
+                    }
+                }
+            }
+
+            namespace GenHarness.Rpc.NameClash_Sub
+            {
+                [RpcService]
+                public interface IRoom
+                {
+                    ValueTask EnterAsync(GenHarness.Rpc.NameClash.ClashReq request);
+                }
+            }
+
+            [RpcService]
+            public interface IGlobalRoom
+            {
+                ValueTask EnterAsync(GenHarness.Rpc.NameClash.ClashReq request);
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        Assert.Equal(6, result.GeneratedSources.Length);
+        Assert.Equal(6, result.GeneratedSources.Select(static s => s.HintName).Distinct(System.StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Contains(result.GeneratedSources, static s => s.Text.Contains("class Chat_RpcClient1 : global::GenHarness.Rpc.NameClash.Chat"));
+        Assert.Contains(result.GeneratedSources, static s => s.Text.Contains("class Chat_RpcClient2 : global::GenHarness.Rpc.NameClash.IChat"));
+        Assert.Contains(result.GeneratedSources, static s => s.HintName == "GenHarness_Rpc_NameClash_Lobby_RpcClient.g.cs" && s.Text.Contains("class Lobby_RpcClient : "));
+        Assert.Contains(result.GeneratedSources, static s => s.Text.Contains("class Room_RpcClient : global::GenHarness.Rpc.NameClash.Sub.IRoom"));
+        Assert.Contains(result.GeneratedSources, static s => s.Text.Contains("class Room_RpcClient : global::GenHarness.Rpc.NameClash_Sub.IRoom"));
+        Assert.Contains(result.GeneratedSources, static s => s.HintName == "GlobalRoom_RpcClient.g.cs");
+    }
+
+    [Fact]
     public void Generate_UnsupportedReturnType_ReportsNalix066()
     {
         const string source = """
