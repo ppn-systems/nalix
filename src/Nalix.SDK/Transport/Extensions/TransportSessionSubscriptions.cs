@@ -83,8 +83,9 @@ public static class TransportSessionSubscriptions
                 finally
                 {
                     // The dispatcher owns packets by default; async adapters can transfer
-                    // ownership to their consumers by passing disposeAfter: false.
-                    if (disposeAfter && p is IDisposable d)
+                    // ownership to their consumers by passing disposeAfter: false. A packet that
+                    // is not a TPacket never reaches the handler, so it has no other owner.
+                    if ((disposeAfter || p is not TPacket) && p is IDisposable d)
                     {
                         d.Dispose();
                     }

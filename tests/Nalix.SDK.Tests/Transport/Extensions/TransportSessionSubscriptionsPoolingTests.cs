@@ -3,6 +3,7 @@
 
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Primitives;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Framework.Memory.Objects;
@@ -57,6 +58,37 @@ public sealed class TransportSessionSubscriptionsPoolingTests
         (received as IDisposable)?.Dispose();
     }
 
+    [Fact]
+    public void On_TypedWithoutDisposeAfter_WhenOpcodeMatchesAnotherType_ReturnsPacketToPool()
+    {
+        bool handled = false;
+
+        long returned = CountPoolReturns(session =>
+        {
+            using IDisposable sub = session.On<ControlOpCodeDecoy>(_ => handled = true, disposeAfter: false);
+            session.RaiseMessage();
+        });
+
+        Assert.False(handled);
+        Assert.True(returned > 0, "A packet of another type sharing the opcode was never returned to the pool.");
+    }
+
+    [Fact]
+    public void On_TypedWithoutDisposeAfter_WhenPacketMatches_LeavesPacketWithHandler()
+    {
+        Control? received = null;
+
+        long returned = CountPoolReturns(session =>
+        {
+            using IDisposable sub = session.On<Control>(p => received = p, disposeAfter: false);
+            session.RaiseMessage();
+        });
+
+        Assert.NotNull(received);
+        Assert.Equal(0, returned);
+        received.Dispose();
+    }
+
     private static long CountPoolReturns(Action<RaisableFakeSession> act)
     {
         if (!PacketRegistry.IsBuilt)
@@ -81,5 +113,15 @@ public sealed class TransportSessionSubscriptionsPoolingTests
         {
             PacketRegistry.Configure(previous);
         }
+    }
+
+    /// <summary>A packet type that claims the <see cref="Control"/> opcode but is not the type the registry deserializes for it.</summary>
+    private sealed class ControlOpCodeDecoy : IPacket, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => Control.StaticOpCode;
+        public int Length => 0;
+        public PacketHeader Header { get; set; }
+        public byte[] Serialize() => [];
+        public int Serialize(Span<byte> buffer) => 0;
     }
 }
