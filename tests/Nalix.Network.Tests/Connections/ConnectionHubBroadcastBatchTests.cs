@@ -47,6 +47,64 @@ public sealed class ConnectionHubBroadcastBatchTests
         }
     }
 
+    [Fact]
+    public async Task BroadcastAsync_BufferWithBroadcastBatchSizeWhenConnectionsCloseAfterSnapshot_SendsToTheRest()
+    {
+        ConnectionHubOptions options = ConfigurationManager.Instance.Get<ConnectionHubOptions>();
+        int previous = options.BroadcastBatchSize;
+        options.BroadcastBatchSize = 1;
+
+        try
+        {
+            using ConnectionHub hub = new();
+
+            bool closed = false;
+            IConnection disposedAfterSnapshot = Substitute.For<IConnection>();
+            disposedAfterSnapshot.ConnectionId.Returns(1UL);
+            disposedAfterSnapshot.IsDisposed.Returns(_ => closed);
+            disposedAfterSnapshot.Transport.Returns(_ => throw new ObjectDisposedException("Connection"));
+
+            // Still reports open, but its backing is already gone: it closed between the check and the read.
+            IConnection closingDuringRead = Substitute.For<IConnection>();
+            closingDuringRead.ConnectionId.Returns(2UL);
+            closingDuringRead.Transport.Returns(_ => throw new ObjectDisposedException("Connection"));
+
+            IConnection withoutTransport = Substitute.For<IConnection>();
+            withoutTransport.ConnectionId.Returns(3UL);
+            withoutTransport.Transport.Returns((IConnection.ITransport)null!);
+
+            IConnection.ITransport healthyTransport1 = Substitute.For<IConnection.ITransport>();
+            IConnection healthy1 = Substitute.For<IConnection>();
+            healthy1.ConnectionId.Returns(4UL);
+            healthy1.Transport.Returns(healthyTransport1);
+
+            IConnection.ITransport healthyTransport2 = Substitute.For<IConnection.ITransport>();
+            IConnection healthy2 = Substitute.For<IConnection>();
+            healthy2.ConnectionId.Returns(5UL);
+            healthy2.Transport.Returns(healthyTransport2);
+
+            foreach (IConnection connection in new[] { disposedAfterSnapshot, closingDuringRead, withoutTransport, healthy1, healthy2 })
+            {
+                hub.RegisterConnection(connection);
+            }
+
+            closed = true;
+
+            byte[] message = [1, 0, 2, 0];
+#pragma warning disable NALIX_NET001
+            Func<Task> broadcast = () => hub.BroadcastAsync(message);
+#pragma warning restore NALIX_NET001
+
+            await broadcast.Should().NotThrowAsync("a connection that closed after the snapshot is skipped, not a broadcast failure");
+            _ = healthyTransport1.Received(1).SendAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>());
+            _ = healthyTransport2.Received(1).SendAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            options.BroadcastBatchSize = previous;
+        }
+    }
+
     private sealed class InFlightTracker
     {
         private int _inFlight;
