@@ -1062,6 +1062,13 @@ public partial class TaskManager
                 }
             }
 
+            // A limit set through SetGroupConcurrencyLimit outlives the group's workers: dropping the gate here
+            // would let the next worker recreate it with the limit its own options declare.
+            if (_groupGates.TryGetValue(group, out Gate? idleGate) && idleGate.SetAtRuntime)
+            {
+                return;
+            }
+
             _ = _groupGates.TryRemove(group, out removedGate);
         }
 

@@ -292,6 +292,61 @@ public sealed partial class TaskManagerTests
     }
 
     [Fact]
+    public async Task SetGroupConcurrencyLimit_AfterGroupGoesIdle_KeepsRuntimeLimit()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromMinutes(1),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 8
+        });
+
+        manager.SetGroupConcurrencyLimit("group-idle", 1);
+
+        // A worker runs and leaves: the group has no workers left for a moment.
+        IWorkerHandle first = manager.ScheduleWorker(
+            "idle.first",
+            "group-idle",
+            (_, _) => ValueTask.CompletedTask,
+            new WorkerOptions { GroupConcurrencyLimit = 4, RetainFor = TimeSpan.Zero });
+        await TaskManagerTestHost.WaitUntilAsync(
+            () => !manager.GetWorkers(runningOnly: false, group: "group-idle").Contains(first),
+            TimeSpan.FromSeconds(10));
+
+        TaskCompletionSource<bool> holderEntered = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> releaseHolder = TaskManagerTestHost.CreateCompletionSource<bool>();
+        _ = manager.ScheduleWorker(
+            "idle.holder",
+            "group-idle",
+            async (context, ct) =>
+            {
+                _ = holderEntered.TrySetResult(true);
+                _ = await releaseHolder.Task.WaitAsync(ct).ConfigureAwait(false);
+            },
+            new WorkerOptions { GroupConcurrencyLimit = 4, RetainFor = TimeSpan.Zero });
+        _ = await holderEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The runtime limit of 1 still applies, whatever the workers declare: the slot is taken, so this one is refused.
+        int contenderRan = 0;
+        IWorkerHandle contender = manager.ScheduleWorker(
+            "idle.contender",
+            "group-idle",
+            async (context, ct) =>
+            {
+                _ = Interlocked.Exchange(ref contenderRan, 1);
+                _ = await releaseHolder.Task.WaitAsync(ct).ConfigureAwait(false);
+            },
+            new WorkerOptions { GroupConcurrencyLimit = 4, TryAcquireSlotImmediately = true, RetainFor = TimeSpan.Zero });
+
+        await TaskManagerTestHost.WaitUntilAsync(
+            () => Volatile.Read(ref contenderRan) == 1 || !manager.GetWorkers(runningOnly: false, group: "group-idle").Contains(contender),
+            TimeSpan.FromSeconds(10));
+        _ = releaseHolder.TrySetResult(true);
+
+        Assert.Equal(0, Volatile.Read(ref contenderRan));
+    }
+
+    [Fact]
     public async Task SetGroupConcurrencyLimit_WhenShrinkingWhileWorkersActive_ConsumesDeficiencyOnRelease()
     {
         using TaskManager manager = this.CreateManager(new TaskManagerOptions
