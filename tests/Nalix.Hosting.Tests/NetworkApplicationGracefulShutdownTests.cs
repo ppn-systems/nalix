@@ -7,6 +7,7 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Configuration;
+using Nalix.Framework.Injection;
 using Nalix.Hosting;
 using Nalix.Hosting.Options;
 using Nalix.Network.Protocols;
@@ -90,6 +91,11 @@ public sealed class NetworkApplicationGracefulShutdownTests : IDisposable
             client.Connect(new IPEndPoint(IPAddress.Loopback, port));
             _ = client.Send([10, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
             Assert.True(protocol.Entered.Wait(TestUtils.Timeout), "the packet must reach the handler");
+
+            // The listener starts receiving before it registers the connection in the hub, so the handler can be
+            // running while the hub is still empty. Shut down only once the drain can see the connection.
+            IConnectionHub hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>()!;
+            Assert.True(SpinWait.SpinUntil(() => hub.Count > 0, TestUtils.Timeout), "the connection must be registered");
 
             // The handler is still running when shutdown starts; the graceful drain must let it reply.
             Task deactivate = app.DeactivateAsync();
