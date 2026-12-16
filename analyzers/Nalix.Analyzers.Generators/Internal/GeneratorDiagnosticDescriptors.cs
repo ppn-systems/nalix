@@ -87,6 +87,16 @@ internal static class GeneratorDiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    /// <summary>NALIX069: [RpcService] interface is generic or nested in a generic type, so no RPC client proxy is generated for it.</summary>
+    public static readonly DiagnosticDescriptor RpcServiceGenericInterfaceNotSupported = new(
+        id: "NALIX069",
+        title: "Generic [RpcService] interface is not supported",
+        messageFormat: "[RpcService] interface '{0}' is generic or nested in a generic type, so no RPC client is generated for it. " +
+                       "Declare the RPC service on a non-generic interface; it may inherit a constructed generic interface such as IService<MyPacket>.",
+        category: "Nalix.SDK.Transport",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     // ═══════════════════════════════════════════════════════════════════════════
     //  PacketHandlerGenerator
     // ═══════════════════════════════════════════════════════════════════════════
