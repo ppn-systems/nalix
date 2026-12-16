@@ -22,8 +22,13 @@ public sealed partial class NalixUsageAnalyzer
         ConcurrentDictionary<string, INamedTypeSymbol> controllerNames)
     {
         string ns = typeSymbol.ContainingNamespace.ToDisplayString();
-        string controllerName = GetPacketHandlerName(typeSymbol, symbols.ControllerAttribute) ?? typeSymbol.Name;
-        string controllerKey = $"{ns}.{controllerName}";
+        string? explicitName = GetPacketHandlerName(typeSymbol, symbols.ControllerAttribute);
+        string controllerName = explicitName ?? typeSymbol.Name;
+
+        // A controller without an explicit name is known by its type, so nested controllers that share a simple
+        // name inside different containing types are distinct, not duplicates.
+        string scope = explicitName is null ? typeSymbol.ContainingType?.ToDisplayString() ?? ns : ns;
+        string controllerKey = $"{scope}.{controllerName}";
 
         INamedTypeSymbol existing = controllerNames.GetOrAdd(controllerKey, typeSymbol);
         if (!IsSymbol(existing, typeSymbol))
