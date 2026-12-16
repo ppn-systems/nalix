@@ -18,6 +18,7 @@ using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Security.Hashing;
 using Nalix.Environment.Time;
+using Nalix.Framework.Injection;
 using Nalix.Runtime.Extensions;
 
 namespace Nalix.Runtime.Handlers;
@@ -112,6 +113,13 @@ public static partial class SessionHandlers
         ConnectionSequenceState seqState = connection.GetSequenceState();
         connection.Transport.SendSequence.Reset(Math.Max(seqState.TcpSendSequence, liveSendSequence));
         RestoreReceiveSequence(connection.Transport.ReceiveSequence, Math.Max(seqState.TcpReceiveSequence, liveReceiveSequence));
+
+        // The user's group membership left with the original connection; rejoin it so user-targeted sends reach this one.
+        if (!string.IsNullOrEmpty(connection.UserId) &&
+            InstanceManager.Instance.GetExistingInstance<IConnectionGroupRegistry>() is { } groups)
+        {
+            await groups.MapToUserAsync(connection.UserId, connection).ConfigureAwait(false);
+        }
 
         await s_sessionService.SaveSessionAsync(connection).ConfigureAwait(false);
 
