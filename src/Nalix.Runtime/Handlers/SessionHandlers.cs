@@ -90,6 +90,12 @@ public static partial class SessionHandlers
             return;
         }
 
+        if (!TryTakeOverLiveConnection(connection, session.Snapshot.SessionToken, out uint liveSendSequence, out uint liveReceiveSequence))
+        {
+            await HandleFailureAsync(context, ProtocolReason.SESSION_EXPIRED).ConfigureAwait(false);
+            return;
+        }
+
         // Token was already consumed atomically by ConsumeAsync — no separate RemoveAsync needed.
         RestoreSessionSnapshot(connection, session);
         connection.GetRuntimeState().HandshakeEstablished = true;
@@ -98,8 +104,8 @@ public static partial class SessionHandlers
         // The session key is restored from the snapshot, so the sequence state must be restored with it.
         // Restarting at 0 would let frames recorded before the resume pass the receive check again.
         ConnectionSequenceState seqState = connection.GetSequenceState();
-        connection.Transport.SendSequence.Reset(seqState.TcpSendSequence);
-        RestoreReceiveSequence(connection.Transport.ReceiveSequence, seqState.TcpReceiveSequence);
+        connection.Transport.SendSequence.Reset(Math.Max(seqState.TcpSendSequence, liveSendSequence));
+        RestoreReceiveSequence(connection.Transport.ReceiveSequence, Math.Max(seqState.TcpReceiveSequence, liveReceiveSequence));
 
         await s_sessionService.SaveSessionAsync(connection).ConfigureAwait(false);
 
@@ -138,6 +144,45 @@ public static partial class SessionHandlers
         {
             counter.UpdateTo(lastAccepted - back);
         }
+    }
+
+    /// <summary>
+    /// Moves the session off its original connection when that connection is still open.
+    /// </summary>
+    /// <remarks>
+    /// The stored snapshot is only as new as its last save (for example the one made at handshake), while the original
+    /// connection keeps exchanging frames under the same key. Its live counters are newer and the resume must continue
+    /// from them, or frames it already accepted would pass the receive check again; it is then closed so the key is
+    /// used by one connection only.
+    /// </remarks>
+    /// <returns><see langword="false"/> when the original connection closed while its counters were read.</returns>
+    private static bool TryTakeOverLiveConnection(IConnection connection, ulong sessionToken, out uint sendSequence, out uint receiveSequence)
+    {
+        sendSequence = 0;
+        receiveSequence = 0;
+
+        IConnection? original = connection.GetHub()?.GetConnection(sessionToken);
+        if (original is null || ReferenceEquals(original, connection) || original.IsDisposed)
+        {
+            return true;
+        }
+
+        try
+        {
+            sendSequence = original.Transport.SendSequence.Current();
+            receiveSequence = original.Transport.ReceiveSequence.Current();
+
+            // The session moved: closing the original must not save it again under its old token.
+            original.GetRuntimeState().HandshakeEstablished = false;
+        }
+        catch (ObjectDisposedException)
+        {
+            // It closed meanwhile and its newest counters went with it; the snapshot alone may be stale.
+            return false;
+        }
+
+        original.Disconnect("Session resumed on another connection.");
+        return true;
     }
 
     private static bool IsResumeProofValid(SessionEntry session, ulong sessionToken, Bytes32 proof)

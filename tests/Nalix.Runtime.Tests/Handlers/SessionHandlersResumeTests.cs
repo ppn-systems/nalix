@@ -23,6 +23,7 @@ using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Handlers;
 using Nalix.Runtime.Sessions;
 using Nalix.Runtime.Tests.TestSupport;
+using NSubstitute;
 using Xunit;
 
 namespace Nalix.Runtime.Tests.Handlers;
@@ -101,6 +102,55 @@ public sealed class SessionHandlersResumeTests : IDisposable
         await ResumeAsync(resumed, secret, saved.Snapshot.SessionToken);
 
         Assert.Equal("user-42", resumed.UserId);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenOriginalConnectionStillLive_ContinuesFromLiveSequencesAndClosesOriginal()
+    {
+        Bytes32 secret = NewSecret(0x3C);
+        FakeConnection original = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()))
+        {
+            Secret = secret,
+            Algorithm = CipherSuiteType.Chacha20Poly1305,
+        };
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(original, true);
+
+        // The session is saved at handshake time, before any traffic.
+        SessionEntry saved = new SessionFactory().CreateSession(original);
+        await _store.StoreAsync(saved);
+
+        // The original connection keeps exchanging frames after that save.
+        for (uint seq = 1; seq <= SavedReceiveSequence; seq++)
+        {
+            original.Transport.ReceiveSequence.UpdateTo(seq);
+        }
+
+        for (uint i = 0; i < SavedSendSequence; i++)
+        {
+            _ = original.Transport.SendSequence.Next();
+        }
+
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        _ = hub.GetConnection(original.ConnectionId).Returns(original);
+
+        FakeConnection resumed = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()));
+        resumed.Attributes[ConnectionAttributes.OwnerHub] = hub;
+
+        await ResumeAsync(resumed, secret, saved.Snapshot.SessionToken);
+
+        Assert.True(resumed.Secret == secret);
+        for (uint seq = 1; seq <= SavedReceiveSequence; seq++)
+        {
+            Assert.False(resumed.Transport.ReceiveSequence.IsValid(seq, window: TcpWindow), $"seq {seq} must be rejected as replay");
+        }
+
+        Assert.True(resumed.Transport.ReceiveSequence.IsValid(SavedReceiveSequence + 1, window: TcpWindow));
+        // Sending continues from the live counter (a sequenced resume response may take the next value).
+        Assert.InRange(resumed.Transport.SendSequence.Current(), SavedSendSequence, SavedSendSequence + 1);
+        Assert.True(original.Disconnected);
+
+        // The session now lives on the resumed connection, so closing the original must not save it again.
+        Assert.False(new DefaultSessionPersistencePolicy().ShouldPersist(original));
     }
 
     private static Bytes32 NewSecret(byte first)
