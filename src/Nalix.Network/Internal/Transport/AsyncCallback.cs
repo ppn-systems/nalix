@@ -137,8 +137,9 @@ internal static class AsyncCallback
 
         _ = Interlocked.Decrement(ref s_pendingProcess);
 
-        INetworkEndpoint? endpoint = GET_ENDPOINT_SAFE(w.Args);
-        RELEASE_ENDPOINT_SLOT(endpoint, CallbackLane.Process);
+        // The slot reserved for this callback, not the connection's current endpoint: a datagram session's endpoint
+        // follows its client, and releasing under the new address would leak the slot taken under the old one.
+        RELEASE_ENDPOINT_SLOT(w.ReservedEndpoint, CallbackLane.Process);
         EXECUTE_AND_RETURN(w);
     };
 
@@ -151,8 +152,7 @@ internal static class AsyncCallback
 
         _ = Interlocked.Decrement(ref s_pendingPost);
 
-        INetworkEndpoint? endpoint = GET_ENDPOINT_SAFE(w.Args);
-        RELEASE_ENDPOINT_SLOT(endpoint, CallbackLane.Post);
+        RELEASE_ENDPOINT_SLOT(w.ReservedEndpoint, CallbackLane.Post);
         EXECUTE_AND_RETURN(w);
     };
 
@@ -219,7 +219,7 @@ internal static class AsyncCallback
         _ = Interlocked.Increment(ref s_totalInvoked);
 
         Action<object> invoker = lane == CallbackLane.Process ? s_invokeProcess : s_invokePost;
-        return QUEUE(invoker, callback, sender, args, isHigh: false, releasePendingPacketOnCompletion, lane);
+        return QUEUE(invoker, callback, sender, args, endpoint, isHigh: false, releasePendingPacketOnCompletion, lane);
     }
 
     /// <summary>
@@ -239,7 +239,7 @@ internal static class AsyncCallback
 
         _ = Interlocked.Increment(ref s_totalInvoked);
 
-        return QUEUE(s_invokeHigh, callback, sender, args, isHigh: true, releasePendingPacketOnCompletion: false, CallbackLane.Process);
+        return QUEUE(s_invokeHigh, callback, sender, args, reservedEndpoint: null, isHigh: true, releasePendingPacketOnCompletion: false, CallbackLane.Process);
     }
 
     /// <summary>
@@ -361,6 +361,7 @@ internal static class AsyncCallback
         EventHandler<IConnectionEventArgs> callback,
         object? sender,
         IConnectionEventArgs args,
+        INetworkEndpoint? reservedEndpoint,
         bool isHigh,
         bool releasePendingPacketOnCompletion,
         CallbackLane lane)
@@ -378,16 +379,16 @@ internal static class AsyncCallback
 
         wrapper.SetThreadPoolInvoker(invoker);
         wrapper.Initialize(callback, sender, args, releasePendingPacketOnCompletion);
+        wrapper.ReservedEndpoint = reservedEndpoint;
 
         bool queued = QUEUE_SAFE(wrapper, preferLocal: isHigh);
 
         if (!queued)
         {
-            INetworkEndpoint? endpoint = GET_ENDPOINT_SAFE(args);
             if (!isHigh)
             {
                 RELEASE_GLOBAL_SLOT(lane);
-                RELEASE_ENDPOINT_SLOT(endpoint, lane);
+                RELEASE_ENDPOINT_SLOT(reservedEndpoint, lane);
             }
 
             _ = Interlocked.Increment(ref s_droppedCallbacks);
