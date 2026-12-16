@@ -264,6 +264,10 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 
             this.UnregisterTransportReports();
 
+            // Drain before the listeners stop: deactivating a listener cancels the token its receive loops were
+            // started with, which shuts every accepted socket down, so a reply still being processed would be lost.
+            await WaitForPendingPacketsAsync(hostingOptions.GracefulDrainTimeoutMs, cancellationToken).ConfigureAwait(false);
+
             for (int i = _listeners.Count - 1; i >= 0; i--)
             {
                 // Separate guards, as in CleanupPartialActivation: a listener whose Deactivate throws must still be disposed.
@@ -286,7 +290,7 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 
             _listeners.Clear();
 
-            await this.DrainAndCloseConnectionsAsync(hostingOptions.GracefulDrainTimeoutMs, cancellationToken).ConfigureAwait(false);
+            CloseRemainingConnections();
 
             for (int i = _protocols.Count - 1; i >= 0; i--)
             {
@@ -361,7 +365,7 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
         }
     }
 
-    private async Task DrainAndCloseConnectionsAsync(int drainTimeoutMs, CancellationToken cancellationToken)
+    private static async Task WaitForPendingPacketsAsync(int drainTimeoutMs, CancellationToken cancellationToken)
     {
         IConnectionHub? hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>();
         if (hub is null || hub.Count == 0)
@@ -399,6 +403,15 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
                     break;
                 }
             }
+        }
+    }
+
+    private static void CloseRemainingConnections()
+    {
+        IConnectionHub? hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>();
+        if (hub is null || hub.Count == 0)
+        {
+            return;
         }
 
         foreach (IConnection conn in hub.ListConnections())
