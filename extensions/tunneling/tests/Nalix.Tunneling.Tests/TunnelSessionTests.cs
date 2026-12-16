@@ -109,6 +109,54 @@ public sealed class TunnelSessionTests
         }
     }
 
+    [Fact]
+    public async Task StartTunnel_WhenDisposedWhileUnwrapping_ClosesBothSockets()
+    {
+        (Socket consumerPeer, Socket consumerSocket) = await ConnectPairAsync();
+        (Socket providerPeer, Socket providerSocket) = await ConnectPairAsync();
+        using (consumerPeer)
+        using (consumerSocket)
+        using (providerPeer)
+        using (providerSocket)
+        {
+            IConnection consumer = CreateConnectionWithReceiveLoop(consumerSocket);
+            IConnection provider = CreateConnectionWithReceiveLoop(providerSocket);
+            TunnelSession session = new(consumer, new TunnelOptions());
+
+            // The session is disposed (for example because the consumer closed) after StartTunnel passed its
+            // disposed check but before the pipe started.
+            IConnection.ISocketTransport providerTransport = (IConnection.ISocketTransport)provider.Transport;
+            _ = providerTransport.Unwrap().Returns(_ =>
+            {
+                session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                return providerSocket;
+            });
+
+            session.StartTunnel(provider);
+
+            Assert.True(await WaitUntilAsync(() => consumerSocket.SafeHandle.IsClosed && providerSocket.SafeHandle.IsClosed),
+                "a socket was left open after the session was disposed");
+        }
+    }
+
+    private static async Task<bool> WaitUntilAsync(Func<bool> condition)
+    {
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(5));
+        while (!condition())
+        {
+            try
+            {
+                await Task.Delay(20, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return condition();
+            }
+        }
+
+        return true;
+    }
+
     // Stands in for a Nalix connection whose socket was just unwrapped: its receive loop still has one receive pending,
     // which ends the loop when the peer sends (those bytes become the stolen data) or the socket is closed.
     private static IConnection CreateConnectionWithReceiveLoop(Socket socket)

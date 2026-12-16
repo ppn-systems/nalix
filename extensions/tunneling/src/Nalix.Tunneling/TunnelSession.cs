@@ -17,6 +17,10 @@ public sealed class TunnelSession : IAsyncDisposable
     private readonly ulong _connectionId;
     private readonly TunnelOptions _options;
     private readonly CancellationTokenSource _cts;
+
+    // Read once here: a DisposeAsync that runs while StartTunnel is unwrapping disposes _cts, and reading its Token
+    // then would throw before the pipe could close the unwrapped sockets. The token stays usable (and cancelled).
+    private readonly CancellationToken _cancellationToken;
     private readonly IConnection _consumerConnection;
     private readonly TunnelSessionRegistry? _registry;
 
@@ -29,6 +33,7 @@ public sealed class TunnelSession : IAsyncDisposable
 
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _cts = new();
+        _cancellationToken = _cts.Token;
         _consumerConnection = consumerConnection;
         _connectionId = consumerConnection.ConnectionId;
         _registry = registry;
@@ -154,7 +159,7 @@ public sealed class TunnelSession : IAsyncDisposable
 
         try
         {
-            await TunnelPipe.StartAsync(consumerSocket, providerSocket, _options, recoverConsumer, recoverProvider, _cts.Token).ConfigureAwait(false);
+            await TunnelPipe.StartAsync(consumerSocket, providerSocket, _options, recoverConsumer, recoverProvider, _cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
