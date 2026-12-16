@@ -91,6 +91,18 @@ public sealed class NetworkApplicationGracefulShutdownTests : IDisposable
             _ = client.Send([10, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
             Assert.True(protocol.Entered.Wait(TestUtils.Timeout), "the packet must reach the handler");
 
+            // The first frame can reach the handler while the listener is still inside OnAccept, before it adds the
+            // connection to the hub; the drain only sees registered connections, so wait for that first.
+            IConnectionHub hub = Assert.IsAssignableFrom<IConnectionHub>(
+                Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<IConnectionHub>());
+            using (CancellationTokenSource registered = new(TestUtils.Timeout))
+            {
+                while (hub.Count == 0)
+                {
+                    await Task.Delay(10, registered.Token);
+                }
+            }
+
             // The handler is still running when shutdown starts; the graceful drain must let it reply.
             Task deactivate = app.DeactivateAsync();
             protocol.Release.Set();
