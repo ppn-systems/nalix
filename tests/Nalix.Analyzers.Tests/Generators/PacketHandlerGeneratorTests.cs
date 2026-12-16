@@ -247,6 +247,43 @@ public sealed class PacketHandlerGeneratorTests
     }
 
     [Fact]
+    public void Generate_KeywordNamedHandlerMethods_EscapesInvocations()
+    {
+        const string source = """
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Handlers;
+
+            [Packet]
+            public sealed partial class KeywordPacket : PacketBase<KeywordPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x00FC;
+            }
+
+            [PacketHandler("Harness")]
+            public sealed class KeywordHandlers
+            {
+                [PacketOpcode(0x00FE)]
+                public ValueTask @event(IPacketContext<KeywordPacket> context) => default;
+
+                [PacketOpcode(0x00FD)]
+                public static void @class(IPacketContext<KeywordPacket> context)
+                {
+                }
+            }
+            """;
+
+        // The call keeps the verbatim prefix; the registered method name is the plain one.
+        string text = GeneratedHandler(source);
+        Assert.Contains(").@event(", text);
+        Assert.Contains("global::GenHarness.Handlers.KeywordHandlers.@class(", text);
+        Assert.Contains("methodName: \"event\",", text);
+        Assert.Contains("methodName: \"class\",", text);
+    }
+
+    [Fact]
     public void Generate_RateLimitFractionalBurst_IsInvariantCultureUnderCommaLocale()
     {
         CultureInfo previous = CultureInfo.CurrentCulture;
