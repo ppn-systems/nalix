@@ -13,6 +13,7 @@ internal static class SerializationMember
     public static List<ISymbol> Resolve(ITypeSymbol type)
     {
         List<ISymbol> allMembers = new(16);
+        HashSet<ISymbol> overridden = new(SymbolEqualityComparer.Default);
         ITypeSymbol? currentType = type;
 
         // Walk inheritance chain (supports FrameBase / PacketBase patterns)
@@ -35,6 +36,13 @@ internal static class SerializationMember
                     continue;
                 }
 
+                // A property overridden by a member already taken from a derived level holds the same value:
+                // write it once, through the override, or the object initializer sets it twice (CS1912).
+                if (overridden.Contains(member))
+                {
+                    continue;
+                }
+
                 // Ignore rule: [SerializeIgnore] excludes a member, UNLESS the same member also explicitly carries
                 // [SerializeOrder]/[SerializeHeader]/[SerializeDynamicSize] (e.g. FrameBase.Header). Attributes inherited
                 // from a backing field never override [SerializeIgnore]. Keeping this rule keeps the wire layout stable.
@@ -49,16 +57,14 @@ internal static class SerializationMember
                     continue;
                 }
 
-                if (HasSerializationAttribute(member))
-                {
-                    levelMembers.Add(member);
-                    continue;
-                }
-
                 // Unattributed members are included by default when public or internal.
-                if (IsPublicOrInternal(member))
+                if (HasSerializationAttribute(member) || IsPublicOrInternal(member))
                 {
                     levelMembers.Add(member);
+                    for (IPropertySymbol? baseProp = (member as IPropertySymbol)?.OverriddenProperty; baseProp is not null; baseProp = baseProp.OverriddenProperty)
+                    {
+                        _ = overridden.Add(baseProp);
+                    }
                 }
             }
 
@@ -140,8 +146,13 @@ internal static class SerializationMember
             return attr;
         }
 
-        // A property inherits the attribute of its own backing field only.
-        return GetBackingField(prop) is { } field ? FindAttribute(field, attrName) : null;
+        // A property inherits the attribute of its own backing field, then that of the property it overrides.
+        if (GetBackingField(prop) is { } field && FindAttribute(field, attrName) is { } fieldAttr)
+        {
+            return fieldAttr;
+        }
+
+        return prop.OverriddenProperty is { } baseProp ? GetAttribute(baseProp, attrName) : null;
     }
 
     private static AttributeData? FindAttribute(ISymbol member, string attrName) =>

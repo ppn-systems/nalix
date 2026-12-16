@@ -352,6 +352,56 @@ public sealed class SerializeFormatterGeneratorTests
     }
 
     [Fact]
+    public void Generate_OverriddenBaseProperty_SerializesItOnceAtTheBaseOrder()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            public abstract class OverrideBase
+            {
+                [SerializeOrder(0)]
+                public abstract int Id { get; init; }
+            }
+
+            public abstract class OverrideMiddle : OverrideBase
+            {
+                public override int Id { get; init; }
+            }
+
+            [GenerateFormatter]
+            public sealed class OverrideDto : OverrideMiddle
+            {
+                [SerializeOrder(1)]
+                public string Name { get; init; } = string.Empty;
+
+                public override int Id { get; init; }
+
+                [SerializeOrder(2)]
+                private byte _level;
+
+                public byte Level { get => _level; init => _level = value; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string text = result.GeneratedSources.Single(static s => s.HintName.Contains("OverrideDtoFormatter")).Text;
+        string[] writes = [.. text.Split('\n').Where(static l => l.Contains("ref writer, value.") || l.Contains("writer.Write")).Select(static l => l.Trim())];
+        Assert.Equal(3, writes.Length);
+        Assert.Contains("value.Id", writes[0]);
+        Assert.Contains("value.Name", writes[1]);
+        Assert.Contains("value.Level", writes[2]);
+
+        string deserialize = DeserializeBody(result, "OverrideDtoFormatter");
+        _ = Assert.Single(deserialize.Split('\n'), static l => l.Trim().StartsWith("Id = ", global::System.StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Generate_FillNonFillableAndInitOnlyAndReadOnlyStructAndNestedStructAndDuplicateNames_Succeeds()
     {
         const string source = """
