@@ -9,7 +9,8 @@ namespace Nalix.Analyzers.Generators;
 
 public sealed partial class PacketSchemaGenerator
 {
-    private static int GET_FIXED_SIZE(ITypeSymbol type)
+    // layout is true while sizing the fields of a struct written raw: there a field takes its in-memory size.
+    private static int GET_FIXED_SIZE(ITypeSymbol type, bool layout = false)
     {
         if (type.TypeKind == TypeKind.Enum)
         {
@@ -66,6 +67,13 @@ public sealed partial class PacketSchemaGenerator
         if (attrSize > 0)
         {
             return attrSize;
+        }
+
+        // A [GenerateFormatter] struct is written member by member, so on the wire it has no padding and
+        // no [SerializeIgnore] members: its size is the sum of its serialized members, not its layout.
+        if (!layout && named.TypeKind == TypeKind.Struct && HAS_GENERATE_FORMATTER(named))
+        {
+            return GET_SERIALIZED_MEMBERS_FIXED_SIZE(named);
         }
 
         // Hard-coded legacy names  (kept for backwards-compat)
@@ -448,5 +456,34 @@ public sealed partial class PacketSchemaGenerator
             items[i] = s > 0 ? s.ToString() : BUILD_SIZE_EXPRESSION(arg, itemAccessor, isMember: false);
         }
         return $"({string.Join(" + ", items)})";
+    }
+
+    private static bool HAS_GENERATE_FORMATTER(INamedTypeSymbol type)
+    {
+        foreach (AttributeData attr in type.GetAttributes())
+        {
+            if (attr.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // 0 when any serialized member has no fixed size; BUILD_SIZE_EXPRESSION then sizes it member by member.
+    private static int GET_SERIALIZED_MEMBERS_FIXED_SIZE(INamedTypeSymbol type)
+    {
+        int total = 0;
+        foreach (ISymbol member in SerializationMember.Resolve(type))
+        {
+            int size = GET_FIXED_SIZE(GET_MEMBER_TYPE(member));
+            if (size == 0)
+            {
+                return 0;
+            }
+
+            total += size;
+        }
+        return total;
     }
 }

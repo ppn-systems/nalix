@@ -29,7 +29,7 @@ public sealed partial class PacketSchemaGenerator
                 return false;
             }
 
-            if (GET_FIXED_SIZE(field.Type) == 0)
+            if (GET_FIXED_SIZE(field.Type, layout: true) == 0)
             {
                 return false;
             }
@@ -62,7 +62,7 @@ public sealed partial class PacketSchemaGenerator
                 continue;
             }
 
-            int s = GET_FIXED_SIZE(field.Type);
+            int s = GET_FIXED_SIZE(field.Type, layout: true);
             if (s == 0)
             {
                 return 0; // safety: unknown field → cannot determine size
