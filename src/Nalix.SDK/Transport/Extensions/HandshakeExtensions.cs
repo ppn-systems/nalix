@@ -44,6 +44,8 @@ public static class HandshakeExtensions
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="session"/> is null.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the session is not connected.</exception>
     /// <exception cref="NetworkException">Thrown if the handshake fails due to malformed packets, invalid proofs, or key agreement failures.</exception>
+    /// <exception cref="TimeoutException">Thrown if a handshake step does not complete within <see cref="TransportOptions.ConnectTimeoutMillis"/>.</exception>
+    /// <exception cref="OperationCanceledException">Thrown if <paramref name="ct"/> is cancelled.</exception>
     public static async ValueTask HandshakeAsync(this ITransportSession session, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -112,7 +114,16 @@ public static class HandshakeExtensions
             using CompositeSubscription composite = session.Subscribe(subChallenge, subControl);
 
             await session.SendAsync(clientHello, encrypt: false, ct: ct).ConfigureAwait(false);
-            IPacket response = await tcs.Task.ConfigureAwait(false);
+            IPacket response;
+            try
+            {
+                response = await tcs.Task.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // ConnectTimeoutMillis ran out, not the caller's token: report a timeout, as the later steps do.
+                throw new TimeoutException($"No SessionChallenge received within {session.Options.ConnectTimeoutMillis} ms.");
+            }
 
             SessionChallenge serverHello;
 
@@ -141,7 +152,16 @@ public static class HandshakeExtensions
                 {
                     DiagnosticsEvents.Write(DiagnosticsEvents.Handshake.ProofOfWorkRequested, new DiagnosticLog("SDK.HandshakeExtensions:Handshake", $"pow-requested difficulty={challenge.Difficulty}"));
                 }
-                long solution = ProofOfWorkSolver.SolveChallenge(challenge.Nonce.AsSpan(), challenge.Difficulty, challenge.TimestampTicks, cts.Token);
+                long solution;
+                try
+                {
+                    solution = ProofOfWorkSolver.SolveChallenge(challenge.Nonce.AsSpan(), challenge.Difficulty, challenge.TimestampTicks, cts.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException(
+                        $"The proof-of-work challenge (difficulty {challenge.Difficulty}) was not solved within {session.Options.ConnectTimeoutMillis} ms.");
+                }
 
                 using ProofOfWorkProof proof = new();
                 proof.Initialize(challenge.Nonce, challenge.Difficulty, challenge.TimestampTicks, challenge.Mac, solution, flags: PacketFlags.SYSTEM);
