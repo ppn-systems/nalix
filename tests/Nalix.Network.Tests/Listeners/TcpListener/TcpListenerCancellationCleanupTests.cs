@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,7 +16,9 @@ using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Configuration;
+using Nalix.Framework.Injection;
 using Nalix.Network.Connections;
+using Nalix.Network.Internal.Time;
 using Nalix.Network.Listeners.Datagram;
 using Nalix.Network.Listeners.Tcp;
 using Nalix.Network.Listeners.Web;
@@ -102,6 +105,44 @@ public sealed class TcpListenerCancellationCleanupTests
         listener.Activate();
         listener.GetStateName().Should().Be("RUNNING");
         listener.Deactivate();
+    }
+
+    [Fact]
+    public void TcpListener_WhenDeactivatedWhileActivateIsBindingSocket_KeepsSharedTimingWheelActivationOfOtherListener()
+    {
+        NetworkSocketOptions socketOpts = ConfigurationManager.Instance.Get<NetworkSocketOptions>();
+        bool originalEnableTimeout = socketOpts.EnableTimeout;
+        socketOpts.EnableTimeout = true;
+
+        try
+        {
+            TimingWheel wheel = InstanceManager.Instance.GetOrCreateInstance<TimingWheel>();
+            using ConnectionHub hub = new();
+            using TestTcpListener running = new((ushort)TestPorts.Next(), CreateProtocol(), hub, CreateAcceptingGuard());
+            using TestTcpListener stopped = new((ushort)TestPorts.Next(), CreateProtocol(), hub, CreateAcceptingGuard());
+
+            running.Activate();
+            running.GetStateName().Should().Be("RUNNING");
+            int activationsWithRunningListener = ReadWheelActivations(wheel);
+
+            DeactivateOnBindObserver observer = new(stopped);
+            using (DiagnosticsEvents.Source.Subscribe(observer))
+            {
+                stopped.Activate();
+            }
+
+            observer.Deactivated.Should().BeTrue("the test must stop the listener while Activate is still setting up its socket");
+            stopped.GetStateName().Should().Be("STOPPED");
+            ReadWheelActivations(wheel).Should().Be(activationsWithRunningListener,
+                "a listener stopped during startup must not take back the shared wheel activation of a listener that is still running");
+
+            running.Deactivate();
+            ReadWheelActivations(wheel).Should().Be(activationsWithRunningListener - 1);
+        }
+        finally
+        {
+            socketOpts.EnableTimeout = originalEnableTimeout;
+        }
     }
 
     [Fact]
@@ -210,6 +251,9 @@ public sealed class TcpListenerCancellationCleanupTests
             }
         }
     }
+
+    private static int ReadWheelActivations(TimingWheel wheel)
+        => (int)typeof(TimingWheel).GetField("_activeListeners", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(wheel)!;
 
     private static IProtocol CreateProtocol()
     {
