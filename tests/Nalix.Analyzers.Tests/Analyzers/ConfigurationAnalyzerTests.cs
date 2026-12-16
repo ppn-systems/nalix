@@ -40,6 +40,44 @@ public sealed class DemoOptions : ConfigurationLoader
     }
 
     [Fact]
+    public async Task Analyze_NullableEnumProperty_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Environment.Configuration.Binding;
+
+public enum Mode
+{
+    Off,
+    On
+}
+
+public sealed class DemoOptions : ConfigurationLoader
+{
+    public Mode? CurrentMode { get; set; }
+}
+""";
+
+        await Verifier<ConfigurationIgnoreCodeFixProvider>.VerifyAnalyzerAsync(source);
+    }
+
+    [Fact]
+    public async Task Analyze_NullableNumericProperty_ReportsNalix023()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Environment.Configuration.Binding;
+
+public sealed class DemoOptions : ConfigurationLoader
+{
+    public int? Port { get; set; }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX023");
+    }
+
+    [Fact]
     public async Task Analyze_UnsupportedPropertyWithConfigurationIgnore_ReportsNoDiagnostic()
     {
         const string source = """
