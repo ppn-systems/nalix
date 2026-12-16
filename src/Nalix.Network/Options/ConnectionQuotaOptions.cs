@@ -206,7 +206,19 @@ public sealed partial class ConnectionQuotaOptions : ConfigurationLoader, IValid
     /// Validates the configuration options and throws an exception if validation fails.
     /// </summary>
     /// <exception cref="Abstractions.Exceptions.ValidationException">
-    /// Thrown when one or more validation attributes fail.
+    /// Thrown when one or more validation attributes fail, or when <see cref="AdaptivePowMinDifficulty"/>
+    /// is greater than <see cref="AdaptivePowMaxDifficulty"/>.
     /// </exception>
-    public void Validate() => this.ValidateDataAnnotations();
+    public void Validate()
+    {
+        this.ValidateDataAnnotations();
+
+        // The adaptive difficulty is interpolated from the minimum towards the maximum as load rises; with the
+        // minimum above the maximum it falls under load, and IsUnderAttack (difficulty above the minimum) never holds.
+        if (this.AdaptivePowMinDifficulty > this.AdaptivePowMaxDifficulty)
+        {
+            throw new Nalix.Abstractions.Exceptions.ValidationException(
+                $"{nameof(this.AdaptivePowMinDifficulty)} ({this.AdaptivePowMinDifficulty}) must not be greater than {nameof(this.AdaptivePowMaxDifficulty)} ({this.AdaptivePowMaxDifficulty}).");
+        }
+    }
 }
