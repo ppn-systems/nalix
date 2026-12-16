@@ -180,14 +180,14 @@ internal static class WebSocketUpgradeParser
             }
             else if (lowerKey.SequenceEqual(UpgradeKey[..^1])) // Exclude colon
             {
-                if (ContainsIgnoreCase(value, UpgradeWebSocketValue))
+                if (ContainsListToken(value, UpgradeWebSocketValue))
                 {
                     hasUpgrade = true;
                 }
             }
             else if (lowerKey.SequenceEqual(ConnectionKey[..^1]))
             {
-                if (ContainsIgnoreCase(value, ConnectionUpgradeValue))
+                if (ContainsListToken(value, ConnectionUpgradeValue))
                 {
                     hasConnection = true;
                 }
@@ -510,5 +510,31 @@ internal static class WebSocketUpgradeParser
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Whether the comma-separated field value <paramref name="list"/> has an element equal to the lower-case
+    /// <paramref name="token"/>, ignoring ASCII case. RFC 6455 section 4.2.1 asks for the <c>websocket</c> keyword in
+    /// <c>Upgrade</c> and the <c>Upgrade</c> token in <c>Connection</c>: a value that only contains the text inside
+    /// a longer element (<c>Connection: x-upgrade</c>) does not qualify.
+    /// </summary>
+    private static bool ContainsListToken(ReadOnlySpan<byte> list, ReadOnlySpan<byte> token)
+    {
+        while (true)
+        {
+            int comma = list.IndexOf((byte)',');
+            ReadOnlySpan<byte> element = TrimSpace(comma < 0 ? list : list[..comma]);
+            if (element.Length == token.Length && ContainsIgnoreCase(element, token))
+            {
+                return true;
+            }
+
+            if (comma < 0)
+            {
+                return false;
+            }
+
+            list = list[(comma + 1)..];
+        }
     }
 }
