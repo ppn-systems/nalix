@@ -1,9 +1,15 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Reflection;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
+using Nalix.Codec.Security.Datagram;
+using Nalix.Environment.Datagrams;
+using Nalix.Environment.Memory;
+using Nalix.Environment.Options;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Extensions;
@@ -45,6 +51,30 @@ public sealed class RekeyExtensionsTests
     }
 
     [Fact]
+    public async Task RekeyAsync_OnDatagramSession_ThrowsWithoutSwitchingTheSharedStreamSecret()
+    {
+        // A datagram session shares its SessionState with the stream session that requested its ticket, and the
+        // server ignores SESSION_REKEY on datagram sessions: switching the key there broke the stream session until
+        // the request timed out, and the rekey could never succeed.
+        Bytes32 streamSecret = Secret(0x42);
+        TimeoutSession stream = new(ordered: true);
+        stream.State.Secret = streamSecret;
+        stream.Options.ConnectTimeoutMillis = 5_000;
+        using DatagramSession udp = new(stream);
+        AttachEngine(udp, streamSecret);
+
+        using CancellationTokenSource cts = new();
+        ValueTask rekey = udp.RekeyAsync(cts.Token);
+        Bytes32 duringRekey = stream.State.Secret;
+        await cts.CancelAsync();
+        Exception? error = await Record.ExceptionAsync(async () => await rekey);
+
+        Assert.Equal(streamSecret, duringRekey);
+        Assert.Equal(streamSecret, stream.State.Secret);
+        _ = Assert.IsType<NotSupportedException>(error);
+    }
+
+    [Fact]
     public async Task RekeyAsync_WhenTheRequestCannotBeSent_KeepsTheSecretAndSequenceCounters()
     {
         // Nothing reached the server, so neither the key nor the replay windows may change; resetting the counters
@@ -74,11 +104,30 @@ public sealed class RekeyExtensionsTests
         Assert.Equal(previousSecret, session.State.Secret);
     }
 
+    /// <summary>Gives <paramref name="session"/> a client engine without a socket, so its sends are queued.</summary>
+    private static void AttachEngine(DatagramSession session, Bytes32 secret)
+    {
+        DatagramEngine engine = new(
+            new DatagramEngineOptions(), DatagramPeerLimits.Default,
+            ChaCha20Poly1305DatagramProtection.Create(secret, 1, new byte[DatagramKeySchedule.TicketNonceSize], isServer: false),
+            connectionId: 1, isServer: false, new NullEngineHandler(), DatagramEngine.NowMicros());
+        typeof(DatagramSession).GetField("_engine", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, engine);
+    }
+
     private static Bytes32 Secret(byte fill)
     {
         byte[] secretBytes = new byte[Bytes32.Size];
         Array.Fill(secretBytes, fill);
         return new Bytes32(secretBytes);
+    }
+
+    private sealed class NullEngineHandler : IDatagramEngineHandler
+    {
+        public void OnMessage(BufferLease message, DeliveryMethod method, byte channel) => message.Dispose();
+
+        public void OnClosed(DatagramCloseCode code, ulong applicationCode, string reason, bool remote)
+        {
+        }
     }
 
     /// <summary>An <see cref="ITransportSession"/> that is not a <see cref="TransportSession"/> and never replies.</summary>
