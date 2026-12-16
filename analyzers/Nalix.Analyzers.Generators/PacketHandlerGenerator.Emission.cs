@@ -75,20 +75,35 @@ public sealed partial class PacketHandlerGenerator
             List<string> callArgs = [contextCast];
             if (!method.ScopeParameters.IsDefaultOrEmpty)
             {
+                // Resolve the [FromScope] services inside a try, like the handler call itself: a missing service
+                // must fail the invoker's ValueTask (so the dispatcher sends the FAIL reply and runs the error hook)
+                // instead of escaping synchronously, and a bridged context must still go back to its pool.
                 for (int i = 0; i < method.ScopeParameters.Length; i++)
                 {
                     ScopeParameterModel sp = method.ScopeParameters[i];
                     string argName = $"__scoped_{sp.Name}_{i}";
-                    if (sp.IsNullable)
-                    {
-                        _ = sb.AppendLine($"                var {argName} = context.Scope.GetService<{sp.TypeFullyQualifiedStr}>();");
-                    }
-                    else
-                    {
-                        _ = sb.AppendLine($"                var {argName} = context.Scope.GetRequiredService<{sp.TypeFullyQualifiedStr}>();");
-                    }
+                    string nullableSuffix = sp.IsNullable ? "?" : string.Empty;
+                    _ = sb.AppendLine($"                {sp.TypeFullyQualifiedStr}{nullableSuffix} {argName};");
                     callArgs.Add(argName);
                 }
+
+                _ = sb.AppendLine($"                try");
+                _ = sb.AppendLine($"                {{");
+                for (int i = 0; i < method.ScopeParameters.Length; i++)
+                {
+                    ScopeParameterModel sp = method.ScopeParameters[i];
+                    string resolver = sp.IsNullable ? "GetService" : "GetRequiredService";
+                    _ = sb.AppendLine($"                    __scoped_{sp.Name}_{i} = context.Scope.{resolver}<{sp.TypeFullyQualifiedStr}>();");
+                }
+                _ = sb.AppendLine($"                }}");
+                _ = sb.AppendLine($"                catch (global::System.Exception ex)");
+                _ = sb.AppendLine($"                {{");
+                if (isBridged)
+                {
+                    _ = sb.AppendLine($"                    global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
+                }
+                _ = sb.AppendLine($"                    return global::System.Threading.Tasks.ValueTask.FromException<object?>(ex);");
+                _ = sb.AppendLine($"                }}");
             }
 
             string invocationArgs = string.Join(", ", callArgs);

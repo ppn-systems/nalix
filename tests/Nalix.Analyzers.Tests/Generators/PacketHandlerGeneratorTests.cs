@@ -409,4 +409,59 @@ public sealed class PacketHandlerGeneratorTests
 
         Assert.Contains("new global::GenHarness.Handlers.HandlerTagsAttribute(typeof(int), new string[] { \"auth\", \"login\" })", text);
     }
+
+    [Fact]
+    public void Generate_FromScopeParameters_ResolvesServicesInsideTryBeforeTheCall()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Injection;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Handlers;
+
+            public interface IRequiredService
+            {
+            }
+
+            public interface IOptionalService
+            {
+            }
+
+            [Packet]
+            public sealed partial class TestPacket : PacketBase<TestPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x00FD;
+            }
+
+            [PacketHandler("Harness")]
+            public sealed class HarnessHandlers
+            {
+                [PacketOpcode(0x00FE)]
+                public static ValueTask HandleAsync(
+                    IPacketContext<TestPacket> context,
+                    [FromScope] IRequiredService required,
+                    [FromScope] IOptionalService? optional) => default;
+            }
+            """;
+
+        string text = GeneratedHandler(source);
+
+        // A missing service must fail the invoker's ValueTask (FAIL reply, error hook) and return the bridged
+        // context, instead of throwing out of the invoker before the handler's own try.
+        int declarationIndex = text.IndexOf("global::GenHarness.Handlers.IOptionalService? __scoped_optional_1;", System.StringComparison.Ordinal);
+        Assert.True(declarationIndex >= 0, "a nullable service is declared with its annotation");
+        int tryIndex = text.IndexOf("try", declarationIndex, System.StringComparison.Ordinal);
+        int requiredIndex = text.IndexOf("__scoped_required_0 = context.Scope.GetRequiredService<global::GenHarness.Handlers.IRequiredService>();", System.StringComparison.Ordinal);
+        int optionalIndex = text.IndexOf("__scoped_optional_1 = context.Scope.GetService<global::GenHarness.Handlers.IOptionalService>();", System.StringComparison.Ordinal);
+        int returnIndex = text.IndexOf("global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);", requiredIndex, System.StringComparison.Ordinal);
+        int callIndex = text.IndexOf("HarnessHandlers.HandleAsync(", System.StringComparison.Ordinal);
+
+        Assert.InRange(tryIndex, declarationIndex, requiredIndex);
+        Assert.True(requiredIndex < optionalIndex, "the services are resolved in parameter order");
+        Assert.InRange(returnIndex, optionalIndex, callIndex);
+        Assert.DoesNotContain("var __scoped_", text);
+    }
 }

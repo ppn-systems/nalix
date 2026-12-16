@@ -342,5 +342,28 @@ public sealed class PacketDispatchOptionsGeneratedHandlerTests : IDisposable
         controller.InjectedService2.Should().BeSameAs(service2);
     }
 
+    /// <summary>
+    /// A <c>[FromScope]</c> service that is not registered is a handler failure like any other: the generated invoker
+    /// must not throw before returning, so the client gets its FAIL reply and the error hook sees the exception.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WithUnregisteredFromScopeService_SendsFailDirectiveAndReportsError()
+    {
+        Exception? observedException = null;
+        EchoController controller = new();
+        PacketDispatchOptions<EchoPacket> options = new PacketDispatchOptions<EchoPacket>()
+            .WithErrorHandling((ex, _) => observedException = ex)
+            .WithHandler(controller);
+        FakeConnection connection = new();
+
+        _ = options.TryResolveHandler(EchoController.FromScopeOpCode, out PacketHandler<EchoPacket> descriptor);
+        await options.ExecuteResolvedHandlerAsync(descriptor, MakePacket(EchoController.FromScopeOpCode), connection, encryptedOnWire: false);
+
+        controller.FromScopeInvoked.Should().BeFalse("the handler cannot run without its required service");
+        observedException.Should().BeOfType<InvalidOperationException>();
+        connection.FakeTcp.SentMessages.Should().ContainSingle(
+            "a missing scoped service must be converted to a FAIL control instead of escaping the dispatcher");
+    }
+
     public void Dispose() => ScopedServiceRegistry.Instance.Clear();
 }
