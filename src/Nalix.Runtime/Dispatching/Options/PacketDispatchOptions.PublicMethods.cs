@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -182,10 +183,7 @@ public sealed partial class PacketDispatchOptions<TPacket>
 
         Type controllerType = typeof(TController);
 
-        if (!PacketHandlerRegistry.TryBuildHandlers<TPacket>(controllerType, this, () => factory()))
-        {
-            throw new InternalErrorException($"Controller '{controllerType.Name}' was not processed by the Source Generator. Ensure it is marked with [PacketHandler].");
-        }
+        this.REGISTER_CONTROLLER(controllerType, () => factory());
 
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Information))
         {
@@ -221,10 +219,7 @@ public sealed partial class PacketDispatchOptions<TPacket>
         ArgumentNullException.ThrowIfNull(controllerType);
         ArgumentNullException.ThrowIfNull(factory);
 
-        if (!PacketHandlerRegistry.TryBuildHandlers<TPacket>(controllerType, this, factory))
-        {
-            throw new InternalErrorException($"Controller '{controllerType.Name}' was not processed by the Source Generator. Ensure it is marked with [PacketHandler].");
-        }
+        this.REGISTER_CONTROLLER(controllerType, factory);
 
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
         {
@@ -257,7 +252,50 @@ public sealed partial class PacketDispatchOptions<TPacket>
             invoker,
             expectedPacketType);
 
-        HandlerSlot slot = new(runtimeHandler);
+        _ = this.ADD_HANDLER(in runtimeHandler);
+    }
+
+    /// <summary>
+    /// Builds every handler of a controller and adds them all, or none of them: when one opcode is already taken,
+    /// the handlers of this controller that were added before it are removed again before the exception propagates.
+    /// </summary>
+    private void REGISTER_CONTROLLER([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type controllerType, Func<object> factory)
+    {
+        HandlerBatch batch = new();
+        if (!PacketHandlerRegistry.TryBuildHandlers<TPacket>(controllerType, batch, factory))
+        {
+            throw new InternalErrorException($"Controller '{controllerType.Name}' was not processed by the Source Generator. Ensure it is marked with [PacketHandler].");
+        }
+
+        HandlerSlot[] added = new HandlerSlot[batch.Handlers.Count];
+        int count = 0;
+        try
+        {
+            foreach (PacketHandler<TPacket> handler in batch.Handlers)
+            {
+                added[count] = this.ADD_HANDLER(in handler);
+                count++;
+            }
+        }
+        catch
+        {
+            for (int i = 0; i < count; i++)
+            {
+                HandlerSlot slot = added[i];
+                if (Interlocked.CompareExchange(ref _handlerTable[slot.Handler.OpCode], null, slot) == slot)
+                {
+                    _ = Interlocked.Decrement(ref _handlerCount);
+                }
+            }
+
+            throw;
+        }
+    }
+
+    private HandlerSlot ADD_HANDLER(in PacketHandler<TPacket> handler)
+    {
+        ushort opCode = handler.OpCode;
+        HandlerSlot slot = new(handler);
         if (Interlocked.CompareExchange(ref _handlerTable[opCode], slot, null) is not null)
         {
             throw new InternalErrorException($"OpCode '{opCode}' has already been registered.");
@@ -265,6 +303,7 @@ public sealed partial class PacketDispatchOptions<TPacket>
 
         _ = Interlocked.Increment(ref _handlerCount);
 
+        Type? expectedPacketType = handler.ExpectedPacketType;
         if (expectedPacketType is not null && expectedPacketType != typeof(TPacket))
         {
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
@@ -276,6 +315,26 @@ public sealed partial class PacketDispatchOptions<TPacket>
                         $"type-map opcode=0x{opCode} -> {expectedPacketType.Name}"));
             }
         }
+
+        return slot;
+    }
+
+    /// <summary>
+    /// Collects the handlers a generated compiler registers for one controller, so they can be added together.
+    /// </summary>
+    private sealed class HandlerBatch : IPacketHandlerBuilder<TPacket>
+    {
+        public List<PacketHandler<TPacket>> Handlers { get; } = [];
+
+        public void RegisterHandler(
+            ushort opCode,
+            PacketMetadata metadata,
+            string methodName,
+            object? instance,
+            Type returnType,
+            Type? expectedPacketType,
+            Func<object?, PacketContext<TPacket>, ValueTask<object?>> invoker)
+            => this.Handlers.Add(new PacketHandler<TPacket>(opCode, metadata, instance, methodName, returnType, invoker, expectedPacketType));
     }
 
     /// <summary>
