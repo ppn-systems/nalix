@@ -31,6 +31,45 @@ public sealed class DatagramSessionTicketTimeoutTests
         Assert.IsAssignableFrom<OperationCanceledException>(error.InnerException);
     }
 
+    [Fact]
+    public async Task Dispose_WhenDisconnectWaitsBehindPendingConnect_LetsDisconnectFinish()
+    {
+        using SilentStreamSession stream = new();
+        stream.Options.ConnectTimeoutMillis = 0;
+        DatagramSession session = new(stream);
+        using CancellationTokenSource caller = new();
+
+        // The connect holds the connection lock while it waits for the ticket; the disconnect queues behind it.
+        Task connect = session.ConnectAsync(ct: caller.Token);
+        Task disconnect = session.DisconnectAsync();
+        Assert.False(disconnect.IsCompleted);
+
+        session.Dispose();
+        await caller.CancelAsync();
+
+        _ = await Assert.ThrowsAsync<NetworkException>(() => connect);
+        await disconnect.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Dispose_WhenConnectWaitsBehindPendingConnect_FailsTheWaitingConnect()
+    {
+        using SilentStreamSession stream = new();
+        stream.Options.ConnectTimeoutMillis = 0;
+        DatagramSession session = new(stream);
+        using CancellationTokenSource caller = new();
+
+        Task first = session.ConnectAsync(ct: caller.Token);
+        Task second = session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+        Assert.False(second.IsCompleted);
+
+        session.Dispose();
+        await caller.CancelAsync();
+
+        _ = await Assert.ThrowsAsync<NetworkException>(() => first);
+        _ = await Assert.ThrowsAsync<ObjectDisposedException>(() => second.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+    }
+
     /// <summary>A stream session that never answers.</summary>
     private sealed class SilentStreamSession : TransportSession
     {

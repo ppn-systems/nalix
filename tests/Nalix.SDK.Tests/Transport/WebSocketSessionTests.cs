@@ -137,6 +137,38 @@ public sealed class WebSocketSessionTests
     }
 
     [Fact]
+    public async Task Dispose_WhenConnectWaitsBehindPendingConnect_FailsTheWaitingConnect()
+    {
+        CancellationToken testCt = TestContext.Current.CancellationToken;
+
+        // Accepts TCP but never answers the upgrade, so the first connect holds the connection lock until it times out.
+        using TcpListener silent = new(IPAddress.Loopback, 0);
+        silent.Start();
+        ushort silentPort = (ushort)((IPEndPoint)silent.LocalEndpoint).Port;
+
+        WebSocketSession session = new(
+            new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = silentPort,
+                AutoReconnectEnabled = false,
+                ConnectTimeoutMillis = 1000
+            },
+            new WebSocketTransportOptions { SubProtocol = string.Empty });
+
+        Task first = session.ConnectAsync(ct: testCt);
+
+        // Another endpoint, so the second call queues on the lock instead of joining the first attempt.
+        Task second = session.ConnectAsync(port: (ushort)(silentPort == ushort.MaxValue ? 1 : silentPort + 1), ct: testCt);
+        Assert.False(second.IsCompleted);
+
+        session.Dispose();
+
+        _ = await Assert.ThrowsAnyAsync<Exception>(() => first.WaitAsync(TimeSpan.FromSeconds(10), testCt));
+        _ = await Assert.ThrowsAsync<ObjectDisposedException>(() => second.WaitAsync(TimeSpan.FromSeconds(10), testCt));
+    }
+
+    [Fact]
     public async Task SendAsync_WhenTheCallerHasCancelled_ThrowsOperationCanceledException()
     {
         using TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
