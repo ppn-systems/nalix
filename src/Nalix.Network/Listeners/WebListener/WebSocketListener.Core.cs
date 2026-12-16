@@ -195,28 +195,44 @@ public abstract partial class WebSocketListenerBase : TcpListenerBase
     public override void Activate(CancellationToken cancellationToken = default)
     {
         Volatile.Write(ref _shuttingDown, 0);
-        base.Activate(cancellationToken);
 
+        // The sweep is scheduled before the socket is bound: if its name is taken, Activate fails with nothing
+        // listening, instead of leaving a running listener whose upgrades are never timed out.
         // IsRunning is only true while a sweep callback executes, so it cannot tell whether the job is scheduled.
-        if (_recurringHandle != null)
+        IRecurringHandle? scheduled = null;
+        if (_recurringHandle == null)
         {
-            return;
+            if (string.IsNullOrWhiteSpace(_wsconfig.AllowedOrigins) &&
+                DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
+            {
+                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog(
+                    "NW.ws:origin",
+                    $"ws-origin-check-disabled port={_config.Port} NetworkWebSocketOptions.AllowedOrigins is empty; any browser origin may open a WebSocket (CSWSH risk). Set AllowedOrigins for browser-facing deployments."));
+            }
+
+            // Start the WebSocket handshake timeout sweeper (fire and forget, as requested)
+            scheduled = InstanceManager.Instance.GetOrCreateInstance<TaskManager>().ScheduleRecurring(
+                name: $"{TaskNaming.Tags.WebSocket}.{TaskNaming.Tags.Service}.{_port}",
+                interval: TimeSpan.FromSeconds(1),
+                work: _ => { this.SWEEP_WS_HANDSHAKE_TIMEOUTS(); return ValueTask.CompletedTask; }
+            );
+            _recurringHandle = scheduled;
         }
 
-        if (string.IsNullOrWhiteSpace(_wsconfig.AllowedOrigins) &&
-            DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
+        try
         {
-            DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog(
-                "NW.ws:origin",
-                $"ws-origin-check-disabled port={_config.Port} NetworkWebSocketOptions.AllowedOrigins is empty; any browser origin may open a WebSocket (CSWSH risk). Set AllowedOrigins for browser-facing deployments."));
+            base.Activate(cancellationToken);
         }
+        catch
+        {
+            // Free the name again so a later Activate (or another listener on this port) can schedule it.
+            if (scheduled != null && Interlocked.CompareExchange(ref _recurringHandle, null, scheduled) == scheduled)
+            {
+                InstanceManager.Instance.GetOrCreateInstance<TaskManager>().CancelRecurring(scheduled.Name);
+            }
 
-        // Start the WebSocket handshake timeout sweeper (fire and forget, as requested)
-        _recurringHandle = InstanceManager.Instance.GetOrCreateInstance<TaskManager>().ScheduleRecurring(
-            name: $"{TaskNaming.Tags.WebSocket}.{TaskNaming.Tags.Service}.{_port}",
-            interval: TimeSpan.FromSeconds(1),
-            work: _ => { this.SWEEP_WS_HANDSHAKE_TIMEOUTS(); return ValueTask.CompletedTask; }
-        );
+            throw;
+        }
     }
 
     /// <inheritdoc/>
