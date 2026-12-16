@@ -28,6 +28,7 @@ public static class CipherExtensions
     /// <param name="ct">A cancellation token for the operation.</param>
     /// <returns>A task representing the async operation.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="session"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="cipherSuite"/> is not an AEAD suite.</exception>
     /// <exception cref="NotSupportedException">Thrown if <paramref name="session"/> is a <see cref="DatagramSession"/>.</exception>
     /// <exception cref="NetworkException">Thrown if the session is not connected.</exception>
     public static async ValueTask UpdateCipherAsync(
@@ -41,6 +42,13 @@ public static class CipherExtensions
         if (session is DatagramSession)
         {
             throw new NotSupportedException("Datagram sessions always use ChaCha20-Poly1305 and do not support dynamic cipher switching.");
+        }
+
+        // The server accepts only authenticated (AEAD) suites and closes the connection on any other. Refuse it here,
+        // before the local algorithm is switched and the request is sent.
+        if (cipherSuite is not (CipherSuiteType.Chacha20Poly1305 or CipherSuiteType.Salsa20Poly1305))
+        {
+            throw new ArgumentOutOfRangeException(nameof(cipherSuite), cipherSuite, "Only AEAD cipher suites can be negotiated.");
         }
 
         TransportSession? transport = session as TransportSession;
