@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
@@ -23,6 +24,14 @@ namespace Nalix.Hosting.Internal;
 
 internal static class ServiceRegistrar
 {
+    // The hub and service (or registry) each observer created here was subscribed with. InstanceManager is
+    // process-wide, so a later UseConnectionHub/UseSessionService (another builder, or a restart in the same
+    // process) replaces them while the observer keeps listening to the old hub and writing to the old target.
+    private static readonly ConditionalWeakTable<SessionPersistenceObserver, ObserverBinding> s_sessionObserverBindings = new();
+    private static readonly ConditionalWeakTable<GroupMembershipObserver, ObserverBinding> s_groupObserverBindings = new();
+
+    private sealed record ObserverBinding(IConnectionHub Hub, object Target);
+
     public static void RegisterPacketRegistry()
     {
         if (PacketRegistry.IsBuilt)
@@ -92,48 +101,76 @@ internal static class ServiceRegistrar
     }
 
     /// <summary>
-    /// Creates the session persistence observer once both the session service and a connection hub exist.
-    /// Safe to call repeatedly; it is a no-op until the hub is registered.
+    /// Creates the session persistence observer once both the session service and a connection hub exist, and
+    /// recreates it when either was replaced since. Safe to call repeatedly; it is a no-op until the hub is registered.
     /// </summary>
     public static void WireSessionPersistenceObserver()
     {
         ISessionService? service = InstanceManager.Instance.GetExistingInstance<ISessionService>();
-        if (service == null || InstanceManager.Instance.GetExistingInstance<SessionPersistenceObserver>() != null)
+        if (service == null)
         {
             return;
         }
 
         IConnectionHub? hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>();
+        SessionPersistenceObserver? existing = InstanceManager.Instance.GetExistingInstance<SessionPersistenceObserver>();
+        if (existing != null && !IsBoundToOther(s_sessionObserverBindings, existing, hub, service))
+        {
+            return;
+        }
+
         if (hub is not null)
         {
 #pragma warning disable CA2000 // Dispose objects before losing scope
             SessionPersistenceObserver observer = new(hub, service);
 #pragma warning restore CA2000 // Dispose objects before losing scope
+            s_sessionObserverBindings.AddOrUpdate(observer, new ObserverBinding(hub, service));
+
+            // Replacing the registration disposes a stale observer, which unsubscribes it from the old hub.
             InstanceManager.Instance.Register<SessionPersistenceObserver>(observer);
         }
     }
 
     /// <summary>
-    /// Creates the group membership observer once both the group registry and a connection hub exist.
-    /// Safe to call repeatedly; it is a no-op until the hub is registered.
+    /// Creates the group membership observer once both the group registry and a connection hub exist, and
+    /// recreates it when either was replaced since. Safe to call repeatedly; it is a no-op until the hub is registered.
     /// </summary>
     public static void WireGroupMembershipObserver()
     {
         IConnectionGroupRegistry? registry = InstanceManager.Instance.GetExistingInstance<IConnectionGroupRegistry>();
-        if (registry == null || InstanceManager.Instance.GetExistingInstance<GroupMembershipObserver>() != null)
+        if (registry == null)
         {
             return;
         }
 
         IConnectionHub? hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>();
+        GroupMembershipObserver? existing = InstanceManager.Instance.GetExistingInstance<GroupMembershipObserver>();
+        if (existing != null && !IsBoundToOther(s_groupObserverBindings, existing, hub, registry))
+        {
+            return;
+        }
+
         if (hub is not null)
         {
 #pragma warning disable CA2000 // Dispose objects before losing scope
             GroupMembershipObserver observer = new(hub, registry);
 #pragma warning restore CA2000 // Dispose objects before losing scope
+            s_groupObserverBindings.AddOrUpdate(observer, new ObserverBinding(hub, registry));
+
+            // Replacing the registration disposes a stale observer, which unsubscribes it from the old hub.
             InstanceManager.Instance.Register<GroupMembershipObserver>(observer);
         }
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="observer"/> was created here for a hub or target other than
+    /// the ones registered now. An observer registered by user code is left alone.
+    /// </summary>
+    private static bool IsBoundToOther<TObserver>(
+        ConditionalWeakTable<TObserver, ObserverBinding> bindings, TObserver observer, IConnectionHub? hub, object target)
+        where TObserver : class
+        => bindings.TryGetValue(observer, out ObserverBinding? binding)
+            && (!ReferenceEquals(binding.Hub, hub) || !ReferenceEquals(binding.Target, target));
 
     [SuppressMessage(
         "Reliability",

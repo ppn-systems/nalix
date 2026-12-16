@@ -3,9 +3,11 @@
 
 using Nalix.Framework.Injection;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Runtime.Groups;
 using Nalix.Runtime.Sessions;
 using Nalix.Hosting.Tests.TestSupport;
+using NSubstitute;
 using Xunit;
 
 namespace Nalix.Hosting.Tests;
@@ -56,6 +58,55 @@ public sealed class NetworkApplicationBuilderHubObserverTests : IDisposable
         {
             await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
         }
+    }
+
+    // A second builder in the same process (InstanceManager is process-wide) brings its own hub. The observer
+    // created for the first hub must not keep the second hub's disconnects from being persisted.
+    [Fact]
+    public void UseSessions_WhenConnectionHubReplacedByLaterBuilder_PersistsDisconnectsOfNewHub()
+    {
+        IConnectionHub firstHub = Substitute.For<IConnectionHub>();
+        IConnectionHub secondHub = Substitute.For<IConnectionHub>();
+        ISessionService service = Substitute.For<ISessionService>();
+        InstanceManager.Instance.Register<ISessionService>(service);
+
+        using (NetworkApplication first = NetworkApplication.CreateBuilder().UseConnectionHub(firstHub).UseSessions().Build())
+        {
+        }
+
+        using NetworkApplication second = NetworkApplication.CreateBuilder().UseConnectionHub(secondHub).UseSessions().Build();
+
+        IConnection connection = Substitute.For<IConnection>();
+        connection.Attributes.Returns((Nalix.Abstractions.IObjectMap<Nalix.Abstractions.AttributeKey, object>?)null);
+
+        secondHub.ConnectionUnregistered += Raise.Event<Action<IConnection>>(connection);
+        _ = service.Received(1).SaveSessionAsync(Arg.Any<IConnection>(), Arg.Any<CancellationToken>());
+
+        // The observer of the replaced hub is gone, so the old hub no longer saves anything.
+        service.ClearReceivedCalls();
+        firstHub.ConnectionUnregistered += Raise.Event<Action<IConnection>>(connection);
+        _ = service.DidNotReceive().SaveSessionAsync(Arg.Any<IConnection>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public void UseGroups_WhenConnectionHubReplacedByLaterBuilder_RemovesDisconnectsOfNewHubFromGroups()
+    {
+        IConnectionHub firstHub = Substitute.For<IConnectionHub>();
+        IConnectionHub secondHub = Substitute.For<IConnectionHub>();
+        IConnectionGroupRegistry registry = Substitute.For<IConnectionGroupRegistry>();
+        InstanceManager.Instance.Register<IConnectionGroupRegistry>(registry);
+
+        _ = NetworkApplication.CreateBuilder().UseConnectionHub(firstHub).UseGroups();
+        _ = NetworkApplication.CreateBuilder().UseConnectionHub(secondHub).UseGroups();
+
+        IConnection connection = Substitute.For<IConnection>();
+        secondHub.ConnectionUnregistered += Raise.Event<Action<IConnection>>(connection);
+        _ = registry.Received(1).RemoveFromAllGroupsAsync(connection);
+
+        // The observer of the replaced hub is gone, so the old hub no longer touches the registry.
+        registry.ClearReceivedCalls();
+        firstHub.ConnectionUnregistered += Raise.Event<Action<IConnection>>(connection);
+        _ = registry.DidNotReceive().RemoveFromAllGroupsAsync(Arg.Any<IConnection>(), Arg.Any<CancellationToken>());
     }
 
     // HOST-02a: with the default hub, UseGroups() must still wire the membership observer once the host is
