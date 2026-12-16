@@ -344,4 +344,62 @@ public sealed class ControllerA
 
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX038");
     }
+
+    [Fact]
+    public async Task Analyze_OpcodeDocMentionsLongerHexLiteral_DoesNotReportNalix038()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[PacketHandler]
+public sealed class ControllerA
+{
+    /// <summary>Checks the 0x4E414C49 magic header.</summary>
+    [PacketOpcode(0x1241)]
+    [PacketPermission]
+    public void Handle(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context) { }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
+
+    [Fact]
+    public async Task Analyze_OpcodeDocMentionsMatchingOpcodeAfterOtherHexValue_DoesNotReportNalix038()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[PacketHandler]
+public sealed class ControllerA
+{
+    /// <summary>Reads the 0x01 version byte, then handles opcode 0x1241.</summary>
+    [PacketOpcode(0x1241)]
+    [PacketPermission]
+    public void Handle(Nalix.Runtime.Dispatching.PacketContext<DemoPacket> context) { }
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
 }
