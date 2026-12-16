@@ -78,6 +78,22 @@ public sealed class TaskExtensionsTests
     }
 
     [Fact]
+    public async Task WithTimeout_WhenTaskCompletesBeforeDeadline_ReleasesTimeoutTimer()
+    {
+        const int Calls = 2000;
+        long before = Timer.ActiveCount;
+
+        for (int i = 0; i < Calls; i++)
+        {
+            _ = await Task.FromResult(i).WithTimeout(int.MaxValue);
+        }
+
+        // Other tests start timers at the same time; only a timer left behind by every call is a leak.
+        long leaked = Timer.ActiveCount - before;
+        Assert.True(leaked < Calls / 2, $"{leaked} timers were still scheduled after {Calls} completed calls.");
+    }
+
+    [Fact]
     public async Task WithTimeout_WhenValueTypeTaskTimesOut_ReturnsDefaultValue()
     {
         // Increase delay to 5s to ensure timeout (50ms) always wins even on slow runners

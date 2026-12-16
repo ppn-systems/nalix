@@ -120,11 +120,14 @@ public static class TaskExtensions
         ArgumentNullException.ThrowIfNull(@this);
         ArgumentOutOfRangeException.ThrowIfLessThan(msTimeout, -1);
 
-        Task timeout = Task.Delay(msTimeout);
+        // The delay is cancelled once the task wins, or its timer stays scheduled until the full timeout elapses.
+        using CancellationTokenSource timeoutCts = new();
+        Task timeout = Task.Delay(msTimeout, timeoutCts.Token);
         Task completed = await Task.WhenAny(@this, timeout).ConfigureAwait(false);
 
         if (completed == @this)
         {
+            await timeoutCts.CancelAsync().ConfigureAwait(false);
             return await @this.ConfigureAwait(false);
         }
 
