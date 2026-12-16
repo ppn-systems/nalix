@@ -149,7 +149,7 @@ public ref struct HttpResponseWriter
         }
 
         this.EnsureCapacity(sizeHint);
-        return new Span<byte>(_buffer!, this.WrittenCount, _buffer!.Length - this.WrittenCount);
+        return new Span<byte>(_buffer!, this.WrittenCount, this.Capacity - this.WrittenCount);
     }
 
     /// <summary>
@@ -160,7 +160,7 @@ public ref struct HttpResponseWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Advance(int count)
     {
-        if (count < 0 || _buffer is null || (uint)(this.WrittenCount + count) > (uint)_buffer.Length)
+        if (count < 0 || _buffer is null || (uint)(this.WrittenCount + count) > (uint)this.Capacity)
         {
             throw new ArgumentOutOfRangeException(nameof(count));
         }
@@ -248,6 +248,11 @@ public ref struct HttpResponseWriter
             this.WrittenCount += written;
         }
     }
+
+    /// <summary>
+    /// Usable bytes of the rented buffer: a pool may hand back a larger array, but the body must stay under the ceiling.
+    /// </summary>
+    private readonly int Capacity => Math.Min(_buffer!.Length, MaxResponseBodyCapacity);
 
     private void EnsureCapacity(int needed)
     {
