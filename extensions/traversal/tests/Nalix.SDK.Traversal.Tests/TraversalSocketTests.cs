@@ -93,6 +93,35 @@ public sealed class TraversalSocketTests
     }
 
     [Fact]
+    public async Task ReceiveAsync_WhenNotReflected_ReturnsPayloadUnchanged()
+    {
+        using UdpClient peer = new(new IPEndPoint(IPAddress.Loopback, 0));
+        using UdpClient local = new(new IPEndPoint(IPAddress.Loopback, 0));
+        local.Connect((IPEndPoint)peer.Client.LocalEndPoint!);
+        using TraversalSocket socket = new(local, isReflected: false, reflectorToken: 0);
+        _ = await peer.SendAsync([1, 2, 3, 4], 4, (IPEndPoint)local.Client.LocalEndPoint!);
+
+        byte[] buffer = new byte[16];
+        int read = await socket.ReceiveAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(4, read);
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, buffer[..read]);
+    }
+
+    [Fact]
+    public async Task ReceiveAsync_WhenNotReflectedPayloadExceedsBuffer_ThrowsNetworkException()
+    {
+        using UdpClient peer = new(new IPEndPoint(IPAddress.Loopback, 0));
+        using UdpClient local = new(new IPEndPoint(IPAddress.Loopback, 0));
+        local.Connect((IPEndPoint)peer.Client.LocalEndPoint!);
+        using TraversalSocket socket = new(local, isReflected: false, reflectorToken: 0);
+        _ = await peer.SendAsync(new byte[32], 32, (IPEndPoint)local.Client.LocalEndPoint!);
+
+        _ = await Assert.ThrowsAsync<NetworkException>(async () =>
+            _ = await socket.ReceiveAsync(new byte[8]).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
     public async Task SendAsync_WhenDisposed_ThrowsObjectDisposedException()
     {
         using UdpClient local = new(0);
