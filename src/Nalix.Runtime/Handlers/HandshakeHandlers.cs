@@ -267,6 +267,7 @@ public static partial class HandshakeHandlers
         RuntimeConnectionState runtimeState = connection.GetRuntimeState();
 
         runtimeState.HandshakeEstablished = true;
+        connection.RestoreIdleTimeoutAfterHandshake();
 
         if (s_sessionService != null)
         {

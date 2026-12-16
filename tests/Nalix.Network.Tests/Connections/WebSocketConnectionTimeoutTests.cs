@@ -71,6 +71,24 @@ public sealed class WebSocketConnectionTimeoutTests : IDisposable
     }
 
     [Fact]
+    public void ResetIdleTimeout_AfterUpdate_RestoresConfiguredIdleTimeout()
+    {
+        TimingWheel wheel = InstanceManager.Instance.GetOrCreateInstance<TimingWheel>();
+        using StubWebSocket socket = new();
+        using WebSocketConnection connection = new(socket, _extractor, new IPEndPoint(IPAddress.Loopback, 8080));
+        int configured = connection.IdleTimeoutMs;
+
+        wheel.Register(connection);
+        connection.UpdateIdleTimeout(5000);
+        ((IConnection)connection).ResetIdleTimeout();
+
+        connection.IdleTimeoutMs.Should().Be(configured);
+        connection.IsRegisteredInWheel.Should().BeTrue();
+
+        wheel.Unregister(connection);
+    }
+
+    [Fact]
     public void UpdateIdleTimeout_WithRapidRepeatedUpdates_DoesNotLeak()
     {
         TimingWheel wheel = InstanceManager.Instance.GetOrCreateInstance<TimingWheel>();

@@ -93,6 +93,7 @@ public static partial class SessionHandlers
         // Token was already consumed atomically by ConsumeAsync — no separate RemoveAsync needed.
         RestoreSessionSnapshot(connection, session);
         connection.GetRuntimeState().HandshakeEstablished = true;
+        connection.RestoreIdleTimeoutAfterHandshake();
 
         // The session key is restored from the snapshot, so the sequence state must be restored with it.
         // Restarting at 0 would let frames recorded before the resume pass the receive check again.
