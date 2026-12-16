@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
 using Nalix.Hosting;
@@ -34,12 +36,17 @@ public static class TunnelApplicationBuilderExtensions
         InstanceManager.Instance.Register(sessionRegistry);
         InstanceManager.Instance.Register(providerRegistry);
 
-        // Register the Tunneling handlers into the Dispatch Options
-        _ = builder.ConfigureDispatchOptions(options =>
+        // Register the Tunneling handlers into the Dispatch Options. The handlers take the registries above through their
+        // constructors and have no generated activator, so WithHandler<T>() cannot create them; they are created here,
+        // bound to the same registries. This callback runs when the host builds the dispatch at activation, after it has
+        // registered its logger, so the logger is resolved here rather than when UseTunneling is called.
+        _ = builder.ConfigureDispatchOptions(dispatchOptions =>
         {
-            _ = options.WithHandler<ProviderHandler>();
-            _ = options.WithHandler<ConsumerHandler>();
-            _ = options.WithHandler<DataConnectionHandler>();
+            ILogger? logger = InstanceManager.Instance.GetExistingInstance<ILogger>();
+
+            _ = dispatchOptions.WithHandler(() => new ProviderHandler(providerRegistry, logger));
+            _ = dispatchOptions.WithHandler(() => new ConsumerHandler(providerRegistry, tunnelRegistry, sessionRegistry, options, logger ?? NullLogger.Instance));
+            _ = dispatchOptions.WithHandler(() => new DataConnectionHandler(tunnelRegistry, logger ?? NullLogger.Instance));
         });
 
         return builder;
