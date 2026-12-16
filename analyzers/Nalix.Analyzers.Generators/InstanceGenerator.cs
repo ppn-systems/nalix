@@ -121,7 +121,8 @@ public sealed class InstanceGenerator : IIncrementalGenerator
         string classFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         string generatedNamespace = SourceGenNamespaces.Get(symbol);
 
-        List<IMethodSymbol> ctors = [.. symbol.InstanceConstructors.Where(static c => c.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal)];
+        bool hasRequiredMembers = HAS_REQUIRED_MEMBERS(symbol);
+        List<IMethodSymbol> ctors = [.. symbol.InstanceConstructors.Where(c => IS_CALLABLE_CONSTRUCTOR(c, hasRequiredMembers))];
 
         if (ctors.Count == 0)
         {
@@ -197,8 +198,7 @@ public sealed class InstanceGenerator : IIncrementalGenerator
         //  - a public/internal parameterless constructor exists, OR
         //  - a public/internal constructor exists whose parameters are ALL derived from
         //    ConfigurationLoader (resolvable via ConfigurationManager.Instance.Get<T>()).
-        IMethodSymbol? parameterlessCtor = symbol.InstanceConstructors
-            .FirstOrDefault(static c => c.Parameters.Length == 0 && c.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal);
+        IMethodSymbol? parameterlessCtor = ctors.FirstOrDefault(static c => c.Parameters.Length == 0);
 
         if (parameterlessCtor is not null)
         {
@@ -210,8 +210,7 @@ public sealed class InstanceGenerator : IIncrementalGenerator
         else
         {
             // No parameterless ctor — look for a ctor whose params are all ConfigurationLoader-derived.
-            IMethodSymbol? allConfigCtor = symbol.InstanceConstructors
-                .Where(static c => c.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal)
+            IMethodSymbol? allConfigCtor = ctors
                 .FirstOrDefault(static c => c.Parameters.Length > 0 && c.Parameters.All(static p => !p.Type.IsValueType && INHERITS_FROM_CONFIGURATION_LOADER(p.Type)));
 
             if (allConfigCtor is not null)
@@ -265,8 +264,9 @@ public sealed class InstanceGenerator : IIncrementalGenerator
 
         // The generated code lives in InstanceGenerated (same assembly) so it can
         // access public and internal parameterless constructors.
+        bool hasRequiredMembers = HAS_REQUIRED_MEMBERS(symbol);
         IMethodSymbol? parameterlessCtor = symbol.InstanceConstructors
-            .FirstOrDefault(static c => c.Parameters.Length == 0 && c.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal);
+            .FirstOrDefault(c => c.Parameters.Length == 0 && IS_CALLABLE_CONSTRUCTOR(c, hasRequiredMembers));
 
         if (parameterlessCtor is null)
         {
@@ -305,6 +305,32 @@ public sealed class InstanceGenerator : IIncrementalGenerator
 
             current = current.BaseType;
         }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns whether a generated factory can call <paramref name="ctor"/> as <c>new T(...)</c>: it must be public or
+    /// internal, and when the type has required members it must be marked <c>[SetsRequiredMembers]</c>, since the
+    /// factory has no values to set them to in an object initializer (CS9035).
+    /// </summary>
+    private static bool IS_CALLABLE_CONSTRUCTOR(IMethodSymbol ctor, bool hasRequiredMembers)
+        => ctor.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal &&
+           (!hasRequiredMembers || ctor.GetAttributes().Any(static a =>
+               a.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute"));
+
+    private static bool HAS_REQUIRED_MEMBERS(INamedTypeSymbol symbol)
+    {
+        for (INamedTypeSymbol? current = symbol; current is not null; current = current.BaseType)
+        {
+            foreach (ISymbol member in current.GetMembers())
+            {
+                if (member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true })
+                {
+                    return true;
+                }
+            }
+        }
+
         return false;
     }
 
