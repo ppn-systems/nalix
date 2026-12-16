@@ -292,6 +292,66 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_FormatterStructMember_SizesSerializedMembersWithoutPadding()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            [GenerateFormatter]
+            public partial struct PaddedDto
+            {
+                public byte Tag;
+                public long Number;
+
+                [SerializeIgnore]
+                public int Skipped;
+            }
+
+            [GenerateFormatter]
+            public partial struct DynamicDto
+            {
+                public int Id;
+                public string Name;
+            }
+
+            public struct RawHolder
+            {
+                public PaddedDto Inner;
+                public byte Trailer;
+            }
+
+            [Packet]
+            public sealed partial class FormatterStructPacket : PacketBase<FormatterStructPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6012;
+
+                [SerializeOrder(0)]
+                public PaddedDto Padded { get; set; }
+
+                [SerializeOrder(1)]
+                public DynamicDto Dynamic { get; set; }
+
+                [SerializeOrder(2)]
+                public RawHolder Raw { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("FormatterStructPacket"));
+        Assert.Contains("size += 9; // PaddedDto Padded", text, System.StringComparison.Ordinal);
+        Assert.Contains("this.Dynamic.Name", text, System.StringComparison.Ordinal);
+        Assert.Contains("size += 32; // RawHolder Raw", text, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Generate_PacketWithIndexer_LeavesIndexerOutOfLength()
     {
         const string source = """
