@@ -1,6 +1,9 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 
@@ -179,6 +182,42 @@ public sealed class PacketRegistryTests : IDisposable
     }
 
     [Fact]
+    public void Deserialize_WhenRegisteredDeserializerRejectsPayload_RunsDeserializerOnce()
+    {
+        int calls = 0;
+        PacketRegistry.RegisterGenerated<MalformedPayloadProbe>(
+            nameof(MalformedPayloadProbe),
+            payload =>
+            {
+                _ = Interlocked.Increment(ref calls);
+                return null!;
+            });
+
+        byte[] raw = new byte[PacketConstants.HeaderSize + 4];
+        BinaryPrimitives.WriteUInt16LittleEndian(raw, MalformedPayloadProbe.StaticOpCode);
+
+        _ = Assert.Throws<SerializationFailureException>(() => PacketRegistry.Deserialize(raw));
+        Assert.Equal(1, Volatile.Read(ref calls));
+    }
+
+    [Fact]
+    public void Deserialize_WhenFastDispatcherHandlesOpCode_ReturnsDispatchedPacket()
+    {
+        const ushort dispatchedOpCode = 0x7E52;
+        MalformedPayloadProbe dispatched = new();
+        PacketRegistry.RegisterGenerated((ushort opcode, ReadOnlySpan<byte> payload, [NotNullWhen(true)] out IPacket? packet) =>
+        {
+            packet = opcode == dispatchedOpCode ? dispatched : null;
+            return packet is not null;
+        });
+
+        byte[] raw = new byte[PacketConstants.HeaderSize];
+        BinaryPrimitives.WriteUInt16LittleEndian(raw, dispatchedOpCode);
+
+        Assert.Same(dispatched, PacketRegistry.Deserialize(raw));
+    }
+
+    [Fact]
     public void Deserialize_WhenBufferIsEmpty_ThrowsArgumentException()
     {
         ArgumentException ex = Assert.Throws<ArgumentException>(() => PacketRegistry.Deserialize([]));
@@ -280,5 +319,18 @@ public sealed class PacketRegistryTests : IDisposable
 
         InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => PacketRegistry.Deserialize(raw));
         Assert.StartsWith("Cannot deserialize packet: OpCode 48879 is not registered", ex.Message);
+    }
+
+    private sealed class MalformedPayloadProbe : IPacket, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 0x7E51;
+
+        public int Length => PacketConstants.HeaderSize;
+
+        public PacketHeader Header { get; set; }
+
+        public byte[] Serialize() => new byte[PacketConstants.HeaderSize];
+
+        public int Serialize(Span<byte> buffer) => PacketConstants.HeaderSize;
     }
 }

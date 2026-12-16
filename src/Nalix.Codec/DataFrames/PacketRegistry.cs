@@ -261,11 +261,6 @@ public static class PacketRegistry
     /// </exception>
     public static IPacket Deserialize(ReadOnlySpan<byte> raw)
     {
-        if (TryDeserialize(raw, out IPacket? packet))
-        {
-            return packet;
-        }
-
         if ((uint)raw.Length < PacketConstants.HeaderSize)
         {
             throw new ArgumentException(
@@ -273,6 +268,16 @@ public static class PacketRegistry
         }
 
         ref readonly PacketHeader header = ref raw.AsHeaderRef();
+
+        // Resolve the packet like TryDeserialize does, but run the deserializer only once. Calling TryDeserialize
+        // first and then the table deserializer again (to tell a malformed payload from an unknown opcode)
+        // deserialized every rejected payload twice and reported it as malformed twice.
+        PacketDispatch? dispatcher = Volatile.Read(ref s_runtimeFastDispatcher);
+        if (dispatcher is not null && dispatcher(header.OpCode, raw, out IPacket? packet))
+        {
+            return packet;
+        }
+
         PacketDeserializer?[] table = GetBuilt();
         PacketDeserializer? deserializer = Volatile.Read(ref table[header.OpCode]) ?? throw new InvalidOperationException(
                 $"Cannot deserialize packet: OpCode {header.OpCode} is not registered. " +
