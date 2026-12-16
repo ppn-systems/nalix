@@ -129,6 +129,19 @@ public sealed class DatagramSessionDispatchTests
     }
 
     [Fact]
+    public async Task SendAsync_RawPayloadWithCanceledToken_ThrowsOperationCanceledException()
+    {
+        // Like the packet overloads, the raw payload overload observes its token before it touches the engine.
+        using Nalix.SDK.Tests.TestSupport.FakeSession stream = new(false);
+        using DatagramSession session = new(stream);
+        using CancellationTokenSource cts = new();
+        await cts.CancelAsync();
+
+        _ = await Assert.ThrowsAsync<OperationCanceledException>(
+            () => session.SendAsync(new byte[] { 1, 2, 3 }, encrypt: null, cts.Token));
+    }
+
+    [Fact]
     public async Task DisposeAsync_CalledViaAwaitUsing_CompletesCleanly()
     {
         using Nalix.SDK.Tests.TestSupport.FakeSession stream = new Nalix.SDK.Tests.TestSupport.FakeSession(true);
