@@ -25,6 +25,9 @@ public static class TestCollections
 
     /// <summary>Tests that replace or advance the process-wide clock.</summary>
     public const string Clock = "ClockTests";
+
+    /// <summary>Tests that change the process-wide local time zone.</summary>
+    public const string LocalTimeZone = "LocalTimeZoneTests";
 }
 
 [CollectionDefinition(TestCollections.SequentialPooling, DisableParallelization = true)]
@@ -41,3 +44,6 @@ public sealed class TypePoolPhase1Collection;
 
 [CollectionDefinition(TestCollections.Clock, DisableParallelization = true)]
 public sealed class ClockCollection;
+
+[CollectionDefinition(TestCollections.LocalTimeZone, DisableParallelization = true)]
+public sealed class LocalTimeZoneCollection;
