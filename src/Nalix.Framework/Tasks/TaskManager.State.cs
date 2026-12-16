@@ -164,6 +164,12 @@ public partial class TaskManager
         internal bool BypassesGlobalGate { get; init; }
 
         /// <summary>
+        /// Gets or sets the registration that takes the worker out of the pending queue when it is cancelled there.
+        /// Read and written under the manager's pending-workers lock.
+        /// </summary>
+        internal CancellationTokenRegistration QueuedCancellation { get; set; }
+
+        /// <summary>
         /// Gets the time when the worker was scheduled.
         /// </summary>
         internal DateTimeOffset ScheduledUtc

@@ -275,6 +275,43 @@ public partial class TaskManager
         }
 
         _ = _pendingWorkersSignal.Release();
+
+        // A worker cancelled while queued never runs, but the dispatcher only reaches it once a global slot frees up,
+        // which may be never: take it out of the queue as soon as it is cancelled. Registered after the enqueue, so a
+        // token that is already cancelled (the callback then runs here) finds the worker to remove.
+        CancellationTokenRegistration registration = worker.Cts.Token.UnsafeRegister(
+            static state =>
+            {
+                (TaskManager manager, WorkerState queued) = ((TaskManager, WorkerState))state!;
+                manager.REMOVE_CANCELLED_QUEUED_WORKER(queued);
+            },
+            (this, worker));
+
+        lock (_pendingWorkersLock)
+        {
+            worker.QueuedCancellation = registration;
+        }
+    }
+
+    /// <summary>
+    /// Finishes a worker cancelled while it waited in the queue, unless the dispatcher already took it (it then sees
+    /// the cancellation itself and never runs the work).
+    /// </summary>
+    private void REMOVE_CANCELLED_QUEUED_WORKER(WorkerState worker)
+    {
+        lock (_pendingWorkersLock)
+        {
+            if (!_pendingWorkers.Remove(worker, out _, out _))
+            {
+                return;
+            }
+        }
+
+        // It held no global or group slot. Its queue signal stays released: the dispatcher wakes once more, finds
+        // nothing to start for it and returns the slot it took for the attempt.
+        worker.MarkCancelledBeforeStart();
+        this.RETAIN_OR_REMOVE(worker);
+        worker.MarkNeverStarted();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
@@ -325,11 +362,13 @@ public partial class TaskManager
 
                 try
                 {
+                    CancellationTokenRegistration queuedCancellation = default;
                     lock (_pendingWorkersLock)
                     {
                         if (_pendingWorkers.Count > 0)
                         {
                             worker = _pendingWorkers.Dequeue();
+                            queuedCancellation = worker.QueuedCancellation;
                         }
                     }
 
@@ -338,6 +377,9 @@ public partial class TaskManager
                         this.RELEASE_GLOBAL_GATE();
                         continue;
                     }
+
+                    // Out of the queue now: a later cancellation is the running worker's to observe.
+                    _ = queuedCancellation.Unregister();
 
                     this.START_WORKER_EXECUTION(worker);
                 }
