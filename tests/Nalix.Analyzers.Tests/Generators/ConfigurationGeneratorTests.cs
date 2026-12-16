@@ -307,6 +307,36 @@ public sealed class ConfigurationGeneratorTests
     }
 
     [Theory]
+    [InlineData("ValueRange(0.5, 1.5)", "decimal", "(double)this.Limit < 0.5d || (double)this.Limit > 1.5d")]
+    [InlineData("System.ComponentModel.DataAnnotations.Range(0.5, 1.5)", "decimal", "(double)this.Limit < 0.5d || (double)this.Limit > 1.5d")]
+    [InlineData("ValueRange(0, double.PositiveInfinity)", "double", "this.Limit < 0d || this.Limit > global::System.Double.PositiveInfinity")]
+    [InlineData("ValueRange(double.NegativeInfinity, 0)", "double", "this.Limit < global::System.Double.NegativeInfinity || this.Limit > 0d")]
+    [InlineData("ValueRange(double.NaN, 1)", "float", "this.Limit < global::System.Double.NaN || this.Limit > 1d")]
+    public void Generate_DoubleRangeOnDecimalOrWithNonFiniteBound_EmitsCompilableCheck(string attribute, string propertyType, string expectedCheck)
+    {
+        string source = $$"""
+            using Nalix.Abstractions.Validation;
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.DoubleBounds;
+
+            public sealed partial class LimitConfig : ConfigurationLoader
+            {
+                [{{attribute}}]
+                public {{propertyType}} Limit { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains($"if ({expectedCheck}) throw", generated.Text);
+    }
+
+    [Theory]
     [InlineData("public partial struct Outer", "partial struct Outer")]
     [InlineData("public readonly ref partial struct Outer", "partial struct Outer")]
     [InlineData("public partial record Outer", "partial record Outer")]
