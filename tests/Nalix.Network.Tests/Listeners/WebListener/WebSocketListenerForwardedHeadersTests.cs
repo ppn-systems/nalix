@@ -68,6 +68,42 @@ public sealed class WebSocketListenerForwardedHeadersTests
         Assert.Null(endpoint);
     }
 
+    [Theory]
+    [InlineData("203.0.113.9:51234", "203.0.113.9")]
+    [InlineData("1.2.3.4, 203.0.113.9:443", "203.0.113.9")]
+    [InlineData("203.0.113.9:0, 10.0.0.5:65535", "203.0.113.9")]
+    [InlineData("[2001:db8::9]:443", "2001:db8::9")]
+    [InlineData("[::ffff:203.0.113.9]:443", "::ffff:203.0.113.9")]
+    public void TryResolveForwardedEndpoint_WithPortInXForwardedForEntry_ReturnsAddressWithoutPort(string xForwardedFor, string expected)
+    {
+        IConnectionGuard guard = CreateGuard("10.0.0.1", "10.0.0.5");
+        WebSocketUpgradeResult result = Parse(xForwardedFor: xForwardedFor);
+
+        bool handled = WebSocketListenerBase.TryResolveForwardedEndpoint(TrustedPeer, result, CreateOptions(), guard, out IPEndPoint? endpoint, out bool reject);
+
+        Assert.True(handled);
+        Assert.False(reject);
+        Assert.Equal(IPAddress.Parse(expected), endpoint!.Address);
+    }
+
+    [Theory]
+    [InlineData("203.0.113.9:")]
+    [InlineData("203.0.113.9:65536")]
+    [InlineData("203.0.113.9:123456")]
+    [InlineData("203.0.113.9:4x3")]
+    [InlineData("1.2.3:80")]
+    public void TryResolveForwardedEndpoint_WithMalformedPortInXForwardedForEntry_Rejects(string xForwardedFor)
+    {
+        IConnectionGuard guard = CreateGuard("10.0.0.1");
+        WebSocketUpgradeResult result = Parse(xForwardedFor: xForwardedFor);
+
+        bool handled = WebSocketListenerBase.TryResolveForwardedEndpoint(TrustedPeer, result, CreateOptions(), guard, out IPEndPoint? endpoint, out bool reject);
+
+        Assert.True(handled);
+        Assert.True(reject);
+        Assert.Null(endpoint);
+    }
+
     [Fact]
     public void TryResolveForwardedEndpoint_WithClientIpHeaderXRealIp_IgnoresSpoofedCfConnectingIp()
     {
