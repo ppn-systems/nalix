@@ -81,8 +81,7 @@ public sealed partial class NalixUsageAnalyzer
             return;
         }
 
-        AttributeData? orderAttribute = typeSymbol.GetAttributes()
-            .FirstOrDefault(a => IsSymbol(a.AttributeClass, symbols.MiddlewareOrderAttribute));
+        AttributeData? orderAttribute = FindInheritedAttribute(typeSymbol, symbols.MiddlewareOrderAttribute);
         AttributeData? stageAttribute = typeSymbol.GetAttributes()
             .FirstOrDefault(a => IsSymbol(a.AttributeClass, symbols.MiddlewareStageAttribute));
 
