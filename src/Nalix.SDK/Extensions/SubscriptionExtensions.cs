@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Threading;
 using Nalix.Abstractions;
 using Nalix.SDK.Transport;
 
@@ -43,10 +44,18 @@ public static class SubscriptionExtensions
 #pragma warning restore CA2213
         private readonly EventHandler<IBufferLease> _messageReceived = p;
         private readonly EventHandler<Exception> _disconnect = d;
+        private int _disposed;
 
         /// <inheritdoc/>
         public void Dispose()
         {
+            // Removing a handler takes out its last subscription, which may belong to another SubscribeTemp call
+            // with the same delegates, so only the first call may remove anything.
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
             _client.OnDisconnected -= _disconnect;
             _client.OnMessageReceived -= _messageReceived;
         }
