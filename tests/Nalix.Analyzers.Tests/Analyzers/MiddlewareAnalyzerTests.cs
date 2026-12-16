@@ -350,6 +350,68 @@ public sealed class DemoMiddleware : IPacketMiddleware<DemoPacket>
     }
 
     [Fact]
+    public async Task Analyze_MiddlewareInheritingInboundAlwaysExecuteStage_ReportsNalix032()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Middleware;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[MiddlewareStage(MiddlewareStage.Inbound, AlwaysExecute = true)]
+public abstract class InboundStageBase
+{
+}
+
+[MiddlewareOrder(1)]
+public sealed class DemoMiddleware : InboundStageBase, IPacketMiddleware<DemoPacket>
+{
+    public ValueTask InvokeAsync(IPacketContext<DemoPacket> context, Func<CancellationToken, ValueTask> next) => next(context.CancellationToken);
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX032");
+    }
+
+    [Fact]
+    public async Task Analyze_MiddlewareDerivedFromAbstractInboundAlwaysExecuteMiddleware_ReportsNalix032()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Middleware;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+[MiddlewareOrder(1)]
+[MiddlewareStage(MiddlewareStage.Inbound, AlwaysExecute = true)]
+public abstract class InboundMiddlewareBase : IPacketMiddleware<DemoPacket>
+{
+    public ValueTask InvokeAsync(IPacketContext<DemoPacket> context, Func<CancellationToken, ValueTask> next) => next(context.CancellationToken);
+}
+
+public sealed class DemoMiddleware : InboundMiddlewareBase
+{
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX032");
+    }
+
+    [Fact]
     public async Task Analyze_TwoMiddlewareWithSameOrderInChain_ReportsNalix033()
     {
         const string source = """

@@ -82,8 +82,8 @@ public sealed partial class NalixUsageAnalyzer
         }
 
         AttributeData? orderAttribute = FindInheritedAttribute(typeSymbol, symbols.MiddlewareOrderAttribute);
-        AttributeData? stageAttribute = typeSymbol.GetAttributes()
-            .FirstOrDefault(a => IsSymbol(a.AttributeClass, symbols.MiddlewareStageAttribute));
+        // MiddlewareStageAttribute is inherited too, and the pipeline reads it the same way as MiddlewareOrderAttribute.
+        AttributeData? stageAttribute = FindInheritedAttribute(typeSymbol, symbols.MiddlewareStageAttribute);
 
         if (orderAttribute is null)
         {
