@@ -5,24 +5,29 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Nalix.Abstractions.Concurrency;
 using Nalix.Abstractions.Diagnostics;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
+using Nalix.Framework.Tasks;
 using Nalix.Network.Connections;
 using Nalix.Network.Internal.Time;
 using Nalix.Network.Listeners.Datagram;
 using Nalix.Network.Listeners.Tcp;
 using Nalix.Network.Listeners.Web;
 using Nalix.Network.Options;
+using Nalix.Network.Tests.TestSupport;
 using Nalix.Tests.Shared;
 using NSubstitute;
 using Xunit;
@@ -143,6 +148,60 @@ public sealed class TcpListenerCancellationCleanupTests
         {
             socketOpts.EnableTimeout = originalEnableTimeout;
         }
+    }
+
+    [Fact]
+    public void TcpListener_WhenActivateFailsAfterBindingSocket_ReleasesSocketAndSharedTimingWheel()
+    {
+        using ConfigurationOptionsScope<ProxyProtocolOptions> proxyScope = new();
+        using ConfigurationOptionsScope<NetworkSocketOptions> socketScope = new();
+        proxyScope.Options.Enabled = true;
+        proxyScope.Options.RequireTrustedProxy = true;
+        socketScope.Options.EnableTimeout = true;
+
+        ushort port = (ushort)TestPorts.Next();
+        TimingWheel wheel = InstanceManager.Instance.GetOrCreateInstance<TimingWheel>();
+        int activationsBefore = ReadWheelActivations(wheel);
+
+        // Another job already holds the name of the proxy header sweep, so startup fails after the socket is bound.
+        using IRecurringHandle blocker = InstanceManager.Instance.GetOrCreateInstance<TaskManager>().ScheduleRecurring(
+            $"{TaskNaming.Tags.Tcp}.{TaskNaming.Tags.Proxy}.Sweep.{port}", TimeSpan.FromHours(1), _ => ValueTask.CompletedTask);
+
+        using ConnectionHub hub = new();
+        using TestTcpListener listener = new(port, CreateProtocol(), hub, CreateAcceptingGuard());
+
+        Action activate = () => listener.Activate();
+        _ = activate.Should().Throw<InternalErrorException>();
+
+        listener.GetStateName().Should().Be("STOPPED");
+        ReadWheelActivations(wheel).Should().Be(activationsBefore, "a failed start must give back its shared wheel activation");
+
+        using Socket probe = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Action connect = () => probe.Connect(IPAddress.Loopback, port);
+        connect.Should().Throw<SocketException>("a failed start must not leave the port listening with no accept loop")
+            .Which.SocketErrorCode.Should().Be(SocketError.ConnectionRefused);
+    }
+
+    [Fact]
+    public void TcpListener_WhenPortIsTaken_ThrowsAndCanBeActivatedOnceThePortIsFree()
+    {
+        ushort port = (ushort)TestPorts.Next();
+        using ConnectionHub hub = new();
+        using TestTcpListener listener = new(port, CreateProtocol(), hub, CreateAcceptingGuard());
+
+        using (Socket occupant = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+        {
+            occupant.Bind(new IPEndPoint(IPAddress.Any, port));
+            occupant.Listen(1);
+
+            Action activate = () => listener.Activate();
+            _ = activate.Should().Throw<SocketException>();
+            listener.GetStateName().Should().Be("STOPPED");
+        }
+
+        listener.Activate();
+        listener.GetStateName().Should().Be("RUNNING");
+        listener.Deactivate();
     }
 
     [Fact]
