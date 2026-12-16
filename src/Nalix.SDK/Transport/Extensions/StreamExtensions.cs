@@ -40,6 +40,9 @@ public static class StreamExtensions
     /// </param>
     /// <returns>An asynchronous enumerable stream of responses.</returns>
     /// <exception cref="ArgumentNullException">Thrown if client or request is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="inactivityTimeoutMs"/> is negative, or <paramref name="options"/> fails <see cref="RequestOptions.Validate"/>.
+    /// </exception>
     /// <exception cref="NetworkException">Thrown if the client is not connected.</exception>
     /// <exception cref="TimeoutException">
     /// No chunk arrived within <paramref name="inactivityTimeoutMs"/> since the last one (or since the start).
@@ -62,6 +65,9 @@ public static class StreamExtensions
         }
 
         options ??= RequestOptions.Default;
+
+        // As in RequestAsync: a negative TimeoutMs would otherwise wait for a reconnect without any bound.
+        options.Validate();
 
         if (!client.IsConnected)
         {
