@@ -93,6 +93,51 @@ public sealed class WebSocketUpgradeParserTests
         Assert.False(result.IsValid);
     }
 
+    [Fact]
+    public void Parse_WithRepeatedSecWebSocketProtocolHeader_JoinsEveryValue()
+    {
+        // RFC 6455 section 11.3.4: the field may appear more than once, which means the same as one field listing
+        // every value. Keeping only one line made the listener reject a client that offered its sub-protocol first.
+        byte[] request = Encoding.ASCII.GetBytes(
+            "GET /ws/ HTTP/1.1\r\n" +
+            "Host: example.com\r\n" +
+            "Sec-WebSocket-Protocol: chat\r\n" +
+            "Sec-WebSocket-Protocol:\r\n" +
+            "sec-websocket-protocol: superchat\r\n" +
+            "Upgrade: websocket\r\n" +
+            "SEC-WEBSOCKET-PROTOCOL:  nalix.v1 \r\n" +
+            "Sec-WebSocket-Protocol: \r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Version: 13\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsValid);
+        Assert.False(result.IsMalformed);
+        Assert.Equal("chat, superchat, nalix.v1", Encoding.ASCII.GetString(result.SubProtocol));
+    }
+
+    [Fact]
+    public void Parse_WithSingleSecWebSocketProtocolHeader_ReturnsItsValue()
+    {
+        byte[] request = Encoding.ASCII.GetBytes(
+            "GET /ws/ HTTP/1.1\r\n" +
+            "Host: example.com\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Version: 13\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "Sec-WebSocket-Protocol: chat, nalix.v1\r\n" +
+            "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsValid);
+        Assert.Equal("chat, nalix.v1", Encoding.ASCII.GetString(result.SubProtocol));
+    }
+
     [Theory]
     [InlineData("Content-Length: 14\r\nContent-Length: 0\r\n")]
     [InlineData("Content-Length: 14\r\nContent-Length: 14\r\n")]
