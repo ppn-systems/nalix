@@ -109,7 +109,7 @@ internal sealed class ConnectionRegistry
                     {
                         IConnection[] newBuffer = s_connectionPool.Rent(buffer.Length * 2);
                         Array.Copy(buffer, newBuffer, buffer.Length);
-                        s_connectionPool.Return(buffer);
+                        s_connectionPool.Return(buffer, clearArray: true);
                         buffer = newBuffer;
                     }
                     buffer[index++] = kvp.Value;
@@ -150,7 +150,7 @@ internal sealed class ConnectionRegistry
                 {
                     IConnection[] newBuffer = s_connectionPool.Rent(buffer.Length * 2);
                     Array.Copy(buffer, newBuffer, buffer.Length);
-                    s_connectionPool.Return(buffer);
+                    s_connectionPool.Return(buffer, clearArray: true);
                     buffer = newBuffer;
                 }
                 buffer[index++] = kvp.Value;
