@@ -320,8 +320,9 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 
         DateTime now = Clock.NowUtc();
 
-        // 1. Invalid endpoint -> Reject
-        if (endPoint.Address is null || endPoint.Address.Equals(IPAddress.Any) || endPoint.Address.Equals(IPAddress.IPv6Any))
+        // 1. Invalid endpoint -> Reject. Checked on the normalized key, so 0.0.0.0 in its IPv4-mapped form
+        //    (::ffff:0.0.0.0) is refused too instead of sharing the 0.0.0.0 quota bucket.
+        if (endPoint.Address is null || CONVERT_TO_NETWORK_ENDPOINT(endPoint).IsUnspecified)
         {
             _ = Interlocked.Increment(ref _totalRejections);
             return false;
