@@ -391,8 +391,18 @@ public sealed partial class PacketDispatchOptions<TPacket>
         // Fast path: if the handler already completed, avoid an allocation and return the result directly.
         if (pending.IsCompletedSuccessfully)
         {
-            token.ThrowIfCancellationRequested();
-            return pending.Result;
+            object? completed = pending.Result;
+            if (token.IsCancellationRequested)
+            {
+                if (!context.SkipOutbound)
+                {
+                    ReleaseAbandonedPacket(completed, context.Packet);
+                }
+
+                token.ThrowIfCancellationRequested();
+            }
+
+            return completed;
         }
 
         if (!token.CanBeCanceled)
@@ -411,12 +421,16 @@ public sealed partial class PacketDispatchOptions<TPacket>
         {
             return await handlerTask.WaitAsync(token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // The dispatch stops waiting here, so whatever the handler returns later is never sent and never
             // released by the response path: release it once the handler finishes. The context is not recycled
             // until PendingHandler completes, so its request packet is still the one this handler received.
-            context.PendingHandler = ReleaseAbandonedResultAsync(handlerTask, context.Packet);
+            if (!context.SkipOutbound)
+            {
+                context.PendingHandler = ReleaseAbandonedResultAsync(handlerTask, context.Packet);
+            }
+
             throw;
         }
     }
@@ -424,7 +438,12 @@ public sealed partial class PacketDispatchOptions<TPacket>
     private static async Task ReleaseAbandonedResultAsync(Task<object?> handler, TPacket request)
     {
         object? result = await handler.ConfigureAwait(false);
+        ReleaseAbandonedPacket(result, request);
+    }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReleaseAbandonedPacket(object? result, TPacket request)
+    {
         // The request packet is owned (and released) by the context, never by the response path.
         if (result is IPacket packet && !ReferenceEquals(packet, request) && packet is IDisposable disposable)
         {
