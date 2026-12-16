@@ -184,4 +184,125 @@ public sealed class OtherPacket : PacketBase<OtherPacket>, IPacketStaticOpcode
             expectedTitle: "Fix IPacketDeserializer<T> to use containing type",
             expectedEquivalenceKey: "Nalix.PacketDeserializer.SelfType.Fix");
     }
+
+    [Fact]
+    public async Task Fix_QualifiedPacketBaseWithWrongSelfType_UsesContainingType()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Codec.DataFrames;
+
+public sealed class WrongPacket : Nalix.Codec.DataFrames.PacketBase<OtherPacket>
+{
+}
+
+public sealed class OtherPacket : PacketBase<OtherPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Codec.DataFrames;
+
+public sealed class WrongPacket : Nalix.Codec.DataFrames.PacketBase<WrongPacket>
+{
+}
+
+public sealed class OtherPacket : PacketBase<OtherPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+}
+""";
+
+        await AnalyzerTestHarness.AssertCodeFixAsync<PacketSelfTypeCodeFixProvider>(
+            source,
+            fixedSource,
+            diagnosticId: "NALIX010");
+    }
+
+    [Fact]
+    public async Task Fix_GlobalQualifiedDeserializerWithWrongSelfType_UsesContainingType()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class WrongPacket : PacketBase<WrongPacket>, global::Nalix.Abstractions.Networking.Packets.IPacketDeserializer<OtherPacket>
+{
+    public static new WrongPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<WrongPacket>.Deserialize(buffer);
+}
+
+public sealed class OtherPacket : PacketBase<OtherPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new OtherPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<OtherPacket>.Deserialize(buffer);
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+
+public sealed class WrongPacket : PacketBase<WrongPacket>, global::Nalix.Abstractions.Networking.Packets.IPacketDeserializer<WrongPacket>
+{
+    public static new WrongPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<WrongPacket>.Deserialize(buffer);
+}
+
+public sealed class OtherPacket : PacketBase<OtherPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new OtherPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<OtherPacket>.Deserialize(buffer);
+}
+""";
+
+        await AnalyzerTestHarness.AssertCodeFixAsync<PacketSelfTypeCodeFixProvider>(
+            source,
+            fixedSource,
+            diagnosticId: "NALIX011");
+    }
+
+    [Fact]
+    public async Task Fix_GenericPacketWithWrongSelfType_UsesContainingTypeWithItsTypeParameters()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Codec.DataFrames;
+
+public class WrongPacket<TKey, TValue> : PacketBase<OtherPacket>
+{
+}
+
+public sealed class OtherPacket : PacketBase<OtherPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Codec.DataFrames;
+
+public class WrongPacket<TKey, TValue> : PacketBase<WrongPacket<TKey, TValue>>
+{
+}
+
+public sealed class OtherPacket : PacketBase<OtherPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+}
+""";
+
+        await AnalyzerTestHarness.AssertCodeFixAsync<PacketSelfTypeCodeFixProvider>(
+            source,
+            fixedSource,
+            diagnosticId: "NALIX010");
+        await Verifier<PacketSelfTypeCodeFixProvider>.VerifyCodeFixesCompileAsync(source, "NALIX010");
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(fixedSource);
+    }
 }

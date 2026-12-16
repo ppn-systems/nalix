@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using System.Composition;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
@@ -42,13 +43,16 @@ public sealed class PacketSelfTypeCodeFixProvider : CodeFixProvider
             return;
         }
 
-        string typeName = typeDeclaration.Identifier.ValueText;
+        // The type argument names the containing type with its own type parameters: P<T> : PacketBase<P<T>>.
+        string typeName = typeDeclaration.TypeParameterList is { Parameters.Count: > 0 } typeParameters
+            ? $"{typeDeclaration.Identifier.Text}<{string.Join(", ", typeParameters.Parameters.Select(static p => p.Identifier.Text))}>"
+            : typeDeclaration.Identifier.Text;
 
         if (diagnostic.Id == "NALIX010" && typeDeclaration.BaseList is not null)
         {
             foreach (BaseTypeSyntax baseType in typeDeclaration.BaseList.Types)
             {
-                if (baseType.Type is GenericNameSyntax genericName && genericName.Identifier.ValueText == "PacketBase")
+                if (AsGenericName(baseType.Type) is { Identifier.ValueText: "PacketBase" } genericName)
                 {
                     context.RegisterCodeFix(
                         CodeAction.Create(
@@ -65,7 +69,7 @@ public sealed class PacketSelfTypeCodeFixProvider : CodeFixProvider
         {
             foreach (BaseTypeSyntax baseType in typeDeclaration.BaseList.Types)
             {
-                if (baseType.Type is GenericNameSyntax genericName && genericName.Identifier.ValueText == "IPacketDeserializer")
+                if (AsGenericName(baseType.Type) is { Identifier.ValueText: "IPacketDeserializer" } genericName)
                 {
                     context.RegisterCodeFix(
                         CodeAction.Create(
@@ -86,9 +90,18 @@ public sealed class PacketSelfTypeCodeFixProvider : CodeFixProvider
         GenericNameSyntax updatedGeneric = genericName.WithTypeArgumentList(
             SyntaxFactory.TypeArgumentList(
                 SyntaxFactory.SingletonSeparatedList<TypeSyntax>(
-                    SyntaxFactory.IdentifierName(typeName))));
+                    SyntaxFactory.ParseTypeName(typeName))));
 
         editor.ReplaceNode(genericName, updatedGeneric);
         return editor.GetChangedDocument();
     }
+
+    // A base type may be written qualified, as Nalix.Codec.DataFrames.PacketBase<T> or global::...PacketBase<T>.
+    private static GenericNameSyntax? AsGenericName(TypeSyntax type) => type switch
+    {
+        GenericNameSyntax generic => generic,
+        QualifiedNameSyntax { Right: GenericNameSyntax generic } => generic,
+        AliasQualifiedNameSyntax { Name: GenericNameSyntax generic } => generic,
+        _ => null,
+    };
 }
