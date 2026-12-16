@@ -37,9 +37,10 @@ public static class TraversalApplicationBuilderExtensions
             _ = options.WithHandler<ReflectorInitHandler>();
         });
 
-        // The Reflector relays raw datagrams on its own UDP socket.
-        ushort port = ConfigurationManager.Instance.Get<ReflectorOptions>().Port;
-        _ = builder.AddListener(() => new ReflectorRelay(manager, port));
+        // The Reflector relays raw datagrams on its own UDP socket. The port is read when the listener is created,
+        // at activation: options set through builder.Configure<ReflectorOptions> are applied only at Build, after
+        // this call, so reading it here would bind the port that was configured before them.
+        _ = builder.AddListener(() => new ReflectorRelay(manager, ConfigurationManager.Instance.Get<ReflectorOptions>().Port));
 
         return builder;
     }
