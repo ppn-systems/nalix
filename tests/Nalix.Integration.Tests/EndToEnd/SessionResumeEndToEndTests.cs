@@ -110,6 +110,59 @@ public sealed class SessionResumeEndToEndTests : IDisposable
     }
 
     [Fact]
+    public async Task ResumeSessionAsync_WhenOriginalConnectionStillOpen_MovesSessionAndKeepsExchanging()
+    {
+        ushort port = (ushort)TestPorts.Next();
+        await using NetworkApplication app = await this.StartServerAsync(port);
+
+        using TcpSession original = new(CreateOptions(port));
+        await HandshakeAndExchangeAsync(original);
+
+        TaskCompletionSource originalClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        original.OnDisconnected += (_, _) => originalClosed.TrySetResult();
+
+        // The client moves to a new socket while the server still holds the old one open,
+        // carrying its key, token and counters over as a resume does.
+        using TcpSession moved = new(CreateOptions(port));
+        await moved.ConnectAsync().WaitAsync(s_timeout);
+        moved.State.SessionToken = original.State.SessionToken;
+        moved.State.Secret = original.State.Secret;
+        SenderSequence(moved).Reset(SenderSequence(original).Current());
+        ReaderSequence(moved).Reset(ReaderSequence(original).Current());
+
+#pragma warning disable CS0612
+        ProtocolReason reason = await moved.ResumeSessionAsync().AsTask().WaitAsync(s_timeout);
+#pragma warning restore CS0612
+        Assert.Equal(ProtocolReason.NONE, reason);
+
+        // The server's replies continue after the ones the client already received on the old socket.
+        int received = 0;
+        TaskCompletionSource all = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using IDisposable subscription = moved.On<EchoPacket>(packet =>
+        {
+            if (Interlocked.Increment(ref received) == 3)
+            {
+                _ = all.TrySetResult();
+            }
+        });
+        await moved.SendAsync(new EchoBatchRequest { Count = 3 }, encrypt: true).WaitAsync(s_timeout);
+        await all.Task.WaitAsync(s_timeout);
+
+        await originalClosed.Task.WaitAsync(s_timeout);
+
+        // Closing the original did not save the session again under its old token.
+        using TcpSession stale = new(CreateOptions(port));
+        await stale.ConnectAsync().WaitAsync(s_timeout);
+        stale.State.SessionToken = original.State.SessionToken;
+        stale.State.Secret = original.State.Secret;
+#pragma warning disable CS0612
+        Assert.Equal(ProtocolReason.SESSION_EXPIRED, await stale.ResumeSessionAsync().AsTask().WaitAsync(s_timeout));
+#pragma warning restore CS0612
+
+        await moved.DisconnectAsync().WaitAsync(s_timeout);
+    }
+
+    [Fact]
     public async Task ResumeSessionAsync_AfterReconnect_ResumesAndKeepsExchanging()
     {
         ushort port = (ushort)TestPorts.Next();
@@ -170,10 +223,16 @@ public sealed class SessionResumeEndToEndTests : IDisposable
         Assert.True(ReceiveSequence(client) >= 5, "The client's receive counter must be warm before the resume attempt.");
     }
 
-    private static uint ReceiveSequence(TcpSession client)
+    private static uint ReceiveSequence(TcpSession client) => ReaderSequence(client).Current();
+
+    private static SequenceCounter ReaderSequence(TcpSession client) => FieldSequence(client, "_reader");
+
+    private static SequenceCounter SenderSequence(TcpSession client) => FieldSequence(client, "_sender");
+
+    private static SequenceCounter FieldSequence(TcpSession client, string field)
     {
-        object reader = typeof(TcpSession).GetField("_reader", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(client)!;
-        return ((SequenceCounter)reader.GetType().GetProperty("Sequence", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(reader)!).Current();
+        object part = typeof(TcpSession).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(client)!;
+        return (SequenceCounter)part.GetType().GetProperty("Sequence", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(part)!;
     }
 
     private static TransportOptions CreateOptions(ushort port) => new()
