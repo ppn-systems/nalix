@@ -5,7 +5,9 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using System.Reflection.Emit;
 using Nalix.Abstractions.Exceptions;
+using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
+using Nalix.Framework.Options;
 
 namespace Nalix.Framework.Tests.Injection;
 
@@ -315,6 +317,26 @@ public sealed class InstanceManagerTests : IDisposable
     }
 
     [Fact]
+    public void CreateInstanceWithInjection_WhenConstructorTakesOnlyOptions_ResolvesThemFromConfiguration()
+    {
+        OptionsOnlyController controller = _manager.CreateInstanceWithInjection<OptionsOnlyController>();
+
+        Assert.Same(ConfigurationManager.Instance.Get<SnowflakeOptions>(), controller.Options);
+    }
+
+    [Fact]
+    public void CreateInstanceWithInjection_WhenConstructorMixesServiceAndOptions_InjectsBoth()
+    {
+        TestService service = new("dependency");
+        _manager.RegisterForClassOnly(service);
+
+        ServiceAndOptionsController controller = _manager.CreateInstanceWithInjection<ServiceAndOptionsController>();
+
+        Assert.Same(service, controller.Service);
+        Assert.Same(ConfigurationManager.Instance.Get<SnowflakeOptions>(), controller.Options);
+    }
+
+    [Fact]
     public void RegisterForClassOnly_WithInjectableInterfaces_DoesNotRegisterInterfaces()
     {
         _manager.Clear(dispose: true);
@@ -427,6 +449,21 @@ public sealed class InstanceManagerTests : IDisposable
     }
 
     internal sealed class ManyArgService(object?[] args) { public object?[] Args { get; } = args; }
+
+    // Options parameters (ConfigurationLoader types) come from ConfigurationManager, not from the instance cache.
+    [Nalix.Abstractions.Injection.Injectable]
+    internal sealed class OptionsOnlyController(SnowflakeOptions options)
+    {
+        public SnowflakeOptions Options { get; } = options;
+    }
+
+    [Nalix.Abstractions.Injection.Injectable]
+    internal sealed class ServiceAndOptionsController(TestService service, SnowflakeOptions options)
+    {
+        public TestService Service { get; } = service;
+
+        public SnowflakeOptions Options { get; } = options;
+    }
 
 #pragma warning disable CS0649 // Field is never assigned to
     internal struct MyStruct { public int X; }
