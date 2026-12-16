@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Abstractions.Serialization;
 using Nalix.Codec.Extensions;
 using Nalix.Codec.Serialization.Internal;
 using Nalix.Environment.Memory;
@@ -20,7 +21,7 @@ namespace Nalix.Codec.Serialization.Formatters.Primitives;
 /// <item><description>Raw element bytes copied as-is from the underlying span. <see cref="decimal"/> and
 /// <see cref="System.DateTimeOffset"/> elements are written one by one in their single-value wire form instead.</description></item>
 /// </list>
-/// A non-positive length is treated as empty because <see cref="System.Memory{T}"/> itself
+/// A zero length, or the null sentinel, is read as empty because <see cref="System.Memory{T}"/> itself
 /// does not distinguish between default and empty in a way that matters on the wire.
 /// </remarks>
 [System.Diagnostics.StackTraceHidden]
@@ -95,7 +96,7 @@ internal sealed class MemoryFormatter<
     /// <param name="reader">The reader containing serialized data.</param>
     /// <returns>
     /// A <see cref="System.Memory{T}"/> wrapping a newly allocated array,
-    /// or <see cref="System.Memory{T}.Empty"/> if the encoded length is not positive.
+    /// or <see cref="System.Memory{T}.Empty"/> if the encoded length is zero or the null sentinel.
     /// </returns>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -103,8 +104,9 @@ internal sealed class MemoryFormatter<
     {
         int length = reader.ReadInt32();
 
-        // Non-positive lengths map to empty memory on the receiving side.
-        if (length <= 0)
+        // Memory has no null, so the null sentinel (written for a null array) reads as empty.
+        // Any other negative length is malformed and is rejected by the read guard below.
+        if (length == 0 || length == SerializerBounds.Null)
         {
             return System.Memory<T>.Empty;
         }
