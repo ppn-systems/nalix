@@ -49,8 +49,11 @@ public sealed class PeerSignalHandler
         ulong senderId = context.Connection.ConnectionId;
         ulong targetId = context.Packet.TargetPeerId;
 
-        IConnectionHub? hub = context.Connection.GetHub();
-        IConnection? targetConnection = hub?.GetConnection(targetId);
+        // The target must be another connected peer. A signal addressed to the sender itself would be relayed
+        // straight back to it, so it is answered with Result, as ReflectorInitHandler refuses such a target.
+        IConnection? targetConnection = targetId == senderId
+            ? null
+            : context.Connection.GetHub()?.GetConnection(targetId);
 
         if (targetConnection != null && IsRelayable(context.Connection, context.Packet, type))
         {
