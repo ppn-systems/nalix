@@ -35,7 +35,8 @@ public sealed class TransportReconnectSequenceTests : IDisposable
         {
             using TcpSession session = new(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
 
-            await session.SendAsync(new byte[] { 1 }, encrypt: true);
+            // Not connected yet: the frame is encrypted (taking a sequence number) but cannot be delivered.
+            _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(() => session.SendAsync(new byte[] { 1 }, encrypt: true));
             Assert.Equal(1u, CurrentSendSequence(session));
 
             Task<Socket> acceptTask = listener.AcceptSocketAsync();
@@ -70,7 +71,8 @@ public sealed class TransportReconnectSequenceTests : IDisposable
                 new TransportOptions { Address = "127.0.0.1", Port = port },
                 new WebSocketTransportOptions { Path = "/ws/" });
 
-            await session.SendAsync(new byte[] { 1 }, encrypt: true);
+            // Not connected yet: the frame is encrypted (taking a sequence number) but cannot be delivered.
+            _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(() => session.SendAsync(new byte[] { 1 }, encrypt: true));
             Assert.Equal(1u, CurrentSendSequence(session));
 
             await session.ConnectAsync();

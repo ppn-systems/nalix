@@ -95,6 +95,41 @@ public sealed class TcpSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task SendAsync_RawPayloadWhenTheCallerHasCancelled_ThrowsOperationCanceledException()
+    {
+        int port = TestEnvironment.GetFreePort();
+        TcpListener listener = new(IPAddress.Loopback, port);
+        listener.Start();
+
+        using TcpSession client = new(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port });
+        try
+        {
+            Task<Socket> acceptTask = listener.AcceptSocketAsync();
+            await client.ConnectAsync();
+            using Socket serverSide = await acceptTask;
+
+            using CancellationTokenSource cts = new();
+            await cts.CancelAsync();
+
+            // Like the packet overload: nothing was written, so the send must not complete as if it had been.
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.SendAsync(new byte[] { 1, 2, 3 }, encrypt: false, cts.Token));
+            Assert.True(client.IsConnected);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task SendAsync_RawPayloadWhenNotConnected_ThrowsNetworkException()
+    {
+        using TcpSession client = new(new TransportOptions { Address = "127.0.0.1", Port = 1, AutoReconnectEnabled = false });
+
+        _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(() => client.SendAsync(new byte[] { 1, 2, 3 }, encrypt: false));
+    }
+
+    [Fact]
     public async Task SendAsync_WhenPayloadExceedsMaxPayloadSize_ThrowsAndKeepsTheConnection()
     {
         int port = TestEnvironment.GetFreePort();
