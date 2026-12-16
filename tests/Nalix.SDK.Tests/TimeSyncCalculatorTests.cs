@@ -80,6 +80,43 @@ public sealed class TimeSyncCalculatorTests
         Assert.Equal("maxHardAdjustMs", ex.ParamName);
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void CalculateOffsetMs_WhenRttIsNotFinite_ThrowsArgumentException(double rttMs)
+    {
+        long currentUnixMs = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds;
+
+        ArgumentException ex = Assert.Throws<ArgumentException>(() =>
+            TimeSyncCalculator.CalculateOffsetMs(currentUnixMs, rttMs, 1000, 10000));
+
+        Assert.Equal("rttMs", ex.ParamName);
+    }
+
+    [Fact]
+    public void CalculateOffsetMs_WhenMaxAllowedDriftIsNaN_ThrowsArgumentException()
+    {
+        long currentUnixMs = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds;
+
+        ArgumentException ex = Assert.Throws<ArgumentException>(() =>
+            TimeSyncCalculator.CalculateOffsetMs(currentUnixMs, 0, double.NaN, 10000));
+
+        Assert.Contains("Max allowed drift must be positive", ex.Message);
+        Assert.Equal("maxAllowedDriftMs", ex.ParamName);
+    }
+
+    [Fact]
+    public void CalculateOffsetMs_WhenMaxHardAdjustIsNaN_ThrowsArgumentException()
+    {
+        long currentUnixMs = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds;
+
+        ArgumentException ex = Assert.Throws<ArgumentException>(() =>
+            TimeSyncCalculator.CalculateOffsetMs(currentUnixMs, 0, 1000, double.NaN));
+
+        Assert.Contains("Max hard adjust must be positive", ex.Message);
+        Assert.Equal("maxHardAdjustMs", ex.ParamName);
+    }
+
     [Fact]
     public void CalculateOffsetMs_WhenTimestampIsBefore2000_ThrowsArgumentException()
     {
