@@ -462,43 +462,70 @@ internal static class AsyncCallback
 
         int startIndex = (hash & 0x7FFFFFFF) % map.Length;
 
-        for (int probe = 0; probe < 12; probe++) // Increased probe depth
+        while (true)
         {
-            int index = (startIndex + probe) % map.Length;
-            if (probe > 0)
+            // The endpoint's own slot wins over a free slot earlier in its probe chain: a slot freed in front of it
+            // would otherwise open a second counter for the same endpoint, and with it a second full quota.
+            int index = -1;
+            long current = 0;
+            int freeIndex = -1;
+            long free = 0;
+
+            for (int probe = 0; probe < 12; probe++) // Increased probe depth
             {
+                int candidate = (startIndex + probe) % map.Length;
+                long value = Volatile.Read(ref map[candidate]);
+
+                if ((int)value <= 0)
+                {
+                    if (freeIndex < 0)
+                    {
+                        freeIndex = candidate;
+                        free = value;
+                    }
+
+                    continue;
+                }
+
+                if ((int)(value >> 32) == hash)
+                {
+                    index = candidate;
+                    current = value;
+                    break;
+                }
+
                 _ = Interlocked.Increment(ref s_fairnessCollisions);
             }
 
-            while (true)
+            if (index < 0)
             {
-                long current = Volatile.Read(ref map[index]);
-                int currentHash = (int)(current >> 32);
-                int currentCount = (int)current;
-
-                if (currentCount > 0 && currentHash != hash)
+                if (freeIndex < 0)
                 {
-                    break; // Collision, try next slot
+                    _ = Interlocked.Increment(ref s_fairnessEvictions);
+                    pendingAfter = max;
+                    return false;
                 }
 
-                if (currentCount >= max)
-                {
-                    pendingAfter = currentCount;
-                    return false; // Rate limited
-                }
-
-                long newValue = ((long)hash << 32) | (uint)(currentCount + 1);
-                if (Interlocked.CompareExchange(ref map[index], newValue, current) == current)
-                {
-                    pendingAfter = currentCount + 1;
-                    return true;
-                }
+                index = freeIndex;
+                current = free;
             }
-        }
 
-        _ = Interlocked.Increment(ref s_fairnessEvictions);
-        pendingAfter = max;
-        return false;
+            int currentCount = (int)current;
+            if (currentCount >= max)
+            {
+                pendingAfter = currentCount;
+                return false; // Rate limited
+            }
+
+            long newValue = ((long)hash << 32) | (uint)(currentCount + 1);
+            if (Interlocked.CompareExchange(ref map[index], newValue, current) == current)
+            {
+                pendingAfter = currentCount + 1;
+                return true;
+            }
+
+            // The slot changed under us: scan the probe chain again.
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
