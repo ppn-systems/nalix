@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Abstractions.Primitives;
@@ -51,6 +52,13 @@ public sealed class SessionPersistenceObserver : IDisposable
         SnapshotConnection? snapshot = null;
         try
         {
+            if (connection.Transport is IDatagramTransport)
+            {
+                // Session resume runs on the stream connection only: a datagram session is never resumed, so its
+                // snapshot would only hold a copy of the secret and take a slot in the session store.
+                return;
+            }
+
             snapshot = new(connection);
             _ = PersistBackgroundAsync(_sessionService, snapshot);
             snapshot = null;
