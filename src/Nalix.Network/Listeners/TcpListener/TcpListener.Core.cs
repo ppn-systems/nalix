@@ -46,6 +46,9 @@ public abstract partial class TcpListenerBase : IListener
     private int _stopInitiated;
     private int _pendingProxyConnections;
 
+    /// <summary>1 while this listener holds an activation of the shared <see cref="TimingWheel"/>.</summary>
+    private int _timingActivated;
+
     private Socket? _listener;
     private CancellationTokenSource? _cts;
     private IWorkerHandle[]? _acceptWorkers;

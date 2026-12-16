@@ -123,6 +123,14 @@ public abstract partial class TcpListenerBase
                 this.Initialize();
             }
 
+            // The wheel is shared and counts its users, so it is released only for an activation this listener made:
+            // a Deactivate that ran during startup found no flag here, and the abort below releases what was taken.
+            if (_config.EnableTimeout)
+            {
+                _timing.Activate(linkedToken);
+                _ = Interlocked.Exchange(ref _timingActivated, 1);
+            }
+
             // Deactivate may have moved STARTING -> STOPPING (and on to STOPPED) while the socket was being set up.
             // Overwriting that with RUNNING would leave a bound socket and a "running" listener that nothing stops.
             if (Interlocked.CompareExchange(ref _state, (int)ListenerState.RUNNING, (int)ListenerState.STARTING)
@@ -136,11 +144,6 @@ public abstract partial class TcpListenerBase
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Information,
                     new DiagnosticLog("NW.TcpListenerBase:Activate", $"start protocol={_protocol} port={_port}"));
-            }
-
-            if (_config.EnableTimeout)
-            {
-                _timing.Activate(linkedToken);
             }
 
             this.START_PROCESS_CHANNEL(linkedToken);
@@ -353,10 +356,7 @@ public abstract partial class TcpListenerBase
                 }
             }
 
-            if (_config.EnableTimeout)
-            {
-                _timing.Deactivate(CancellationToken.None);
-            }
+            this.RELEASE_TIMING_WHEEL();
 
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Information))
             {
@@ -404,6 +404,8 @@ public abstract partial class TcpListenerBase
                 new DiagnosticLog("NW.TcpListenerBase:Activate", $"activate-aborted stop-requested port={_port}"));
         }
 
+        this.RELEASE_TIMING_WHEEL();
+
         try
         {
             _cancelReg.Dispose();
@@ -443,6 +445,17 @@ public abstract partial class TcpListenerBase
                 DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Debug,
                     new DiagnosticLog("NW.TcpListenerBase:Activate", $"abort-listener-close-ignored port={_port}", ex));
             }
+        }
+    }
+
+    /// <summary>
+    /// Deactivates the shared timing wheel once for the activation this listener made, if any.
+    /// </summary>
+    private void RELEASE_TIMING_WHEEL()
+    {
+        if (Interlocked.Exchange(ref _timingActivated, 0) != 0)
+        {
+            _timing.Deactivate(CancellationToken.None);
         }
     }
 
