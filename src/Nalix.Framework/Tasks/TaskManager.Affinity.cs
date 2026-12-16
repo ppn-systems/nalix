@@ -119,5 +119,5 @@ public partial class TaskManager
 
     // Linux P/Invoke
     [LibraryImport("libc", SetLastError = true)]
-    private static partial int sched_setaffinity(int pid, nuint cpusetsize, ulong[] mask);
+    private static partial int sched_setaffinity(int pid, nuint cpusetsize, [In] ulong[] mask);
 }
