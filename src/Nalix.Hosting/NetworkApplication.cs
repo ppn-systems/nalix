@@ -176,10 +176,12 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
                 _logger.LogDebug(ex, "IPacketDispatch registration replaced existing instance.");
             }
 
-            _packetDispatch.Activate(cancellationToken);
-
             try
             {
+                // Inside the try: a dispatch whose Activate throws must be cleaned up like a failed listener,
+                // because DeactivateAsync and Dispose skip an application that never finished starting.
+                _packetDispatch.Activate(cancellationToken);
+
                 for (int i = 0; i < _serverFactories.Count; i++)
                 {
                     ListenerBinding server = _serverFactories[i](_packetDispatch);
