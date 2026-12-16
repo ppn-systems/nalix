@@ -126,6 +126,50 @@ public sealed class TunnelPipeTests
     }
 
     [Fact]
+    public async Task StartAsync_WhenClientSocketIsDisposedWhileThrottled_ClosesBackendAndCompletes()
+    {
+        using TcpListener clientIngress = new(IPAddress.Loopback, 0);
+        using TcpListener backendIngress = new(IPAddress.Loopback, 0);
+        clientIngress.Start();
+        backendIngress.Start();
+
+        using Socket outerClient = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using Socket pipeBackend = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+
+        await outerClient.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)clientIngress.LocalEndpoint).Port);
+        using Socket pipeClient = await clientIngress.AcceptSocketAsync();
+        await pipeBackend.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)backendIngress.LocalEndpoint).Port);
+        using Socket outerBackend = await backendIngress.AcceptSocketAsync();
+
+        // A 1000-byte burst lets the first chunk through at once; the second waits about a second for tokens.
+        TunnelOptions options = new TunnelOptions
+        {
+            BufferSize = 1000,
+            MaxBytesPerSecond = 1000
+        };
+
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+        Task pipeTask = TunnelPipe.StartAsync(pipeClient, pipeBackend, options, cts.Token);
+
+        _ = await outerClient.SendAsync(new byte[2000], SocketFlags.None, cts.Token);
+        byte[] firstChunk = new byte[1000];
+        int totalRead = 0;
+        while (totalRead < firstChunk.Length)
+        {
+            totalRead += await outerBackend.ReceiveAsync(firstChunk.AsMemory(totalRead), SocketFlags.None, cts.Token);
+        }
+
+        // The pump is now waiting for tokens, not inside a socket call, when its source socket goes away.
+        await Task.Delay(200, cts.Token);
+        pipeClient.Dispose();
+
+        Exception? ex = await Record.ExceptionAsync(() => pipeTask.WaitAsync(cts.Token));
+
+        Assert.Null(ex);
+        Assert.True(pipeBackend.SafeHandle.IsClosed, "the backend socket was left open after the client socket was disposed");
+    }
+
+    [Fact]
     public async Task StartAsync_WhenClientHalfClosesAfterRequest_StillDeliversBackendReply()
     {
         using TcpListener clientIngress = new(IPAddress.Loopback, 0);
