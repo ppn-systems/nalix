@@ -9,7 +9,6 @@ using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Editing;
 
@@ -65,25 +64,7 @@ public sealed class GenericPacketHandlerCodeFixProvider : CodeFixProvider
         CancellationToken cancellationToken)
     {
         DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        AttributeListSyntax? containingList = method.AttributeLists.FirstOrDefault(list => list.Attributes.Contains(packetOpcodeAttribute));
-        if (containingList is null)
-        {
-            return document;
-        }
-
-        MethodDeclarationSyntax updatedMethod;
-        if (containingList.Attributes.Count == 1)
-        {
-            updatedMethod = method.RemoveNode(containingList, SyntaxRemoveOptions.KeepNoTrivia)!;
-        }
-        else
-        {
-            AttributeListSyntax updatedList = containingList.WithAttributes(
-                SyntaxFactory.SeparatedList(containingList.Attributes.Where(a => a != packetOpcodeAttribute)));
-            updatedMethod = method.ReplaceNode(containingList, updatedList);
-        }
-
-        editor.ReplaceNode(method, updatedMethod);
+        editor.ReplaceNode(method, AttributeRemover.Remove(method, packetOpcodeAttribute));
         return editor.GetChangedDocument();
     }
 }

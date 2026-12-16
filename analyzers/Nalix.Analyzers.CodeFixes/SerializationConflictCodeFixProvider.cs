@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using System.Composition;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
@@ -60,18 +61,19 @@ public sealed class SerializationConflictCodeFixProvider : CodeFixProvider
 
         // Match by the bound attribute type, so [SerializeOrderAttribute(...)], qualified and aliased spellings are
         // removed too, and an unrelated attribute that is only named SerializeOrder is kept.
-        foreach (AttributeListSyntax list in member.AttributeLists)
+        AttributeSyntax[] serializeOrders = [.. member.AttributeLists
+            .SelectMany(static list => list.Attributes)
+            .Where(attribute => SymbolEqualityComparer.Default.Equals(
+                editor.SemanticModel.GetSymbolInfo(attribute, cancellationToken).Symbol?.ContainingType,
+                serializeOrderAttribute))];
+
+        MemberDeclarationSyntax updated = member.TrackNodes(serializeOrders);
+        foreach (AttributeSyntax attribute in serializeOrders)
         {
-            foreach (AttributeSyntax attribute in list.Attributes)
-            {
-                if (SymbolEqualityComparer.Default.Equals(
-                        editor.SemanticModel.GetSymbolInfo(attribute, cancellationToken).Symbol?.ContainingType,
-                        serializeOrderAttribute))
-                {
-                    editor.RemoveNode(attribute);
-                }
-            }
+            updated = AttributeRemover.Remove(updated, updated.GetCurrentNode(attribute)!);
         }
+
+        editor.ReplaceNode(member, updated);
         return editor.GetChangedDocument();
     }
 }

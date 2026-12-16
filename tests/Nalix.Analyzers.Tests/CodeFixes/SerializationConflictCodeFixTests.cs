@@ -222,4 +222,75 @@ public sealed class Example
             "NALIX015");
         await Verifier<SerializationConflictCodeFixProvider>.VerifyAnalyzerAsync(fixedSource);
     }
+
+    [Fact]
+    public async Task Fix_SerializeOrderListBelowDocComment_KeepsDocComment()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    /// <summary>The first value.</summary>
+    [SerializeOrder(1)]
+    [SerializeIgnore]
+    public int A { get; set; }
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    /// <summary>The first value.</summary>
+    [SerializeIgnore]
+    public int A { get; set; }
+}
+""";
+
+        await Verifier<SerializationConflictCodeFixProvider>.VerifyCodeFixAsync(
+            source,
+            fixedSource,
+            "NALIX015");
+    }
+
+    [Fact]
+    public async Task Fix_SerializeOrderOnSameLineAsField_KeepsDocCommentAndIndentation()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    /// <summary>The first value.</summary>
+    [SerializeIgnore]
+    [SerializeOrder(1)] public int A;
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class Example
+{
+    /// <summary>The first value.</summary>
+    [SerializeIgnore]
+    public int A;
+}
+""";
+
+        await Verifier<SerializationConflictCodeFixProvider>.VerifyCodeFixAsync(
+            source,
+            fixedSource,
+            "NALIX015");
+    }
 }
