@@ -94,6 +94,7 @@ internal sealed class TcpFrameSender : IDisposable
 
         bool lockTaken = false;
         bool writeStarted = false;
+        bool tooLarge = false;
         try
         {
             // The send lock covers encryption as well as the write: frames reach the wire in the order of their
@@ -138,6 +139,15 @@ internal sealed class TcpFrameSender : IDisposable
                 DiagnosticsEvents.Write(DiagnosticsEvents.Frames.Sent, new DiagnosticLog("SDK.TcpFrameSender:Send", $"sent transport=tcp opcode=0x{System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(current.Span):X4} length={current.Length} encrypted={encrypt}"));
             }
 
+            if (current.Length > _fragmentOptions.MaxPayloadSize)
+            {
+                // The caller's frame is too large to send; nothing was written, so the connection itself is fine and
+                // must stay open. Report it to the caller instead of treating it as a transport failure.
+                tooLarge = true;
+                throw new ArgumentOutOfRangeException(
+                    nameof(lease), current.Length, $"Payload exceeds maximum allowed size {_fragmentOptions.MaxPayloadSize}.");
+            }
+
             writeStarted = true;
             bool sent = current.Length >= _fragmentOptions.MaxChunkSize
                 ? await this.SEND_FRAGMENTED_ASYNC(current.Memory, sync, ct).ConfigureAwait(false)
@@ -153,6 +163,10 @@ internal sealed class TcpFrameSender : IDisposable
         catch (OperationCanceledException) when (!lockTaken || !writeStarted)
         {
             return false;
+        }
+        catch (ArgumentOutOfRangeException) when (tooLarge)
+        {
+            throw;
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
@@ -201,11 +215,6 @@ internal sealed class TcpFrameSender : IDisposable
 
     private async Task<bool> SEND_FRAGMENTED_ASYNC(ReadOnlyMemory<byte> payload, bool sync, CancellationToken ct)
     {
-        if (payload.Length > _fragmentOptions.MaxPayloadSize)
-        {
-            throw new ArgumentOutOfRangeException(nameof(payload));
-        }
-
         ushort streamId = FragmentStreamId.Next();
         int chunkSize = _fragmentOptions.MaxChunkSize;
         int totalChunks = (payload.Length + chunkSize - 1) / chunkSize;

@@ -10,11 +10,14 @@ using Nalix.Abstractions.Identity;
 using Nalix.Framework.Identifiers;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Security.Hashing;
+using Nalix.Codec.Transforms;
+using Nalix.Environment.Memory;
 using Nalix.Environment.Sequencing;
 using Nalix.Environment.Time;
 using Nalix.Framework.Injection;
@@ -81,8 +84,9 @@ public sealed class SessionHandlersResumeTests : IDisposable
         await StoreSessionAsync(secret);
         await ResumeAsync(connection, secret);
 
-        Assert.Equal(SavedSendSequence, connection.Transport.SendSequence.Current());
-        Assert.Equal(SavedSendSequence + 1, connection.Transport.SendSequence.Next());
+        // The encrypted resume response takes the first sequence after the snapshot.
+        Assert.Equal(SavedSendSequence + 1, connection.Transport.SendSequence.Current());
+        Assert.Equal(SavedSendSequence + 2, connection.Transport.SendSequence.Next());
     }
 
     [Fact]
@@ -92,6 +96,7 @@ public sealed class SessionHandlersResumeTests : IDisposable
         FakeConnection original = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()))
         {
             Secret = secret,
+            Algorithm = CipherSuiteType.Chacha20Poly1305,
             UserId = "user-42"
         };
         SessionFactory factory = new();
@@ -181,6 +186,72 @@ public sealed class SessionHandlersResumeTests : IDisposable
         // Its newest counters went with it, so the snapshot alone may be stale: the resume is refused.
         Assert.False(resumed.Secret == secret);
         closing.DidNotReceive().Disconnect(Arg.Any<string?>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenResumed_SendsResponseEncryptedUnderSessionKey()
+    {
+        Bytes32 secret = NewSecret(0x6D);
+        FakeConnection connection = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()));
+
+        await StoreSessionAsync(secret);
+        await ResumeAsync(connection, secret);
+
+        byte[] frame = Assert.Single(connection.FakeTcp.SentMessages);
+
+        // The response proof is a MAC over the new token, so it must not be readable on the wire.
+        long window = Clock.UnixSecondsNow() / 30;
+        for (long w = window - 1; w <= window + 1; w++)
+        {
+            Assert.True(frame.AsSpan().IndexOf(ResponseProof(secret, connection.ConnectionId, w)) < 0, $"proof for window {w} is visible");
+        }
+
+        using BufferLease lease = BufferLease.CopyFrom(frame);
+        IBufferLease current = lease;
+        Assert.True(FramePipeline.TryProcessInbound(ref current, secret.AsSpan(), CipherSuiteType.Chacha20Poly1305, out uint? seq));
+        try
+        {
+            Assert.Equal(SavedSendSequence + 1, seq);
+
+            using SessionResume reply = SessionResume.Deserialize(current.Span);
+            Assert.Equal(SessionResumeStage.RESPONSE, reply.Stage);
+            Assert.Equal(ProtocolReason.NONE, reply.Reason);
+            Assert.Equal(connection.ConnectionId, reply.SessionToken);
+        }
+        finally
+        {
+            if (!ReferenceEquals(current, lease))
+            {
+                current.Dispose();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenSnapshotHasNoCipherSuite_RejectsAndKeepsToken()
+    {
+        Bytes32 secret = NewSecret(0x2E);
+        FakeConnection original = new(new FakeTransport(new SequenceCounter(), new SequenceCounter())) { Secret = secret };
+        SessionEntry saved = new SessionFactory().CreateSession(original);
+        await _store.StoreAsync(saved);
+
+        FakeConnection resumed = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()));
+        await ResumeAsync(resumed, secret, saved.Snapshot.SessionToken);
+
+        Assert.True(resumed.Disconnected);
+        Assert.True(resumed.Secret.IsZero);
+        using SessionScope scope = await _store.ConsumeAsync(saved.Snapshot.SessionToken);
+        Assert.True(scope.IsValid);
+    }
+
+    private static byte[] ResponseProof(Bytes32 secret, ulong token, long window)
+    {
+        Span<byte> messageBytes = stackalloc byte[16];
+        byte[] proof = new byte[32];
+        BinaryPrimitives.WriteUInt64LittleEndian(messageBytes, token);
+        BinaryPrimitives.WriteInt64LittleEndian(messageBytes[8..], window);
+        HmacKeccak256.Compute(secret.AsSpan(), messageBytes, proof);
+        return proof;
     }
 
     private static Bytes32 NewSecret(byte first)

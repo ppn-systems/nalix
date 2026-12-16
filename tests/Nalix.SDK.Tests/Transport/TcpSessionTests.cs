@@ -11,6 +11,8 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.ProtocolFrames;
+using Nalix.Environment.Configuration;
+using Nalix.Environment.Options;
 using Nalix.Hosting;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
@@ -85,6 +87,48 @@ public sealed class TcpSessionTests : IDisposable
             // and the connection, which nothing was written to, stays up.
             _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.SendAsync(new TimeSync(), cts.Token));
             Assert.True(client.IsConnected);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task SendAsync_WhenPayloadExceedsMaxPayloadSize_ThrowsAndKeepsTheConnection()
+    {
+        int port = TestEnvironment.GetFreePort();
+        TcpListener listener = new(IPAddress.Loopback, port);
+        listener.Start();
+
+        using TcpSession client = new(new TransportOptions
+        {
+            Address = "127.0.0.1",
+            Port = (ushort)port,
+            CompressionEnabled = false,
+            AutoReconnectEnabled = false,
+        });
+        int disconnects = 0;
+        client.OnDisconnected += (_, _) => _ = Interlocked.Increment(ref disconnects);
+
+        try
+        {
+            Task<Socket> acceptTask = listener.AcceptSocketAsync();
+            await client.ConnectAsync();
+            using Socket serverSide = await acceptTask;
+
+            int maxPayloadSize = ConfigurationManager.Instance.Get<FragmentOptions>().MaxPayloadSize;
+            byte[] tooLarge = new byte[maxPayloadSize + 1];
+
+            // An oversized payload is the caller's mistake: nothing reaches the wire, so the connection stays up.
+            _ = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.SendAsync(tooLarge, encrypt: false));
+            Assert.True(client.IsConnected);
+            Assert.Equal(0, Volatile.Read(ref disconnects));
+
+            TimeSync next = new();
+            next.SequenceId = 4242;
+            await client.SendAsync(next, CancellationToken.None);
+            Assert.Equal((ushort)4242, await ReadSequenceIdAsync(serverSide));
         }
         finally
         {

@@ -51,6 +51,29 @@ public sealed class MemoryFormatterTests
         _ = Assert.Throws<SerializationFailureException>(() => LiteSerializer.Deserialize<ReadOnlyMemory<DateTimeOffset>>(payload, out _));
     }
 
+    [Theory]
+    [InlineData(-2)]
+    [InlineData(int.MinValue)]
+    public void Deserialize_WithNegativeLengthOtherThanNullSentinel_ThrowsSerializationFailureException(int length)
+    {
+        byte[] payload = BitConverter.GetBytes(length);
+
+        _ = Assert.Throws<SerializationFailureException>(() => LiteSerializer.Deserialize<Memory<int>>(payload, out _));
+        _ = Assert.Throws<SerializationFailureException>(() => LiteSerializer.Deserialize<ReadOnlyMemory<byte>>(payload, out _));
+    }
+
+    [Fact]
+    public void Deserialize_WithNullSentinelLength_ReturnsEmptyMemory()
+    {
+        // A null array is written as the sentinel; Memory has no null, so it reads back as empty.
+        byte[] payload = LiteSerializer.Serialize<int[]?>(null);
+
+        Memory<int> values = LiteSerializer.Deserialize<Memory<int>>(payload, out int read);
+
+        Assert.True(values.IsEmpty);
+        Assert.Equal(sizeof(int), read);
+    }
+
     [Fact]
     public void RoundTrip_DecimalAndDateTimeOffsetMemory_PreservesValues()
     {

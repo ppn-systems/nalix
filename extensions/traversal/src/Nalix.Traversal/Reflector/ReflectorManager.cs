@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using Nalix.Abstractions.Networking;
@@ -135,18 +136,25 @@ public sealed class ReflectorManager
 
     private readonly ConcurrentDictionary<ulong, ReflectorSession> _sessions = new();
 
+    // (requester id, target id) -> token of the session last allocated for that pair by ReflectorInit.
+    private readonly ConcurrentDictionary<(ulong PeerA, ulong PeerB), ulong> _pairTokens = new();
+
     /// <summary>
     /// Gets the number of active sessions.
     /// </summary>
     internal int Count => _sessions.Count;
 
-    public ulong CreateSession(ulong peerA, ulong peerB, IConnection requester) => this.CreateSession(peerA, peerB, requester, target: null);
+    public ulong CreateSession(ulong peerA, ulong peerB, IConnection requester) => this.CreateSession(peerA, peerB, requester, target: null, replacePair: false);
 
     /// <summary>
     /// Creates a session bound to both peers' connections: it is removed when either of them closes, so a peer that
-    /// has left the server cannot keep relaying through it.
+    /// has left the server cannot keep relaying through it. It replaces the session allocated earlier for the same
+    /// pair, so a peer that repeats its request cannot pile up sessions (and bandwidth budgets) until it disconnects.
     /// </summary>
     internal ulong CreateSession(ulong peerA, ulong peerB, IConnection requester, IConnection? target)
+        => this.CreateSession(peerA, peerB, requester, target, replacePair: true);
+
+    private ulong CreateSession(ulong peerA, ulong peerB, IConnection requester, IConnection? target, bool replacePair)
     {
         System.ArgumentNullException.ThrowIfNull(requester);
 
@@ -157,6 +165,21 @@ public sealed class ReflectorManager
         } while (token == 0 || _sessions.ContainsKey(token)); // Ensure token is not 0 and not colliding
 
         _sessions[token] = new ReflectorSession(token, peerA, peerB, this, requester, target, s_options.BandwidthBurstCapacity, s_options.BandwidthFillRate);
+
+        if (replacePair)
+        {
+            ulong previous = 0;
+            _ = _pairTokens.AddOrUpdate((peerA, peerB), token, (_, existing) =>
+            {
+                previous = existing;
+                return token;
+            });
+
+            if (previous != 0)
+            {
+                this.RemoveSession(previous);
+            }
+        }
 
         // A peer that closed before the session subscribed to it never raises ConnectionClosed again, so the
         // session and its token would stay alive for good. The handler is subscribed and the session stored first,
@@ -181,6 +204,7 @@ public sealed class ReflectorManager
     {
         if (_sessions.TryRemove(token, out ReflectorSession? session))
         {
+            _ = _pairTokens.TryRemove(new KeyValuePair<(ulong PeerA, ulong PeerB), ulong>((session.PeerAId, session.PeerBId), token));
             session.Dispose();
         }
     }

@@ -155,6 +155,13 @@ public sealed record RequestOptions
     /// Gets the wait for the next attempt, or <c>-1</c> once <see cref="DeadlineMs"/> is spent.
     /// Without a deadline this is <see cref="TimeoutMs"/>.
     /// </summary>
+    /// <summary>
+    /// Gets the number of attempts: the first one plus <see cref="RetryCount"/> retries. <see cref="int.MaxValue"/>
+    /// retries cannot be counted with the first attempt in an <see cref="int"/>, so the total stops at
+    /// <see cref="int.MaxValue"/> instead of wrapping to a negative count that would make no attempt at all.
+    /// </summary>
+    internal int TotalAttempts => this.RetryCount < int.MaxValue ? this.RetryCount + 1 : int.MaxValue;
+
     internal int AttemptTimeoutMs(long startTimestamp)
     {
         if (this.DeadlineMs <= 0)

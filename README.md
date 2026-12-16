@@ -260,7 +260,7 @@ dotnet add package Nalix.Abstractions
 
 ## 🛠️ Contributing
 
-Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, commit conventions, and pull request guidelines. Follow our [Code of Conduct](CODE_OF_CONDUCT.md) and [Accessibility Policy](ACCESSIBILITY.md), and submit PRs with proper documentation and tests.
+Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, commit conventions, DCO sign-off, and pull request guidelines. See [GOVERNANCE.md](GOVERNANCE.md) for project roles and decision-making, [CONTINUITY.md](CONTINUITY.md) for maintainer continuity, and follow our [Code of Conduct](CODE_OF_CONDUCT.md) and [Accessibility Policy](ACCESSIBILITY.md). Submit PRs with proper documentation and tests.
 
 ## 🛡️ Security
 

@@ -7,6 +7,8 @@ Thank you for considering contributing to Nalix! It's people like you that make 
 ## Table of Contents
 
 - [Code of Conduct](#code-of-conduct)
+- [Licensing & Developer Certificate of Origin (DCO)](#licensing--developer-certificate-of-origin-dco)
+- [Governance & Continuity](#governance--continuity)
 - [Development Environment](#development-environment)
 - [How to Contribute](#how-to-contribute)
 - [Commit Convention](#commit-convention)
@@ -23,6 +25,30 @@ Thank you for considering contributing to Nalix! It's people like you that make 
 ## Code of Conduct
 
 This project and everyone participating in it is governed by the [Nalix Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code. Please report unacceptable behavior via a [private security advisory](https://github.com/ppn-systems/Nalix/security/advisories/new).
+
+---
+
+## Licensing & Developer Certificate of Origin (DCO)
+
+Nalix is licensed under the [Apache License, Version 2.0](LICENSE). Under Section 5 of the Apache-2.0 license, all contributions submitted to this repository are licensed under the same Apache-2.0 terms (**inbound = outbound**); no separate Contributor License Agreement (CLA) is required.
+
+To certify that you have the legal right to submit your work, Nalix uses the [Developer Certificate of Origin (DCO) 1.1](https://developercertificate.org/):
+
+- By adding a `Signed-off-by` line to a commit, you certify that you authored the contribution yourself, or have the right to submit it under the repository's open-source license, and that your contribution is accurate to the best of your knowledge.
+- Sign off your commits with `git commit -s`, which appends:
+
+  ```text
+  Signed-off-by: Your Name <your.email@example.com>
+  ```
+
+- Automated dependency and release bots (such as Dependabot) are exempt from manual DCO sign-off.
+
+---
+
+## Governance & Continuity
+
+- **[GOVERNANCE.md](GOVERNANCE.md)** — Defines project roles (`Project Lead`, `Maintainer`, `Security Maintainer`, `Release Manager`, `Contributor`), decision-making processes, and role promotion/step-down policies.
+- **[CONTINUITY.md](CONTINUITY.md)** — Documents operational continuity, critical asset stewardship, inactivity/succession procedures, and bus-factor mitigation.
 
 ---
 

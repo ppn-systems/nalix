@@ -143,7 +143,9 @@ public static partial class SystemControlHandlers
 
         if (s_powPolicy is not null)
         {
-            diff = s_powPolicy.CurrentDifficulty;
+            // The policy may report 0 (AdaptivePowMinDifficulty = 0 under normal load), but the proof handler
+            // rejects difficulty 0, so a client answering this challenge would be disconnected. Issue at least 1.
+            diff = Math.Max((byte)1, s_powPolicy.CurrentDifficulty);
         }
 
         long ts = System.Environment.TickCount64; // Using ticks as simple timestamp

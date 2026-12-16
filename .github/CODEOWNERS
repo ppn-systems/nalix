@@ -14,4 +14,7 @@
 /tests/*.props @phcnguyen
 /extensions/*.props @phcnguyen
 /SECURITY.md @phcnguyen
+/CONTRIBUTING.md @phcnguyen
+/GOVERNANCE.md @phcnguyen
+/CONTINUITY.md @phcnguyen
 /docs/security/ @phcnguyen

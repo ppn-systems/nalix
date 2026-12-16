@@ -141,6 +141,54 @@ public sealed class ReflectorInitHandlerBindingTests
         Assert.Empty(requester.FakeTcp.SentMessages);
     }
 
+    [Fact]
+    public async Task HandleAsync_WhenRequestedAgainForSameTarget_ReplacesEarlierSession()
+    {
+        FakeConnection requester = new() { Level = PermissionLevel.USER };
+        AttachHub(requester, CreateTarget());
+        ReflectorManager manager = new();
+        ReflectorInitHandler handler = new(manager);
+        ulong[] tokens = new ulong[3];
+
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            FakePacketSender sender = new();
+            await handler.HandleAsync(new FakePacketContext<ReflectorInit>(
+                new ReflectorInit { TargetPeerId = TargetPeerId, RequestNonce = NonceFromClient + (ulong)i },
+                requester,
+                sender));
+            tokens[i] = Assert.IsType<ReflectorAllocated>(Assert.Single(sender.Sent)).ReflectorToken;
+        }
+
+        Assert.Equal(1, manager.Count);
+        Assert.False(manager.TryGetSession(tokens[0], out _));
+        Assert.False(manager.TryGetSession(tokens[1], out _));
+        Assert.True(manager.TryGetSession(tokens[2], out _));
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenRequestedForDifferentTargets_KeepsOneSessionPerTarget()
+    {
+        const ulong otherTargetId = 3UL;
+        FakeConnection requester = new() { Level = PermissionLevel.USER };
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        _ = hub.GetConnection(TargetPeerId).Returns(CreateTarget());
+        _ = hub.GetConnection(otherTargetId).Returns(CreateTarget());
+        requester.Attributes[ConnectionAttributes.OwnerHub] = hub;
+        ReflectorManager manager = new();
+        ReflectorInitHandler handler = new(manager);
+
+        foreach (ulong target in new[] { TargetPeerId, otherTargetId })
+        {
+            await handler.HandleAsync(new FakePacketContext<ReflectorInit>(
+                new ReflectorInit { TargetPeerId = target, RequestNonce = NonceFromClient },
+                requester,
+                new FakePacketSender()));
+        }
+
+        Assert.Equal(2, manager.Count);
+    }
+
     private static FakeConnection CreateTarget() => new("198.51.100.20")
     {
         Level = PermissionLevel.USER,

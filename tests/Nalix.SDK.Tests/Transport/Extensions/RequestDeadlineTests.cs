@@ -94,6 +94,30 @@ public sealed class RequestDeadlineTests
     }
 
     [Fact]
+    public async Task RequestAsync_WithMaximumRetryCount_RetriesUntilTheDeadline()
+    {
+        FakeSession session = new(isConnected: true);
+        RequestOptions options = RequestOptions.Default.WithTimeout(50).WithRetry(int.MaxValue).WithDeadline(300);
+
+        _ = await Assert.ThrowsAsync<TimeoutException>(async () => await session.RequestAsync<Control>(new Control(), options));
+
+        // Every attempt times out after 50 ms, so the 300 ms budget allows several of them.
+        Assert.True(session.SendPacketCallCount >= 2, $"sent {session.SendPacketCallCount} times");
+    }
+
+    [Fact]
+    public async Task TryRequestAsync_WithMaximumRetryCount_RetriesUntilTheDeadline()
+    {
+        FakeSession session = new(isConnected: true);
+        RequestOptions options = RequestOptions.Default.WithTimeout(50).WithRetry(int.MaxValue).WithDeadline(300);
+
+        RequestOutcome<Control> outcome = await session.TryRequestAsync<Control>(new Control(), options);
+
+        Assert.Equal(RequestOutcomeKind.TimedOut, outcome.Kind);
+        Assert.True(session.SendPacketCallCount >= 2, $"sent {session.SendPacketCallCount} times");
+    }
+
+    [Fact]
     public void Validate_WithNegativeDeadlineOrDelay_Throws()
     {
         _ = Assert.Throws<ArgumentOutOfRangeException>(RequestOptions.Default.WithDeadline(-1).Validate);
