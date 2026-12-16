@@ -108,6 +108,14 @@ internal static class ProxyProtocolParser
 
         byte af = (byte)(family >> 4);
 
+        // The transport is STREAM (1) or DGRAM (2) for every address family below; any other value must be
+        // rejected as invalid by receivers.
+        byte transport = (byte)(family & 0x0F);
+        if (transport is not (0x01 or 0x02))
+        {
+            return false;
+        }
+
         switch (af)
         {
             case 0x01: // AF_INET (IPv4)
