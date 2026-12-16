@@ -5,6 +5,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Codec.DataFrames;
@@ -61,8 +62,32 @@ public sealed class TimeSyncExtensionsOffsetTests
         }
     }
 
+    [Theory]
+    [InlineData(-1L)]
+    [InlineData(0L)]
+    [InlineData(long.MaxValue)]
+    public async Task SyncTimeAsync_WhenServerTimestampIsOutsideClockRange_ThrowsNetworkExceptionWithoutAdjustingClock(long serverTimestamp)
+    {
+        using AheadServerSession session = new(() => serverTimestamp);
+        session.Options.TimeSyncEnabled = true;
+
+        Clock.ResetSynchronization();
+        try
+        {
+            NetworkException ex = await Assert.ThrowsAsync<NetworkException>(async () => await session.SyncTimeAsync(timeoutMs: 5_000));
+
+            Assert.IsType<ArgumentException>(ex.InnerException);
+            Assert.Equal(0d, Clock.SynchronizationOffsetMilliseconds);
+            Assert.Equal(0d, session.Options.TimeOffsetMs);
+        }
+        finally
+        {
+            Clock.ResetSynchronization();
+        }
+    }
+
     /// <summary>A session that answers every time-sync request with a server clock running ahead of real time.</summary>
-    private sealed class AheadServerSession : TransportSession
+    private sealed class AheadServerSession(Func<long>? serverTimestamp = null) : TransportSession
     {
         public override TransportOptions Options { get; } = new();
         public override bool IsConnected => true;
@@ -87,7 +112,7 @@ public sealed class TimeSyncExtensionsOffsetTests
                 response.Initialize(ControlType.TIMESYNCRESPONSE, request.SequenceId);
 
                 // Independent of Clock, so the server stays ahead of real time whatever offset Clock has applied.
-                response.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)ServerAheadMs;
+                response.Timestamp = serverTimestamp?.Invoke() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)ServerAheadMs;
 
                 using BufferLease lease = BufferLease.CopyFrom(response.Serialize());
                 OnMessageReceived?.Invoke(this, lease);

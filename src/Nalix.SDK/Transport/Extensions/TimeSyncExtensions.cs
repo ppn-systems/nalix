@@ -67,7 +67,9 @@ public static class TimeSyncExtensions
     /// </list>
     /// </returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="session"/> is null.</exception>
-    /// <exception cref="NetworkException">Thrown if the session is not connected.</exception>
+    /// <exception cref="NetworkException">
+    /// Thrown if the session is not connected, or if time sync is enabled and the server's timestamp is outside the range the clock accepts.
+    /// </exception>
     /// <exception cref="TimeoutException">Thrown if no response is received within the specified timeout.</exception>
     public static async ValueTask<(double RttMs, double AdjustedMs)> SyncTimeAsync(this ITransportSession session, int timeoutMs = 5000, CancellationToken ct = default)
     {
@@ -102,7 +104,18 @@ public static class TimeSyncExtensions
 
         if (session.Options.TimeSyncEnabled)
         {
-            double offset = TimeSyncCalculator.CalculateOffsetMs(res.Timestamp, rttMs);
+            double offset;
+            try
+            {
+                offset = TimeSyncCalculator.CalculateOffsetMs(res.Timestamp, rttMs);
+            }
+            catch (ArgumentException ex)
+            {
+                // The timestamp comes from the server, so a value the calculator rejects is a bad response,
+                // not a bad argument from the caller.
+                throw new NetworkException($"The server returned an invalid time-sync timestamp: {res.Timestamp}.", ex);
+            }
+
             double stepMs = offset * 0.1;
             Clock.NudgeOffset(TimeSpan.FromMilliseconds(stepMs));
             session.Options.TimeOffsetMs += stepMs;
