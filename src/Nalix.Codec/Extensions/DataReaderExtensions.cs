@@ -329,6 +329,14 @@ public static class DataReaderExtensions
 
         reader.Advance(size);
 
+        // Generated formatters read DateTime, DateOnly and TimeOnly members here; a raw value past the type's range
+        // would build a broken struct, so fail the read the way UnmanagedFormatter does.
+        if (CollectionGuard.IsOutOfRange(in value))
+        {
+            SerializationDiagnostics.Poison(ref reader, "Temporal value out of range.");
+            return default;
+        }
+
         return value;
     }
 
