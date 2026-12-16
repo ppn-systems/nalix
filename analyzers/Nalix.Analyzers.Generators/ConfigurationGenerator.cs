@@ -409,6 +409,13 @@ public class ConfigurationGenerator : IIncrementalGenerator
             return false;
         }
 
+        // An init-only setter cannot be assigned after construction (CS8852), and an explicit interface
+        // implementation ("IFoo.Bar") has no name to reach through `this.` or `t.`.
+        if (p.SetMethod.IsInitOnly || !p.CanBeReferencedByName)
+        {
+            return false;
+        }
+
         if (p.GetAttributes().Any(a => a.AttributeClass?.Name == KnownNames.ConfiguredIgnoreAttribute))
         {
             return false;

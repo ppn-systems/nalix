@@ -209,6 +209,41 @@ public sealed class ConfigurationGeneratorTests
         Assert.DoesNotContain(memberName, generated.Text);
     }
 
+    [Theory]
+    [InlineData("", "public string Region { get; init; } = \"eu\";", "Region")]
+    [InlineData(", IHasRetries", "int IHasRetries.Retries { get; set; } = 3;", "Retries")]
+    public void Generate_InitOnlyOrExplicitInterfaceProperty_SkipsMemberAndCompiles(string interfaces, string memberDeclaration, string memberName)
+    {
+        string source = $$"""
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.NotAssignable;
+
+            public interface IHasRetries
+            {
+                int Retries { get; set; }
+            }
+
+            public sealed partial class ClientConfig : ConfigurationLoader{{interfaces}}
+            {
+                {{memberDeclaration}}
+
+                public int Port { get; set; } = 8080;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        // An init-only setter cannot be assigned after construction (CS8852) and an explicit interface
+        // implementation has no name to reach through `this.` or `t.`, so neither is bound.
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains("t.Port = this.Port;", generated.Text);
+        Assert.DoesNotContain(memberName, generated.Text);
+    }
+
     [Fact]
     public void Generate_KeywordNamedProperties_EscapesIdentifiers()
     {
