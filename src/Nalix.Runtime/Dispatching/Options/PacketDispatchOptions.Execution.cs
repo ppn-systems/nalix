@@ -484,7 +484,10 @@ public sealed partial class PacketDispatchOptions<TPacket>
         // reaches this method (the callers rethrow it), so an OperationCanceledException here was
         // raised by the handler itself: it only means teardown once the connection has closed.
         // Otherwise it is a handler failure, and the client must get its FAIL (TIMEOUT) reply.
-        bool teardownException = exception is OperationCanceledException
+        // The same holds for an ObjectDisposedException (e.g. a service the handler disposed): on an open
+        // connection it gets its FAIL (NETWORK_ERROR) reply. A send that fails because the transport closed
+        // is still skipped by TrySendControlAsync.
+        bool teardownException = exception is OperationCanceledException or ObjectDisposedException
             ? context.Connection.IsDisposed
             : IsConnectionTeardownException(exception);
         if (teardownException)

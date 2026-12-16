@@ -227,6 +227,73 @@ public sealed class PacketDispatchOptionsTests
     }
 
     /// <summary>
+    /// An <see cref="ObjectDisposedException"/> the handler raises while the connection is still open (for example
+    /// from a service it already disposed) is a handler failure, not a teardown: the error hook must see it and the
+    /// client must get its FAIL reply instead of waiting for its own request timeout.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerThrowsObjectDisposedOnOpenConnection_SendsFailReply(bool handlerFailsAsynchronously)
+    {
+        Exception? observedException = null;
+        PacketDispatchOptions<TestPacket> options = new PacketDispatchOptions<TestPacket>()
+            .WithErrorHandling((ex, _) => observedException = ex);
+
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(async (_, _) =>
+        {
+            if (handlerFailsAsynchronously)
+            {
+                await Task.Yield();
+            }
+
+            throw new ObjectDisposedException("service");
+        });
+
+        FakeConnection connection = new();
+        try
+        {
+            await options.ExecuteResolvedHandlerAsync(
+                descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+            observedException.Should().BeOfType<ObjectDisposedException>();
+            connection.FakeTcp.SentMessages.Should().ContainSingle(
+                "a disposed object inside the handler on an open connection must still produce the FAIL reply");
+            Directive reply = Directive.Deserialize(connection.FakeTcp.SentMessages[0]);
+            reply.Reason.Should().Be(ProtocolReason.NETWORK_ERROR);
+        }
+        finally
+        {
+            connection.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// An <see cref="ObjectDisposedException"/> raised once the connection is already disposed is part of the
+    /// connection's teardown, so no FAIL reply is attempted for it.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerThrowsObjectDisposedAfterConnectionDisposed_SendsNoReply()
+    {
+        Exception? observedException = null;
+        FakeConnection connection = new();
+        PacketDispatchOptions<TestPacket> options = new PacketDispatchOptions<TestPacket>()
+            .WithErrorHandling((ex, _) => observedException = ex);
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(async (_, _) =>
+        {
+            await Task.Yield();
+            connection.Dispose();
+            throw new ObjectDisposedException("connection");
+        });
+
+        await options.ExecuteResolvedHandlerAsync(
+            descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+        observedException.Should().BeNull();
+        connection.FakeTcp.SentMessages.Should().BeEmpty();
+    }
+
+    /// <summary>
     /// A handler whose permission the connection does not hold is denied before it runs. Each denial must count
     /// toward the connection's error budget so MaxErrorThreshold can disconnect a peer that keeps probing.
     /// </summary>
