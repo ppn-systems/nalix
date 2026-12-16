@@ -320,8 +320,7 @@ internal static class WebSocketUpgradeParser
                        hasUpgrade &&
                        hasConnection &&
                        hasVersion &&
-                       !secWebSocketKey.IsEmpty &&
-                       secWebSocketKey.Length == 24;
+                       IsValidSecWebSocketKey(secWebSocketKey);
 
         return new WebSocketUpgradeResult
         {
@@ -367,6 +366,35 @@ internal static class WebSocketUpgradeParser
         _ = Base64.EncodeToUtf8(hash, destination, out _, out int bytesWritten);
         return bytesWritten;
     }
+
+    /// <summary>
+    /// RFC 6455 section 4.2.1: the key is the base64 encoding of a 16-byte nonce, which is always 22 base64
+    /// characters followed by <c>==</c>.
+    /// </summary>
+    private static bool IsValidSecWebSocketKey(ReadOnlySpan<byte> key)
+    {
+        if (key.Length != 24 || key[22] != (byte)'=' || key[23] != (byte)'=')
+        {
+            return false;
+        }
+
+        for (int i = 0; i < 22; i++)
+        {
+            if (!IsBase64Char(key[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBase64Char(byte b) =>
+        b is (>= (byte)'A' and <= (byte)'Z')
+          or (>= (byte)'a' and <= (byte)'z')
+          or (>= (byte)'0' and <= (byte)'9')
+          or (byte)'+' or (byte)'/';
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ToLowerAscii(ReadOnlySpan<byte> source, Span<byte> destination)

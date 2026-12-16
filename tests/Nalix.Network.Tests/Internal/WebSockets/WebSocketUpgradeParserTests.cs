@@ -197,6 +197,34 @@ public sealed class WebSocketUpgradeParserTests
         Assert.True(result.IsMalformed);
     }
 
+    [Theory]
+    [InlineData("dGhlIHNhbXBsZSBub25jZQ==", true)]
+    [InlineData("AB+/cd09AB+/cd09AB+/cQ==", true)]
+    [InlineData("AAAAAAAAAAAAAAAAAAAAAAAA", false)]
+    [InlineData("dGhlIHNhbXBsZSBub25jZQA=", false)]
+    [InlineData("dGhlIHNhbXBsZSBub25jZQ=A", false)]
+    [InlineData("dGhlIHNhbXBsZSBub25jZ===", false)]
+    [InlineData("dGhlIHNhbXBsZSBub25j!Q==", false)]
+    [InlineData("dGhlIHNhbXBsZSBub25jZQ=", false)]
+    public void Parse_WithSecWebSocketKey_IsValidOnlyForBase64Of16Bytes(string key, bool expectedValid)
+    {
+        // RFC 6455 section 4.2.1: the key must decode from base64 to exactly 16 bytes.
+        byte[] request = Encoding.ASCII.GetBytes(
+            "GET /ws/ HTTP/1.1\r\n" +
+            "Host: example.com\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Version: 13\r\n" +
+            $"Sec-WebSocket-Key: {key}\r\n" +
+            "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.False(result.IsMalformed);
+        Assert.Equal(expectedValid, result.IsValid);
+    }
+
     [Fact]
     public void Parse_WithNonZeroContentLengthOnGetOrUpgrade_ReturnsMalformed()
     {
