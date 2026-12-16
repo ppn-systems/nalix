@@ -15,6 +15,9 @@ namespace Nalix.SDK.Traversal;
 /// </summary>
 public sealed class TraversalSocket : IDisposable
 {
+    // Max UDP datagram size
+    private const int MaxDatagramSize = 65536;
+
     private readonly UdpClient _udpClient;
     private readonly ulong _reflectorToken;
     private int _isDisposed;
@@ -78,37 +81,44 @@ public sealed class TraversalSocket : IDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _isDisposed) == 1, nameof(TraversalSocket));
 
-        if (!this.IsReflected)
+        // A buffer that holds any datagram can receive in place. A smaller one could be cut short without an
+        // error (Linux returns the first bytes and drops the rest), so receive in full and check the size.
+        if (!this.IsReflected && buffer.Length >= MaxDatagramSize)
         {
             return await _udpClient.Client.ReceiveAsync(buffer, SocketFlags.None, ct).ConfigureAwait(false);
         }
 
-        // Receive into a temporary buffer since we need to strip 8 bytes
-        int maxReceiveSize = 65536; // Max UDP datagram size
-        byte[] tempBuffer = System.Buffers.ArrayPool<byte>.Shared.Rent(maxReceiveSize);
+        byte[] tempBuffer = System.Buffers.ArrayPool<byte>.Shared.Rent(MaxDatagramSize);
         try
         {
             int received = await _udpClient.Client.ReceiveAsync(tempBuffer, SocketFlags.None, ct).ConfigureAwait(false);
-            if (received < 8)
+
+            int headerSize = 0;
+            if (this.IsReflected)
             {
-                // Invalid reflector packet
-                return 0;
+                if (received < 8)
+                {
+                    // Invalid reflector packet
+                    return 0;
+                }
+
+                ulong token = BinaryPrimitives.ReadUInt64LittleEndian(tempBuffer);
+                if (token != _reflectorToken)
+                {
+                    // Token mismatch or bad packet
+                    return 0;
+                }
+
+                headerSize = 8;
             }
 
-            ulong token = BinaryPrimitives.ReadUInt64LittleEndian(tempBuffer);
-            if (token != _reflectorToken)
-            {
-                // Token mismatch or bad packet
-                return 0;
-            }
-
-            int payloadSize = received - 8;
+            int payloadSize = received - headerSize;
             if (payloadSize > buffer.Length)
             {
                 throw new NetworkException($"Receive buffer is too small. Needs {payloadSize} bytes.");
             }
 
-            tempBuffer.AsMemory(8, payloadSize).CopyTo(buffer);
+            tempBuffer.AsMemory(headerSize, payloadSize).CopyTo(buffer);
             return payloadSize;
         }
         finally
