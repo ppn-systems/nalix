@@ -178,9 +178,50 @@ public abstract partial class WebSocketListenerBase
             value = value[..colon];
         }
 
+        // IPAddress.TryParse reads a leading 0 as octal and 0x as hex ("010.0.0.1" is 8.0.0.1, "0x7f.0.0.1" is
+        // 127.0.0.1), where proxies and the PROXY protocol parser read decimal, so accept only dotted decimal.
+        if (value.IndexOf((byte)':') < 0 && !IsDottedDecimalIPv4(value))
+        {
+            return false;
+        }
+
         Span<char> charBuf = stackalloc char[value.Length];
         int written = Encoding.ASCII.GetChars(value, charBuf);
         return IPAddress.TryParse(charBuf[..written], out address!);
+    }
+
+    private static bool IsDottedDecimalIPv4(ReadOnlySpan<byte> value)
+    {
+        int digits = 0;
+        int octet = 0;
+        for (int i = 0; i <= value.Length; i++)
+        {
+            if (i == value.Length || value[i] == (byte)'.')
+            {
+                if (digits == 0)
+                {
+                    return false;
+                }
+
+                digits = 0;
+                octet = 0;
+                continue;
+            }
+
+            int digit = value[i] - (byte)'0';
+            if ((uint)digit > 9 || (digits > 0 && octet == 0))
+            {
+                return false;
+            }
+
+            octet = (octet * 10) + digit;
+            if (++digits > 3 || octet > 255)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsAsciiPort(ReadOnlySpan<byte> value)

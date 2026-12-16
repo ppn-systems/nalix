@@ -104,6 +104,47 @@ public sealed class WebSocketListenerForwardedHeadersTests
         Assert.Null(endpoint);
     }
 
+    [Theory]
+    [InlineData("0177.0.0.1")]
+    [InlineData("010.0.0.1")]
+    [InlineData("0x7f.0.0.1")]
+    [InlineData("127.0.0.01")]
+    [InlineData("127.0.0.1000")]
+    [InlineData("127.0.0.256")]
+    [InlineData("127..0.1")]
+    [InlineData("127.0.0.")]
+    [InlineData("0177.0.0.1:443")]
+    public void TryResolveForwardedEndpoint_WithNonDecimalIPv4InXRealIp_Rejects(string xRealIp)
+    {
+        IConnectionGuard guard = CreateGuard("10.0.0.1");
+        WebSocketUpgradeResult result = Parse(xRealIp: xRealIp);
+        ForwardedHeadersOptions options = CreateOptions();
+        options.ClientIpHeader = ForwardedClientIpHeader.XRealIp;
+
+        bool handled = WebSocketListenerBase.TryResolveForwardedEndpoint(TrustedPeer, result, options, guard, out IPEndPoint? endpoint, out bool reject);
+
+        Assert.True(handled);
+        Assert.True(reject);
+        Assert.Null(endpoint);
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0", "0.0.0.0")]
+    [InlineData("10.0.100.255", "10.0.100.255")]
+    [InlineData("203.0.113.9:443", "203.0.113.9")]
+    public void TryResolveForwardedEndpoint_WithDottedDecimalIPv4InXRealIp_ReturnsAddress(string xRealIp, string expected)
+    {
+        IConnectionGuard guard = CreateGuard("10.0.0.1");
+        WebSocketUpgradeResult result = Parse(xRealIp: xRealIp);
+        ForwardedHeadersOptions options = CreateOptions();
+        options.ClientIpHeader = ForwardedClientIpHeader.XRealIp;
+
+        _ = WebSocketListenerBase.TryResolveForwardedEndpoint(TrustedPeer, result, options, guard, out IPEndPoint? endpoint, out bool reject);
+
+        Assert.False(reject);
+        Assert.Equal(IPAddress.Parse(expected), endpoint!.Address);
+    }
+
     [Fact]
     public void TryResolveForwardedEndpoint_WithClientIpHeaderXRealIp_IgnoresSpoofedCfConnectingIp()
     {
