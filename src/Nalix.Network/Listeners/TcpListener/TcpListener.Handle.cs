@@ -228,6 +228,10 @@ public abstract partial class TcpListenerBase
                 }
                 catch (SocketException) { }
                 catch (ObjectDisposedException) { }
+
+                // No connection took the socket, and ProcessAcceptedSocket only reports Failed: close it here
+                // like the InitializeOptions-false path does, or the accepted socket stays open until finalized.
+                SafeCloseSocket(socket);
             }
             throw;
         }

@@ -1,11 +1,13 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Net;
 using System.Net.Sockets;
 using FluentAssertions;
 using Nalix.Abstractions.Networking;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Network.Internal.Pooling;
+using Nalix.Network.Internal.Tcp;
 using Nalix.Network.Listeners.Tcp;
 using NSubstitute;
 using Xunit;
@@ -53,6 +55,28 @@ public sealed class TcpListenerAcceptContextOwnershipTests
         {
             pool.Return(other);
         }
+    }
+
+    [Fact]
+    public void ProcessAcceptedSocket_WhenSocketOptionsThrow_ClosesSocketAndReleasesLimiterSlot()
+    {
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        IConnectionGuard guard = Substitute.For<IConnectionGuard>();
+        _ = guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(true);
+        using StubTcpListener listener = new StubTcpListener(protocol, hub, guard);
+
+        // Setting TCP_NODELAY on a UDP socket fails with a SocketException whose error code InitializeOptions
+        // does not swallow, so the exception escapes InitializeConnection before any connection owns the socket.
+        using Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        socket.Connect(IPAddress.Loopback, 9);
+        PooledAcceptContext context = new();
+
+        AcceptResult result = listener.ProcessAcceptedSocket(socket, context);
+
+        result.Result.Should().Be(AcceptConnectionResult.Failed);
+        socket.SafeHandle.IsClosed.Should().BeTrue("no connection took the socket, so the failed accept must close it");
+        guard.Received(1).Release(Arg.Any<IPEndPoint>());
     }
 
     [Fact]
