@@ -484,6 +484,13 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                     int payloadLen = size - HeaderSize;
                     this.PROCESS_FRAME_FROM_BUFFER(consumed + HeaderSize, payloadLen);
 
+                    if (!this.IS_CURRENT_GENERATION(generation))
+                    {
+                        // An inline frame processor closed the connection, and DISPOSE returned this instance to the
+                        // pool on this thread. Nothing below may touch it any more.
+                        return;
+                    }
+
                     /*
                      * [Step 3: Fragment Cleanup]
                      * Periodic check to evict stale fragment streams. This prevents
