@@ -69,6 +69,29 @@ internal static class ProxyProtocolParser
         return true;
     }
 
+    /// <summary>
+    /// Tells whether <paramref name="buffer"/> may still become a valid header once more bytes arrive.
+    /// </summary>
+    /// <returns>
+    /// true while the buffer is a prefix of a V1 or V2 header that has not been fully received; false once the
+    /// header is complete (or the bytes cannot start one), so a failed <see cref="TryParse"/> is final.
+    /// </returns>
+    public static bool IsHeaderIncomplete(ReadOnlySpan<byte> buffer)
+    {
+        if (buffer.StartsWith(V2Magic))
+        {
+            return !TryGetV2HeaderLength(buffer, out int headerLength) || buffer.Length < headerLength;
+        }
+
+        if (buffer.StartsWith(V1Magic))
+        {
+            // TryParse only looks for the line end within the first V1MaxLength bytes.
+            return buffer.Length < V1MaxLength && buffer.IndexOf("\r\n"u8) < 0;
+        }
+
+        return V2Magic.StartsWith(buffer) || V1Magic.StartsWith(buffer);
+    }
+
     // ── V2 zero-alloc ─────────────────────────────────────────────────────────
     private static bool TryParseV2ZeroAlloc(ReadOnlySpan<byte> buffer, out SocketEndpoint endpoint, out int bytesToConsume)
     {
