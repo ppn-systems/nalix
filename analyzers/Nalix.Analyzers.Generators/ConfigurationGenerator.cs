@@ -255,6 +255,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
                     }
 
                     string minVal, maxVal, minStr, maxStr;
+                    string value = $"this.{member}";
                     if (useInt64)
                     {
                         long lo = 0, hi = 0;
@@ -296,10 +297,15 @@ public class ConfigurationGenerator : IIncrementalGenerator
                         maxStr = FormatConstant(attr.ConstructorArguments[1].Value);
                         minVal = minStr;
                         maxVal = maxStr;
-                        if (attr.ConstructorArguments[0].Value is double) { minVal += "d"; maxVal += "d"; }
+                        if (attr.ConstructorArguments[0].Value is double minDouble)
+                        {
+                            minVal = FormatDoubleBound(minDouble);
+                            maxVal = FormatDoubleBound((double)attr.ConstructorArguments[1].Value!);
+                            value = DoubleComparand(p, member);
+                        }
                     }
 
-                    validationSnippets.Add($"if (this.{member} < {minVal} || this.{member} > {maxVal}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
+                    validationSnippets.Add($"if ({value} < {minVal} || {value} > {maxVal}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
                 }
                 else if (attrName == KnownNames.DurationRangeAttributeName && attrNs == KnownNames.ValidationNamespace)
                 {
@@ -326,6 +332,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
                 {
                     // Legacy DataAnnotations RangeAttribute — kept for backward compatibility
                     string minVal = "", maxVal = "", minStr = "", maxStr = "";
+                    string value = $"this.{member}";
                     if (attr.ConstructorArguments.Length >= 3 || (attr.ConstructorArguments.Length > 0 && attr.ConstructorArguments[0].Kind == TypedConstantKind.Type))
                     {
                         minStr = FormatConstant(attr.ConstructorArguments[1].Value);
@@ -352,11 +359,16 @@ public class ConfigurationGenerator : IIncrementalGenerator
                         minVal = minStr;
                         maxVal = maxStr;
 
-                        if (attr.ConstructorArguments[0].Value is double) { minVal += "d"; maxVal += "d"; }
+                        if (attr.ConstructorArguments[0].Value is double minDouble)
+                        {
+                            minVal = FormatDoubleBound(minDouble);
+                            maxVal = FormatDoubleBound((double)attr.ConstructorArguments[1].Value!);
+                            value = DoubleComparand(p, member);
+                        }
                         else if (attr.ConstructorArguments[0].Value is float) { minVal += "f"; maxVal += "f"; }
                     }
 
-                    validationSnippets.Add($"if (this.{member} < {minVal} || this.{member} > {maxVal}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
+                    validationSnippets.Add($"if ({value} < {minVal} || {value} > {maxVal}) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} must be between {minStr} and {maxStr}.\");");
                 }
                 else if ((attrName == "RequiredAttribute" && attrNs is "System.ComponentModel.DataAnnotations") || (attrName == KnownNames.RequiredAttributeName && attrNs == KnownNames.ValidationNamespace))
                 {
@@ -594,6 +606,25 @@ public class ConfigurationGenerator : IIncrementalGenerator
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString() ?? "0",
     };
+
+    /// <summary>
+    /// Writes a <see cref="double"/> range bound as a C# expression. <see cref="FormatConstant"/> writes an infinite or
+    /// NaN bound as <c>Infinity</c>, <c>-Infinity</c> or <c>NaN</c>, which with a <c>d</c> suffix is not a literal.
+    /// </summary>
+    private static string FormatDoubleBound(double bound) => bound switch
+    {
+        double.PositiveInfinity => "global::System.Double.PositiveInfinity",
+        double.NegativeInfinity => "global::System.Double.NegativeInfinity",
+        double.NaN => "global::System.Double.NaN",
+        _ => FormatConstant(bound) + "d",
+    };
+
+    /// <summary>
+    /// The property value as compared with <see cref="double"/> bounds: <c>decimal</c> has no comparison operator with
+    /// <c>double</c> (CS0019), so a decimal property is converted, every other numeric type already widens to it.
+    /// </summary>
+    private static string DoubleComparand(IPropertySymbol p, string member)
+        => p.Type.SpecialType == SpecialType.System_Decimal ? $"(double)this.{member}" : $"this.{member}";
 
     private static string Escape(string? s) =>
         s?.Replace("\\", "\\\\")
