@@ -277,6 +277,91 @@ public sealed partial class PacketBaseLengthTests
         Assert.Equal(bytes, buffer);
     }
 
+    [Fact]
+    public void Length_WhenPacketContainsFrameworkStructsWithHiddenFields_MatchesSerializedByteCount()
+    {
+        FrameworkStructPacket packet = new()
+        {
+            Pair = new KeyValuePair<int, long>(7, long.MaxValue),
+            Span = 3..^2,
+            Number = new System.Numerics.Complex(1.5, -2.5),
+            Pointer = 42
+        };
+
+        byte[] bytes = packet.Serialize();
+        Assert.Equal(bytes.Length, packet.Length);
+
+        byte[] buffer = new byte[packet.Length];
+        int written = packet.Serialize(buffer);
+        Assert.Equal(packet.Length, written);
+
+        FrameworkStructPacket result = FrameworkStructPacket.Deserialize(buffer);
+        Assert.NotNull(result);
+        Assert.Equal(packet.Pair, result.Pair);
+        Assert.Equal(packet.Span, result.Span);
+        Assert.Equal(packet.Number, result.Number);
+        Assert.Equal(packet.Pointer, result.Pointer);
+    }
+
+    [Fact]
+    public void Length_WhenPacketContainsStructWithTupleField_MatchesSerializedByteCount()
+    {
+        TupleFieldStructPacket packet = new()
+        {
+            Padded = new PaddedTupleStruct { Tag = 1, Pair = (2, 3) },
+            Small = new SmallTupleStruct { Pair = (4, 5) }
+        };
+
+        byte[] bytes = packet.Serialize();
+        Assert.Equal(bytes.Length, packet.Length);
+
+        byte[] buffer = new byte[packet.Length];
+        int written = packet.Serialize(buffer);
+        Assert.Equal(packet.Length, written);
+
+        TupleFieldStructPacket result = TupleFieldStructPacket.Deserialize(buffer);
+        Assert.NotNull(result);
+        Assert.Equal(packet.Padded, result.Padded);
+        Assert.Equal(packet.Small, result.Small);
+    }
+
+    internal struct PaddedTupleStruct
+    {
+        public byte Tag;
+        public (int, int) Pair;
+    }
+
+    internal struct SmallTupleStruct
+    {
+        public (byte, byte) Pair;
+    }
+
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Sequential)]
+    internal sealed partial class FrameworkStructPacket : PacketBase<FrameworkStructPacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 9999;
+        [SerializeOrder(0)]
+        public KeyValuePair<int, long> Pair { get; set; }
+        [SerializeOrder(1)]
+        public Range Span { get; set; }
+        [SerializeOrder(2)]
+        public System.Numerics.Complex Number { get; set; }
+        [SerializeOrder(3)]
+        public nint Pointer { get; set; }
+    }
+
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Sequential)]
+    internal sealed partial class TupleFieldStructPacket : PacketBase<TupleFieldStructPacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 9999;
+        [SerializeOrder(0)]
+        public PaddedTupleStruct Padded { get; set; }
+        [SerializeOrder(1)]
+        public SmallTupleStruct Small { get; set; }
+    }
+
     [GenerateFormatter]
     [SerializePackable(SerializeLayout.Sequential)]
     internal sealed partial class StringTuplePacket : PacketBase<StringTuplePacket>, IPacketStaticOpcode

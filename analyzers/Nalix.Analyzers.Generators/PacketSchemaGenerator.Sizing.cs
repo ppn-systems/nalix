@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.CodeAnalysis;
 using Nalix.Analyzers.Generators.Internal;
 
@@ -105,6 +106,14 @@ public sealed partial class PacketSchemaGenerator
             }
         }
 
+        // nint/nuint are pointer-sized, and framework reference assemblies replace private struct
+        // fields with placeholders (_dummy, _dummyPrimitive), so a field walk would mis-size them
+        // (Range, Complex, KeyValuePair<,>, ...). BUILD_SIZE_EXPRESSION sizes these at runtime.
+        if (named.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr || HAS_PLACEHOLDER_FIELDS(named))
+        {
+            return 0;
+        }
+
         // Generic unmanaged struct: walk fields and sum up
         // (covers user-defined structs that carry only blittable fields)
         if (named.TypeKind == TypeKind.Struct && IS_UNMANAGED_STRUCT(named))
@@ -115,6 +124,26 @@ public sealed partial class PacketSchemaGenerator
         // Everything else (string, arrays, collections, …) is dynamic
         return 0;
     }
+
+    private static bool HAS_PLACEHOLDER_FIELDS(INamedTypeSymbol type)
+    {
+        foreach (ISymbol member in type.GetMembers())
+        {
+            if (member is IFieldSymbol { IsStatic: false, Name: "_dummy" or "_dummyPrimitive" })
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Mirrors SerializeFormatterGenerator.CanUseDirectUnmanagedSerialization for types without a
+    // compile-time size: the formatter writes these with WriteUnmanaged, i.e. Unsafe.SizeOf<T>() bytes.
+    private static bool IS_RAW_UNMANAGED_STRUCT(ITypeSymbol type)
+        => type.TypeKind == TypeKind.Struct
+        && type.IsUnmanagedType
+        && type is INamedTypeSymbol { OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T }
+        && !type.GetAttributes().Any(a => a.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName);
 
     private static bool IS_BUFFER_LEASE(ITypeSymbol type) =>
         type.Name == "BufferLease" && type.ContainingNamespace?.ToDisplayString() == KnownNames.CodecMemoryNamespace;
@@ -215,6 +244,12 @@ public sealed partial class PacketSchemaGenerator
             {
                 return $"({accessor} is null ? 0 : {accessor}.Length)";
             }
+
+            // ---- Unmanaged struct written raw (padding included) ----
+            if (isMember && IS_RAW_UNMANAGED_STRUCT(named))
+            {
+                return $"global::System.Runtime.CompilerServices.Unsafe.SizeOf<{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()";
+            }
         }
 
         // ---- Custom Classes / Structs (Fallback) ----
@@ -280,6 +315,12 @@ public sealed partial class PacketSchemaGenerator
         if (type is INamedTypeSymbol named && IMPLEMENTSI_PACKET(named))
         {
             return 0;
+        }
+
+        // Any struct is at least one byte; StaticSize must never exceed the real wire size.
+        if (IS_RAW_UNMANAGED_STRUCT(type) && !type.IsTupleType)
+        {
+            return 1;
         }
 
         if (type.IsTupleType && type is INamedTypeSymbol tuple)
