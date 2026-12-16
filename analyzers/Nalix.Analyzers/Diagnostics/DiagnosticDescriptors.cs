@@ -398,7 +398,7 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Fixed-size serializable types should avoid variable-sized members such as string, arrays, or nested packets.");
+        description: "Fixed-size serializable types should avoid variable-sized members such as string, arrays, collections, nullable values, or nested packets.");
 
     public static readonly DiagnosticDescriptor PacketDeserializeSpanOverloadMissing = new(
         id: "NALIX052",

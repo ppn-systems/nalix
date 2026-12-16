@@ -449,7 +449,18 @@ public sealed partial class NalixUsageAnalyzer
             if (member is not IPropertySymbol and not IFieldSymbol
                 || member.IsStatic
                 || member.IsImplicitlyDeclared
+                || member is IPropertySymbol { IsIndexer: true }
                 || HasAttribute(member, symbols.SerializeIgnoreAttribute))
+            {
+                continue;
+            }
+
+            // Like the formatter generator, a private member is serialized only when it opts in with an attribute;
+            // an unattributed private field (a cache, a lock) never reaches the wire.
+            if (member.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal)
+                && !HasAttribute(member, symbols.SerializeOrderAttribute)
+                && !HasAttribute(member, symbols.SerializeHeaderAttribute)
+                && !HasAttribute(member, symbols.SerializeDynamicSizeAttribute))
             {
                 continue;
             }
@@ -578,6 +589,21 @@ public sealed partial class NalixUsageAnalyzer
             return true;
         }
 
-        return false;
+        // T? writes a presence byte and then the value only when there is one, so its size depends on the value.
+        if (typeSymbol.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+        {
+            return true;
+        }
+
+        // An unresolved type or an open type parameter cannot be judged; a nested type that declares its own fixed
+        // size is fixed. Anything else that is not unmanaged (List<T>, Dictionary<K,V>, Memory<T>, BufferLease, ...)
+        // is written with a length or presence prefix.
+        if (typeSymbol.TypeKind is TypeKind.Error or TypeKind.TypeParameter
+            || Implements(typeSymbol, symbols.FixedSizeSerializableType))
+        {
+            return false;
+        }
+
+        return !typeSymbol.IsUnmanagedType;
     }
 }

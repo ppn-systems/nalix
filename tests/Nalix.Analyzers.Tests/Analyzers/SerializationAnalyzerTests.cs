@@ -192,6 +192,124 @@ public sealed class FixedType : IFixedSizeSerializable
     }
 
     [Fact]
+    public async Task Analyze_FixedSizeTypeWithNullableMembers_ReportsNalix051()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+public enum Mode : byte { A, B }
+
+public sealed class FixedType : IFixedSizeSerializable
+{
+    public int? Count { get; set; }
+
+    public Mode? Mode { get; set; }
+
+    public static int Size => 8;
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX051", "NALIX051");
+    }
+
+    [Fact]
+    public async Task Analyze_FixedSizeTypeWithCollectionMembers_ReportsNalix051()
+    {
+        const string source = """
+namespace Demo;
+using System;
+using System.Collections.Generic;
+using Nalix.Abstractions.Serialization;
+
+public sealed class FixedType : IFixedSizeSerializable
+{
+    public List<int> Items { get; set; } = [];
+
+    public Dictionary<int, int> Map { get; set; } = [];
+
+    public Memory<byte> Payload { get; set; }
+
+    public static int Size => 12;
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX051", "NALIX051", "NALIX051");
+    }
+
+    [Fact]
+    public async Task Analyze_FixedSizeTypeWithFixedMembers_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using System;
+using Nalix.Abstractions.Serialization;
+
+public enum Mode : byte { A, B }
+
+public struct Point { public int X; public int Y; }
+
+public sealed class Inner : IFixedSizeSerializable
+{
+    public int Value { get; set; }
+
+    public static int Size => 4;
+}
+
+public sealed class FixedType<T> : IFixedSizeSerializable
+{
+    private readonly object _gate = new();
+    private string _cache = string.Empty;
+
+    public int Count { get; set; }
+
+    public Mode Mode { get; set; }
+
+    public Guid Id { get; set; }
+
+    public DateTime At { get; set; }
+
+    public decimal Amount { get; set; }
+
+    public Point Position { get; set; }
+
+    public Inner Nested { get; set; } = new();
+
+    public T Value { get; set; } = default!;
+
+    [SerializeIgnore]
+    public string Label { get; set; } = string.Empty;
+
+    public string this[int index] => _cache;
+
+    public static int Size => 64;
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
+
+    [Fact]
+    public async Task Analyze_FixedSizeTypeWithOrderedPrivateDynamicField_ReportsNalix051()
+    {
+        const string source = """
+namespace Demo;
+using System.Collections.Generic;
+using Nalix.Abstractions.Serialization;
+
+public sealed class FixedType : IFixedSizeSerializable
+{
+    [SerializeOrder(0)]
+    private List<int> _items = [];
+
+    public static int Size => 4;
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX051");
+    }
+
+    [Fact]
     public async Task Analyze_ExplicitTypeWithIndexer_ReportsNoDiagnostic()
     {
         const string source = """
