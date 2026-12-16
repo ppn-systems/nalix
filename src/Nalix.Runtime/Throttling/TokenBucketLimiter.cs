@@ -722,11 +722,15 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
         state.LastViolationSw = now;
     }
 
+    // HardLockoutSeconds = 0 disables the lockout: escalating would report a zero-length HardLockout
+    // (RetryAfterMs = 0) in place of the soft throttle's real wait for the next token.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool SHOULD_ESCALATE_TO_HARD_LOCK(EndpointState state) => state.SoftViolations >= _options.MaxSoftViolations;
+    private bool SHOULD_ESCALATE_TO_HARD_LOCK(EndpointState state)
+        => _options.HardLockoutSeconds > 0 && state.SoftViolations >= _options.MaxSoftViolations;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool SHOULD_ESCALATE_TO_HARD_LOCK(EndpointState state, in RateLimitPolicy policy) => state.SoftViolations >= policy.MaxSoftViolations;
+    private bool SHOULD_ESCALATE_TO_HARD_LOCK(EndpointState state, in RateLimitPolicy policy)
+        => policy.HardLockoutSeconds > 0 && state.SoftViolations >= policy.MaxSoftViolations;
 
     private RateLimitDecision ESCALATE_TO_HARD_LOCK(EndpointState state, long now)
     {
