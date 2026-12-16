@@ -175,6 +175,35 @@ public sealed class StreamExtensionsTests
     }
 
     [Fact]
+    public async Task StreamAsync_WhenOptionsAreInvalid_ThrowsBeforeSending()
+    {
+        NullableStreamRequest request = new();
+        request.Header = request.Header with { SequenceId = 1004 };
+
+        NullableStreamItem response = new() { IsEndOfStream = true };
+        response.Header = response.Header with { SequenceId = request.Header.SequenceId };
+
+        int sends = 0;
+        FakeStreamSession session = new(attempt =>
+        {
+            sends = attempt;
+            return [response];
+        });
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(3));
+
+        _ = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+        {
+            await foreach (NullableStreamItem item in session.StreamAsync<NullableStreamItem>(
+                request, RequestOptions.Default.WithTimeout(-1), cts.Token))
+            {
+                item.Dispose();
+            }
+        });
+
+        Assert.Equal(0, sends);
+    }
+
+    [Fact]
     public async Task CollectStreamAsync_WhenExplicitTerminatorArrives_SkipsTerminator()
     {
         NullableStreamRequest request = new();
