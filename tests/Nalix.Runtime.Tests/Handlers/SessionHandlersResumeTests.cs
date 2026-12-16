@@ -23,6 +23,7 @@ using Nalix.Environment.Time;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Dispatching;
+using Nalix.Runtime.Groups;
 using Nalix.Runtime.Handlers;
 using Nalix.Runtime.Sessions;
 using Nalix.Runtime.Tests.TestSupport;
@@ -107,6 +108,35 @@ public sealed class SessionHandlersResumeTests : IDisposable
         await ResumeAsync(resumed, secret, saved.Snapshot.SessionToken);
 
         Assert.Equal("user-42", resumed.UserId);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenSnapshotHasUserId_RejoinsTheUsersGroup()
+    {
+        InMemoryGroupStore groups = new();
+        InstanceManager.Instance.Register<IConnectionGroupRegistry>(groups);
+        try
+        {
+            Bytes32 secret = NewSecret(0x6D);
+            FakeConnection original = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()))
+            {
+                Secret = secret,
+                Algorithm = CipherSuiteType.Chacha20Poly1305,
+                UserId = "user-42"
+            };
+            SessionEntry saved = new SessionFactory().CreateSession(original);
+            await _store.StoreAsync(saved);
+
+            FakeConnection resumed = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()));
+            await ResumeAsync(resumed, secret, saved.Snapshot.SessionToken);
+
+            // SendToUserAsync targets this group, so a resumed connection outside it would never receive user sends.
+            Assert.Contains(resumed, groups.GetGroupMembers("__user_:user-42"));
+        }
+        finally
+        {
+            _ = InstanceManager.Instance.RemoveInstance(typeof(IConnectionGroupRegistry));
+        }
     }
 
     [Fact]
