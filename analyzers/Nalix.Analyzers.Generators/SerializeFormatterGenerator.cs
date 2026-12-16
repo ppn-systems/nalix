@@ -383,6 +383,12 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
         {
             positionalCtor = FindMatchingPositionalConstructor(symbol, members);
         }
+        else if (isClass && !isRecord && hasInitOrRequiredMembers && !hasParameterlessCtor)
+        {
+            // Init-only members can only be set in an object initializer, which needs a parameterless constructor this
+            // class does not have, so build it through the constructor that takes its members, as for a record.
+            positionalCtor = FindMatchingPositionalConstructor(symbol, members);
+        }
 
         CollectedMetadata meta = new();
         foreach (ISymbol member in members)

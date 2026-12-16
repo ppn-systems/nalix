@@ -568,6 +568,48 @@ public sealed class SerializeFormatterGeneratorTests
         Assert.DoesNotContain("this[", text, global::System.StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("private ImmutableDto() { } public static ImmutableDto Create() => new();")]
+    public void Generate_ClassWithInitOnlyMembersAndNoParameterlessConstructor_DeserializesThroughMemberConstructor(string extraMembers)
+    {
+        string source = $$"""
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            [GenerateFormatter]
+            public sealed class ImmutableDto
+            {
+                public ImmutableDto(int id, string name)
+                {
+                    this.Id = id;
+                    this.Name = name;
+                }
+
+                {{extraMembers}}
+
+                [SerializeOrder(0)]
+                public int Id { get; init; }
+
+                [SerializeOrder(1)]
+                public string Name { get; init; }
+
+                [SerializeOrder(2)]
+                public long Stamp { get; init; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string text = result.GeneratedSources.Single(static s => s.HintName.Contains("ImmutableDtoFormatter")).Text;
+        Assert.Contains("new global::GenHarness.Formatter.ImmutableDto(_m0_Id, _m1_Name)", text, global::System.StringComparison.Ordinal);
+        Assert.Contains("Stamp = _m2_Stamp,", text, global::System.StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Generate_WhenClassHasCreateAndReadOnlyProperty_EmitsWarningFreeFormatter()
     {
