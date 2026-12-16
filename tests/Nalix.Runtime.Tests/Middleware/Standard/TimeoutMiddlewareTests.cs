@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Nalix.Abstractions.Middleware;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
@@ -102,5 +103,58 @@ public sealed class TimeoutMiddlewareTests
         {
             connection.Dispose();
         }
+    }
+
+    /// <summary>
+    /// A middleware ordered after <see cref="TimeoutMiddleware"/> can only continue with the context token, as the
+    /// built-in ones do. The timeout must still reach the handler through it.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenLaterMiddlewareForwardsContextToken_StillSendsTimeoutDirective()
+    {
+        PacketDispatchOptions<IPacket> options = new PacketDispatchOptions<IPacket>()
+            .WithMiddleware(new TimeoutMiddleware())
+            .WithMiddleware(new LatePassThroughMiddleware());
+
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PacketHandler<IPacket> descriptor = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            async (_, _) =>
+            {
+                await gate.Task;
+                return (object?)null;
+            },
+            timeoutMs: 50);
+
+        FakeConnection connection = new();
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+            long deadline = System.Environment.TickCount64 + 30_000;
+            while (connection.FakeTcp.SentMessages.Count == 0 && System.Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(10);
+            }
+
+            connection.FakeTcp.SentMessages.Should().NotBeEmpty(
+                "a middleware after TimeoutMiddleware must not drop the timeout token on its way to the handler");
+
+            gate.SetResult();
+            await dispatch.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        finally
+        {
+            gate.TrySetResult();
+            connection.Dispose();
+        }
+    }
+
+    [MiddlewareOrder(100)]
+    [MiddlewareStage(MiddlewareStage.Inbound)]
+    private sealed class LatePassThroughMiddleware : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+            => next(context.CancellationToken);
     }
 }

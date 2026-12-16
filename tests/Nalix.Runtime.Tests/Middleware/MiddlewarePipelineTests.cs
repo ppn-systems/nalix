@@ -300,7 +300,35 @@ public sealed class MiddlewarePipelineTests
         outerErrors.Should().Be(0, "the outer middleware only passed the downstream failure along");
     }
 
+    [Fact]
+    public async Task ExecuteAsync_WhenLaterMiddlewareForwardsContextToken_HandlerKeepsEarlierMiddlewaresToken()
+    {
+        using CancellationTokenSource narrowed = new();
+        narrowed.Cancel();
+        List<string> order = [];
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
+        pipeline.Use(new NarrowingTokenMiddleware(narrowed.Token));
+        pipeline.Use(new OrderA_Middleware(order));
+        bool handlerCalled = false;
+        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; return default; });
+
+        Func<Task> act = async () => await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
+
+        _ = await act.Should().ThrowAsync<OperationCanceledException>(
+            "the token an earlier middleware passed to next must still reach the handler");
+        order.Should().Equal("A");
+        handlerCalled.Should().BeFalse();
+    }
+
     // --- Test middleware types ---
+
+    [MiddlewareOrder(10)]
+    [MiddlewareStage(MiddlewareStage.Inbound)]
+    private sealed class NarrowingTokenMiddleware(CancellationToken token) : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next) => next(token);
+    }
 
     [MiddlewareOrder(100)]
     [MiddlewareStage(MiddlewareStage.Inbound)]
