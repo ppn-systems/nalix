@@ -102,6 +102,61 @@ public sealed partial class TaskManagerTests
         await wait.WaitAsync(TimeSpan.FromSeconds(15));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WaitGroupAsync_WhenQueuedWorkerIsCancelled_CompletesWithoutWaitingForASlot(bool cancelThroughOptionsToken)
+    {
+        using TaskManager manager = this.CreateSingleSlotManager();
+        TaskCompletionSource<bool> releaseBlocker = TaskManagerTestHost.CreateCompletionSource<bool>();
+        using CancellationTokenSource callerCts = new();
+        int queuedRan = 0;
+
+        _ = manager.ScheduleWorker(
+            "worker.blocker",
+            "group-wait-a",
+            async (context, cancellationToken) => _ = await releaseBlocker.Task.WaitAsync(cancellationToken).ConfigureAwait(false));
+
+        // The only slot is held, so this worker waits in the queue.
+        _ = manager.ScheduleWorker(
+            "worker.queued",
+            "group-wait-b",
+            (context, cancellationToken) =>
+            {
+                _ = Interlocked.Exchange(ref queuedRan, 1);
+                return ValueTask.CompletedTask;
+            },
+            new WorkerOptions { CancellationToken = callerCts.Token, RetainFor = TimeSpan.Zero });
+
+        if (cancelThroughOptionsToken)
+        {
+            await callerCts.CancelAsync();
+        }
+        else
+        {
+            Assert.Equal(1, manager.CancelGroup("group-wait-b"));
+        }
+
+        // The cancelled worker will never run: waiting for the group must not depend on the blocker freeing the slot.
+        await manager.WaitGroupAsync("group-wait-b").WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Empty(manager.GetWorkers(runningOnly: false, group: "group-wait-b"));
+
+        // The slot is still accounted for: once released, a new worker runs, and the cancelled one never does.
+        _ = releaseBlocker.TrySetResult(true);
+        TaskCompletionSource<bool> nextRan = TaskManagerTestHost.CreateCompletionSource<bool>();
+        _ = manager.ScheduleWorker(
+            "worker.next",
+            "group-wait-c",
+            (context, cancellationToken) =>
+            {
+                _ = nextRan.TrySetResult(true);
+                return ValueTask.CompletedTask;
+            });
+
+        _ = await nextRan.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(0, Volatile.Read(ref queuedRan));
+    }
+
     private TaskManager CreateSingleSlotManager() => this.CreateManager(new TaskManagerOptions
     {
         CleanupInterval = TimeSpan.FromSeconds(5),
