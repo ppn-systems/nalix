@@ -149,7 +149,7 @@ public ref struct HttpResponseWriter
         }
 
         this.EnsureCapacity(sizeHint);
-        return new Span<byte>(_buffer!, this.WrittenCount, this.Capacity - this.WrittenCount);
+        return new Span<byte>(_buffer, this.WrittenCount, this.Capacity - this.WrittenCount);
     }
 
     /// <summary>
