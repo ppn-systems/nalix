@@ -770,4 +770,36 @@ public sealed class ConnectionGuardTests
 
         lastAccepted.Should().BeFalse("101 distinct sources in one /24 within one window exceed MaxSubnetConnectionsPerWindow = 100");
     }
+
+    [Theory]
+    [InlineData("203.0.113.7", "203.0.113.7")]
+    [InlineData("2001:db8::7", "2001:db8:0:0:0:0:0:7")]
+    public void TryAcceptSocketEndpoint_WhenTraceEnabled_LogsAddressWithoutNulPadding(string address, string logged)
+    {
+        System.Collections.Concurrent.ConcurrentQueue<string> messages = new();
+        using IDisposable subscription = Nalix.Network.DiagnosticsEvents.Source.Subscribe(new LogObserver(messages));
+        using ConnectionGuard guard = new(new ConnectionQuotaOptions());
+        IPEndPoint endpoint = new(IPAddress.Parse(address), 40000);
+
+        guard.TryAccept(Nalix.Network.Internal.Transport.SocketEndpoint.FromEndPoint(endpoint)).Should().BeTrue();
+        guard.Release(endpoint);
+
+        // The address is formatted into a fixed-width string sized for the longest address; the unused tail must not
+        // end up in the log as NUL characters between the address and the next field.
+        messages.Should().ContainSingle(m => m.StartsWith("allow endpoint endpoint=" + logged, StringComparison.Ordinal))
+            .Which.Should().MatchRegex(@"^allow endpoint endpoint=[0-9a-f:.]+ current=1 limit=\d+$");
+    }
+
+    private sealed class LogObserver(System.Collections.Concurrent.ConcurrentQueue<string> messages) : IObserver<System.Collections.Generic.KeyValuePair<string, object?>>
+    {
+        public void OnCompleted() { }
+        public void OnError(Exception error) { }
+        public void OnNext(System.Collections.Generic.KeyValuePair<string, object?> value)
+        {
+            if (value.Value is Nalix.Abstractions.Diagnostics.DiagnosticLog { Tag: "NW.ConnectionGuard:TryAccept" } log)
+            {
+                messages.Enqueue(log.Message);
+            }
+        }
+    }
 }

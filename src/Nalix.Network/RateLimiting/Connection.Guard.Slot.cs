@@ -477,10 +477,11 @@ public sealed partial class ConnectionGuard
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static string FormatEndpointForLog(SocketEndpoint endpoint)
     {
-        return string.Create(
-            endpoint.IsIPv6 ? 45 : 15,
-            endpoint,
-            static (dest, ep) => { _ = ep.TryFormatAddress(dest, out _); });
+        // Copy only the characters written: most addresses are shorter than the widest one, and a string of the
+        // full width would carry its unused tail into the log as NUL characters.
+        Span<char> buffer = stackalloc char[45];
+        _ = endpoint.TryFormatAddress(buffer, out int written);
+        return new string(buffer[..written]);
     }
 
     /// <summary>
