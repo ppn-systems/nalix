@@ -11,6 +11,7 @@ using System.Threading;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
+using Nalix.Environment.Configuration.Binding;
 
 namespace Nalix.Framework.Injection;
 
@@ -262,6 +263,7 @@ public sealed partial class InstanceManager
 
     /// <summary>
     /// Creates a new instance by auto-resolving all constructor parameters from the instance cache.
+    /// Options parameters (types deriving from <see cref="ConfigurationLoader"/>) are read from the configuration instead.
     /// Selects the greedy constructor — the one with the most parameters where all are resolvable.
     /// </summary>
     /// <typeparam name="T">The type to create an instance of.</typeparam>
@@ -274,6 +276,7 @@ public sealed partial class InstanceManager
 
     /// <summary>
     /// Creates a new instance by auto-resolving all constructor parameters from the instance cache.
+    /// Options parameters (types deriving from <see cref="ConfigurationLoader"/>) are read from the configuration instead.
     /// Selects the greedy constructor — the one with the most parameters where all are resolvable.
     /// </summary>
     /// <param name="type">The type to create an instance of.</param>
@@ -302,22 +305,38 @@ public sealed partial class InstanceManager
             ConstructorInfo ctor = ctors[i];
             ParameterInfo[] ps = ctor.GetParameters();
 
-            // Parameterless → always match
-            if (ps.Length == 0)
+            // Options parameters (ConfigurationLoader types) are not passed in: the generated activator
+            // reads them from ConfigurationManager and expects args to hold only the other parameters.
+            int argCount = 0;
+            for (int j = 0; j < ps.Length; j++)
+            {
+                if (!IS_CONFIGURATION_PARAMETER(ps[j].ParameterType))
+                {
+                    argCount++;
+                }
+            }
+
+            // Parameterless, or options only → always match
+            if (argCount == 0)
             {
                 return this.CREATE_VIA_ACTIVATOR(type, []);
             }
 
-            // Try to resolve each parameter from cache
-            object?[] args = new object?[ps.Length];
+            // Try to resolve each remaining parameter from cache
+            object?[] args = new object?[argCount];
             bool allResolved = true;
 
-            for (int j = 0; j < ps.Length; j++)
+            for (int j = 0, k = 0; j < ps.Length; j++)
             {
-                RuntimeTypeHandle handle = ps[j].ParameterType.TypeHandle;
-                if (_instanceCache.TryGetValue(handle, out object? resolved))
+                Type parameterType = ps[j].ParameterType;
+                if (IS_CONFIGURATION_PARAMETER(parameterType))
                 {
-                    args[j] = resolved;
+                    continue;
+                }
+
+                if (_instanceCache.TryGetValue(parameterType.TypeHandle, out object? resolved))
+                {
+                    args[k++] = resolved;
                 }
                 else
                 {
@@ -336,6 +355,10 @@ public sealed partial class InstanceManager
         throw new InternalErrorException(
             $"Cannot auto-inject '{type.Name}': no public constructor found where all parameters are resolvable from InstanceManager cache. Registered types: [{string.Join(", ", this.GetRegisteredTypeNames())}].");
     }
+
+    // Same rule as the instance generator: a reference type deriving from ConfigurationLoader.
+    private static bool IS_CONFIGURATION_PARAMETER(Type parameterType)
+        => !parameterType.IsValueType && parameterType.IsSubclassOf(typeof(ConfigurationLoader));
 
     /// <summary>
     /// Returns the names of types currently in the instance cache (for diagnostic messages).

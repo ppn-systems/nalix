@@ -74,6 +74,35 @@ public sealed class NetworkApplicationBuilderHandlersTests : IDisposable
         }
     }
 
+    // The constructor parameter is an options type (ConfigurationLoader), which comes from the configuration.
+    [PacketHandler("OptionsInjected")]
+    [Nalix.Abstractions.Injection.Injectable]
+    public sealed class OptionsInjectedController(Nalix.Framework.Options.SnowflakeOptions options)
+    {
+        public static int ReceivedCount;
+
+        [PacketPermission(PermissionLevel.NONE)]
+        [PacketOpcode(8901)]
+        public void Handle(IPacketContext<ProbePacket> context)
+        {
+            if (options is not null)
+            {
+                _ = Interlocked.Increment(ref ReceivedCount);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MapHandlers_WhenControllerConstructorTakesOptions_DispatchesToController()
+    {
+        OptionsInjectedController.ReceivedCount = 0;
+
+        int count = await ProbeDispatch.SendProbeAsync<OptionsInjectedController>(
+            8901, () => OptionsInjectedController.ReceivedCount);
+
+        Assert.Equal(1, count);
+    }
+
     [Fact]
     public async Task MapHandlers_SameTypeTwice_ActivatesAndDispatchesOnce()
     {
