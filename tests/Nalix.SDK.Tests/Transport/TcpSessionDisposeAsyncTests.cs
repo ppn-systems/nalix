@@ -73,14 +73,63 @@ public sealed class TcpSessionDisposeAsyncTests : IDisposable
         CancellationToken testCt = TestContext.Current.CancellationToken;
         using TcpListener listener = new(IPAddress.Loopback, 0);
         listener.Start();
+        (TcpSession session, Socket serverSide, ManualResetEventSlim releaseHandler, Task disposeAsync) =
+            await StartDisposeAsyncHoldingTheLockAsync(listener, testCt);
+        using Socket server = serverSide;
+        using ManualResetEventSlim release = releaseHandler;
+
+        Task disconnect = session.DisconnectAsync();
+        Assert.False(disconnect.IsCompleted);
+
+        session.Dispose();
+        release.Set();
+
+        await disposeAsync.WaitAsync(TimeSpan.FromSeconds(10), testCt);
+        await disconnect.WaitAsync(TimeSpan.FromSeconds(10), testCt);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dispose_WhenConnectWaitsBehindDisposeAsync_FailsTheWaitingConnect(bool withProxyHeader)
+    {
+        CancellationToken testCt = TestContext.Current.CancellationToken;
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        (TcpSession session, Socket serverSide, ManualResetEventSlim releaseHandler, Task disposeAsync) =
+            await StartDisposeAsyncHoldingTheLockAsync(listener, testCt);
+        using Socket server = serverSide;
+        using ManualResetEventSlim release = releaseHandler;
+
+        Task connect = withProxyHeader
+            ? session.ConnectWithProxyAsync([0x0D, 0x0A], ct: testCt)
+            : session.ConnectAsync(ct: testCt);
+        Assert.False(connect.IsCompleted);
+
+        session.Dispose();
+        release.Set();
+
+        await disposeAsync.WaitAsync(TimeSpan.FromSeconds(10), testCt);
+
+        // Disposed while it waited for the lock: it must not open a socket on the disposed session.
+        _ = await Assert.ThrowsAsync<ObjectDisposedException>(() => connect.WaitAsync(TimeSpan.FromSeconds(10), testCt));
+    }
+
+    /// <summary>
+    /// Connects, blocks the receive loop in OnMessageReceived, and starts
+    /// DisposeAsync, which then holds the connection lock until the loop stops.
+    /// </summary>
+    private static async Task<(TcpSession Session, Socket ServerSide, ManualResetEventSlim ReleaseHandler, Task DisposeAsync)>
+        StartDisposeAsyncHoldingTheLockAsync(TcpListener listener, CancellationToken testCt)
+    {
         ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
 
         TcpSession session = new(new TransportOptions { Address = "127.0.0.1", Port = port, AutoReconnectEnabled = false });
         Task<Socket> acceptTask = listener.AcceptSocketAsync(testCt).AsTask();
         await session.ConnectAsync(ct: testCt);
-        using Socket serverSide = await acceptTask.WaitAsync(TimeSpan.FromSeconds(10), testCt);
+        Socket serverSide = await acceptTask.WaitAsync(TimeSpan.FromSeconds(10), testCt);
 
-        using ManualResetEventSlim releaseHandler = new(initialState: false);
+        ManualResetEventSlim releaseHandler = new(initialState: false);
         TaskCompletionSource handlerEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         session.OnMessageReceived += (_, _) =>
         {
@@ -95,15 +144,7 @@ public sealed class TcpSessionDisposeAsyncTests : IDisposable
         _ = await serverSide.SendAsync(frame, SocketFlags.None, testCt);
         await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), testCt);
 
-        // DisposeAsync holds the connection lock until the receive loop stops; the disconnect queues behind it.
         Task disposeAsync = session.DisposeAsync().AsTask();
-        Task disconnect = session.DisconnectAsync();
-        Assert.False(disconnect.IsCompleted);
-
-        session.Dispose();
-        releaseHandler.Set();
-
-        await disposeAsync.WaitAsync(TimeSpan.FromSeconds(10), testCt);
-        await disconnect.WaitAsync(TimeSpan.FromSeconds(10), testCt);
+        return (session, serverSide, releaseHandler, disposeAsync);
     }
 }
