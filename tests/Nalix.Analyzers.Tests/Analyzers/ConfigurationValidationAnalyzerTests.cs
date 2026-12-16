@@ -89,4 +89,13 @@ public sealed class NotConfiguration
             "NALIX118",
             "NALIX118");
     }
+
+    [Theory]
+    [InlineData("[Required] public Mode? Mode { get; set; }")]
+    [InlineData("[System.ComponentModel.DataAnnotations.Required] public Mode? Mode { get; set; }")]
+    public async Task Analyze_RequiredOnNullableEnumProperty_ReportsNoDiagnostic(string members)
+    {
+        // An enum? property is bound and can be null; the generator emits the null check for [Required] on it.
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(Source(members));
+    }
 }
