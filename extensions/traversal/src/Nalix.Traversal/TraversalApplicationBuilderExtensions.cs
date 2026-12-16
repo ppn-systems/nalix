@@ -30,11 +30,13 @@ public static class TraversalApplicationBuilderExtensions
         ReflectorManager manager = new();
         InstanceManager.Instance.Register(manager);
 
-        // Register the Traversal handlers into the Dispatch Options
+        // Register the Traversal handlers into the Dispatch Options. ReflectorInitHandler takes the manager through its
+        // constructor and has no generated activator, so WithHandler<T>() cannot create it; it is created here, bound to
+        // the same manager the relay below looks sessions up in.
         _ = builder.ConfigureDispatchOptions(options =>
         {
             _ = options.WithHandler<PeerSignalHandler>();
-            _ = options.WithHandler<ReflectorInitHandler>();
+            _ = options.WithHandler(() => new ReflectorInitHandler(manager));
         });
 
         // The Reflector relays raw datagrams on its own UDP socket.
