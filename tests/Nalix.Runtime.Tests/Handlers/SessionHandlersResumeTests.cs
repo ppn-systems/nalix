@@ -153,6 +153,36 @@ public sealed class SessionHandlersResumeTests : IDisposable
         Assert.False(new DefaultSessionPersistencePolicy().ShouldPersist(original));
     }
 
+    [Fact]
+    public async Task HandleAsync_WhenOriginalConnectionClosesWhileTakenOver_RefusesResume()
+    {
+        Bytes32 secret = NewSecret(0x5D);
+        FakeConnection stored = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()))
+        {
+            Secret = secret,
+            Algorithm = CipherSuiteType.Chacha20Poly1305,
+        };
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(stored, true);
+        SessionEntry saved = new SessionFactory().CreateSession(stored);
+        await _store.StoreAsync(saved);
+
+        // The hub still lists the original, but it is disposed by the time its counters are read.
+        IConnection closing = Substitute.For<IConnection>();
+        _ = closing.IsDisposed.Returns(false);
+        _ = closing.Transport.Returns(_ => throw new ObjectDisposedException("connection"));
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        _ = hub.GetConnection(saved.Snapshot.SessionToken).Returns(closing);
+
+        FakeConnection resumed = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()));
+        resumed.Attributes[ConnectionAttributes.OwnerHub] = hub;
+
+        await ResumeAsync(resumed, secret, saved.Snapshot.SessionToken);
+
+        // Its newest counters went with it, so the snapshot alone may be stale: the resume is refused.
+        Assert.False(resumed.Secret == secret);
+        closing.DidNotReceive().Disconnect(Arg.Any<string?>());
+    }
+
     private static Bytes32 NewSecret(byte first)
     {
         byte[] bytes = new byte[Bytes32.Size];
