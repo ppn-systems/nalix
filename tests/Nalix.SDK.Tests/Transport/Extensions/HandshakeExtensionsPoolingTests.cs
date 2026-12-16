@@ -3,6 +3,7 @@
 
 using Nalix.Abstractions;
 using Nalix.Abstractions.Exceptions;
+using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.ProtocolFrames;
@@ -44,6 +45,80 @@ public sealed class HandshakeExtensionsPoolingTests
 
             Assert.Contains("proof is invalid", error.Message, StringComparison.Ordinal);
             Assert.Equal(0L, (long)pools.GetTypeInfo<SessionChallenge>()["Outstanding"]);
+        }
+        finally
+        {
+            PacketRegistry.Configure(previous);
+        }
+    }
+
+    [Fact]
+    public async Task HandshakeAsync_WhenChallengeFollowsProofOfWorkDemand_ReturnsChallengeToPool()
+    {
+        if (!PacketRegistry.IsBuilt)
+        {
+            PacketRegistry.Build();
+        }
+
+        IObjectPoolManager? previous = PacketRegistry.Manager;
+        using ObjectPoolManager pools = new();
+        PacketRegistry.Configure(pools);
+
+        try
+        {
+            using RaisableFakeSession session = new();
+            session.Options.ServerPublicKey = X25519.GenerateKeyPair().PublicKey.ToString();
+            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+            Control powRequired = new();
+            powRequired.Initialize(ControlType.ERROR, reasonCode: ProtocolReason.POW_REQUIRED);
+            SessionChallenge challenge = new();
+            challenge.Initialize(X25519.GenerateKeyPair().PublicKey, Filled(0x11), Filled(0x22));
+
+            Task handshake = session.HandshakeAsync(cts.Token).AsTask();
+
+            // The challenge arrives before the handshake has reacted to the proof-of-work demand, so nothing takes it.
+            session.RaiseMessagesBackToBack(powRequired, challenge);
+            await cts.CancelAsync();
+
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handshake);
+
+            Assert.Equal(0L, (long)pools.GetTypeInfo<SessionChallenge>()["Outstanding"]);
+        }
+        finally
+        {
+            PacketRegistry.Configure(previous);
+        }
+    }
+
+    [Fact]
+    public async Task HandshakeAsync_WhenProofOfWorkDemandFollowsChallenge_ReturnsDemandToPool()
+    {
+        if (!PacketRegistry.IsBuilt)
+        {
+            PacketRegistry.Build();
+        }
+
+        IObjectPoolManager? previous = PacketRegistry.Manager;
+        using ObjectPoolManager pools = new();
+        PacketRegistry.Configure(pools);
+
+        try
+        {
+            using RaisableFakeSession session = new();
+            session.Options.ServerPublicKey = X25519.GenerateKeyPair().PublicKey.ToString();
+
+            SessionChallenge challenge = new();
+            challenge.Initialize(X25519.GenerateKeyPair().PublicKey, Filled(0x11), Filled(0x22));
+            Control powRequired = new();
+            powRequired.Initialize(ControlType.ERROR, reasonCode: ProtocolReason.POW_REQUIRED);
+
+            Task handshake = session.HandshakeAsync(TestContext.Current.CancellationToken).AsTask();
+            session.RaiseMessagesBackToBack(challenge, powRequired);
+
+            _ = await Assert.ThrowsAsync<NetworkException>(() => handshake);
+
+            Assert.Equal(0L, (long)pools.GetTypeInfo<Control>()["Outstanding"]);
         }
         finally
         {

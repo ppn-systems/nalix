@@ -68,6 +68,20 @@ internal sealed class RaisableFakeSession : TransportSession
         OnMessageReceived?.Invoke(this, lease);
     }
 
+    /// <summary>
+    /// Delivers each packet to the handlers subscribed when the call starts, as when frames arrive back to back
+    /// before a handler's continuation has had a chance to unsubscribe.
+    /// </summary>
+    public void RaiseMessagesBackToBack(params IPacket[] packets)
+    {
+        EventHandler<IBufferLease>? handlers = OnMessageReceived;
+        foreach (IPacket packet in packets)
+        {
+            using BufferLease lease = BufferLease.CopyFrom(packet.Serialize());
+            handlers?.Invoke(this, lease);
+        }
+    }
+
     public void RaiseDisconnect(Exception ex) => OnDisconnected?.Invoke(this, ex);
 
     public int DisconnectHandlerCount => OnDisconnected?.GetInvocationList().Length ?? 0;

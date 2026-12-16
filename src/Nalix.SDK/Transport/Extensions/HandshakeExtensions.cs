@@ -100,14 +100,27 @@ public static class HandshakeExtensions
 
             using CancellationTokenRegistration reg = cts.Token.Register(() => tcs.TrySetCanceled(cts.Token));
 #pragma warning disable CS0618
+            // A packet that arrives after the other reply, the timeout or a cancel has no reader, so return it to the pool.
             IDisposable subChallenge = session.OnOnce<SessionChallenge>(
                 predicate: _ => true,
-                handler: p => tcs.TrySetResult(p),
+                handler: p =>
+                {
+                    if (!tcs.TrySetResult(p))
+                    {
+                        p.Dispose();
+                    }
+                },
                 disposeAfter: false);
 
             IDisposable subControl = session.OnOnce<Control>(
                 predicate: p => p.Type == ControlType.ERROR && p.Reason == ProtocolReason.POW_REQUIRED,
-                handler: p => tcs.TrySetResult(p),
+                handler: p =>
+                {
+                    if (!tcs.TrySetResult(p))
+                    {
+                        p.Dispose();
+                    }
+                },
                 disposeAfter: false);
 #pragma warning restore CS0618
 
