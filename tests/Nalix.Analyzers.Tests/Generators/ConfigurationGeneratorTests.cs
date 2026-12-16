@@ -460,6 +460,52 @@ public sealed class ConfigurationGeneratorTests
     }
 
     [Fact]
+    public void Generate_NullableEnumProperty_BindsValueFromIni()
+    {
+        const string source = """
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.NullableEnum;
+
+            public enum Mode { Off, On }
+
+            public sealed partial class ModeConfig : ConfigurationLoader
+            {
+                public Mode? Current { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        Assert.Contains("configFile.GetEnum<GenHarness.Config.NullableEnum.Mode>(section, \"Current\")", result.GeneratedSources.Single().Text);
+
+        using MemoryStream image = new();
+        Assert.True(result.OutputCompilation.Emit(image).Success);
+        image.Position = 0;
+
+        string path = Path.Combine(Path.GetTempPath(), $"nalix-nullable-enum-{Guid.NewGuid():N}.ini");
+        File.WriteAllText(path, "[Modes]\nCurrent = On\n");
+        AssemblyLoadContext context = new(nameof(Generate_NullableEnumProperty_BindsValueFromIni), isCollectible: true);
+        try
+        {
+            Type configType = context.LoadFromStream(image).GetType("GenHarness.Config.NullableEnum.ModeConfig", throwOnError: true)!;
+            object config = Activator.CreateInstance(configType)!;
+
+            _ = configType.GetMethod("BindProperties", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(config, [new IniConfig(path), "Modes"]);
+
+            Assert.Equal("On", configType.GetProperty("Current")!.GetValue(config)!.ToString());
+        }
+        finally
+        {
+            context.Unload();
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void Generate_SameSourceTwice_EmitsIdenticalOutput() =>
         GeneratorDriverHarness.AssertDeterministic(new ConfigurationGenerator(), ConfigSource);
 }

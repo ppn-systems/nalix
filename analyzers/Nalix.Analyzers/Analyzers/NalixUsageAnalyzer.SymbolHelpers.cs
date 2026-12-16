@@ -317,6 +317,13 @@ public sealed partial class NalixUsageAnalyzer
             return true;
         }
 
+        // The generator binds an enum? through GetEnum<TEnum> as well; other nullable value types are still unsupported.
+        if (typeSymbol is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nullable
+            && nullable.TypeArguments[0].TypeKind == TypeKind.Enum)
+        {
+            return true;
+        }
+
         if (typeSymbol.SpecialType is SpecialType.System_Char
             or SpecialType.System_String
             or SpecialType.System_Boolean
