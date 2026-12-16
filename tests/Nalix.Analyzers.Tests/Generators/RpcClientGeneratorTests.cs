@@ -199,6 +199,93 @@ public sealed class RpcClientGeneratorTests
     }
 
     [Fact]
+    public void Generate_RefKindParameters_ImplementInterfaceMethods()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Networking.Rpc;
+
+            namespace GenHarness.Rpc.RefKinds;
+
+            public sealed class RefReq : Nalix.Codec.DataFrames.PacketBase<RefReq>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0541;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            public sealed class RefReply : Nalix.Codec.DataFrames.PacketBase<RefReply>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0542;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            [RpcService]
+            public interface IRefKindService
+            {
+                ValueTask SendInAsync(in RefReq request, in CancellationToken ct);
+                Task<RefReply> QueryReadOnlyAsync(ref readonly RefReq request, CancellationToken ct = default);
+                ValueTask SendRefAsync(ref RefReq request);
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
+        Assert.Contains("SendInAsync(in global::GenHarness.Rpc.RefKinds.RefReq request, in global::System.Threading.CancellationToken ct)", generated.Text);
+        Assert.Contains("QueryReadOnlyAsync(ref readonly global::GenHarness.Rpc.RefKinds.RefReq request, global::System.Threading.CancellationToken ct = default)", generated.Text);
+        Assert.Contains("SendRefAsync(ref global::GenHarness.Rpc.RefKinds.RefReq request)", generated.Text);
+    }
+
+    [Fact]
+    public void Generate_NullDefaultsDeclaredWithNullableDisabled_EmitNoNullableWarnings()
+    {
+        const string source = """
+            #nullable disable
+            using System;
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.SDK.Options;
+
+            namespace GenHarness.Rpc.Oblivious;
+
+            public sealed class PlainReq : Nalix.Codec.DataFrames.PacketBase<PlainReq>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0543;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            public sealed class PlainReply : Nalix.Codec.DataFrames.PacketBase<PlainReply>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0544;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            [RpcService]
+            public interface IPlainService
+            {
+                Task<PlainReply> QueryAsync(PlainReq request, RequestOptions options = null, Func<PlainReply, bool> filter = null);
+                ValueTask NotifyAsync(PlainReq request, RequestOptions options);
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        Microsoft.CodeAnalysis.Diagnostic[] warnings = [.. result.OutputCompilation.GetDiagnostics()
+            .Where(static d => d.Severity >= Microsoft.CodeAnalysis.DiagnosticSeverity.Warning)];
+        Assert.True(warnings.Length == 0, string.Join(System.Environment.NewLine, warnings.Select(static d => d.ToString())));
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
+        Assert.Contains("global::Nalix.SDK.Options.RequestOptions? options = null, global::System.Func<global::GenHarness.Rpc.Oblivious.PlainReply, bool>? filter = null)", generated.Text);
+        Assert.Contains("NotifyAsync(global::GenHarness.Rpc.Oblivious.PlainReq request, global::Nalix.SDK.Options.RequestOptions options)", generated.Text);
+    }
+
+    [Fact]
     public void Generate_SameNamedInterfacesNestedInDifferentTypes_EmitDistinctClients()
     {
         const string source = """

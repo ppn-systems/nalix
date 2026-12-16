@@ -201,7 +201,26 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
                 for (int i = 0; i < method.Parameters.Length; i++)
                 {
                     IParameterSymbol param = method.Parameters[i];
-                    string paramType = param.Type.ToDisplayString(s_fullyQualifiedNullableFormat);
+
+                    // The generated file is #nullable enable, where an oblivious reference type (declared with nullable
+                    // disabled) reads as non-nullable, so its `= null` default would warn (CS8625); annotate it instead.
+                    ITypeSymbol declaredType = param.HasExplicitDefaultValue && param.ExplicitDefaultValue is null &&
+                                               param.Type.IsReferenceType && param.Type.NullableAnnotation == NullableAnnotation.None
+                        ? param.Type.WithNullableAnnotation(NullableAnnotation.Annotated)
+                        : param.Type;
+
+                    // The ref modifier is part of the signature: without it the client method does not implement the
+                    // interface method (CS0535), so it is kept in front of the declared type.
+#pragma warning disable IDE0072 // Add missing cases: None and Out need no modifier here.
+                    string refModifier = param.RefKind switch
+                    {
+                        RefKind.In => "in ",
+                        RefKind.Ref => "ref ",
+                        RefKind.RefReadOnlyParameter => "ref readonly ",
+                        _ => ""
+                    };
+#pragma warning restore IDE0072 // Add missing cases
+                    string paramType = refModifier + declaredType.ToDisplayString(s_fullyQualifiedNullableFormat);
                     // A keyword name such as @event must keep its verbatim prefix in the generated client.
                     string paramName = SerializationMember.AccessName(param);
                     string defaultVal = param.HasExplicitDefaultValue
