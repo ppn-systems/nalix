@@ -14,11 +14,12 @@ namespace Nalix.Analyzers.CodeFixes;
 /// Fix All never gives two members the same order: an order it hands out counts as used for the type, its
 /// base types and its derived types, just like the orders already declared there.
 /// </summary>
-internal sealed class SerializeOrderAllocator(INamedTypeSymbol serializeOrderAttribute)
+internal sealed class SerializeOrderAllocator(INamedTypeSymbol serializeOrderAttribute, Compilation compilation)
 {
     public const string SerializeOrderAttributeMetadataName = "Nalix.Abstractions.Serialization.SerializeOrderAttribute";
 
     private readonly List<(INamedTypeSymbol Type, int Order)> _assigned = [];
+    private List<INamedTypeSymbol>? _sourceTypes;
 
     public int Next(INamedTypeSymbol type)
     {
@@ -27,6 +28,24 @@ internal sealed class SerializeOrderAllocator(INamedTypeSymbol serializeOrderAtt
         for (INamedTypeSymbol? current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
         {
             foreach (AttributeData attribute in current.GetMembers().SelectMany(static sibling => sibling.GetAttributes()))
+            {
+                if (this.TryGetOrder(attribute, out int order))
+                {
+                    _ = usedOrders.Add(order);
+                }
+            }
+        }
+
+        // A derived type serializes this type's members together with its own, so an order one of its own
+        // members already holds is taken too (the analyzer reports the clash on the derived type).
+        foreach (INamedTypeSymbol derivedType in this.GetSourceTypes())
+        {
+            if (!InheritsFrom(derivedType, type))
+            {
+                continue;
+            }
+
+            foreach (AttributeData attribute in derivedType.GetMembers().SelectMany(static member => member.GetAttributes()))
             {
                 if (this.TryGetOrder(attribute, out int order))
                 {
@@ -107,6 +126,49 @@ internal sealed class SerializeOrderAllocator(INamedTypeSymbol serializeOrderAtt
                     SyntaxFactory.LiteralExpression(
                         SyntaxKind.NumericLiteralExpression,
                         SyntaxFactory.Literal(order)))));
+
+    private List<INamedTypeSymbol> GetSourceTypes()
+    {
+        if (_sourceTypes is not null)
+        {
+            return _sourceTypes;
+        }
+
+        _sourceTypes = [];
+        Stack<INamespaceOrTypeSymbol> pending = new();
+        pending.Push(compilation.Assembly.GlobalNamespace);
+        while (pending.Count > 0)
+        {
+            INamespaceOrTypeSymbol current = pending.Pop();
+            if (current is INamedTypeSymbol namedType)
+            {
+                _sourceTypes.Add(namedType);
+            }
+
+            foreach (INamespaceOrTypeSymbol member in current is INamespaceSymbol ns
+                ? ns.GetMembers().Cast<INamespaceOrTypeSymbol>()
+                : ((INamedTypeSymbol)current).GetTypeMembers())
+            {
+                pending.Push(member);
+            }
+        }
+
+        return _sourceTypes;
+    }
+
+    // Compares definitions, so a type deriving from a constructed generic base (Derived : Base<int>) counts.
+    private static bool InheritsFrom(INamedTypeSymbol type, INamedTypeSymbol candidateBase)
+    {
+        for (INamedTypeSymbol? current = type.BaseType; current is not null; current = current.BaseType)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current.OriginalDefinition, candidateBase.OriginalDefinition))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool InSameHierarchy(INamedTypeSymbol left, INamedTypeSymbol right)
         => InheritsOrEquals(left, right) || InheritsOrEquals(right, left);

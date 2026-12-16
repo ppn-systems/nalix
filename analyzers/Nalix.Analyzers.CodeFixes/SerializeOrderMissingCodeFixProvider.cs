@@ -114,7 +114,7 @@ public sealed class SerializeOrderMissingCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        SerializeOrderAllocator allocator = new(serializeOrderAttribute);
+        SerializeOrderAllocator allocator = new(serializeOrderAttribute, semanticModel.Compilation);
         DocumentEditor editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
         bool changed = false;
         foreach (MemberDeclarationSyntax member in members)
