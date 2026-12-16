@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Codec.Internal;
+using Nalix.Codec.Serialization.Internal;
 using Nalix.Codec.Serialization.Internal.Types;
 using Nalix.Environment.Memory;
 
@@ -387,8 +388,7 @@ public static class LiteSerializer
             {
                 Throw.EndOfStream();
             }
-            value = Unsafe.ReadUnaligned<T>(
-                ref MemoryMarshal.GetReference(buffer));
+            value = ReadRaw<T>(buffer);
 
             return TypeMetadata.SizeOf<T>();
         }
@@ -448,8 +448,7 @@ public static class LiteSerializer
             }
             value = TypeMetadata.SizeOf<T>();
 
-            return Unsafe.ReadUnaligned<T>(
-                ref MemoryMarshal.GetReference(buffer));
+            return ReadRaw<T>(buffer);
         }
 
         IFormatter<T> formatter = ResolveRootFormatterForRead<T>();
@@ -604,6 +603,18 @@ public static class LiteSerializer
     #endregion Internal APIs
 
     #region Private Methods
+
+    /// <summary>
+    /// Reads an unmanaged value straight from the buffer. A <see cref="bool"/> is normalized as its formatter
+    /// reads it: any non-zero byte means <see langword="true"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static T ReadRaw<T>(ReadOnlySpan<byte> buffer)
+    {
+        T value = Unsafe.ReadUnaligned<T>(ref MemoryMarshal.GetReference(buffer));
+        CollectionGuard.NormalizeBooleans(new Span<T>(ref value));
+        return value;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void DeserializeInternal<

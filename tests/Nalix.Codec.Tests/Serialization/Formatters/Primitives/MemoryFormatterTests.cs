@@ -31,6 +31,16 @@ public sealed class MemoryFormatterTests
     }
 
     [Fact]
+    public void Deserialize_BoolMemoryWithNonCanonicalTrueBytes_ReadsEachAsTrue()
+    {
+        byte[] payload = [.. BitConverter.GetBytes(3), 0, 2, 0xFF];
+
+        Memory<bool> values = LiteSerializer.Deserialize<Memory<bool>>(payload, out _);
+
+        Assert.Equal([false, true, true], values.ToArray());
+    }
+
+    [Fact]
     public void Deserialize_DateTimeOffsetReadOnlyMemoryWithOutOfRangeOffset_ThrowsSerializationFailureException()
     {
         byte[] payload = new byte[sizeof(int) + 16];

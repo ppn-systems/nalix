@@ -41,6 +41,16 @@ public sealed class ArrayFormatterTests
     }
 
     [Fact]
+    public void Deserialize_BoolArrayWithNonCanonicalTrueBytes_ReadsEachAsTrue()
+    {
+        byte[] payload = [.. BitConverter.GetBytes(3), 0, 2, 0xFF];
+
+        bool[] values = LiteSerializer.Deserialize<bool[]>(payload, out _)!;
+
+        Assert.Equal([false, true, true], values);
+    }
+
+    [Fact]
     public void Deserialize_DateTimeOffsetArrayWithOutOfRangeOffset_ThrowsSerializationFailureException()
     {
         byte[] payload = new byte[sizeof(int) + 16];
