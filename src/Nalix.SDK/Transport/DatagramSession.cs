@@ -273,6 +273,7 @@ public sealed class DatagramSession : TransportSession
     /// <inheritdoc/>
     public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         this.Send(payload.Span, DeliveryMethod.ReliableOrdered, 0);
         return Task.CompletedTask;
     }
