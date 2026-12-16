@@ -420,6 +420,56 @@ public sealed class StreamExtensionsTests
         Assert.Equal(1, NullableStreamItem.DisposeCount);
     }
 
+    [Fact]
+    public async Task CollectStreamAsync_WhenKeySelectorThrows_DisposesTheItemBeingKeyed()
+    {
+        NullableStreamItem.DisposeCount = 0;
+        FakeStreamSession session = CreateThreeItemSession(1010, out NullableStreamRequest request);
+
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => session.CollectStreamAsync<NullableStreamItem, int?>(
+            () => request,
+            item => item.Capacity == 2 ? throw new InvalidOperationException("bad key") : item.Capacity));
+
+        // The collected first item, the item whose key failed and the unread terminal chunk all go back.
+        Assert.Equal(3, NullableStreamItem.DisposeCount);
+    }
+
+    [Fact]
+    public async Task StreamIntoAsync_WhenKeySelectorThrows_DisposesTheItemBeingKeyed()
+    {
+        NullableStreamItem.DisposeCount = 0;
+        FakeStreamSession session = CreateThreeItemSession(1011, out NullableStreamRequest request);
+        List<NullableStreamItem> target = [];
+
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => session.StreamIntoAsync<NullableStreamItem, int?>(
+            () => request,
+            target,
+            item => item.Capacity == 2 ? throw new InvalidOperationException("bad key") : item.Capacity,
+            () => { }));
+
+        // The first item stays in the caller's list; the item whose key failed and the unread terminal chunk go back.
+        NullableStreamItem kept = Assert.Single(target);
+        Assert.Equal(1, kept.Capacity);
+        Assert.Equal(2, NullableStreamItem.DisposeCount);
+    }
+
+    private static FakeStreamSession CreateThreeItemSession(ushort sequenceId, out NullableStreamRequest request)
+    {
+        request = new NullableStreamRequest();
+        request.Header = request.Header with { SequenceId = sequenceId };
+
+        NullableStreamItem first = new() { Capacity = 1 };
+        first.Header = first.Header with { SequenceId = sequenceId };
+
+        NullableStreamItem second = new() { Capacity = 2 };
+        second.Header = second.Header with { SequenceId = sequenceId };
+
+        NullableStreamItem terminal = new() { Capacity = 3, IsEndOfStream = true };
+        terminal.Header = terminal.Header with { SequenceId = sequenceId };
+
+        return new FakeStreamSession(first, second, terminal);
+    }
+
     // The first attempt sends one item and never ends; the second sends one item that ends the stream.
     private static FakeStreamSession CreatePartialFirstAttemptSession() => new(attempt =>
     {
