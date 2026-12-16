@@ -88,6 +88,44 @@ public sealed class InstanceGeneratorTests
         GeneratorDriverHarness.AssertNoCompileErrors(result);
     }
 
+    [Theory]
+    [InlineData("[Injectable] private sealed class Hidden { public Hidden() { } }")]
+    [InlineData("[Injectable] protected sealed class Hidden { public Hidden() { } }")]
+    [InlineData("[Injectable] private protected sealed class Hidden { public Hidden() { } }")]
+    [InlineData("private static class Inner { [Injectable] public sealed class Hidden { public Hidden() { } } }")]
+    [InlineData("protected sealed class Hidden : SingletonBase<Hidden> { public Hidden() { } }")]
+    [InlineData("private protected sealed class Hidden : SingletonBase<Hidden> { public Hidden() { } }")]
+    public void Generate_NestedTypeInaccessibleFromGeneratedCode_SkipsTypeAndCompiles(string nestedDeclaration)
+    {
+        string source = $$"""
+            using Nalix.Abstractions.Injection;
+            using Nalix.Framework.Injection.DI;
+
+            namespace GenHarness.Instance;
+
+            [Injectable]
+            public sealed class VisibleService
+            {
+                public VisibleService() { }
+            }
+
+            public class Container
+            {
+                {{nestedDeclaration}}
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new InstanceGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains("VisibleService", generated.Text);
+        Assert.DoesNotContain("Hidden", generated.Text);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
     [Fact]
     public void Generate_SingletonWithoutParameterlessCtor_ReportsNalix065()
     {
