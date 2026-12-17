@@ -221,12 +221,11 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         && type is INamedTypeSymbol { OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T }
         && !type.GetAttributes().Any(a => a.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName);
 
-    private static string GENERATE_PACKET_PARTIAL(ITypeSymbol type, out int staticSize)
+    private static string GENERATE_PACKET_PARTIAL(INamedTypeSymbol type, out int staticSize)
     {
         string ns = type.ContainingNamespace.IsGlobalNamespace
                             ? ""
                             : $"namespace {type.ContainingNamespace.ToDisplayString()};";
-        string typeName = type.Name;
         staticSize = 0;
 
         List<ISymbol> members = SerializationMember.Resolve(type);
@@ -259,7 +258,9 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
             _ = sb.AppendLine("{");
         }
 
-        _ = sb.AppendLine($"partial class {typeName}");
+        // Reopen the packet with its type parameters and an escaped name, as its containers are: `partial class Name`
+        // would declare another, non-generic type or, for a keyword name such as @event, not compile.
+        _ = sb.AppendLine(PartialTypeDeclaration.GetOpener(type));
         _ = sb.AppendLine("{");
 
         // ---- Length property ----
