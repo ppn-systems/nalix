@@ -186,6 +186,53 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_BaseMembersWithPrivateSetterOrPrivateField_LeavesThemOutOfResetForPoolAndCompiles()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            public abstract class AuditedPacket<TSelf> : PacketBase<TSelf>
+                where TSelf : AuditedPacket<TSelf>, IPacketStaticOpcode, new()
+            {
+                [SerializeOrder(0)]
+                public int Code { get; private set; }
+
+                [SerializeOrder(1)]
+                private int _revision;
+
+                public void Stamp(int code, int revision)
+                {
+                    this.Code = code;
+                    _revision = revision;
+                }
+            }
+
+            [Packet]
+            public sealed partial class AuditedValuePacket : AuditedPacket<AuditedValuePacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6013;
+
+                [SerializeOrder(2)]
+                public int Value { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string packetSource = result.GeneratedSources.Single(static s => s.HintName.Contains("AuditedValuePacket")).Text;
+        Assert.Contains("this.Value = default;", packetSource);
+        Assert.DoesNotContain("this.Code =", packetSource);
+        Assert.DoesNotContain("this._revision =", packetSource);
+    }
+
+    [Fact]
     public void Generate_PacketMembersNamedWithKeywords_EscapesMemberAccessAndCompiles()
     {
         const string source = """

@@ -275,6 +275,15 @@ public sealed partial class PacketSchemaGenerator
                 continue;
             }
 
+            // The packet's partial cannot assign a base type's private field or a property whose setter is private
+            // there (CS0122, CS0272), as the loop below already knows for members that are not serialized.
+            if (!SymbolEqualityComparer.Default.Equals(member.ContainingType, type) &&
+                (member.DeclaredAccessibility == Accessibility.Private ||
+                 member is IPropertySymbol { SetMethod.DeclaredAccessibility: Accessibility.Private }))
+            {
+                continue;
+            }
+
             if (HAS_SKIP_CLEAN_OR_INJECT(member))
             {
                 continue;
