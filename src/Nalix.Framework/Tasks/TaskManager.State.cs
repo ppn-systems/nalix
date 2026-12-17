@@ -524,9 +524,13 @@ public partial class TaskManager
     [SkipLocalsInit]
     private sealed class WorkerContext(
         WorkerState st,
-        TaskManager owner) : IWorkerContext
+        TaskManager owner,
+        CancellationToken token) : IWorkerContext
     {
         private readonly WorkerState _st = st;
+
+        // The token the work runs with: the worker's own, or the one linked to its execution timeout.
+        private readonly CancellationToken _token = token;
 
         [SuppressMessage("Style", "IDE0052:Remove unread private members", Justification = "<Pending>")]
         private readonly TaskManager _owner = owner;
@@ -541,7 +545,7 @@ public partial class TaskManager
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Advance(long delta, string? note = null) => _st.Add(delta, note);
 
-        public bool IsCancellationRequested => _st.Cts.IsCancellationRequested;
+        public bool IsCancellationRequested => _token.IsCancellationRequested;
     }
 
     private sealed class NoOpWorkerHandle : IWorkerHandle
