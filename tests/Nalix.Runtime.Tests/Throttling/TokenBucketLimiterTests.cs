@@ -129,6 +129,26 @@ public sealed class TokenBucketLimiterTests
         }
     }
 
+    [Theory]
+    [InlineData(0.25, 4000)]
+    [InlineData(2.5, 400)]
+    public void Evaluate_WithFractionalRefillAtTokenScaleOne_RetryAfterMatchesRefillRate(double refillPerSecond, int expectedRetryMs)
+    {
+        TokenBucketOptions options = CreateOptions();
+        options.CapacityTokens = 1;
+        options.InitialTokens = 0; // Empty bucket: exactly one whole token is missing.
+        options.TokenScale = 1;
+        options.RefillTokensPerSecond = refillPerSecond;
+
+        using TokenBucketLimiter limiter = new TokenBucketLimiter(options);
+
+        TokenBucketLimiter.RateLimitDecision denied = limiter.Evaluate(new TestEndpoint("3.3.3.5"));
+
+        denied.Allowed.Should().BeFalse();
+        denied.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.SoftThrottle);
+        denied.RetryAfterMs.Should().Be(expectedRetryMs, "the next token arrives after 1 / RefillTokensPerSecond seconds");
+    }
+
     [Fact]
     public void Evaluate_WithDynamicPolicyAndHardLockoutDisabled_KeepsSoftThrottleWithRealRetryAfter()
     {

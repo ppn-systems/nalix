@@ -48,7 +48,7 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
     private readonly double _swFreq;
     private readonly long _capacityMicro;
     private readonly double _refillPerTick;
-    private readonly long _refillPerSecMicro;
+    private readonly double _refillPerSecMicro;
     private readonly int _cleanupIntervalSec;
     private readonly long _initialBalanceMicro;
     private readonly TokenBucketOptions _options;
@@ -93,7 +93,9 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
         _cleanupIntervalSec = _options.CleanupIntervalSeconds;
         _capacityMicro = (long)_options.CapacityTokens * _options.TokenScale;
         _refillPerTick = _options.RefillTokensPerSecond * _options.TokenScale / _swFreq;
-        _refillPerSecMicro = (long)Math.Round(_options.RefillTokensPerSecond * _options.TokenScale);
+        // Kept fractional: RefillTokensPerSecond need not be a whole number, and rounding it here would make the
+        // reported retry delay wrong (or 0, "no refill") for rates below 0.5 micro-tokens per second.
+        _refillPerSecMicro = _options.RefillTokensPerSecond * _options.TokenScale;
 
         _initialBalanceMicro = this.CalculateInitialBalance();
 
