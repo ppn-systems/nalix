@@ -52,9 +52,17 @@ public static class TransportSessionSubscriptions
         ArgumentNullException.ThrowIfNull(handler);
 
         ushort targetOpCode = TPacket.StaticOpCode;
+        int unsubscribed = 0;
 
         void Wrapper(object? _, IBufferLease buffer)
         {
+            // A frame raised before the subscription was disposed can still arrive here afterwards (queued on the
+            // session's Dispatcher, or raised from a handler snapshot on another thread): it must not reach the handler.
+            if (Volatile.Read(ref unsubscribed) != 0)
+            {
+                return;
+            }
+
             // Cheap check: if the opcode doesn't match, don't even try to deserialize.
             // This prevents O(N*M) deserialization costs when multiple subscribers are active.
             if (buffer.Length < PacketConstants.HeaderSize)
@@ -101,7 +109,11 @@ public static class TransportSessionSubscriptions
         }
 
         client.OnMessageReceived += Wrapper;
-        return new Unsub(() => client.OnMessageReceived -= Wrapper);
+        return new Unsub(() =>
+        {
+            Volatile.Write(ref unsubscribed, 1);
+            client.OnMessageReceived -= Wrapper;
+        });
     }
 
     /// <summary>
@@ -119,8 +131,15 @@ public static class TransportSessionSubscriptions
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(handler);
 
+        int unsubscribed = 0;
+
         void Wrapper(object? _, IBufferLease buffer)
         {
+            if (Volatile.Read(ref unsubscribed) != 0)
+            {
+                return;
+            }
+
             try
             {
                 ref readonly PacketHeader header = ref buffer.Span.AsHeaderRef();
@@ -158,7 +177,11 @@ public static class TransportSessionSubscriptions
         }
 
         client.OnMessageReceived += Wrapper;
-        return new Unsub(() => client.OnMessageReceived -= Wrapper);
+        return new Unsub(() =>
+        {
+            Volatile.Write(ref unsubscribed, 1);
+            client.OnMessageReceived -= Wrapper;
+        });
     }
 
     /// <summary>
@@ -286,8 +309,15 @@ public static class TransportSessionSubscriptions
         ArgumentNullException.ThrowIfNull(predicate);
         ArgumentNullException.ThrowIfNull(handler);
 
+        int unsubscribed = 0;
+
         void Wrapper(object? _, IBufferLease buffer)
         {
+            if (Volatile.Read(ref unsubscribed) != 0)
+            {
+                return;
+            }
+
             try
             {
                 ref readonly PacketHeader header = ref buffer.Span.AsHeaderRef();
@@ -330,7 +360,11 @@ public static class TransportSessionSubscriptions
         }
 
         client.OnMessageReceived += Wrapper;
-        return new Unsub(() => client.OnMessageReceived -= Wrapper);
+        return new Unsub(() =>
+        {
+            Volatile.Write(ref unsubscribed, 1);
+            client.OnMessageReceived -= Wrapper;
+        });
     }
 
     // ── OnOnce<TPacket> ──────────────────────────────────────────────────────
@@ -410,7 +444,12 @@ public static class TransportSessionSubscriptions
         }
 
         client.OnMessageReceived += Wrapper;
-        return new Unsub(() => client.OnMessageReceived -= Wrapper);
+        return new Unsub(() =>
+        {
+            // A disposed one-shot subscription must not fire for a frame raised before the dispose.
+            _ = Interlocked.Exchange(ref fired, 1);
+            client.OnMessageReceived -= Wrapper;
+        });
     }
 
     // ── SubscribeTemp strongly-typed ─────────────────────────────────────────

@@ -44,6 +44,61 @@ public sealed class TransportSessionSubscriptionsTests
 #pragma warning restore CS0618
 
     [Fact]
+    public void On_WhenDisposedWhileAFrameWaitsOnTheDispatcher_DoesNotCallTheHandler()
+    {
+        RaisableFakeSession session = new();
+        if (!PacketRegistry.IsBuilt)
+        {
+            session.EnsureRegistry();
+        }
+
+        QueueDispatcher dispatcher = new();
+        session.Options.Dispatcher = dispatcher;
+
+        int typed = 0;
+        int matched = 0;
+        IDisposable typedSub = session.On<Control>(_ => typed++);
+        IDisposable predicateSub = session.On(_ => true, _ => matched++);
+
+        session.SetNextPacket(new Control());
+        session.RaiseMessage();
+        Assert.Equal(1, dispatcher.Count);
+
+        // The application unsubscribes on its dispatcher thread before the queued frame runs there.
+        typedSub.Dispose();
+        predicateSub.Dispose();
+        dispatcher.RunAll();
+
+        Assert.Equal(0, typed);
+        Assert.Equal(0, matched);
+    }
+
+    [Fact]
+#pragma warning disable CS0618
+    public void OnOnce_WhenDisposedWhileAFrameWaitsOnTheDispatcher_DoesNotCallTheHandler()
+    {
+        RaisableFakeSession session = new();
+        if (!PacketRegistry.IsBuilt)
+        {
+            session.EnsureRegistry();
+        }
+
+        QueueDispatcher dispatcher = new();
+        session.Options.Dispatcher = dispatcher;
+
+        int count = 0;
+        IDisposable sub = session.OnOnce<Control>(_ => true, _ => count++);
+
+        session.SetNextPacket(new Control());
+        session.RaiseMessage();
+        sub.Dispose();
+        dispatcher.RunAll();
+
+        Assert.Equal(0, count);
+    }
+#pragma warning restore CS0618
+
+    [Fact]
     public void On_WhenPredicateThrows_DoesNotPropagateToCaller()
     {
         RaisableFakeSession session = new();
@@ -52,5 +107,23 @@ public sealed class TransportSessionSubscriptionsTests
         Exception? ex = Record.Exception(session.RaiseMessage);
 
         Assert.Null(ex);
+    }
+
+    /// <summary>Holds posted work until the test runs it, like a UI thread that has not reached its queue yet.</summary>
+    private sealed class QueueDispatcher : Nalix.SDK.IThreadDispatcher
+    {
+        private readonly Queue<Action> _queue = new();
+
+        public int Count => _queue.Count;
+
+        public void Post(Action action) => _queue.Enqueue(action);
+
+        public void RunAll()
+        {
+            while (_queue.TryDequeue(out Action? action))
+            {
+                action();
+            }
+        }
     }
 }

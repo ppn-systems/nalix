@@ -65,7 +65,9 @@ internal sealed class RaisableFakeSession : TransportSession
         byte[] data = _next.Serialize();
 
         using BufferLease lease = BufferLease.CopyFrom(data);
-        OnMessageReceived?.Invoke(this, lease);
+
+        // As the real transports raise it: through Options.Dispatcher when one is set.
+        this.DispatchLeaseEvent(OnMessageReceived, lease);
     }
 
     /// <summary>
