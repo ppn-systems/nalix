@@ -44,6 +44,7 @@ public sealed partial class SerializeFormatterGenerator
             readLocals.Add((m, localName));
         }
 
+        AppendFailedReadGuard(sb, isClass);
         _ = sb.AppendLine($"            return new {typeName}");
         _ = sb.AppendLine("            {");
         foreach ((ISymbol m, string localName) in readLocals)
@@ -96,6 +97,8 @@ public sealed partial class SerializeFormatterGenerator
         string ctorArgs = string.Join(", ", ctor.Parameters.Select(p =>
             memberValuesByName.TryGetValue(p.Name, out string? local) ? local : "default!"));
 
+        AppendFailedReadGuard(sb, isClass);
+
         if (extraInitMembers.Count == 0)
         {
             _ = sb.AppendLine($"            return new {typeName}({ctorArgs});");
@@ -118,6 +121,11 @@ public sealed partial class SerializeFormatterGenerator
         _ = sb.AppendLine("        }");
         return sb.ToString();
     }
+
+    // A truncated or malformed payload leaves the reader failed and the locals at default values; return before the
+    // constructor or init accessors run, so validation in user code cannot throw out of a failed read.
+    private static void AppendFailedReadGuard(StringBuilder sb, bool isClass)
+        => _ = sb.AppendLine($"            if (reader.IsFailed) return {(isClass ? "null!" : "default")};");
 
     private static string IndentLines(string text, int spaces)
     {
