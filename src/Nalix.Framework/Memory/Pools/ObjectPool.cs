@@ -240,7 +240,8 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         TypePool? typePool = id < _typePoolsArray.Length ? _typePoolsArray[id] : null;
         typePool ??= this.InitializeTypePoolFast<T>(id);
 
-        if (_threadCacheDepth > 0)
+        // A type whose capacity is zero is not pooled at all, so the thread-local slot must not keep it either.
+        if (_threadCacheDepth > 0 && typePool.MaxCapacity > 0)
         {
             // Prevent thread-local hoarding by ensuring the central pool isn't starved.
             // If it's empty, prioritize pushing to the central pool so other threads can use it.

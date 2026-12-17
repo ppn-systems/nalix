@@ -87,6 +87,13 @@ internal class TypePool(int maxCapacity)
 
         _ = Interlocked.Exchange(ref _maxCapacity, maxCapacity);
 
+        if (maxCapacity == 0)
+        {
+            // A capacity of zero turns pooling off: an object a thread-local slot still holds was cached under the
+            // old capacity, so it is dropped (as after Clear) instead of being handed out again.
+            _ = Interlocked.Increment(ref _clearGeneration);
+        }
+
         // The slot array is the capacity: growing needs a larger one, and lowering moves the pool into a smaller
         // one. A slot array larger than the capacity made every push sum the per-processor counts (reading cache
         // lines the other cores keep writing) to tell whether the pool was full.
