@@ -162,9 +162,12 @@ internal sealed class WsFrameSender : IDisposable
     }
 
     // The caller (SEND_CORE) holds the send lock.
-    private bool SEND_RAW(ReadOnlyMemory<byte> frame, ClientWebSocket socket)
+    private bool SEND_RAW(ReadOnlyMemory<byte> frame, ClientWebSocket? socket)
     {
-        if (Volatile.Read(ref _disposed) != 0 || socket.State != WebSocketState.Open)
+        // A session that is not connected (or was just torn down) has no socket: report "not sent" rather than
+        // letting a NullReferenceException reach onError, which would tear down whatever socket a concurrent
+        // connect has just opened.
+        if (Volatile.Read(ref _disposed) != 0 || socket is null || socket.State != WebSocketState.Open)
         {
             return false;
         }
@@ -182,9 +185,12 @@ internal sealed class WsFrameSender : IDisposable
     }
 
     // The caller (SEND_CORE) holds the send lock.
-    private async Task<bool> SEND_RAW_ASYNC(ReadOnlyMemory<byte> frame, ClientWebSocket socket, CancellationToken ct)
+    private async Task<bool> SEND_RAW_ASYNC(ReadOnlyMemory<byte> frame, ClientWebSocket? socket, CancellationToken ct)
     {
-        if (Volatile.Read(ref _disposed) != 0 || socket.State != WebSocketState.Open)
+        // A session that is not connected (or was just torn down) has no socket: report "not sent" rather than
+        // letting a NullReferenceException reach onError, which would tear down whatever socket a concurrent
+        // connect has just opened.
+        if (Volatile.Read(ref _disposed) != 0 || socket is null || socket.State != WebSocketState.Open)
         {
             return false;
         }

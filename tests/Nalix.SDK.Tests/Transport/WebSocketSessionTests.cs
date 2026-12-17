@@ -258,6 +258,57 @@ public sealed class WebSocketSessionTests
     }
 
     [Fact]
+    public async Task SendAsync_WhenNotConnected_DoesNotRaiseOnError()
+    {
+        await using var session = new WebSocketSession(
+            new TransportOptions { Address = "127.0.0.1", Port = 1, AutoReconnectEnabled = false },
+            new WebSocketTransportOptions { SubProtocol = string.Empty });
+
+        Exception? reported = null;
+        session.OnError += (_, ex) => reported = ex;
+
+        // No socket yet: the send is simply "not delivered". It is not a transport fault, so it must not raise
+        // OnError or run the fault teardown (which could close a socket a concurrent connect has just opened).
+        _ = await Assert.ThrowsAsync<NetworkException>(
+            () => session.SendAsync(new byte[] { 1, 2, 3 }, encrypt: false, TestContext.Current.CancellationToken));
+        Assert.Null(reported);
+    }
+
+    [Fact]
+    public async Task Send_WhenConnected_WritesABinaryFrame()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
+
+        TaskCompletionSource<int> firstByte = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task serverTask = Task.Run(async () =>
+        {
+            using TcpClient client = await listener.AcceptTcpClientAsync();
+            using NetworkStream stream = client.GetStream();
+            await CompleteHandshakeAsync(stream);
+
+            byte[] buffer = new byte[256];
+            int read = await stream.ReadAsync(buffer);
+            _ = firstByte.TrySetResult(read > 0 ? buffer[0] : -1);
+
+            await SendServerFrameAsync(stream, opcode: 0x08, new byte[] { 0x03, 0xE8 });
+        }, ct);
+
+        await using WebSocketSession session = new WebSocketSession(
+            new TransportOptions { Address = "127.0.0.1", Port = port, AutoReconnectEnabled = false },
+            new WebSocketTransportOptions { SubProtocol = string.Empty });
+
+        await session.ConnectAsync(ct: ct);
+        session.Send(BuildUnmaskedPayload(7), encrypt: false);
+
+        // FIN set, binary opcode.
+        Assert.Equal(0x82, await firstByte.Task.WaitAsync(TimeSpan.FromSeconds(5), ct));
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
+
+    [Fact]
     public async Task KeepAlive_WhenServerIsBlackholed_RaisesOnDisconnectedWithTheKeepaliveFailure()
     {
         using TcpListener listener = new TcpListener(IPAddress.Loopback, 0);

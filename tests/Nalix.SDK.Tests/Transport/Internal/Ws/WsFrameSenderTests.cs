@@ -50,4 +50,60 @@ public sealed class WsFrameSenderTests
         Assert.False(sent);
         Assert.False(errorInvoked, "Pre-lock CancellationToken cancellation must not tear down a healthy WebSocket session.");
     }
+
+    [Fact]
+    public async System.Threading.Tasks.Task SendAsync_WhenSocketIsNull_ReturnsFalseWithoutInvokingOnError()
+    {
+        TransportOptions options = new() { Algorithm = CipherSuiteType.None, CompressionEnabled = false };
+        Exception? reported = null;
+        using WsFrameSender sender = new(() => null!, options, new SessionState(), (ex, _) => reported = ex);
+
+        BufferLease lease = BufferLease.CopyFrom(new byte[64]);
+        bool sent = await sender.SendAsync(lease, encrypt: false);
+
+        Assert.False(sent);
+        Assert.Null(reported);
+    }
+
+    [Fact]
+    public void Send_WhenSocketIsNull_ReturnsFalseWithoutInvokingOnError()
+    {
+        TransportOptions options = new() { Algorithm = CipherSuiteType.None, CompressionEnabled = false };
+        Exception? reported = null;
+        using WsFrameSender sender = new(() => null!, options, new SessionState(), (ex, _) => reported = ex);
+
+        BufferLease lease = BufferLease.CopyFrom(new byte[64]);
+
+        Assert.False(sender.Send(lease, encrypt: false));
+        Assert.Null(reported);
+    }
+
+    [Fact]
+    public void Send_WhenSocketIsNotOpen_ReturnsFalseWithoutInvokingOnError()
+    {
+        TransportOptions options = new() { Algorithm = CipherSuiteType.None, CompressionEnabled = false };
+        Exception? reported = null;
+        using System.Net.WebSockets.ClientWebSocket socket = new();
+        using WsFrameSender sender = new(() => socket, options, new SessionState(), (ex, _) => reported = ex);
+
+        BufferLease lease = BufferLease.CopyFrom(new byte[64]);
+
+        Assert.False(sender.Send(lease, encrypt: false));
+        Assert.Null(reported);
+    }
+
+    [Fact]
+    public void Send_WhenSenderIsDisposed_ReturnsFalseWithoutInvokingOnError()
+    {
+        TransportOptions options = new() { Algorithm = CipherSuiteType.None, CompressionEnabled = false };
+        Exception? reported = null;
+        using System.Net.WebSockets.ClientWebSocket socket = new();
+        WsFrameSender sender = new(() => socket, options, new SessionState(), (ex, _) => reported = ex);
+        sender.Dispose();
+
+        BufferLease lease = BufferLease.CopyFrom(new byte[64]);
+
+        Assert.False(sender.Send(lease, encrypt: false));
+        Assert.Null(reported);
+    }
 }
