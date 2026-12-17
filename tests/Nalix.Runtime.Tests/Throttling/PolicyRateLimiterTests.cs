@@ -107,6 +107,42 @@ public sealed class PolicyRateLimiterTests : IDisposable
     }
 
     [Fact]
+    public async Task Evaluate_WithHardLockoutSecondsZero_StaysSoftThrottled()
+    {
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync(NextIp());
+        using Connection connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
+
+        // 0 disables the hard lockout for this handler; only -1 (the default) inherits the global lockout.
+        PacketRateLimitAttribute attr = new PacketRateLimitAttribute(1, 1) { HardLockoutSeconds = 0, MaxSoftViolations = 1 };
+        TestPacketContext context = new TestPacketContext(connection, NextOpCode(), attr);
+
+        _limiter.Evaluate(context).Allowed.Should().BeTrue();
+
+        for (int i = 0; i < 3; i++)
+        {
+            TokenBucketLimiter.RateLimitDecision decision = _limiter.Evaluate(context);
+            decision.Allowed.Should().BeFalse();
+            decision.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.SoftThrottle);
+        }
+    }
+
+    [Fact]
+    public async Task Evaluate_WithPositiveHardLockoutSeconds_EscalatesToHardLockout()
+    {
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync(NextIp());
+        using Connection connection = new Connection(scope.ServerSocket, s_testOpCodeExtractor);
+
+        PacketRateLimitAttribute attr = new PacketRateLimitAttribute(1, 1) { HardLockoutSeconds = 5, MaxSoftViolations = 1 };
+        TestPacketContext context = new TestPacketContext(connection, NextOpCode(), attr);
+
+        _limiter.Evaluate(context).Allowed.Should().BeTrue();
+
+        TokenBucketLimiter.RateLimitDecision decision = _limiter.Evaluate(context);
+        decision.Allowed.Should().BeFalse();
+        decision.Reason.Should().Be(TokenBucketLimiter.RateLimitReason.HardLockout);
+    }
+
+    [Fact]
     public async Task Evaluate_WithoutRateLimitAttribute_AllowsRequest()
     {
         using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync(NextIp());
