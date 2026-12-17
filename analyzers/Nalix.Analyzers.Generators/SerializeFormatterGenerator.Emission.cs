@@ -191,8 +191,10 @@ public sealed partial class SerializeFormatterGenerator
             current = current.ContainingType;
         }
 
+        // A namespace part named with a keyword is displayed with its verbatim '@' prefix, which can appear neither in
+        // the middle of the formatter's name nor in its hint name.
         string nsPrefix = type.ContainingNamespace is { IsGlobalNamespace: false } ns
-            ? ns.ToDisplayString().Replace('.', '_') + "_"
+            ? ns.ToDisplayString().Replace("@", string.Empty).Replace('.', '_') + "_"
             : string.Empty;
         return $"{nsPrefix}{string.Join("_", names)}";
     }

@@ -137,8 +137,10 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         }
 
         string fullTypeName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        // A namespace or type named with a keyword is displayed with its verbatim '@' prefix, which a hint name cannot hold.
         string hintName = fullTypeName
             .Replace("global::", "")
+            .Replace("@", "")
             .Replace("<", "_").Replace(">", "_")
             .Replace(",", "_").Replace(" ", "");
         string generatedNamespace = SourceGenNamespaces.Get(symbol);
