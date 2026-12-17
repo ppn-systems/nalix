@@ -418,6 +418,64 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_PacketWithSelfReferencingFormatterTypes_MeasuresRecursiveValuesAtRunTime()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            [GenerateFormatter]
+            public sealed class TreeNode
+            {
+                public static TreeNode Create() => new();
+
+                [SerializeOrder(0)]
+                public int Id { get; set; }
+
+                [SerializeOrder(1)]
+                public List<TreeNode> Children { get; set; } = new();
+            }
+
+            [GenerateFormatter]
+            public sealed class ChainItem
+            {
+                public static ChainItem Create() => new();
+
+                [SerializeOrder(0)]
+                public int Value { get; set; }
+
+                [SerializeOrder(1)]
+                public ChainItem Next { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class RecursivePacket : PacketBase<RecursivePacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6012;
+
+                [SerializeOrder(0)]
+                public TreeNode Root { get; set; } = new();
+
+                [SerializeOrder(1)]
+                public ChainItem Head { get; set; } = new();
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("RecursivePacket"));
+        Assert.Contains("foreach (var item in this.Root.Children) _s += (item is null ? 0 : global::Nalix.Codec.Serialization.LiteSerializer.Serialize(item).Length)", text, System.StringComparison.Ordinal);
+        Assert.Contains("global::Nalix.Codec.Serialization.LiteSerializer.Serialize(this.Head.Next).Length", text, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Generate_RawUnmanagedStructMembersWithoutStaticLayout_EmitsUnsafeSizeOf()
     {
         const string source = """
