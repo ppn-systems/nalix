@@ -383,8 +383,8 @@ public class ConfigurationGenerator : IIncrementalGenerator
                     // [Required] — Nalix AOT-safe required check
                     if (p.Type.TypeKind == TypeKind.Enum)
                     {
-                        string enumType = p.Type.ToDisplayString();
-                        validationSnippets.Add($"if (!global::System.Enum.IsDefined(typeof({enumType}), this.{member})) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} is not a valid {enumType} value.\");");
+                        string enumType = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                        validationSnippets.Add($"if (!global::System.Enum.IsDefined(typeof({enumType}), this.{member})) throw new global::Nalix.Abstractions.Exceptions.ValidationException(\"{p.Name} is not a valid {p.Type.ToDisplayString()} value.\");");
                     }
                 }
             }
@@ -574,17 +574,22 @@ public class ConfigurationGenerator : IIncrementalGenerator
         _ = sb.AppendLine($"{ind}configFile.WriteValue(section, \"{propName}\", {valueExpr});");
     }
 
+    /// <summary>
+    /// Gets the <c>IniConfig</c> reader for <paramref name="type"/>. An enum is written fully qualified: the generated
+    /// file reopens the class in its own namespace, where a partly qualified name such as <c>Lobby.Settings.Mode</c>
+    /// can bind to a type or namespace that shadows its first part (a class <c>Lobby.Lobby</c>, say).
+    /// </summary>
     private static string GetIniMethod(ITypeSymbol type)
     {
         if (type.TypeKind == TypeKind.Enum)
         {
-            return $"GetEnum<{type.ToDisplayString()}>";
+            return $"GetEnum<{type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>";
         }
 
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nullable &&
             nullable.TypeArguments[0].TypeKind == TypeKind.Enum)
         {
-            return $"GetEnum<{nullable.TypeArguments[0].ToDisplayString()}>";
+            return $"GetEnum<{nullable.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>";
         }
 
         return type.SpecialType switch

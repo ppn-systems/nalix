@@ -479,7 +479,7 @@ public sealed class ConfigurationGeneratorTests
 
         Assert.Empty(result.GeneratorDiagnostics);
         GeneratorDriverHarness.AssertNoCompileErrors(result);
-        Assert.Contains("configFile.GetEnum<GenHarness.Config.NullableEnum.Mode>(section, \"Current\")", result.GeneratedSources.Single().Text);
+        Assert.Contains("configFile.GetEnum<global::GenHarness.Config.NullableEnum.Mode>(section, \"Current\")", result.GeneratedSources.Single().Text);
 
         using MemoryStream image = new();
         Assert.True(result.OutputCompilation.Emit(image).Success);
@@ -503,6 +503,48 @@ public sealed class ConfigurationGeneratorTests
             context.Unload();
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void Generate_EnumWhoseNamespaceIsShadowedByAType_QualifiesEnumGlobally()
+    {
+        const string source = """
+            using Lobby.Settings;
+            using Nalix.Abstractions.Validation;
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace Lobby
+            {
+                // Named like its namespace: inside Lobby.Server, "Lobby" binds to this class, not to the namespace.
+                public sealed class Lobby { }
+            }
+
+            namespace Lobby.Settings
+            {
+                public enum LogMode { Quiet, Verbose }
+            }
+
+            namespace Lobby.Server
+            {
+                public sealed partial class LobbyConfig : ConfigurationLoader
+                {
+                    [AllowedEnum]
+                    public LogMode Mode { get; set; }
+
+                    public LogMode? Fallback { get; set; }
+                }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string generated = result.GeneratedSources.Single().Text;
+        Assert.Contains("configFile.GetEnum<global::Lobby.Settings.LogMode>(section, \"Mode\")", generated);
+        Assert.Contains("configFile.GetEnum<global::Lobby.Settings.LogMode>(section, \"Fallback\")", generated);
+        Assert.Contains("typeof(global::Lobby.Settings.LogMode)", generated);
     }
 
     [Fact]
