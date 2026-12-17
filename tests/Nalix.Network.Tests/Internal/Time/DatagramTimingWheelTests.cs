@@ -171,6 +171,41 @@ public sealed class DatagramTimingWheelTests
         await late.Fired.Task.WaitAsync(s_timeout);
     }
 
+    [Fact]
+    public async Task Deactivate_WhileABucketIsProcessed_KeepsTheEntryCountAndWakesAfterReactivation()
+    {
+        DatagramTimingWheel wheel = new("test.dgram.timers");
+
+        // Activated with a cancelled token: the wheel counts as active, but the test drives the ticks.
+        using (CancellationTokenSource cancelled = new())
+        {
+            await cancelled.CancelAsync();
+            wheel.Activate(cancelled.Token);
+        }
+
+        long start = wheel.CurrentTick;
+        ReentrantTarget trigger = new(wheel.Deactivate); // stops the wheel after its entry was taken from the bucket
+        trigger.Arm(wheel, (start + 1) * 1000);
+
+        wheel.Advance(start + 1);
+        await trigger.Fired.Task.WaitAsync(s_timeout);
+
+        Assert.Equal(0, wheel.EntryCount);
+
+        // After a restart the next deadline must still wake the sleeping worker.
+        wheel.Activate(CancellationToken.None);
+        try
+        {
+            Target target = new();
+            target.Arm(wheel, DatagramEngine.NowMicros() + 10_000);
+            await target.Fired.Task.WaitAsync(s_timeout);
+        }
+        finally
+        {
+            wheel.Deactivate();
+        }
+    }
+
     /// <summary>Runs an action the first time the wheel reads its tick, i.e. in the middle of processing its bucket.</summary>
     private sealed class ReentrantTarget(Action onRead) : DatagramTimingWheel.ITarget
     {
