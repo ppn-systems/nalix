@@ -19,8 +19,12 @@ namespace Nalix.Traversal.Reflector;
 /// </summary>
 internal sealed class ReflectorRelay : IListener
 {
-    /// <summary>Largest UDP payload over IPv4.</summary>
-    private const int MaxDatagramSize = 65_507;
+    /// <summary>
+    /// Largest UDP payload over any family: 65,535 bytes minus the 8-byte UDP header, reachable over IPv6
+    /// (IPv4 caps it at 65,507). A smaller receive buffer would not fail on Linux: the kernel cuts the datagram
+    /// to the buffer and the relay would forward the truncated bytes as if they were the whole datagram.
+    /// </summary>
+    private const int MaxDatagramSize = 65_527;
 
     private readonly ReflectorManager _manager;
     private readonly ushort _port;
