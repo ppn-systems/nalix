@@ -115,6 +115,54 @@ public sealed class ReflectorRelayTests
         Assert.Equal(fromB, atA.Buffer);
     }
 
+    [Fact]
+    public async Task Relay_WhenDatagramIsLargerThanIPv4Allows_NeverForwardsItTruncated()
+    {
+        const byte OversizeMarker = 0xEE;
+        const int OversizeLength = 65_520; // A legal UDP payload over IPv6, above the IPv4 maximum of 65,507.
+
+        ReflectorManager manager = new();
+        ulong token = manager.CreateSession(30UL, 40UL, Substitute.For<IConnection>());
+
+        using ReflectorRelay relay = new(manager, port: 0);
+
+        // Stands in for an IPv6 peer: a datagram marked OversizeMarker arrives as OversizeLength bytes, and like the
+        // Linux kernel the receive keeps only what fits in the relay's buffer, without reporting an error.
+        relay.ReceiveFromOverride = async (socket, buf, addr, ct) =>
+        {
+            byte[] wire = new byte[64];
+            int received = await socket.ReceiveFromAsync(wire, SocketFlags.None, addr, ct);
+            if (received < 9 || wire[8] != OversizeMarker)
+            {
+                wire.AsSpan(0, received).CopyTo(buf.Span);
+                return received;
+            }
+
+            byte[] oversize = new byte[OversizeLength];
+            wire.AsSpan(0, 9).CopyTo(oversize);
+            int kept = Math.Min(OversizeLength, buf.Length);
+            oversize.AsSpan(0, kept).CopyTo(buf.Span);
+            return kept;
+        };
+
+        relay.Activate();
+        IPEndPoint relayEndPoint = new(IPAddress.Loopback, ((IPEndPoint)relay.LocalEndPoint!).Port);
+
+        using UdpClient peerA = new(new IPEndPoint(IPAddress.Loopback, 0));
+        using UdpClient peerB = new(new IPEndPoint(IPAddress.Loopback, 0));
+
+        _ = await peerA.SendAsync(Datagram(token, 0xA0), relayEndPoint);
+        await WaitUntilAsync(() => manager.TryGetSession(token, out ReflectorSession? s) && s.PeerAEndPoint is not null);
+
+        // The oversize datagram cannot reach an IPv4 peer whole, so it must be dropped, not cut to 65,507 bytes.
+        _ = await peerB.SendAsync(Datagram(token, OversizeMarker), relayEndPoint);
+        byte[] next = Datagram(token, 0xB1);
+        _ = await peerB.SendAsync(next, relayEndPoint);
+
+        UdpReceiveResult atA = await peerA.ReceiveAsync().WaitAsync(s_timeout);
+        Assert.Equal(next, atA.Buffer);
+    }
+
     private static byte[] Datagram(ulong token, byte marker)
     {
         byte[] datagram = new byte[16];
