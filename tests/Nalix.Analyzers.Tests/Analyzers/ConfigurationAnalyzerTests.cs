@@ -117,6 +117,22 @@ public sealed class DemoOptions : ConfigurationLoader
     }
 
     [Fact]
+    public async Task Analyze_InitOnlyProperty_ReportsNalix024()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Environment.Configuration.Binding;
+
+public sealed class DemoConfig : ConfigurationLoader
+{
+    public string Region { get; init; } = "eu";
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX024");
+    }
+
+    [Fact]
     public async Task Analyze_UnsupportedPropertyType_ReportsNalix023()
     {
         const string source = """

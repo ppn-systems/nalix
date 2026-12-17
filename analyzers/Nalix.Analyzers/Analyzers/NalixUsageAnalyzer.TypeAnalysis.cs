@@ -45,6 +45,20 @@ public sealed partial class NalixUsageAnalyzer
                 continue;
             }
 
+            // ConfigurationGenerator skips an init-only setter, which cannot be assigned after construction (CS8852),
+            // so the property keeps its initial value whatever the file says.
+            if (property.SetMethod.IsInitOnly)
+            {
+                Report(
+                    context,
+                    DiagnosticDescriptors.ConfigurationPropertyNotBindable,
+                    property,
+                    property.Name,
+                    typeSymbol.Name,
+                    "has an init-only setter");
+                continue;
+            }
+
             if (property.SetMethod.DeclaredAccessibility != Accessibility.Public)
             {
                 Report(

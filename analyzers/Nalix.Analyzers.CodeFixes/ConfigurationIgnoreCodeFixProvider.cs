@@ -88,12 +88,25 @@ public sealed class ConfigurationIgnoreCodeFixProvider : CodeFixProvider
         }
 
         AccessorDeclarationSyntax[] accessors = [.. property.AccessorList.Accessors];
-        int setterIndex = System.Array.FindIndex(accessors, static accessor => accessor.IsKind(SyntaxKind.SetAccessorDeclaration));
+        int setterIndex = System.Array.FindIndex(accessors, static accessor =>
+            accessor.IsKind(SyntaxKind.SetAccessorDeclaration) || accessor.IsKind(SyntaxKind.InitAccessorDeclaration));
 
         if (setterIndex >= 0)
         {
             AccessorDeclarationSyntax setter = accessors[setterIndex];
-            AccessorDeclarationSyntax updatedSetter = setter.WithModifiers(default);
+
+            // An init accessor becomes a set accessor with the same body, since the binder assigns the property after
+            // construction; replacing the accessor list would drop that body.
+            AccessorDeclarationSyntax updatedSetter = setter.IsKind(SyntaxKind.InitAccessorDeclaration)
+                ? SyntaxFactory.AccessorDeclaration(
+                    SyntaxKind.SetAccessorDeclaration,
+                    setter.AttributeLists,
+                    default,
+                    SyntaxFactory.Token(setter.Keyword.LeadingTrivia, SyntaxKind.SetKeyword, setter.Keyword.TrailingTrivia),
+                    setter.Body,
+                    setter.ExpressionBody,
+                    setter.SemicolonToken)
+                : setter.WithModifiers(default);
             accessors[setterIndex] = updatedSetter;
             updatedProperty = property.WithAccessorList(property.AccessorList.WithAccessors(SyntaxFactory.List(accessors)));
         }

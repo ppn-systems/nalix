@@ -175,4 +175,40 @@ public sealed class DemoOptions : ConfigurationLoader
             expectedTitle: "Make setter public",
             expectedEquivalenceKey: "Nalix.Configuration.Setter.MakePublic");
     }
+
+    [Fact]
+    public async Task Fix_InitOnlyProperty_TurnsInitIntoPublicSetterKeepingBody()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Environment.Configuration.Binding;
+
+public sealed class DemoOptions : ConfigurationLoader
+{
+    private string _region = "eu";
+
+    public string Region { get => _region; init => _region = value.Trim(); }
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using Nalix.Environment.Configuration.Binding;
+
+public sealed class DemoOptions : ConfigurationLoader
+{
+    private string _region = "eu";
+
+    public string Region { get => _region; set => _region = value.Trim(); }
+}
+""";
+
+        await Verifier<ConfigurationIgnoreCodeFixProvider>.VerifyCodeFixAsync(
+            source,
+            fixedSource,
+            "NALIX024",
+            actionIndex: 1,
+            expectedTitle: "Make setter public",
+            expectedEquivalenceKey: "Nalix.Configuration.Setter.MakePublic");
+    }
 }
