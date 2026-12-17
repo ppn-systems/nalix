@@ -468,4 +468,54 @@ public sealed class PacketSchemaGeneratorTests
         // StaticSize is a lower bound: header plus one byte per runtime-sized struct.
         Assert.Contains("StaticSize = 9;", result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
     }
+
+    [Fact]
+    public void Generate_PacketWithNestedFormatterTypes_CountsTheirMembersInStaticSize()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            [GenerateFormatter]
+            public sealed class TinyFlags
+            {
+                public static TinyFlags Create() => new();
+
+                [SerializeOrder(0)]
+                public byte Value { get; set; }
+            }
+
+            [GenerateFormatter]
+            public partial struct OptionalCount
+            {
+                [SerializeOrder(0)]
+                public int? Count { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class NestedFormatterPacket : PacketBase<NestedFormatterPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6031;
+
+                [SerializeOrder(0)]
+                public TinyFlags Flags { get; set; } = new();
+
+                [SerializeOrder(1)]
+                public OptionalCount Count { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        // Header (6) + TinyFlags (1) + OptionalCount (1, the presence byte of its null int?).
+        Assert.Contains(
+            "PacketSchema<global::GenHarness.Schema.NestedFormatterPacket>.StaticSize = 8;",
+            result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+    }
 }

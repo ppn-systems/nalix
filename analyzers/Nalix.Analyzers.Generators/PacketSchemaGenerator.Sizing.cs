@@ -307,7 +307,8 @@ public sealed partial class PacketSchemaGenerator
         return "0";
     }
 
-    private static int GET_MIN_SIZE(ITypeSymbol type)
+    // visiting holds the [GenerateFormatter] types being summed, so a type that contains itself adds nothing more.
+    private static int GET_MIN_SIZE(ITypeSymbol type, HashSet<ITypeSymbol>? visiting = null)
     {
         int fixedSize = GET_FIXED_SIZE(type);
         if (fixedSize > 0)
@@ -336,9 +337,29 @@ public sealed partial class PacketSchemaGenerator
             int size = 0;
             for (int i = 0; i < tuple.TupleElements.Length; i++)
             {
-                size += GET_MIN_SIZE(tuple.TupleElements[i].Type);
+                size += GET_MIN_SIZE(tuple.TupleElements[i].Type, visiting);
             }
 
+            return size;
+        }
+
+        // A nested [GenerateFormatter] class or struct is written member by member with no length prefix of its
+        // own, so it can take fewer than four bytes (a single byte member is one byte on the wire).
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } formatted && HAS_GENERATE_FORMATTER(formatted))
+        {
+            visiting ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            if (!visiting.Add(formatted))
+            {
+                return 0;
+            }
+
+            int size = 0;
+            foreach (ISymbol member in SerializationMember.Resolve(formatted))
+            {
+                size += GET_MIN_SIZE(GET_MEMBER_TYPE(member), visiting);
+            }
+
+            _ = visiting.Remove(formatted);
             return size;
         }
 
