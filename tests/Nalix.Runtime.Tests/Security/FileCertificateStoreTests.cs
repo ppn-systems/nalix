@@ -110,6 +110,36 @@ public sealed class FileCertificateStoreTests : IDisposable
         Assert.Single(warnings);
     }
 
+    [Fact]
+    public void Load_WhenStalePublicFileExists_RewritesItWithTheGeneratedPublicKey()
+    {
+        FileCertificateStore store = new();
+        string path = Path.Combine(_tempDirectory, "identity.key");
+        string publicPath = Path.Combine(_tempDirectory, "identity.public");
+
+        Bytes32 stalePublicKey = Bytes32.Parse("3333333333333333333333333333333333333333333333333333333333333333");
+        File.WriteAllText(publicPath, stalePublicKey.ToString());
+
+        Bytes32 loadedPrivateKey = store.Load(path);
+        Bytes32 expectedPublicKey = X25519.GenerateKeyFromPrivateKey(loadedPrivateKey).PublicKey;
+
+        Bytes32 writtenPublicKey = Bytes32.Parse(File.ReadAllText(publicPath).Trim());
+        Assert.Equal(expectedPublicKey, writtenPublicKey);
+    }
+
+    [Fact]
+    public void Load_WhenPathHasPublicExtension_KeepsTheGeneratedPrivateKey()
+    {
+        FileCertificateStore store = new();
+        string path = Path.Combine(_tempDirectory, "identity.public");
+
+        Bytes32 loadedPrivateKey = store.Load(path);
+        Bytes32 reloaded = store.Load(path);
+
+        Assert.Equal(loadedPrivateKey, reloaded);
+        Assert.Equal(loadedPrivateKey, Bytes32.Parse(File.ReadAllText(path).Trim()));
+    }
+
     private sealed class WarningObserver(ConcurrentQueue<DiagnosticLog> warnings) : IObserver<KeyValuePair<string, object?>>
     {
         public void OnCompleted()

@@ -120,6 +120,14 @@ public sealed class FileCertificateStore : ICertificateStore
             directory ?? string.Empty,
             Path.GetFileNameWithoutExtension(path) + ".public");
 
+        if (string.Equals(Path.GetFullPath(publicPath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // A companion file left over from an earlier identity would otherwise keep
+        // advertising a public key that no longer matches the private key just written.
+        File.Delete(publicPath);
         _ = Directories.TryWriteNewFile(publicPath, publicKey.ToString(), isPrivate: false);
         return true;
     }
