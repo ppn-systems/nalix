@@ -312,7 +312,7 @@ public sealed partial class PacketDispatchOptions<TPacket>
                     DiagnosticsEvents.Internal.Debug,
                     new DiagnosticLog(
                         "RT.PacketDispatchOptions:Internal",
-                        $"type-map opcode=0x{opCode} -> {expectedPacketType.Name}"));
+                        $"type-map opcode=0x{opCode:X4} -> {expectedPacketType.Name}"));
             }
         }
 
