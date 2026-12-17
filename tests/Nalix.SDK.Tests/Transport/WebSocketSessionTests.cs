@@ -258,6 +258,23 @@ public sealed class WebSocketSessionTests
     }
 
     [Fact]
+    public async Task SendAsync_WhenNotConnected_DoesNotRaiseOnError()
+    {
+        await using var session = new WebSocketSession(
+            new TransportOptions { Address = "127.0.0.1", Port = 1, AutoReconnectEnabled = false },
+            new WebSocketTransportOptions { SubProtocol = string.Empty });
+
+        Exception? reported = null;
+        session.OnError += (_, ex) => reported = ex;
+
+        // No socket yet: the send is simply "not delivered". It is not a transport fault, so it must not raise
+        // OnError or run the fault teardown (which could close a socket a concurrent connect has just opened).
+        _ = await Assert.ThrowsAsync<NetworkException>(
+            () => session.SendAsync(new byte[] { 1, 2, 3 }, encrypt: false, TestContext.Current.CancellationToken));
+        Assert.Null(reported);
+    }
+
+    [Fact]
     public async Task KeepAlive_WhenServerIsBlackholed_RaisesOnDisconnectedWithTheKeepaliveFailure()
     {
         using TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
