@@ -155,7 +155,7 @@ public sealed class RpcClientGeneratorTests
         GeneratorDriverHarness.AssertNoCompileErrors(result);
         (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
         Assert.Contains("PublishAsync(global::GenHarness.Rpc.Keywords.EventReq @event, bool? @checked, global::System.Threading.CancellationToken @params)", generated.Text);
-        Assert.Contains("return _session.RequestAsync<GenHarness.Rpc.Keywords.EventReply>(@event, @object, @class, @fixed).AsTask();", generated.Text);
+        Assert.Contains("return _session.RequestAsync<global::GenHarness.Rpc.Keywords.EventReply>(@event, @object, @class, @fixed).AsTask();", generated.Text);
     }
 
     [Fact]
@@ -594,8 +594,8 @@ public sealed class RpcClientGeneratorTests
         Assert.Contains("_session.SendAsync(request, encrypt: encrypt, ct: ct)", generated.Text);
         Assert.Contains("WithEncrypt(__encrypt)", generated.Text);
         Assert.Contains("filter, ct).AsTask()", generated.Text);
-        Assert.Contains("return new RpcCall<GenHarness.Rpc.EchoReply>(_session, request, (encrypt is bool __encrypt ? (options ?? RequestOptions.Default).WithEncrypt(__encrypt) : options), filter, ct);", generated.Text);
-        Assert.Contains("return new RpcStream<GenHarness.Rpc.EchoChunk>(_session, request, options, filter, ct);", generated.Text);
+        Assert.Contains("return new RpcCall<global::GenHarness.Rpc.EchoReply>(_session, request, (encrypt is bool __encrypt ? (options ?? RequestOptions.Default).WithEncrypt(__encrypt) : options), filter, ct);", generated.Text);
+        Assert.Contains("return new RpcStream<global::GenHarness.Rpc.EchoChunk>(_session, request, options, filter, ct);", generated.Text);
         Assert.Contains("\"v1\"", generated.Text);
     }
 
@@ -653,6 +653,59 @@ public sealed class RpcClientGeneratorTests
         Assert.Empty(result.GeneratorDiagnostics);
         GeneratorDriverHarness.AssertNoCompileErrors(result);
         Assert.Equal(2, result.GeneratedSources.Length);
+    }
+
+    [Fact]
+    public void Generate_ResponseNamespaceShadowedByAType_QualifiesResponseTypeGlobally()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.SDK.Transport.Rpc;
+            using Lobby.Packets;
+
+            namespace Lobby
+            {
+                // Named like its namespace: inside Lobby.Client, "Lobby" binds to this class, not to the namespace.
+                public sealed class Lobby { }
+            }
+
+            namespace Lobby.Packets
+            {
+                public sealed class PingReq : Nalix.Codec.DataFrames.PacketBase<PingReq>, IPacketStaticOpcode
+                {
+                    public static ushort StaticOpCode => 0x0501;
+                    public override int Length => PacketConstants.HeaderSize;
+                }
+
+                public sealed class PongResp : Nalix.Codec.DataFrames.PacketBase<PongResp>, IPacketStaticOpcode
+                {
+                    public static ushort StaticOpCode => 0x0502;
+                    public override int Length => PacketConstants.HeaderSize;
+                }
+            }
+
+            namespace Lobby.Client
+            {
+                [RpcService]
+                public interface ILobbyService
+                {
+                    ValueTask<PongResp> PingAsync(PingReq request);
+                    Task<PongResp> PingTaskAsync(PingReq request);
+                    RpcCall<PongResp> PingCall(PingReq request);
+                }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
+        Assert.Contains("return _session.RequestAsync<global::Lobby.Packets.PongResp>(request, null, null, default);", generated.Text);
+        Assert.Contains("return new RpcCall<global::Lobby.Packets.PongResp>(_session, request, null, null, default);", generated.Text);
     }
 
     [Fact]

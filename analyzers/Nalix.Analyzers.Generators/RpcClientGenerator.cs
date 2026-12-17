@@ -212,7 +212,9 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
                 string genericArgument = "";
                 if (method.ReturnType is INamedTypeSymbol namedReturn && namedReturn.TypeArguments.Length > 0)
                 {
-                    genericArgument = StripGlobalPrefix(namedReturn.TypeArguments[0].ToDisplayString(s_fullyQualifiedNullableFormat));
+                    // Kept fully qualified: the client is emitted in the interface's namespace, where a partly
+                    // qualified name such as Lobby.Packets.Pong can bind to a type that shadows its first part.
+                    genericArgument = namedReturn.TypeArguments[0].ToDisplayString(s_fullyQualifiedNullableFormat);
                 }
 
                 ImmutableArray<RpcParameterModel>.Builder parameters = ImmutableArray.CreateBuilder<RpcParameterModel>();
