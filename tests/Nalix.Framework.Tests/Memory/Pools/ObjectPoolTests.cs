@@ -308,6 +308,48 @@ public sealed class ObjectPoolTests
         Assert.NotSame(pooled, pool.Get<CapacityZeroPoolable>());
     }
 
+    [Fact]
+    public void Return_WhenCapacityIsZeroWithThreadCache_DoesNotKeepTheObject()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 8, threadCacheDepth: 1);
+        _ = PoolThreadLocalCacheProbe.Pop<ThreadCacheCapacityZeroPoolable>();
+        _ = pool.SetMaxCapacity<ThreadCacheCapacityZeroPoolable>(0);
+
+        ThreadCacheCapacityZeroPoolable returned = pool.Get<ThreadCacheCapacityZeroPoolable>();
+        pool.Return(returned);
+        (ThreadCacheCapacityZeroPoolable obj, bool isCacheHit) = pool.GetWithInfo<ThreadCacheCapacityZeroPoolable>();
+
+        Assert.False(isCacheHit);
+        Assert.NotSame(returned, obj);
+        Assert.Equal(1L, pool.TotalDroppedCount);
+    }
+
+    [Fact]
+    public void SetMaxCapacity_WhenLoweredToZeroWithThreadCache_DropsTheThreadCachedObject()
+    {
+        ObjectPool pool = new(defaultMaxItemsPerType: 8, threadCacheDepth: 1);
+        _ = PoolThreadLocalCacheProbe.Pop<ThreadCacheCapacityZeroPoolable>();
+
+        ThreadCacheCapacityZeroPoolable first = pool.Get<ThreadCacheCapacityZeroPoolable>();
+        ThreadCacheCapacityZeroPoolable second = pool.Get<ThreadCacheCapacityZeroPoolable>();
+        pool.Return(first);  // the central pool is empty, so this one goes there
+        pool.Return(second); // this one lands in the calling thread's cache slot
+
+        _ = pool.SetMaxCapacity<ThreadCacheCapacityZeroPoolable>(0);
+        (ThreadCacheCapacityZeroPoolable obj, bool isCacheHit) = pool.GetWithInfo<ThreadCacheCapacityZeroPoolable>();
+
+        Assert.False(isCacheHit);
+        Assert.NotSame(first, obj);
+        Assert.NotSame(second, obj);
+    }
+
+    private sealed class ThreadCacheCapacityZeroPoolable : Nalix.Abstractions.IPoolable
+    {
+        public void ResetForPool()
+        {
+        }
+    }
+
     private sealed class CapacityZeroPoolable : Nalix.Abstractions.IPoolable
     {
         public void ResetForPool()
