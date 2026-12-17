@@ -285,7 +285,9 @@ public sealed class PolicyRateLimiter : IReportable, IDisposable
         // 1. Normalize the parameters
         int rps = rl.RequestsPerSecond;
         double burst = Math.Max(1.0, rl.Burst); // Ensure CapacityTokens >= 1
-        int hardLockout = rl.HardLockoutSeconds > 0 ? rl.HardLockoutSeconds : s_defaults.HardLockoutSeconds;
+        // Only a negative value (-1 by default) inherits the global lockout: 0 is an explicit "no hard lockout" for this
+        // handler, as HardLockoutSeconds = 0 is for the global options.
+        int hardLockout = rl.HardLockoutSeconds >= 0 ? rl.HardLockoutSeconds : s_defaults.HardLockoutSeconds;
         int maxViolations = rl.MaxSoftViolations > 0 ? rl.MaxSoftViolations : s_defaults.MaxSoftViolations;
 
         // 2. Create ValueTuple Key (Completely on register/stack, no garbage)
