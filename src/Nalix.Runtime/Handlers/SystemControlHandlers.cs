@@ -15,6 +15,7 @@ using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.Extensions;
@@ -106,6 +107,9 @@ public static partial class SystemControlHandlers
 
     [Inject]
     private static IProofOfWorkPolicy? s_powPolicy;
+
+    [Inject]
+    private static ISessionService? s_sessionService;
 
     private static readonly ConditionalWeakTable<RuntimeConnectionState, PreAuthControlCooldownState> s_cooldowns = new();
 
@@ -201,13 +205,15 @@ public static partial class SystemControlHandlers
             return default;
         }
 
-        return MUTATE_AND_SEND_ACK(
+        return SAVE_SESSION_AFTER(
             connection,
-            packet,
-            context.CancellationToken,
-            ControlType.CIPHER_UPDATE_ACK,
-            requestedCipher,
-            isRekey: false);
+            MUTATE_AND_SEND_ACK(
+                connection,
+                packet,
+                context.CancellationToken,
+                ControlType.CIPHER_UPDATE_ACK,
+                requestedCipher,
+                isRekey: false));
     }
 
     private static ValueTask HandleSessionRekey(IPacketContext<Control> context, Control packet)
@@ -226,13 +232,47 @@ public static partial class SystemControlHandlers
             return default;
         }
 
-        return MUTATE_AND_SEND_ACK(
+        return SAVE_SESSION_AFTER(
             connection,
-            packet,
-            context.CancellationToken,
-            ControlType.SESSION_REKEY_ACK,
-            requestedCipher: default,
-            isRekey: true);
+            MUTATE_AND_SEND_ACK(
+                connection,
+                packet,
+                context.CancellationToken,
+                ControlType.SESSION_REKEY_ACK,
+                requestedCipher: default,
+                isRekey: true));
+    }
+
+    /// <summary>
+    /// Saves the session again once a rekey or cipher update was acknowledged. The stored snapshot still holds the
+    /// key and suite from its last save (the handshake), and a resume while this connection is still open is checked
+    /// against that snapshot: without the new save it would reject the client's proof made with the new key, or
+    /// restore the old cipher suite.
+    /// </summary>
+    private static ValueTask SAVE_SESSION_AFTER(IConnection connection, ValueTask ack)
+    {
+        ISessionService? sessionService = s_sessionService;
+        if (sessionService is null)
+        {
+            return ack;
+        }
+
+        if (ack.IsCompletedSuccessfully)
+        {
+#pragma warning disable CA1849 // The acknowledgement already completed; this only observes it.
+            ack.GetAwaiter().GetResult();
+#pragma warning restore CA1849
+            return sessionService.SaveSessionAsync(connection);
+        }
+
+        return AWAIT_ACK_AND_SAVE_ASYNC(ack, sessionService, connection);
+
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+        static async ValueTask AWAIT_ACK_AND_SAVE_ASYNC(ValueTask ack, ISessionService sessionService, IConnection connection)
+        {
+            await ack.ConfigureAwait(false);
+            await sessionService.SaveSessionAsync(connection).ConfigureAwait(false);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
