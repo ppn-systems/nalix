@@ -201,6 +201,22 @@ public sealed class PacketRegistryTests : IDisposable
     }
 
     [Fact]
+    public void RegisterGenerated_WhenNewOpCodeIsAddedAfterBuild_CountsTheDeserializer()
+    {
+        int before = PacketRegistry.DeserializerCount;
+        Assert.False(PacketRegistry.IsRegistered<LateRegistrationProbe>());
+
+        PacketRegistry.RegisterGenerated<LateRegistrationProbe>(nameof(LateRegistrationProbe), payload => null!);
+
+        Assert.True(PacketRegistry.IsRegistered<LateRegistrationProbe>());
+        Assert.Equal(before + 1, PacketRegistry.DeserializerCount);
+
+        // Registering the same opcode again replaces its deserializer and adds no new entry.
+        PacketRegistry.RegisterGenerated<LateRegistrationProbe>(nameof(LateRegistrationProbe), payload => null!);
+        Assert.Equal(before + 1, PacketRegistry.DeserializerCount);
+    }
+
+    [Fact]
     public void Deserialize_WhenFastDispatcherHandlesOpCode_ReturnsDispatchedPacket()
     {
         const ushort dispatchedOpCode = 0x7E52;
@@ -319,6 +335,19 @@ public sealed class PacketRegistryTests : IDisposable
 
         InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => PacketRegistry.Deserialize(raw));
         Assert.StartsWith("Cannot deserialize packet: OpCode 48879 is not registered", ex.Message);
+    }
+
+    private sealed class LateRegistrationProbe : IPacket, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 0x7E53;
+
+        public int Length => PacketConstants.HeaderSize;
+
+        public PacketHeader Header { get; set; }
+
+        public byte[] Serialize() => new byte[PacketConstants.HeaderSize];
+
+        public int Serialize(Span<byte> buffer) => PacketConstants.HeaderSize;
     }
 
     private sealed class MalformedPayloadProbe : IPacket, IPacketStaticOpcode

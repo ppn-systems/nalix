@@ -47,7 +47,7 @@ public static class PacketRegistry
     internal static IObjectPoolManager? Manager;
 
     /// <summary>
-    /// Gets the number of frozen deserializers.
+    /// Gets the number of opcodes that have a registered deserializer, including those registered after <see cref="Build"/>.
     /// </summary>
     public static int DeserializerCount { get; private set; }
 
@@ -225,6 +225,13 @@ public static class PacketRegistry
             if (table is not null)
             {
                 THROW_IF_OPCODE_COLLISION(opcode, name, s_pendingNames);
+
+                // A late registration adds an opcode to the built table; count it like Build counts the others.
+                // Replacing the deserializer of an opcode that is already in the table adds nothing.
+                if (table[opcode] is null)
+                {
+                    DeserializerCount++;
+                }
 
                 Volatile.Write(ref table[opcode], deserializer);
                 (s_pendingDeserializers ??= new())[opcode] = deserializer;
