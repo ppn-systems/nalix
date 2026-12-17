@@ -524,6 +524,44 @@ public sealed partial class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task ScheduleWorker_WhenExecutionTimeoutElapses_ContextReportsCancellation()
+    {
+        using TaskManager manager = this.CreateManager();
+        using CancellationTokenSource safetyStop = new(TimeSpan.FromSeconds(30));
+        TaskCompletionSource<bool> loopEnded = TaskManagerTestHost.CreateCompletionSource<bool>();
+
+        // The work polls the context instead of its token, as a CPU-bound loop does.
+        _ = manager.ScheduleWorker(
+            "worker.execution.timeout.context",
+            "group-timeout-context",
+            async (ctx, workToken) =>
+            {
+                while (!ctx.IsCancellationRequested && !safetyStop.IsCancellationRequested)
+                {
+                    await Task.Delay(10, CancellationToken.None).ConfigureAwait(false);
+                }
+
+                _ = loopEnded.TrySetResult(ctx.IsCancellationRequested);
+            },
+            new WorkerOptions
+            {
+                RetainFor = TimeSpan.FromMinutes(1),
+                ExecutionTimeout = TimeSpan.FromMilliseconds(100)
+            });
+
+        try
+        {
+            bool cancellationSeen = await loopEnded.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            Assert.True(cancellationSeen);
+        }
+        finally
+        {
+            await safetyStop.CancelAsync();
+        }
+    }
+
+    [Fact]
     public void Constructor_WhenCleanupIntervalExceedsTimerLimit_DoesNotThrow()
     {
         // 60 days is past the ~49.7-day limit of PeriodicTimer.

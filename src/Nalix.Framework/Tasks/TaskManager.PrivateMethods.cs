@@ -630,18 +630,19 @@ public partial class TaskManager
             }
 
             executionStartTicks = _options.IsEnableLatency ? Stopwatch.GetTimestamp() : 0;
-            WorkerContext ctx = new(st, this);
 
             // A timeout past the timer range (about 49.7 days) cannot be armed by CancelAfter; it is treated as none.
+            // The context reports cancellation from the same token the work gets, so a worker that polls
+            // IWorkerContext.IsCancellationRequested also stops when its execution timeout elapses.
             if (options.ExecutionTimeout is { } to && to > TimeSpan.Zero && to <= s_maxTimerDuration)
             {
                 using CancellationTokenSource wcts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 wcts.CancelAfter(to);
-                await st.Work(ctx, wcts.Token).ConfigureAwait(false);
+                await st.Work(new WorkerContext(st, this, wcts.Token), wcts.Token).ConfigureAwait(false);
             }
             else
             {
-                await st.Work(ctx, ct).ConfigureAwait(false);
+                await st.Work(new WorkerContext(st, this, ct), ct).ConfigureAwait(false);
             }
 
             completedSuccessfully = true;
