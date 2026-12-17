@@ -196,12 +196,17 @@ internal sealed class DatagramTimingWheel : IDisposable
         Interlocked.Exchange(ref _worker, null)?.Dispose();
         cts.Dispose();
 
+        // Drop the deadlines one by one and uncount only what was dropped. The worker may still be processing a
+        // bucket whose entries it already dequeued, and a session may be scheduling right now: resetting the count
+        // to zero would let their own decrement or increment leave it off by one, and a count below zero never
+        // reaches 1 again on Schedule, so a reactivated wheel would sleep through every later deadline.
         foreach (ConcurrentQueue<Entry> bucket in _buckets)
         {
-            bucket.Clear();
+            while (bucket.TryDequeue(out _))
+            {
+                _ = Interlocked.Decrement(ref _entries);
+            }
         }
-
-        _ = Interlocked.Exchange(ref _entries, 0);
     }
 
     /// <summary>Stops the wheel.</summary>
