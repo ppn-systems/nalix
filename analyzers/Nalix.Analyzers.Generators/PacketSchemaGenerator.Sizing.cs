@@ -159,7 +159,7 @@ public sealed partial class PacketSchemaGenerator
     // isMember is true only where the generated formatter writes the value itself. Anywhere else
     // (inside T?, a collection, a dictionary or another tuple) a tuple goes through ValueTupleFormatter,
     // which writes item by item with no padding.
-    private static string BUILD_SIZE_EXPRESSION(ITypeSymbol type, string accessor, bool isMember = true)
+    private static string BUILD_SIZE_EXPRESSION(ITypeSymbol type, string accessor, bool isMember = true, HashSet<ITypeSymbol>? expanding = null)
     {
         // ---- Fixed-size shortcut ----
         int fixedSize = GET_FIXED_SIZE(type);
@@ -187,7 +187,7 @@ public sealed partial class PacketSchemaGenerator
             int innerFixed = GET_FIXED_SIZE(inner);
             string innerExpr = innerFixed > 0
                 ? $"(1 + {innerFixed})"
-                : $"(1 + {BUILD_SIZE_EXPRESSION(inner, $"{accessor}.Value", isMember: false)})";
+                : $"(1 + {BUILD_SIZE_EXPRESSION(inner, $"{accessor}.Value", isMember: false, expanding)})";
 
             return $"({accessor}.HasValue ? {innerExpr} : 1)";
         }
@@ -195,7 +195,7 @@ public sealed partial class PacketSchemaGenerator
         // ---- Arrays ----
         if (type is IArrayTypeSymbol arrayType)
         {
-            return BUILD_ARRAY_SIZE_EXPRESSION(arrayType, accessor);
+            return BUILD_ARRAY_SIZE_EXPRESSION(arrayType, accessor, expanding);
         }
 
         if (type is INamedTypeSymbol named)
@@ -206,7 +206,7 @@ public sealed partial class PacketSchemaGenerator
                 // The formatter writes an all-unmanaged tuple member with WriteUnmanaged.
                 return named.IsUnmanagedType && isMember
                     ? $"global::System.Runtime.CompilerServices.Unsafe.SizeOf<{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()"
-                    : BUILD_VALUE_TUPLE_SIZE_EXPRESSION(named, accessor);
+                    : BUILD_VALUE_TUPLE_SIZE_EXPRESSION(named, accessor, expanding);
             }
 
             if (named.IsGenericType)
@@ -217,19 +217,19 @@ public sealed partial class PacketSchemaGenerator
                 // List<T> / HashSet<T> / Queue<T> / Stack<T> / IReadOnlyList<T>
                 if (def is "System.Collections.Generic.List<T>" or "System.Collections.Generic.HashSet<T>" or "System.Collections.Generic.Queue<T>" or "System.Collections.Generic.Stack<T>" or "System.Collections.Generic.IReadOnlyList<T>")
                 {
-                    return BUILD_SEQUENCE_SIZE_EXPRESSION(args[0], accessor, countProperty: "Count");
+                    return BUILD_SEQUENCE_SIZE_EXPRESSION(args[0], accessor, countProperty: "Count", expanding);
                 }
 
                 // ImmutableArray<T>
                 if (def == "System.Collections.Immutable.ImmutableArray<T>")
                 {
-                    return BUILD_IMMUTABLE_ARRAY_SIZE_EXPRESSION(args[0], accessor);
+                    return BUILD_IMMUTABLE_ARRAY_SIZE_EXPRESSION(args[0], accessor, expanding);
                 }
 
                 // Dictionary<TKey, TValue>
                 if (def == "System.Collections.Generic.Dictionary<TKey, TValue>")
                 {
-                    return BUILD_DICTIONARY_SIZE_EXPRESSION(args[0], args[1], accessor);
+                    return BUILD_DICTIONARY_SIZE_EXPRESSION(args[0], args[1], accessor, expanding);
                 }
 
                 // Memory<T> / ReadOnlyMemory<T>  (T must be unmanaged)
@@ -284,16 +284,27 @@ public sealed partial class PacketSchemaGenerator
                     IFieldSymbol e = tuple.TupleElements[i];
 
                     // Use Item1, Item2... as the accessor to avoid confusion between names and aliases
-                    tupleParts.Add(BUILD_SIZE_EXPRESSION(e.Type, $"{accessor}.Item{i + 1}"));
+                    tupleParts.Add(BUILD_SIZE_EXPRESSION(e.Type, $"{accessor}.Item{i + 1}", expanding: expanding));
                 }
                 return $"({string.Join(" + ", tupleParts)})";
+            }
+
+            expanding ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            if (!expanding.Add(type))
+            {
+                // The type holds itself (a tree node with a List of its own type): inlining its members again would
+                // never end, so measure this value at run time with the formatter that writes it.
+                string measured = $"global::{KnownNames.LiteSerializerNamespace}.{KnownNames.LiteSerializerName}.Serialize({accessor}).Length";
+                return type.IsReferenceType ? $"({accessor} is null ? 0 : {measured})" : measured;
             }
 
             List<string> parts = new();
             foreach (ISymbol member in members)
             {
-                parts.Add(BUILD_SIZE_EXPRESSION(GET_MEMBER_TYPE(member), $"{accessor}.{SerializationMember.AccessName(member)}"));
+                parts.Add(BUILD_SIZE_EXPRESSION(GET_MEMBER_TYPE(member), $"{accessor}.{SerializationMember.AccessName(member)}", expanding: expanding));
             }
+
+            _ = expanding.Remove(type);
 
             string sum = string.Join(" + ", parts);
             if (type.IsReferenceType)
@@ -366,7 +377,7 @@ public sealed partial class PacketSchemaGenerator
         return 4;
     }
 
-    private static string BUILD_ARRAY_SIZE_EXPRESSION(IArrayTypeSymbol arrayType, string accessor)
+    private static string BUILD_ARRAY_SIZE_EXPRESSION(IArrayTypeSymbol arrayType, string accessor, HashSet<ITypeSymbol>? expanding = null)
     {
         ITypeSymbol elem = arrayType.ElementType;
         string nullCheck = $"{accessor} is null";
@@ -386,7 +397,7 @@ public sealed partial class PacketSchemaGenerator
             int innerFixed = GET_FIXED_SIZE(inner);
             string perItemExpr = innerFixed > 0
                 ? $"(item.HasValue ? 1 + {innerFixed} : 1)"
-                : $"(item.HasValue ? 1 + {BUILD_SIZE_EXPRESSION(inner, "item.Value", isMember: false)} : 1)";
+                : $"(item.HasValue ? 1 + {BUILD_SIZE_EXPRESSION(inner, "item.Value", isMember: false, expanding)} : 1)";
 
             return $"({nullCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {perItemExpr}; return _s; }}))())";
         }
@@ -409,7 +420,7 @@ public sealed partial class PacketSchemaGenerator
         }
 
         // Reference element arrays (e.g. object[]) — per-element dynamic
-        return $"({nullCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {BUILD_SIZE_EXPRESSION(elem, "item", isMember: false)}; return _s; }}))())";
+        return $"({nullCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {BUILD_SIZE_EXPRESSION(elem, "item", isMember: false, expanding)}; return _s; }}))())";
     }
 
     // Inline loop for string[]:
@@ -422,7 +433,7 @@ public sealed partial class PacketSchemaGenerator
     // Sequence (List / HashSet / Queue / Stack) size helper
     // -------------------------------------------------------------------------
 
-    private static string BUILD_SEQUENCE_SIZE_EXPRESSION(ITypeSymbol elemType, string accessor, string countProperty)
+    private static string BUILD_SEQUENCE_SIZE_EXPRESSION(ITypeSymbol elemType, string accessor, string countProperty, HashSet<ITypeSymbol>? expanding = null)
     {
         string nullCheck = $"{accessor} is null";
         int elemFixed = GET_FIXED_SIZE(elemType);
@@ -446,16 +457,16 @@ public sealed partial class PacketSchemaGenerator
             int innerFixed = GET_FIXED_SIZE(inner);
             string perItemExpr = innerFixed > 0
                 ? $"(item.HasValue ? 1 + {innerFixed} : 1)"
-                : $"(item.HasValue ? 1 + {BUILD_SIZE_EXPRESSION(inner, "item.Value", isMember: false)} : 1)";
+                : $"(item.HasValue ? 1 + {BUILD_SIZE_EXPRESSION(inner, "item.Value", isMember: false, expanding)} : 1)";
 
             return $"({nullCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {perItemExpr}; return _s; }}))())";
         }
 
         // Dynamic elements — recursive
-        return $"({nullCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {BUILD_SIZE_EXPRESSION(elemType, "item", isMember: false)}; return _s; }}))())";
+        return $"({nullCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {BUILD_SIZE_EXPRESSION(elemType, "item", isMember: false, expanding)}; return _s; }}))())";
     }
 
-    private static string BUILD_IMMUTABLE_ARRAY_SIZE_EXPRESSION(ITypeSymbol elemType, string accessor)
+    private static string BUILD_IMMUTABLE_ARRAY_SIZE_EXPRESSION(ITypeSymbol elemType, string accessor, HashSet<ITypeSymbol>? expanding = null)
     {
         string defaultCheck = $"{accessor}.IsDefault";
         int elemFixed = GET_FIXED_SIZE(elemType);
@@ -476,15 +487,15 @@ public sealed partial class PacketSchemaGenerator
             int innerFixed = GET_FIXED_SIZE(inner);
             string perItemExpr = innerFixed > 0
                 ? $"(item.HasValue ? 1 + {innerFixed} : 1)"
-                : $"(item.HasValue ? 1 + {BUILD_SIZE_EXPRESSION(inner, "item.Value", isMember: false)} : 1)";
+                : $"(item.HasValue ? 1 + {BUILD_SIZE_EXPRESSION(inner, "item.Value", isMember: false, expanding)} : 1)";
 
             return $"({defaultCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {perItemExpr}; return _s; }}))())";
         }
 
-        return $"({defaultCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {BUILD_SIZE_EXPRESSION(elemType, "item", isMember: false)}; return _s; }}))())";
+        return $"({defaultCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var item in {accessor}) _s += {BUILD_SIZE_EXPRESSION(elemType, "item", isMember: false, expanding)}; return _s; }}))())";
     }
 
-    private static string BUILD_DICTIONARY_SIZE_EXPRESSION(ITypeSymbol keyType, ITypeSymbol valueType, string accessor)
+    private static string BUILD_DICTIONARY_SIZE_EXPRESSION(ITypeSymbol keyType, ITypeSymbol valueType, string accessor, HashSet<ITypeSymbol>? expanding = null)
     {
         string nullCheck = $"{accessor} is null";
         int keyFixed = GET_FIXED_SIZE(keyType);
@@ -496,8 +507,8 @@ public sealed partial class PacketSchemaGenerator
         }
 
         // Mixed or both dynamic — foreach loop
-        string keyExpr = keyFixed > 0 ? keyFixed.ToString() : BUILD_SIZE_EXPRESSION(keyType, "kvp.Key", isMember: false);
-        string valExpr = valFixed > 0 ? valFixed.ToString() : BUILD_SIZE_EXPRESSION(valueType, "kvp.Value", isMember: false);
+        string keyExpr = keyFixed > 0 ? keyFixed.ToString() : BUILD_SIZE_EXPRESSION(keyType, "kvp.Key", isMember: false, expanding);
+        string valExpr = valFixed > 0 ? valFixed.ToString() : BUILD_SIZE_EXPRESSION(valueType, "kvp.Value", isMember: false, expanding);
 
         return $"({nullCheck} ? 4 : ((global::System.Func<int>)(() => {{ int _s = 4; foreach (var kvp in {accessor}) {{ _s += {keyExpr}; _s += {valExpr}; }} return _s; }}))())";
     }
@@ -506,7 +517,7 @@ public sealed partial class PacketSchemaGenerator
     private static bool IS_VALUE_TUPLE(INamedTypeSymbol type)
         => type.IsTupleType && type.TypeArguments.Length is >= 2 and <= 5;
 
-    private static string BUILD_VALUE_TUPLE_SIZE_EXPRESSION(INamedTypeSymbol type, string accessor)
+    private static string BUILD_VALUE_TUPLE_SIZE_EXPRESSION(INamedTypeSymbol type, string accessor, HashSet<ITypeSymbol>? expanding = null)
     {
         // Arity 2-5: concatenate Item1..Item5
         string[] items = new string[type.TypeArguments.Length];
@@ -515,7 +526,7 @@ public sealed partial class PacketSchemaGenerator
             ITypeSymbol arg = type.TypeArguments[i];
             string itemAccessor = $"{accessor}.Item{i + 1}";
             int s = GET_FIXED_SIZE(arg);
-            items[i] = s > 0 ? s.ToString() : BUILD_SIZE_EXPRESSION(arg, itemAccessor, isMember: false);
+            items[i] = s > 0 ? s.ToString() : BUILD_SIZE_EXPRESSION(arg, itemAccessor, isMember: false, expanding);
         }
         return $"({string.Join(" + ", items)})";
     }
