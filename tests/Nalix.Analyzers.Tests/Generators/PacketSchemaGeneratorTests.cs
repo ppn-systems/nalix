@@ -141,6 +141,41 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_GenericPacket_ReopensItWithItsTypeParametersAndCompiles()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema.Generic;
+
+            [Packet]
+            public sealed partial class EnvelopePacket<TTag> : PacketBase<EnvelopePacket<TTag>>, IPacketStaticOpcode
+                where TTag : struct
+            {
+                public static ushort StaticOpCode => 6023;
+
+                [SerializeOrder(0)]
+                public int Value { get; set; }
+
+                [SerializeOrder(1)]
+                public List<int> Items { get; set; } = [];
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        string packetSource = result.GeneratedSources.Single(static s => s.HintName.Contains("EnvelopePacket")).Text;
+        Assert.Contains("partial class EnvelopePacket<TTag>" + System.Environment.NewLine, packetSource);
+        Assert.DoesNotContain("EnvelopePacket", result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+    }
+
+    [Fact]
     public void Generate_IgnoredAndSkipCleanMembers_EmitsSelectiveResetForPool()
     {
         const string source = """
