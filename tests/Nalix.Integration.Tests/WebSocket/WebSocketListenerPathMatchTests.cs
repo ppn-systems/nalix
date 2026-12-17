@@ -77,7 +77,8 @@ public sealed class WebSocketListenerPathMatchTests : IDisposable
             }
             else
             {
-                Assert.Equal(0, read);
+                // RFC 6455 section 4.2.2: a path the listener does not serve is answered with 404, not a bare close.
+                Assert.StartsWith("HTTP/1.1 404", Encoding.ASCII.GetString(buffer, 0, read), StringComparison.Ordinal);
             }
         }
         finally

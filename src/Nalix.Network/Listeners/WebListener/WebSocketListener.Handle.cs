@@ -329,8 +329,9 @@ public abstract partial class WebSocketListenerBase
         string requestPath = Encoding.UTF8.GetString(result.Path);
         if (!IsPathMatch(requestPath, _path))
         {
+            // RFC 6455 section 4.2.2: a resource the server does not serve is answered with an HTTP error.
             this.Metrics.RECORD_ERROR();
-            this.ReleaseWsUpgradeContext(state, args, success: false);
+            this.SEND_STATIC_RESPONSE(state, args, NotFoundResponse);
             return;
         }
 
