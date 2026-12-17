@@ -366,7 +366,7 @@ public sealed partial class PacketDispatchOptions<TPacket>
                 DiagnosticsEvents.Internal.Warning,
                 new DiagnosticLog(
                     "RT.PacketDispatchOptions:ExecuteHandlerAsync",
-                    $"validation-failed opcode=0x{descriptor.OpCode} reason={failureReason} skipping-handler"));
+                    $"validation-failed opcode=0x{descriptor.OpCode:X4} reason={failureReason} skipping-handler"));
         }
 
         // Counted like a denial: a peer that keeps sending malformed packets must not get unlimited replies.
