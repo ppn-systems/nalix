@@ -637,6 +637,63 @@ public sealed class SerializeFormatterGeneratorTests
         Assert.Empty(result.OutputCompilation.GetDiagnostics().Where(static d => d.Id == "CS8603"));
     }
 
+    [Fact]
+    public void Generate_ConstructorAndInitializerDeserialize_ReturnsOnFailedReaderBeforeConstructing()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Formatter;
+
+            [GenerateFormatter]
+            public sealed partial record class RangeRecord(
+                [property: SerializeOrder(0)] int Start,
+                [property: SerializeOrder(1)] int End);
+
+            [GenerateFormatter]
+            public readonly partial struct RangeStruct
+            {
+                public RangeStruct(int start, string end)
+                {
+                    this.Start = start;
+                    this.End = end;
+                }
+
+                [SerializeOrder(0)]
+                public int Start { get; }
+
+                [SerializeOrder(1)]
+                public string End { get; }
+            }
+
+            [GenerateFormatter]
+            public sealed class InitDto
+            {
+                [SerializeOrder(0)]
+                public required string Name { get; init; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        AssertGuardBeforeConstruction(DeserializeBody(result, "RangeRecordFormatter"), "if (reader.IsFailed) return null!;", "new global::GenHarness.Formatter.RangeRecord(");
+        AssertGuardBeforeConstruction(DeserializeBody(result, "RangeStructFormatter"), "if (reader.IsFailed) return default;", "new global::GenHarness.Formatter.RangeStruct(");
+        AssertGuardBeforeConstruction(DeserializeBody(result, "InitDtoFormatter"), "if (reader.IsFailed) return null!;", "new global::GenHarness.Formatter.InitDto");
+
+        static void AssertGuardBeforeConstruction(string body, string guard, string construction)
+        {
+            int read = body.IndexOf("_m0_", global::System.StringComparison.Ordinal);
+            int construct = body.IndexOf(construction, global::System.StringComparison.Ordinal);
+            int lastGuard = body.LastIndexOf(guard, construct, global::System.StringComparison.Ordinal);
+
+            Assert.True(read >= 0 && construct > read, body);
+            Assert.True(lastGuard > read, body);
+        }
+    }
+
     private static string DeserializeBody(GeneratorDriverHarness.Result result, string formatterName)
     {
         string text = result.GeneratedSources.Single(s => s.HintName.Contains(formatterName)).Text;
