@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Net.Sockets;
 using Nalix.Abstractions.Security;
 using Nalix.Environment.Memory;
 using Nalix.SDK.Options;
@@ -62,6 +63,24 @@ public sealed class TcpFrameSenderTests
 
         Assert.False(sent);
         Assert.False(errorInvoked, "Pre-lock CancellationToken cancellation must not tear down a healthy session.");
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task SendAsync_WhenSocketIsNotConnectedYet_ReturnsFalseWithoutReportingAnError()
+    {
+        TransportOptions options = new() { Algorithm = CipherSuiteType.None, CompressionEnabled = false };
+        bool errorInvoked = false;
+
+        // A socket that exists but has not connected, as while TcpSession.ConnectAsync is still connecting.
+        using Socket connecting = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using TcpFrameSender sender = new(() => connecting, options, new SessionState(), (_, _) => errorInvoked = true);
+
+        bool sent = await sender.SendAsync(NewPlaintextLease(), encrypt: false, ct: TestContext.Current.CancellationToken);
+        bool sentSync = sender.Send(NewPlaintextLease(), encrypt: false);
+
+        Assert.False(sent);
+        Assert.False(sentSync);
+        Assert.False(errorInvoked, "A send before the socket connected must not be reported as a transport failure.");
     }
 
     private static BufferLease NewPlaintextLease()

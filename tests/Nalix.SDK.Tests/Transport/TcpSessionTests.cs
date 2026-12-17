@@ -319,6 +319,32 @@ public sealed class TcpSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task SendAsync_WhileConnectIsInProgress_FailsWithoutTearingDownTheConnectingSocket()
+    {
+        using TcpSession session = new(new TransportOptions { Address = "127.0.0.1", Port = 1, AutoReconnectEnabled = false });
+
+        // ConnectAsync publishes its socket before the connect completes; stand in for that moment.
+        System.Reflection.FieldInfo socketField = typeof(TcpSession).GetField(
+            "_socket", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        Socket connecting = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socketField.SetValue(session, connecting);
+
+        int disconnected = 0;
+        int errors = 0;
+        session.OnDisconnected += (_, _) => Interlocked.Increment(ref disconnected);
+        session.OnError += (_, _) => Interlocked.Increment(ref errors);
+
+        _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(
+            () => session.SendAsync(new byte[] { 1, 2, 3, 4 }, encrypt: false, TestContext.Current.CancellationToken));
+
+        // The connect in progress must survive: its socket stays in place, and no OnDisconnected is raised for a
+        // connection that never opened.
+        Assert.Same(connecting, socketField.GetValue(session));
+        Assert.Equal(0, Volatile.Read(ref disconnected));
+        Assert.Equal(0, Volatile.Read(ref errors));
+    }
+
+    [Fact]
     public async Task KeepAlive_WhenFaultedWithDispatcher_RaisesOnErrorThroughDispatcherAndDisconnects()
     {
         int port = TestEnvironment.GetFreePort();

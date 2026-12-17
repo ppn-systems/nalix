@@ -262,15 +262,23 @@ internal sealed class TcpFrameSender : IDisposable
     private bool SEND_RAW(byte[] frame, int length)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        return SEND_LOOP(_getSocket(), frame, length);
+        Socket? socket = _getSocket();
+        return IsConnected(socket) && SEND_LOOP(socket, frame, length);
     }
 
     // The caller (SEND_CORE) holds the send lock.
     private Task<bool> SEND_RAW_ASYNC(byte[] frame, int length, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        return SEND_LOOP_ASYNC(_getSocket(), frame, length, ct);
+        Socket? socket = _getSocket();
+        return IsConnected(socket) ? SEND_LOOP_ASYNC(socket, frame, length, ct) : Task.FromResult(false);
     }
+
+    // No connected socket: the session is disconnected, or a connect is still in progress (ConnectAsync publishes the
+    // socket before it connects). The frame cannot be sent, but nothing failed on a live connection, so it is reported
+    // as not sent rather than as an error: an error tears down the current socket, which would abort that connect and
+    // raise OnDisconnected for a connection that never opened.
+    private static bool IsConnected([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] Socket? socket) => socket is { Connected: true };
 
     private static bool SEND_LOOP(Socket socket, byte[] buffer, int length)
     {
