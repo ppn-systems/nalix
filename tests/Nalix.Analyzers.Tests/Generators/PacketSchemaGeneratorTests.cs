@@ -219,6 +219,36 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_PacketInNamespaceNamedWithKeywords_EmitsLengthAndCompiles()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.@event.@class;
+
+            [Packet]
+            public sealed partial class KeywordNamespacePacket : PacketBase<KeywordNamespacePacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6012;
+
+                [SerializeOrder(0)]
+                public int Value { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        Assert.Contains(result.GeneratedSources, static s => s.HintName == "GenHarness.event.class.KeywordNamespacePacket.Packet.g.cs");
+        Assert.Contains(
+            "PacketSchema<global::GenHarness.@event.@class.KeywordNamespacePacket>.StaticSize = 10;",
+            result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+    }
+
+    [Fact]
     public void Generate_PacketOverridingBaseProperty_CountsItOnceInLength()
     {
         const string source = """
