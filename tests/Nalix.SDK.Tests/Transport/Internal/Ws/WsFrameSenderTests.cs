@@ -77,4 +77,33 @@ public sealed class WsFrameSenderTests
         Assert.False(sender.Send(lease, encrypt: false));
         Assert.Null(reported);
     }
+
+    [Fact]
+    public void Send_WhenSocketIsNotOpen_ReturnsFalseWithoutInvokingOnError()
+    {
+        TransportOptions options = new() { Algorithm = CipherSuiteType.None, CompressionEnabled = false };
+        Exception? reported = null;
+        using System.Net.WebSockets.ClientWebSocket socket = new();
+        using WsFrameSender sender = new(() => socket, options, new SessionState(), (ex, _) => reported = ex);
+
+        BufferLease lease = BufferLease.CopyFrom(new byte[64]);
+
+        Assert.False(sender.Send(lease, encrypt: false));
+        Assert.Null(reported);
+    }
+
+    [Fact]
+    public void Send_WhenSenderIsDisposed_ReturnsFalseWithoutInvokingOnError()
+    {
+        TransportOptions options = new() { Algorithm = CipherSuiteType.None, CompressionEnabled = false };
+        Exception? reported = null;
+        using System.Net.WebSockets.ClientWebSocket socket = new();
+        WsFrameSender sender = new(() => socket, options, new SessionState(), (ex, _) => reported = ex);
+        sender.Dispose();
+
+        BufferLease lease = BufferLease.CopyFrom(new byte[64]);
+
+        Assert.False(sender.Send(lease, encrypt: false));
+        Assert.Null(reported);
+    }
 }
