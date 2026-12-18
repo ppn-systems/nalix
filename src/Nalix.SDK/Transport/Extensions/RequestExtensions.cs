@@ -394,5 +394,12 @@ public static class RequestExtensions
             // The reconnect loop gave up (TimeoutException) or the session was disposed while reconnecting.
             throw new NetworkException($"[SDK.RequestAsync<{responseTypeName}>] Client is not connected (reconnect failed).", ex);
         }
+
+        // ReadyAsync also completes at once when no reconnect is in flight (never connected, or the loop already
+        // gave up), and the session may have dropped again since: either way there is nothing to send on.
+        if (!session.IsConnected)
+        {
+            throw new NetworkException($"[SDK.RequestAsync<{responseTypeName}>] Client is not connected.");
+        }
     }
 }
