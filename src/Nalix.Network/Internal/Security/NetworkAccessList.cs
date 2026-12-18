@@ -67,10 +67,10 @@ internal sealed class NetworkAccessList
     {
         AccessListState state = _state;
 
-        // Dual-stack sockets report IPv4 clients as IPv4-mapped IPv6 (::ffff:a.b.c.d), which the
-        // exact-match set (holding IPv4 entries as IPv4 addresses) only finds in the unmapped form.
-        if (state.BlacklistedIps.Contains(address)
-         || (address.IsIPv4MappedToIPv6 && state.BlacklistedIps.Contains(address.MapToIPv4())))
+        // Look up the exact-match entries through the SocketEndpoint set, as the SocketEndpoint overload does: it
+        // unmaps IPv4-mapped clients (::ffff:a.b.c.d) and ignores an IPv6 scope id. IPAddress equality compares the
+        // scope id, so a link-local client (fe80::1%3) never matched its fe80::1 entry in the IPAddress set.
+        if (state.BlacklistedEndpoints.Contains(SocketEndpoint.FromIpAddress(address)))
         {
             return true;
         }

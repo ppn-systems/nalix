@@ -169,6 +169,59 @@ public sealed class NetworkAccessListTests
     }
 
     [Fact]
+    public void IsBlacklisted_WhenScopedIpv6ClientMatchesSingleAddressEntry_ReturnsTrueOnBothOverloads()
+    {
+        using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
+        ConnectionBlacklistStoreOptions blacklistOptions = blacklistScope.Options;
+        blacklistOptions.Enabled = true;
+        blacklistOptions.StoreFileName = $"blacklist_scoped_nal_test_{Guid.NewGuid():N}.txt";
+        blacklistOptions.MaxBlacklistedIps = 10;
+
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        TrustedProxyOptions proxyOptions = proxyScope.Options;
+        proxyOptions.StoreFileName = $"trusted_proxies_nal_test_{Guid.NewGuid():N}.txt";
+
+        string blacklistPath = Path.Combine(Directories.ConfigurationDirectory, blacklistOptions.StoreFileName);
+        string proxyPath = Path.Combine(Directories.ConfigurationDirectory, proxyOptions.StoreFileName);
+        string? dir = Path.GetDirectoryName(blacklistPath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+        {
+            _ = Directory.CreateDirectory(dir);
+        }
+
+        File.WriteAllLines(blacklistPath, new[]
+        {
+            "fe80::1",
+            "fe80::2:0/112"
+        });
+
+        try
+        {
+            NetworkAccessList accessList = new(proxyOptions);
+
+            // A link-local client arrives with the interface's scope id, which the file entry cannot carry.
+            IPAddress scoped = IPAddress.Parse("fe80::1%3");
+            accessList.IsBlacklisted(scoped).Should().BeTrue();
+            accessList.IsBlacklisted(SocketEndpoint.FromIpAddress(scoped)).Should().BeTrue();
+
+            // A range entry already ignored the scope; a single-address entry must behave the same way.
+            accessList.IsBlacklisted(IPAddress.Parse("fe80::2:5%3")).Should().BeTrue();
+            accessList.IsBlacklisted(IPAddress.Parse("fe80::3%3")).Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(blacklistPath))
+            {
+                File.Delete(blacklistPath);
+            }
+            if (File.Exists(proxyPath))
+            {
+                File.Delete(proxyPath);
+            }
+        }
+    }
+
+    [Fact]
     public void IsBlacklisted_WhenEntryIsIpv4MappedAndClientIsIpv4_ReturnsTrueOnBothOverloads()
     {
         using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
