@@ -80,9 +80,6 @@ public static class HandshakeExtensions
         Bytes32 masterSecret = default;
         Bytes32 sessionKey = default;
 
-        // A full handshake starts a new key and a new server-side session, so both directions restart at 0.
-        session.ResetSequenceCounters();
-
         TransportSession? transportSession = session as TransportSession;
         transportSession?.EnterNegotiation();
 
@@ -267,6 +264,11 @@ public static class HandshakeExtensions
             // The server applies encryption immediately after receiving CLIENT_FINISH, 
             // meaning SERVER_FINISH will be ENCRYPTED. 
             // If we don't set the secret/algorithm here, the background reader will fail to decrypt it.
+            // The new key starts a new server-side session, so both directions restart at 0. Reset only now, with the
+            // key: a handshake that fails before this point leaves the previous session resumable, and a resume
+            // restores the server's counters for that session, so its frames must keep their numbers.
+            session.ResetSequenceCounters();
+
             CipherSuiteType previousAlgorithm = session.Options.Algorithm;
             session.State.Secret = sessionKey;
             session.Options.Algorithm = CipherSuiteType.Chacha20Poly1305;

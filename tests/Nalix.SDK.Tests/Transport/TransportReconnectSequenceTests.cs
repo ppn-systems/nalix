@@ -17,6 +17,7 @@ using Nalix.Network.Options;
 using Nalix.Network.Protocols;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
+using Nalix.SDK.Transport.Extensions;
 using Nalix.SDK.Tests.TestSupport;
 
 namespace Nalix.SDK.Tests.Transport;
@@ -43,6 +44,50 @@ public sealed class TransportReconnectSequenceTests : IDisposable
             await session.ConnectAsync();
             using Socket accepted = await acceptTask.WaitAsync(TimeSpan.FromSeconds(5));
 
+            Assert.Equal(1u, CurrentSendSequence(session));
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task HandshakeAsync_WhenItFailsBeforeANewKey_KeepsSequenceOfTheResumableSession()
+    {
+        int port = TestEnvironment.GetFreePort();
+        TcpListener listener = new(IPAddress.Loopback, port);
+        listener.Start();
+
+        try
+        {
+            using TcpSession session = new(new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = (ushort)port,
+                ConnectTimeoutMillis = 300,
+                AllowTofu = true,
+            });
+
+            // An earlier session that can still be resumed: its key, its token and one frame sent under that key.
+            byte[] secret = new byte[Nalix.Abstractions.Primitives.Bytes32.Size];
+            secret[0] = 7;
+            session.State.Secret = new Nalix.Abstractions.Primitives.Bytes32(secret);
+            session.State.SessionToken = 42;
+            _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(() => session.SendAsync(new byte[] { 1 }, encrypt: true));
+            Assert.Equal(1u, CurrentSendSequence(session));
+
+            Task<Socket> acceptTask = listener.AcceptSocketAsync();
+            await session.ConnectAsync();
+            using Socket accepted = await acceptTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // The server never answers, so the handshake fails before a new key is agreed.
+            _ = await Assert.ThrowsAsync<TimeoutException>(() => session.HandshakeAsync().AsTask());
+
+            // The old session is still resumable, and a resume restores the server's counters for it,
+            // so the client must keep sending after the frames it already sent under the old key.
+            Assert.Equal(42ul, session.State.SessionToken);
+            Assert.False(session.State.Secret.IsZero);
             Assert.Equal(1u, CurrentSendSequence(session));
         }
         finally
