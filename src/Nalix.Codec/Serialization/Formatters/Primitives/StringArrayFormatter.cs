@@ -91,44 +91,57 @@ internal sealed class StringArrayFormatter : IFormatter<string[]>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0301:Simplify collection initialization", Justification = "<Pending>")]
     public string[] Deserialize(ref DataReader reader)
     {
-        int length = reader.ReadInt32();
-
-        // Zero means an empty array, not a null array.
-        if (length == 0)
-        {
-            return Array.Empty<string>();
-        }
-
-        // The sentinel is reserved for null arrays.
-        if (length == SerializerBounds.Null)
+        // Same nesting budget as every other collection formatter.
+        if (!FormatterProvider.EnterReadDepth(ref reader))
         {
             return null!;
         }
 
-        if (length < 0 || length > SerializationStaticOptions.Instance.MaxArrayLength || !CollectionGuard.TryEnsureRead(ref reader, length, sizeof(int)))
+        try
         {
-            SerializationDiagnostics.Poison(ref reader, "Out of bounds read");
-            return null!;
-        }
+            int length = reader.ReadInt32();
 
-        string[] result = new string[length];
+            // Zero means an empty array, not a null array.
+            if (length == 0)
+            {
+                return Array.Empty<string>();
+            }
 
-        for (int i = 0; i < length; i++)
-        {
-            if (reader.IsFailed)
+            // The sentinel is reserved for null arrays.
+            if (length == SerializerBounds.Null)
             {
                 return null!;
             }
 
-            // Each element is decoded using the same rules as standalone strings.
-            result[i] = GetStringFormatter().Deserialize(ref reader);
-            if (reader.IsFailed)
+            if (length < 0 || length > SerializationStaticOptions.Instance.MaxArrayLength || !CollectionGuard.TryEnsureRead(ref reader, length, sizeof(int)))
             {
+                SerializationDiagnostics.Poison(ref reader, "Out of bounds read");
                 return null!;
             }
-        }
 
-        return result;
+            string[] result = new string[length];
+
+            for (int i = 0; i < length; i++)
+            {
+                if (reader.IsFailed)
+                {
+                    return null!;
+                }
+
+                // Each element is decoded using the same rules as standalone strings.
+                result[i] = GetStringFormatter().Deserialize(ref reader);
+                if (reader.IsFailed)
+                {
+                    return null!;
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            FormatterProvider.ExitReadDepth();
+        }
     }
 }
 

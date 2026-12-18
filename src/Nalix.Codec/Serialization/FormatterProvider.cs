@@ -50,9 +50,10 @@ public static class FormatterProvider
         // common and often participate in higher-level composite serializers.
         Register(new StringFormatter());
         Register(new BufferLeaseFormatter());
+        // string[] uses StringArrayFormatter, which also checks MaxArrayLength on write.
+        // Registering ReferenceArrayFormatter<string> after it would replace it.
         Register(new StringArrayFormatter());
         Register(new ReferenceListFormatter<string>());
-        Register(new ReferenceArrayFormatter<string>());
         Register(new ReadOnlyListFormatter<string>());
         Register(new ImmutableArrayFormatter<string>());
         Register(new QueueFormatter<string>());

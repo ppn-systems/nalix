@@ -1,7 +1,9 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Abstractions.Exceptions;
 using Nalix.Codec.Options;
+using Nalix.Codec.Serialization;
 using Nalix.Codec.Serialization.Formatters.Primitives;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Memory;
@@ -53,6 +55,35 @@ public sealed class StringArrayFormatterTests
 
         Assert.Null(decoded);
         Assert.True(failed);
+    }
+
+    [Fact]
+    public void ProviderFormatter_ForStringArray_IsTheStringArrayFormatter()
+    {
+        // string[] fields and values go through the provider's formatter, so the limits above only
+        // apply in practice when it is this formatter.
+        Assert.IsType<StringArrayFormatter>(FormatterProvider.Get<string[]>());
+    }
+
+    [Fact]
+    public void LiteSerializerSerialize_WhenElementCountExceedsMaxArrayLength_Throws()
+    {
+        string[] input = ["a", "b", "c", "d", "e", "f", "g", "h"];
+
+        // Every reader with this limit rejects the payload, so the writer refuses to produce it.
+        _ = Assert.Throws<SerializationFailureException>(() =>
+            WithLimits(maxArrayLength: 4, maxStringLength: 64, () => LiteSerializer.Serialize(input)));
+    }
+
+    [Fact]
+    public void LiteSerializer_WhenElementCountExceedsMaxStringLength_RoundTripsArray()
+    {
+        string[] input = ["a", "b", "c", "d", "e", "f", "g", "h"];
+
+        string[]? decoded = WithLimits(maxArrayLength: 64, maxStringLength: 4, () =>
+            LiteSerializer.Deserialize<string[]>(LiteSerializer.Serialize(input), out _));
+
+        Assert.Equal(input, decoded);
     }
 
     private static string[] RoundTrip(string[] input)
