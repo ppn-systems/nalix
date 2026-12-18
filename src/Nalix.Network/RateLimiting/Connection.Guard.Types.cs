@@ -110,6 +110,13 @@ public sealed partial class ConnectionGuard
         public ConnectionLimitInfo Info;
 
         /// <summary>
+        /// How many of this endpoint's open connections took a subnet slot when accepted. Release gives back
+        /// exactly these, so a trusted proxy list reload between accept and close cannot leak or steal slots.
+        /// Access only inside <c>SpinLock</c>.
+        /// </summary>
+        public int SubnetSlotsHeld;
+
+        /// <summary>
         /// SpinLock for micro-operations. Faster than Monitor.
         /// </summary>
         public SpinLock SpinLock = new(false);

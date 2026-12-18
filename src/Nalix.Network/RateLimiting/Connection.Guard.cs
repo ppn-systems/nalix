@@ -228,11 +228,12 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 
         DateTime now = Clock.NowUtc();
         SocketEndpoint key = CONVERT_TO_NETWORK_ENDPOINT(endPoint);
-        _ = this.TRY_RELEASE_CONNECTION_SLOT(key, now);
+        bool released = this.TRY_RELEASE_CONNECTION_SLOT(key, now, releaseSubnetSlot: true, out bool heldSubnetSlot);
 
         // Zero-alloc subnet release: extract subnet key from raw bytes.
-        // Endpoints exempt from the subnet quota never took a subnet slot, so they must not release one.
-        if (!this.IS_SUBNET_QUOTA_EXEMPT(key) && key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
+        // Give back a subnet slot only if this connection took one when accepted: the trusted proxy list may
+        // have been reloaded since, so the live exemption check would leak or steal a neighbour's slot.
+        if ((released ? heldSubnetSlot : !this.IS_SUBNET_QUOTA_EXEMPT(key)) && key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
         {
             if (isV6)
             {
@@ -389,6 +390,8 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
                 _ = Interlocked.Increment(ref _totalRejections);
                 return false;
             }
+
+            this.MARK_SUBNET_SLOT_HELD(key);
         }
 
         if (!result.Allowed)
@@ -511,6 +514,8 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
                 _ = Interlocked.Increment(ref _totalRejections);
                 return false;
             }
+
+            this.MARK_SUBNET_SLOT_HELD(endpoint);
         }
 
         if (!result.Allowed)
@@ -591,12 +596,13 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
         }
 
         DateTime now = Clock.NowUtc();
-        bool released = this.TRY_RELEASE_CONNECTION_SLOT(key, now);
+        bool released = this.TRY_RELEASE_CONNECTION_SLOT(key, now, releaseSubnetSlot: true, out bool heldSubnetSlot);
 
         // Zero-alloc subnet release: extract subnet key from raw bytes instead of
         // materializing key.Address -> string -> IPAddress.TryParse -> IPAddress.
-        // Endpoints exempt from the subnet quota never took a subnet slot, so they must not release one.
-        if (!this.IS_SUBNET_QUOTA_EXEMPT(key) && key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
+        // Give back a subnet slot only if this connection took one when accepted: the trusted proxy list may
+        // have been reloaded since, so the live exemption check would leak or steal a neighbour's slot.
+        if ((released ? heldSubnetSlot : !this.IS_SUBNET_QUOTA_EXEMPT(key)) && key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
         {
             if (isV6)
             {
