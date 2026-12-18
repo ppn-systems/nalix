@@ -523,6 +523,8 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
 
         // The per-type counts are zero now, so are the manager-wide totals.
         Array.Clear(_statBaselines);
+        _ = Interlocked.Exchange(ref _totalCreated, 0);
+        _ = Interlocked.Exchange(ref _totalDisposed, 0);
     }
 
     /// <summary>Gets information about a specific type's pool.</summary>
