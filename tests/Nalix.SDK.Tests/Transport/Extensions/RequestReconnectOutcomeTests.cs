@@ -57,6 +57,31 @@ public sealed class RequestReconnectOutcomeTests : IDisposable
     }
 
     [Fact]
+    public async Task TryRequestAsync_WhenAutoReconnectIsOnButNothingIsReconnecting_ReturnsNotConnected()
+    {
+        // Auto-reconnect is enabled, but the session was never connected, so no reconnect is in flight to wait for.
+        using TcpSession session = new(new TransportOptions
+        {
+            Address = "127.0.0.1",
+            Port = 1,
+            AutoReconnectEnabled = true,
+        });
+        Assert.False(session.IsConnected);
+        Assert.False(session.ReconnectSupervisor.IsReconnecting);
+
+        TimeSync ping = new();
+        ping.Initialize(ControlType.PING, 1234, PacketFlags.NONE);
+
+        RequestOutcome<TimeSync> outcome = await session.TryRequestAsync<TimeSync>(
+            ping,
+            options: RequestOptions.Default.WithTimeout(2_000),
+            ct: TestContext.Current.CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal(RequestOutcomeKind.NotConnected, outcome.Kind);
+        Assert.IsType<NetworkException>(outcome.Error);
+    }
+
+    [Fact]
     public async Task AwaitReadyOrThrowAsync_WhenCallerCancelsDuringReconnect_ThrowsOperationCanceled()
     {
         using GatedReconnectSession session = new(() => new NetworkException("connect refused"));
