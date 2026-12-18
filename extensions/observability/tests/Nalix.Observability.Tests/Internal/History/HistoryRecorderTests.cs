@@ -89,6 +89,22 @@ public sealed class HistoryRecorderTests : IDisposable
     }
 
     [Fact]
+    public void Sample_WhenRetentionIsLongerThanTheCalendar_KeepsOldFilesAndRecords()
+    {
+        _ = Directory.CreateDirectory(_directory.FullPath);
+        string old = Path.Combine(_directory.FullPath, HistoryFormat.FileName(DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-10)));
+        File.WriteAllBytes(old, HistoryFormat.Magic.ToArray());
+
+        // "Keep everything": the oldest day to keep would fall before DateOnly.MinValue.
+        using HistoryRecorder recorder = _directory.CreateRecorder(retentionDays: int.MaxValue);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        recorder.Sample(now);
+
+        Assert.True(File.Exists(old));
+        Assert.True(File.Exists(Path.Combine(_directory.FullPath, HistoryFormat.FileName(HistoryFormat.DayOf(now)))));
+    }
+
+    [Fact]
     public async Task UseObservability_DoesNotStartBeforeBuild_AndStopsWhenAppDisposes()
     {
         HistoryRecorder.Current?.Dispose();

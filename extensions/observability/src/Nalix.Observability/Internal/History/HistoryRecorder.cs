@@ -330,6 +330,13 @@ internal sealed class HistoryRecorder : IDisposable
             return;
         }
 
+        // A retention longer than the calendar ("keep everything", e.g. int.MaxValue) keeps every file; computing
+        // its oldest day would go below DateOnly.MinValue and throw on the first sample of each day.
+        if (_retentionDays - 1 >= today.DayNumber)
+        {
+            return;
+        }
+
         DateOnly oldest = today.AddDays(-(_retentionDays - 1));
         foreach (string file in System.IO.Directory.EnumerateFiles(Directory, "*" + HistoryFormat.Extension))
         {
