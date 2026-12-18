@@ -74,6 +74,10 @@ public sealed class WebSocketListenerForwardedHeadersTests
     [InlineData("203.0.113.9:0, 10.0.0.5:65535", "203.0.113.9")]
     [InlineData("[2001:db8::9]:443", "2001:db8::9")]
     [InlineData("[::ffff:203.0.113.9]:443", "::ffff:203.0.113.9")]
+    // Eight full groups, as privacy (temporary) addresses usually have, take 39 characters; with brackets and a
+    // port the entry is 47, and the longest IPv6 text (an expanded IPv4-mapped address, 45) makes 53.
+    [InlineData("[2a02:1234:abcd:ef01:2345:6789:abcd:ef01]:51234", "2a02:1234:abcd:ef01:2345:6789:abcd:ef01")]
+    [InlineData("[0000:0000:0000:0000:0000:ffff:203.0.113.9]:65535", "::ffff:203.0.113.9")]
     public void TryResolveForwardedEndpoint_WithPortInXForwardedForEntry_ReturnsAddressWithoutPort(string xForwardedFor, string expected)
     {
         IConnectionGuard guard = CreateGuard("10.0.0.1", "10.0.0.5");
