@@ -90,6 +90,7 @@ public readonly ref struct HttpRequestView
 public ref struct HttpResponseWriter
 {
     private const int DefaultInitialCapacity = 512;
+    private const int DefaultSizeHint = 256;
     private const int MaxResponseBodyCapacity = 1_048_576; // 1 MB hard ceiling
 
     private byte[]? _buffer;
@@ -145,7 +146,10 @@ public ref struct HttpResponseWriter
     {
         if (sizeHint <= 0)
         {
-            sizeHint = 256;
+            // No hint means "any room will do": ask for the default chunk, but never more than is left under the
+            // ceiling, so a writer with a few bytes left still hands them out instead of throwing.
+            int remaining = MaxResponseBodyCapacity - this.WrittenCount;
+            sizeHint = remaining > 0 ? Math.Min(DefaultSizeHint, remaining) : DefaultSizeHint;
         }
 
         this.EnsureCapacity(sizeHint);

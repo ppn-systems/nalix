@@ -140,4 +140,56 @@ public sealed class HttpResponseWriterTests
             writer.Dispose();
         }
     }
+
+    [Fact]
+    public void GetSpan_WithoutSizeHintAndFewBytesLeft_ReturnsTheRemainingSpace()
+    {
+        HttpResponseWriter writer = new();
+
+        try
+        {
+            // 100 bytes are left under the ceiling: less than the 256 bytes the writer asks for by default,
+            // but a caller that only needs some room should still get them.
+            writer.Write(new byte[MaxBodyBytes - 100]);
+
+            Span<byte> span = writer.GetSpan();
+            span[..100].Fill((byte)'x');
+            writer.Advance(100);
+
+            Assert.Equal(100, span.Length);
+            Assert.Equal(MaxBodyBytes, writer.WrittenCount);
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+    }
+
+    [Fact]
+    public void GetSpan_WithoutSizeHintAtBodyLimit_ThrowsInvalidOperationException()
+    {
+        HttpResponseWriter writer = new();
+
+        try
+        {
+            writer.Write(new byte[MaxBodyBytes]);
+
+            InvalidOperationException? thrown = null;
+            try
+            {
+                _ = writer.GetSpan();
+            }
+            catch (InvalidOperationException ex)
+            {
+                thrown = ex;
+            }
+
+            Assert.NotNull(thrown);
+            Assert.Equal(MaxBodyBytes, writer.WrittenCount);
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+    }
 }
