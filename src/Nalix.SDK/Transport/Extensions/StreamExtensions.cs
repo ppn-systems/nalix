@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -71,7 +72,9 @@ public static class StreamExtensions
 
         if (!client.IsConnected)
         {
-            await RequestExtensions.AwaitReadyOrThrowAsync(client, options.TimeoutMs, typeof(TResponse).Name, ct).ConfigureAwait(false);
+            // As in RequestAsync: DeadlineMs bounds the wait for a reconnect too, not only TimeoutMs.
+            int waitMs = options.AttemptTimeoutMs(Stopwatch.GetTimestamp());
+            await RequestExtensions.AwaitReadyOrThrowAsync(client, waitMs, typeof(TResponse).Name, ct).ConfigureAwait(false);
         }
 
         // Stamp here — before latching expectedSeqId and before subscribing — rather than letting
