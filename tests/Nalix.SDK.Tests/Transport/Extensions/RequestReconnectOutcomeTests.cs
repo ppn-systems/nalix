@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
@@ -13,6 +14,7 @@ using Nalix.Codec.ProtocolFrames;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Extensions;
+using Nalix.SDK.Tests.TestSupport;
 using Xunit;
 
 namespace Nalix.SDK.Tests.Transport.Extensions;
@@ -73,6 +75,37 @@ public sealed class RequestReconnectOutcomeTests : IDisposable
             () => wait.AsTask().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
 
         session.OpenGate();
+    }
+
+    [Fact]
+    public async Task StreamAsync_WhileReconnecting_StopsWaitingAtTheDeadline()
+    {
+        using GatedReconnectSession session = new(() => new NetworkException("connect refused"));
+        session.RaiseDrop();
+        Assert.True(session.ReconnectSupervisor.IsReconnecting);
+        await session.ConnectEntered.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        TimeSync ping = new();
+        ping.Initialize(ControlType.PING, 1234, PacketFlags.NONE);
+
+        // No per-attempt timeout, only an overall deadline. DeadlineMs covers waiting for a reconnect,
+        // so the stream must stop waiting for the (never finishing) reconnect once the deadline is spent.
+        RequestOptions options = RequestOptions.Default.WithTimeout(0).WithDeadline(200);
+        IAsyncEnumerator<GatedStreamItem> stream = session
+            .StreamAsync<GatedStreamItem>(ping, options, TestContext.Current.CancellationToken)
+            .GetAsyncEnumerator(TestContext.Current.CancellationToken);
+
+        try
+        {
+            Task<bool> next = stream.MoveNextAsync().AsTask();
+            _ = await Assert.ThrowsAsync<NetworkException>(
+                () => next.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            session.OpenGate();
+            await stream.DisposeAsync();
+        }
     }
 
     public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
