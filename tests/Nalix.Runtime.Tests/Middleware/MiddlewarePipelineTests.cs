@@ -447,6 +447,45 @@ public sealed class MiddlewarePipelineTests
         }
     }
 
+    [Fact]
+    public async Task ExecuteAsync_ContinueOnErrorAndLaterStageFailsSynchronously_DoesNotBlameInboundMiddleware()
+    {
+        List<string> log = [];
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
+        pipeline.Use(new ContinueInboundMiddleware(log));
+        pipeline.Use(new SyncThrowingOutboundMiddleware());
+        pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) =>
+        {
+            log.Add("Error:" + type.Name);
+            if (type == typeof(SyncThrowingOutboundMiddleware))
+            {
+                throw new InvalidOperationException("error-handler-boom");
+            }
+        });
+
+        // Everything here completes synchronously, so the failure leaves the outbound stage as a synchronous throw.
+        Func<Task> act = async () => await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
+
+        _ = await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("error-handler-boom");
+        log.Should().Equal("Inbound", "Error:" + nameof(SyncThrowingOutboundMiddleware));
+        foreach (PerMiddlewareMetrics m in pipeline.MiddlewareMetrics)
+        {
+            if (m.MiddlewareType == typeof(ContinueInboundMiddleware))
+            {
+                m.TotalErrors.Should().Be(0, "the inbound middleware only passed the later failure along");
+            }
+        }
+    }
+
+    [MiddlewareOrder(10)]
+    [MiddlewareStage(MiddlewareStage.Outbound)]
+    private sealed class SyncThrowingOutboundMiddleware : IPacketMiddleware<IPacket>
+    {
+        public ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+            => throw new InvalidOperationException("outbound-boom");
+    }
+
     [MiddlewareOrder(100)]
     [MiddlewareStage(MiddlewareStage.Inbound)]
     private sealed class CancellationProbeMiddleware(List<string> log) : IPacketMiddleware<IPacket>
