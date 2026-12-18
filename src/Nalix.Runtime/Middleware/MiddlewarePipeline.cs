@@ -484,6 +484,11 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         // failing middleware already called next, so the rest of the chain is not run a second time.
         private long _stepEntries;
 
+        // The failure that came out of the end of the current stage (the handler, or the stage after it).
+        // continueOnError only covers a middleware's own failure: a middleware that just passes this one
+        // along must neither swallow it nor be blamed for it.
+        private Exception? _downstreamFailure;
+
         // The step delegates are bound to this instance and index only, so they are kept across rents.
         [SkipClean]
         private Func<CancellationToken, ValueTask>[] _steps = [];
@@ -528,6 +533,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             _context = null;
             _final = null;
             _stepEntries = 0;
+            _downstreamFailure = null;
             _startToken = default;
             _rootCt = default;
             _flowToken = default;
@@ -589,13 +595,26 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             if ((uint)index >= (uint)_middlewares.Length)
             {
                 // Last step in current stage
-                if (_currentStage == PipelineStage.Mid)
+                ValueTask tail;
+                try
                 {
-                    Func<CancellationToken, ValueTask>? final = _final;
-                    return final is null ? ValueTask.CompletedTask : final(token);
+                    if (_currentStage == PipelineStage.Mid)
+                    {
+                        Func<CancellationToken, ValueTask>? final = _final;
+                        tail = final is null ? ValueTask.CompletedTask : final(token);
+                    }
+                    else
+                    {
+                        tail = this.TRANSITION_ASYNC(token);
+                    }
+                }
+                catch (Exception ex) when (_continueOnError && ExceptionClassifier.IsNonFatal(ex))
+                {
+                    _downstreamFailure = ex;
+                    throw;
                 }
 
-                return this.TRANSITION_ASYNC(token);
+                return tail.IsCompletedSuccessfully || !_continueOnError ? tail : MARK_DOWNSTREAM_FAILURE_ASYNC(this, tail);
             }
 
             PacketContext<TPacket>? context = _context;
@@ -634,6 +653,12 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
+                if (_continueOnError && ReferenceEquals(ex, _downstreamFailure))
+                {
+                    // Not this middleware's failure: it only passed on what the handler or a later stage threw.
+                    return ValueTask.FromException(ex);
+                }
+
                 if (_snapshot is not null)
                 {
                     _ = Interlocked.Increment(ref _snapshot.Metrics[entry.MetricIndex]._totalErrors);
@@ -814,8 +839,10 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                     UPDATE_MAX_TICKS(ref runner._snapshot.Metrics[entry.MetricIndex]._maxExecutionTicks, elapsed);
                 }
             }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex) && !ReferenceEquals(ex, runner._downstreamFailure))
             {
+                // A failure that only passed through this middleware from the handler or a later stage is
+                // not filtered here and keeps propagating, so callers (e.g. TimeoutMiddleware) can see it.
                 if (runner._snapshot is not null)
                 {
                     _ = Interlocked.Increment(ref runner._snapshot.Metrics[entry.MetricIndex]._totalErrors);
@@ -829,6 +856,19 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                 {
                     await next(token).ConfigureAwait(false);
                 }
+            }
+        }
+
+        private static async ValueTask MARK_DOWNSTREAM_FAILURE_ASYNC(PooledPipelineContext runner, ValueTask pending)
+        {
+            try
+            {
+                await pending.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                runner._downstreamFailure = ex;
+                throw;
             }
         }
 

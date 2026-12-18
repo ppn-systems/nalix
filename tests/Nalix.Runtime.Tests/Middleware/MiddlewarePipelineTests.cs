@@ -400,6 +400,70 @@ public sealed class MiddlewarePipelineTests
         }
     }
 
+    [Fact]
+    public async Task ExecuteAsync_ContinueOnErrorAndHandlerIsCancelled_PropagatesCancellationWithoutBlamingMiddleware()
+    {
+        List<string> log = [];
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
+        pipeline.Use(new CancellationProbeMiddleware(log));
+        pipeline.Use(new AsyncYieldingMiddleware(log));
+        pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
+
+        using CancellationTokenSource cts = new();
+        PacketHandler<IPacket> handler = CreateHandler(_ =>
+        {
+            cts.Cancel();
+            throw new OperationCanceledException(cts.Token);
+        });
+
+        await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, cts.Token);
+
+        log.Should().Equal("Async1", "Cancelled");
+        pipeline.Metrics.TotalErrors.Should().Be(0, "a cancelled handler is not a middleware failure");
+        foreach (PerMiddlewareMetrics m in pipeline.MiddlewareMetrics)
+        {
+            m.TotalErrors.Should().Be(0, $"{m.MiddlewareType.Name} only passed the cancellation along");
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ContinueOnErrorAndHandlerFails_PropagatesHandlerFailureWithoutBlamingMiddleware()
+    {
+        List<string> log = [];
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
+        pipeline.Use(new AsyncYieldingMiddleware(log));
+        pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
+        PacketHandler<IPacket> handler = CreateHandler(_ => throw new InvalidOperationException("handler-boom"));
+
+        Func<Task> act = async () => await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
+
+        _ = await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("handler-boom");
+        log.Should().Equal("Async1");
+        foreach (PerMiddlewareMetrics m in pipeline.MiddlewareMetrics)
+        {
+            m.TotalErrors.Should().Be(0, $"{m.MiddlewareType.Name} only passed the handler failure along");
+        }
+    }
+
+    [MiddlewareOrder(100)]
+    [MiddlewareStage(MiddlewareStage.Inbound)]
+    private sealed class CancellationProbeMiddleware(List<string> log) : IPacketMiddleware<IPacket>
+    {
+        public async ValueTask InvokeAsync(IPacketContext<IPacket> context, Func<CancellationToken, ValueTask> next)
+        {
+            try
+            {
+                await next(context.CancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                log.Add("Cancelled");
+            }
+        }
+    }
+
     [MiddlewareOrder(150)]
     [MiddlewareStage(MiddlewareStage.Inbound)]
     private sealed class AsyncYieldingMiddleware(List<string> log) : IPacketMiddleware<IPacket>
