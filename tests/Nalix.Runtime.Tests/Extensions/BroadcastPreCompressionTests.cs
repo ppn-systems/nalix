@@ -128,6 +128,40 @@ public sealed class BroadcastPreCompressionTests
         AssertRaw(hub, AboveMaxDecompressedPayloadSize);
     }
 
+    [Fact]
+    public async Task BroadcastAsync_WithAnIncompressiblePacket_HandsTheRawFrameToTheHub()
+    {
+        RecordingBroadcaster hub = new();
+
+        await hub.BroadcastAsync(new IncompressiblePacket(), enableEncrypt: false);
+
+        AssertRaw(hub, PayloadSize);
+        Assert.False(hub.EnableCompress);
+    }
+
+    [Fact]
+    public async Task MulticastAsync_WithAnIncompressiblePacket_HandsTheRawFrameToTheHub()
+    {
+        RecordingBroadcaster hub = new();
+
+        await hub.MulticastAsync(new EmptyGroups(), "room", new IncompressiblePacket(), enableEncrypt: false);
+
+        AssertRaw(hub, PayloadSize);
+        Assert.False(hub.EnableCompress);
+    }
+
+    [Fact]
+    public async Task MulticastExceptAsync_WithAnIncompressiblePacket_HandsTheRawFrameToTheHub()
+    {
+        RecordingBroadcaster hub = new();
+        using FakeConnection excluded = new();
+
+        await hub.MulticastExceptAsync(new EmptyGroups(), "room", excluded, new IncompressiblePacket(), enableEncrypt: false);
+
+        AssertRaw(hub, PayloadSize);
+        Assert.False(hub.EnableCompress);
+    }
+
     private static async Task WithReducedMaxDecompressedSize(Func<Task> send)
     {
         CompressionOptions options = ConfigurationManager.Instance.Get<CompressionOptions>();
@@ -172,12 +206,45 @@ public sealed class BroadcastPreCompressionTests
         }
     }
 
+    /// <summary>A packet whose payload is random bytes, so LZ4 output is larger than the input.</summary>
+    private sealed class IncompressiblePacket : IPacket
+    {
+        private static readonly byte[] s_payload = CreatePayload();
+
+        public int Length => PacketConstants.HeaderSize + PayloadSize;
+
+        public PacketHeader Header { get; set; }
+
+        public byte[] Serialize()
+        {
+            byte[] buffer = new byte[this.Length];
+            _ = this.Serialize(buffer);
+            return buffer;
+        }
+
+        public int Serialize(Span<byte> buffer)
+        {
+            buffer[..PacketConstants.HeaderSize].Clear();
+            s_payload.CopyTo(buffer[PacketConstants.HeaderSize..]);
+            return this.Length;
+        }
+
+        private static byte[] CreatePayload()
+        {
+            byte[] payload = new byte[PayloadSize];
+            new Random(1234).NextBytes(payload);
+            return payload;
+        }
+    }
+
     /// <summary>Records the length of the frame the extension method passes on; it has no connections.</summary>
     private sealed class RecordingBroadcaster : IConnectionBroadcaster
     {
         public int Calls { get; private set; }
 
         public int FrameLength { get; private set; }
+
+        public bool EnableCompress { get; private set; }
 
         public Task BroadcastAsync<TState, TSender>(TState state, TSender sender, CancellationToken cancellationToken = default)
             where TSender : struct, IConnectionSender<TState> => this.Record(state);
@@ -202,6 +269,7 @@ public sealed class BroadcastPreCompressionTests
             IBufferLease frame = (IBufferLease)typeof(TState).GetField("RawLease")!.GetValue(state)!;
             this.Calls++;
             this.FrameLength = frame.Length;
+            this.EnableCompress = (bool)typeof(TState).GetField("EnableCompress")!.GetValue(state)!;
             return Task.CompletedTask;
         }
     }

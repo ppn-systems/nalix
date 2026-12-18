@@ -52,10 +52,7 @@ public static partial class ConnectionExtensions
             // larger payloads are sent uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
             if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= MaxPreCompressPayloadSize)
             {
-                IBufferLease temp = FrameCompression.CompressFrame(rawLease.AsRef());
-                rawLease.Dispose();
-                rawLease = (BufferLease)temp;
-                rawLease.ZeroOnDispose = enableEncrypt; // [SECURITY] compressed plaintext
+                PreCompress(ref rawLease, payloadSize, enableEncrypt);
                 enableCompress = false;
             }
 
@@ -111,10 +108,7 @@ public static partial class ConnectionExtensions
             // larger payloads are sent uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
             if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= MaxPreCompressPayloadSize)
             {
-                IBufferLease temp = FrameCompression.CompressFrame(rawLease.AsRef());
-                rawLease.Dispose();
-                rawLease = (BufferLease)temp;
-                rawLease.ZeroOnDispose = enableEncrypt; // [SECURITY] compressed plaintext
+                PreCompress(ref rawLease, payloadSize, enableEncrypt);
                 enableCompress = false;
             }
 
@@ -173,10 +167,7 @@ public static partial class ConnectionExtensions
             // larger payloads are sent uncompressed, as FramePipeline.ProcessOutbound does for a unicast send.
             if (enableCompress && payloadSize >= minSizeToCompress && payloadSize <= MaxPreCompressPayloadSize)
             {
-                IBufferLease temp = FrameCompression.CompressFrame(rawLease.AsRef());
-                rawLease.Dispose();
-                rawLease = (BufferLease)temp;
-                rawLease.ZeroOnDispose = enableEncrypt; // [SECURITY] compressed plaintext
+                PreCompress(ref rawLease, payloadSize, enableEncrypt);
                 enableCompress = false;
             }
 
@@ -196,9 +187,33 @@ public static partial class ConnectionExtensions
         }
     }
 
+    /// <summary>
+    /// Compresses the broadcast frame once for every receiver, keeping the raw frame when LZ4 does not save
+    /// at least 1/8 of the payload, the same rule <c>FramePipeline.ProcessOutbound</c> applies to a unicast send.
+    /// Either way the per-connection pipeline does not try again: the result would be the same for every connection.
+    /// </summary>
+    private static void PreCompress(ref BufferLease rawLease, int payloadSize, bool enableEncrypt)
+    {
+        IBufferLease compressed = FrameCompression.CompressFrame(rawLease.AsRef());
+        int compressedPayloadSize = compressed.Length - PacketConstants.HeaderSize;
+        if (compressedPayloadSize > payloadSize - (payloadSize >> MinGainShift))
+        {
+            // Incompressible payload: send it raw. The receiver skips decompression too.
+            compressed.Dispose();
+            return;
+        }
+
+        rawLease.Dispose();
+        rawLease = (BufferLease)compressed;
+        rawLease.ZeroOnDispose = enableEncrypt; // [SECURITY] compressed plaintext
+    }
+
     #region Options
 
     private static readonly CompressionOptions s_options = ConfigurationManager.Instance.Get<CompressionOptions>();
+
+    /// <summary>A compressed broadcast must be at least 1/2^3 (12.5 %) smaller than the raw payload, as for a unicast send.</summary>
+    private const int MinGainShift = 3;
 
     /// <summary>
     /// Gets the largest payload a broadcast may pre-compress: the largest one a receiver with the same options will
