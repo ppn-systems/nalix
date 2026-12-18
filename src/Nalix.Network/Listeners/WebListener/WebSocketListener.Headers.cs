@@ -131,11 +131,15 @@ public abstract partial class WebSocketListenerBase
         }
     }
 
+    // The longest IPv6 text is 45 characters (an expanded IPv4-mapped address). A bracketed entry with a source port
+    // ("[...]:65535") adds 8, so a limit of 45 rejected valid entries such as an eight-group address with a port.
+    private const int MaxHeaderAddressLength = 45 + 8;
+
     private static bool TryParseHeaderAddress(ReadOnlySpan<byte> value, out IPAddress address)
     {
         address = IPAddress.None;
         value = TrimAsciiSpace(value);
-        if (value.IsEmpty || value.Length > 45)
+        if (value.IsEmpty || value.Length > MaxHeaderAddressLength)
         {
             return false;
         }
