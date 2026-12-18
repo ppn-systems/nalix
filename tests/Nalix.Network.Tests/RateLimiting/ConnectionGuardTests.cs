@@ -642,6 +642,58 @@ public sealed class ConnectionGuardTests
     }
 
     [Fact]
+    public void TryAccept_WhenTrustedProxyClosesAllConnections_KeepsAttemptWindow()
+    {
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        TrustedProxyOptions proxyOptions = proxyScope.Options;
+        proxyOptions.StoreFileName = $"trusted_proxies_test_{Guid.NewGuid():N}.txt";
+        proxyOptions.MaxTrustedProxies = 10;
+        proxyOptions.MaxConnectionsPerTrustedProxy = 20;
+        proxyOptions.MaxAttemptsPerTrustedProxyWindow = 30;
+
+        string path = System.IO.Path.Combine(Nalix.Environment.IO.Directories.ConfigurationDirectory, proxyOptions.StoreFileName);
+        string? dir = System.IO.Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir) && !System.IO.Directory.Exists(dir))
+        {
+            System.IO.Directory.CreateDirectory(dir);
+        }
+
+        System.IO.File.WriteAllLines(path, new[] { "192.168.78.5" });
+
+        try
+        {
+            ConnectionQuotaOptions quotaOptions = new()
+            {
+                MaxConnectionsPerWindow = 10,
+                MaxConnectionsPerSubnet = 100,
+                MaxSubnetConnectionsPerWindow = 1000,
+                MinConnectionIntervalMs = 0,
+                ConnectionRateWindow = TimeSpan.FromMinutes(10)
+            };
+            using ConnectionGuard guard = new(quotaOptions);
+
+            IPEndPoint trustedProxy = new(IPAddress.Parse("192.168.78.5"), 443);
+
+            // Short connections, one at a time: each close leaves the proxy with zero connections.
+            for (int i = 0; i < 30; i++)
+            {
+                guard.TryAccept(trustedProxy).Should().BeTrue($"attempt {i + 1} is within MaxAttemptsPerTrustedProxyWindow");
+                guard.Release(trustedProxy);
+            }
+
+            guard.TryAccept(trustedProxy).Should().BeFalse(
+                "the 31st attempt in the window exceeds MaxAttemptsPerTrustedProxyWindow = 30, however often the proxy went idle");
+        }
+        finally
+        {
+            if (System.IO.File.Exists(path))
+            {
+                System.IO.File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
     public void CurrentDifficulty_WhenAdaptiveModeEnabled_ScalesBasedOnEwmaRate()
     {
         ConnectionQuotaOptions options = new()
