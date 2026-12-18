@@ -854,10 +854,18 @@ public sealed partial class ConnectionGuard
                 heldSubnetSlot = true;
             }
 
+            // LastConnectionTime is also the day the daily count belongs to. When a connection from an earlier
+            // day closes today, that count is not today's, so start today's at zero; otherwise the next accept
+            // today would add to yesterday's total.
+            TimeSpan offset = _config.DailyResetTimeOffset;
+            bool countIsFromEarlierDay = entry.Info.LastConnectionTime != default
+                && (entry.Info.LastConnectionTime + offset).Date != (now + offset).Date;
+
             entry.Info = entry.Info with
             {
                 CurrentConnections = newCount,
-                LastConnectionTime = now
+                LastConnectionTime = now,
+                TotalConnectionsToday = countIsFromEarlierDay ? 0 : entry.Info.TotalConnectionsToday
             };
 
             // Clear queue if no connections and queue is large. Not for a trusted proxy: it is never banned, so its
