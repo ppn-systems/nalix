@@ -41,17 +41,7 @@ public abstract partial class TcpListenerBase
 
         try
         {
-            _protocol.OnAccept(connection, _cancellationToken);
-
-            if (!connection.IsDisposed)
-            {
-                _hub.RegisterConnection(connection);
-                this.Metrics.RECORD_ACCEPTED();
-            }
-            else
-            {
-                this.Metrics.RECORD_REJECTED();
-            }
+            this.AcceptIntoHub(connection);
 
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Trace))
             {
@@ -66,8 +56,8 @@ public abstract partial class TcpListenerBase
             }
 
             // Disconnect the connection immediately if an error occurs -> prevent resource leaks.
-            // WHY Disconnect here: If OnAccept throws an error, the connection has not been registered to any
-            // managed list -> you must close it manually here; no one else can do it.
+            // WHY Disconnect here: AcceptIntoHub has already taken the connection back out of the hub when
+            // OnAccept threw, so it is in no managed list -> you must close it manually here; no one else can do it.
             connection.Dispose();
         }
     }
@@ -720,17 +710,40 @@ public abstract partial class TcpListenerBase
     /// Must not be <see langword="null"/>.
     /// </param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    protected void DoAccept(IConnection connection)
-    {
-        _protocol.OnAccept(connection, _cancellationToken);
+    protected void DoAccept(IConnection connection) => this.AcceptIntoHub(connection);
 
-        if (connection != null && !connection.IsDisposed)
+    /// <summary>
+    /// Registers <paramref name="connection"/> in the hub, then lets the protocol accept it.
+    /// </summary>
+    /// <remarks>
+    /// The hub must know the connection before <c>OnAccept</c> starts receiving: once receiving starts, a packet
+    /// can already be in a handler, and a graceful shutdown that looks for in-flight packets in the hub would
+    /// otherwise miss it and close the socket before the handler replies. A connection that <c>OnAccept</c>
+    /// rejects or fails on is taken back out of the hub.
+    /// </remarks>
+    private void AcceptIntoHub(IConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        _hub.RegisterConnection(connection);
+
+        try
         {
-            _hub.RegisterConnection(connection);
+            _protocol.OnAccept(connection, _cancellationToken);
+        }
+        catch
+        {
+            _hub.UnregisterConnection(connection);
+            throw;
+        }
+
+        if (!connection.IsDisposed)
+        {
             this.Metrics.RECORD_ACCEPTED();
         }
         else
         {
+            _hub.UnregisterConnection(connection);
             this.Metrics.RECORD_REJECTED();
         }
     }
