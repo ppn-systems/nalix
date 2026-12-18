@@ -797,7 +797,40 @@ public sealed partial class ConnectionGuard
     /// <param name="key"></param>
     /// <param name="now"></param>
     private bool TRY_RELEASE_CONNECTION_SLOT(SocketEndpoint key, DateTime now)
+        => this.TRY_RELEASE_CONNECTION_SLOT(key, now, releaseSubnetSlot: false, out _);
+
+    /// <summary>
+    /// Records that a connection of <paramref name="key"/> took a subnet slot, so that closing it gives the slot
+    /// back even if the endpoint has since become a trusted proxy (and the other way round).
+    /// </summary>
+    private void MARK_SUBNET_SLOT_HELD(SocketEndpoint key)
     {
+        if (!_map.TryGetValue(key, out ConnectionLimitEntry? entry) || entry is null)
+        {
+            return;
+        }
+
+        bool lockTaken = false;
+        try
+        {
+            entry.SpinLock.Enter(ref lockTaken);
+            if (!entry.IsRemoved)
+            {
+                entry.SubnetSlotsHeld++;
+            }
+        }
+        finally
+        {
+            if (lockTaken)
+            {
+                entry.SpinLock.Exit();
+            }
+        }
+    }
+
+    private bool TRY_RELEASE_CONNECTION_SLOT(SocketEndpoint key, DateTime now, bool releaseSubnetSlot, out bool heldSubnetSlot)
+    {
+        heldSubnetSlot = false;
         if (!_map.TryGetValue(key, out ConnectionLimitEntry? entry) || entry is null)
         {
             return false;
@@ -814,6 +847,12 @@ public sealed partial class ConnectionGuard
 
             // Decrement with underflow protection
             int newCount = Math.Max(0, entry.Info.CurrentConnections - 1);
+
+            if (releaseSubnetSlot && entry.SubnetSlotsHeld > 0)
+            {
+                entry.SubnetSlotsHeld--;
+                heldSubnetSlot = true;
+            }
 
             entry.Info = entry.Info with
             {

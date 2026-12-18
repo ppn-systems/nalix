@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.IO;
 using System.Net;
 using FluentAssertions;
 using Nalix.Abstractions.Networking;
@@ -639,6 +640,118 @@ public sealed class ConnectionGuardTests
                 System.IO.File.Delete(path);
             }
         }
+    }
+
+    [Fact]
+    public void Release_WhenPeerBecomesTrustedProxyWhileConnected_FreesTheSubnetSlotsItTook()
+    {
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        TrustedProxyOptions proxyOptions = proxyScope.Options;
+        proxyOptions.StoreFileName = $"trusted_proxies_test_{Guid.NewGuid():N}.txt";
+        proxyOptions.MaxTrustedProxies = 10;
+        proxyOptions.MaxConnectionsPerTrustedProxy = 20;
+        proxyOptions.MaxAttemptsPerTrustedProxyWindow = 1000;
+
+        string path = WriteTrustedProxies(proxyOptions.StoreFileName, "10.0.0.1");
+        try
+        {
+            ConnectionQuotaOptions quotaOptions = new()
+            {
+                MaxConnectionsPerSubnet = 2,
+                MaxSubnetConnectionsPerWindow = 100,
+                ConnectionRateWindow = TimeSpan.FromMinutes(10)
+            };
+            using ConnectionGuard guard = new(quotaOptions);
+
+            IPEndPoint peer = new(IPAddress.Parse("192.168.78.5"), 443);
+            guard.TryAccept(peer).Should().BeTrue();
+            guard.TryAccept(peer).Should().BeTrue();
+
+            // The operator adds the peer to the trusted proxy list while both connections are still open.
+            _ = WriteTrustedProxies(proxyOptions.StoreFileName, "10.0.0.1", "192.168.78.5");
+            ReloadAccessList(guard);
+
+            guard.Release(peer);
+            guard.Release(peer);
+
+            // Both connections took a subnet slot when accepted, so closing them must give both back.
+            guard.TryAccept(new IPEndPoint(IPAddress.Parse("192.168.78.6"), 443))
+                 .Should().BeTrue("the peer's connections are closed, so the /24 holds no connections");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Release_WhenTrustedProxyIsRemovedWhileConnected_DoesNotFreeNeighbourSubnetSlots()
+    {
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        TrustedProxyOptions proxyOptions = proxyScope.Options;
+        proxyOptions.StoreFileName = $"trusted_proxies_test_{Guid.NewGuid():N}.txt";
+        proxyOptions.MaxTrustedProxies = 10;
+        proxyOptions.MaxConnectionsPerTrustedProxy = 20;
+        proxyOptions.MaxAttemptsPerTrustedProxyWindow = 1000;
+
+        string path = WriteTrustedProxies(proxyOptions.StoreFileName, "192.168.79.5");
+        try
+        {
+            ConnectionQuotaOptions quotaOptions = new()
+            {
+                MaxConnectionsPerSubnet = 2,
+                MaxSubnetConnectionsPerWindow = 100,
+                ConnectionRateWindow = TimeSpan.FromMinutes(10)
+            };
+            using ConnectionGuard guard = new(quotaOptions);
+
+            IPEndPoint proxy = new(IPAddress.Parse("192.168.79.5"), 443);
+            for (int i = 0; i < 5; i++)
+            {
+                guard.TryAccept(proxy).Should().BeTrue();
+            }
+
+            guard.TryAccept(new IPEndPoint(IPAddress.Parse("192.168.79.6"), 443)).Should().BeTrue();
+            guard.TryAccept(new IPEndPoint(IPAddress.Parse("192.168.79.7"), 443)).Should().BeTrue();
+
+            // The operator removes the proxy from the trusted list while its connections are still open.
+            _ = WriteTrustedProxies(proxyOptions.StoreFileName, "10.0.0.1");
+            ReloadAccessList(guard);
+
+            for (int i = 0; i < 5; i++)
+            {
+                guard.Release(proxy);
+            }
+
+            // The proxy's connections never took subnet slots, so closing them must not free the neighbours' slots.
+            guard.TryAccept(new IPEndPoint(IPAddress.Parse("192.168.79.8"), 443))
+                 .Should().BeFalse("two ordinary peers still hold the subnet's MaxConnectionsPerSubnet = 2");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static string WriteTrustedProxies(string fileName, params string[] entries)
+    {
+        string path = Path.Combine(Nalix.Environment.IO.Directories.ConfigurationDirectory, fileName);
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            _ = Directory.CreateDirectory(dir);
+        }
+
+        File.WriteAllLines(path, entries);
+        return path;
+    }
+
+    private static void ReloadAccessList(ConnectionGuard guard)
+    {
+        object accessList = typeof(ConnectionGuard)
+            .GetField("_accessList", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(guard)!;
+        _ = accessList.GetType().GetMethod("Reload")!.Invoke(accessList, null);
     }
 
     [Fact]
