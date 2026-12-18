@@ -175,4 +175,30 @@ public sealed class ConnectionGuardBanDecayTests
         MapContains(guard, ip).Should().BeFalse(
             "an idle entry whose ban tiers have fully decayed must be removed so memory stays bounded");
     }
+
+    /// <summary>
+    /// A connection opened yesterday and closed today must not carry yesterday's daily count into today:
+    /// the next connection today is the first of the day.
+    /// </summary>
+    [Fact]
+    public void TryAccept_AfterConnectionFromYesterdayClosesToday_StartsTodaysCountAtOne()
+    {
+        using ConnectionGuard guard = new(PermissiveQuota());
+        IPAddress ip = GetUniqueIp();
+        IPEndPoint endpoint = new(ip, 40000);
+
+        guard.TryAccept(endpoint).Should().BeTrue();
+
+        // Make the open connection look like the fifth one accepted yesterday.
+        object entry = GetEntry(guard, ip)!;
+        Type infoType = s_entryType.GetField("Info", AnyInstance)!.FieldType;
+        SetField(entry, "Info", Activator.CreateInstance(infoType, 1, DateTime.UtcNow.AddDays(-1), 5)!);
+
+        guard.Release(endpoint);
+        guard.TryAccept(endpoint).Should().BeTrue();
+
+        object info = s_entryType.GetField("Info", AnyInstance)!.GetValue(GetEntry(guard, ip)!)!;
+        int today = (int)infoType.GetProperty("TotalConnectionsToday")!.GetValue(info)!;
+        today.Should().Be(1);
+    }
 }
