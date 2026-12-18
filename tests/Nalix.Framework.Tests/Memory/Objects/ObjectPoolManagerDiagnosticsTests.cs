@@ -81,6 +81,41 @@ public sealed class ObjectPoolManagerDiagnosticsTests
     }
 
     [Fact]
+    public void ResetMetrics_AfterCreatingAndClearingObjects_ZeroesTheReportTotals()
+    {
+        ObjectPoolOptions config = new() { EnableObjectTrimming = false, DefaultPreallocate = 0 };
+        using ObjectPoolManager manager = new(config);
+
+        TestPoolable first = manager.Get<TestPoolable>();
+        TestPoolable second = manager.Get<TestPoolable>();
+        manager.Return(first);
+        manager.Return(second);
+        Assert.True(manager.ClearPool<TestPoolable>() > 0);
+
+        (long created, long disposed) = ReadReportTotals(manager);
+        Assert.True(created > 0);
+        Assert.True(disposed > 0);
+
+        manager.ResetMetrics();
+
+        // The per-type counters go back to zero, so the manager-wide totals in the report do too.
+        Assert.Equal((0L, 0L), ReadReportTotals(manager));
+        Assert.Equal(0L, (long)manager.GetTypeInfo<TestPoolable>()["TotalCreated"]);
+    }
+
+    private static (long Created, long Disposed) ReadReportTotals(ObjectPoolManager manager)
+    {
+        using System.IO.MemoryStream ms = new();
+        using (System.Text.Json.Utf8JsonWriter writer = new(ms))
+        {
+            manager.WriteReportData(writer);
+        }
+
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(ms.ToArray());
+        return (doc.RootElement.GetProperty("TotalCreated").GetInt64(), doc.RootElement.GetProperty("TotalDisposed").GetInt64());
+    }
+
+    [Fact]
     public void GetTypeInfo_WhenNothingReturnedYet_ReportsZeroAverageLifetime()
     {
         ObjectPoolOptions config = new() { EnableDiagnostics = true, EnableObjectTrimming = false };
