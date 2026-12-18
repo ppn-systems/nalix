@@ -39,6 +39,27 @@ public sealed class HistoryRecorderTests : IDisposable
     }
 
     [Fact]
+    public void Sample_WhenOneFullCollectionRunsBetweenSamples_CountsItOnce()
+    {
+        using HistoryRecorder recorder = _directory.CreateRecorder();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        int before = GC.CollectionCount(0);
+        recorder.Sample(now);
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+        recorder.Sample(now + 1_000);
+        int collections = GC.CollectionCount(0) - before;
+
+        using BufferLease lease = HistoryQuery.Series(recorder, now, now + 1_999, 1, ["Process.GcPerSecond"]);
+        using JsonDocument json = JsonDocument.Parse(lease.Memory);
+        double rate = json.RootElement.GetProperty("series").GetProperty("Process.GcPerSecond").GetProperty("max")[0].GetDouble();
+
+        // Gen0's count already includes every gen1 and gen2 collection, so one second with a single full GC
+        // (plus whatever ran on its own) is at most that many collections per second, not one per generation.
+        Assert.InRange(rate, 1, collections);
+    }
+
+    [Fact]
     public void Sample_WhenProcessIsNotRecorded_DoesNotRecordGcRate()
     {
         using HistoryRecorder recorder = _directory.CreateRecorder(targets: RuntimeObservationTargets.CONNECTIONS);

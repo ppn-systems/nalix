@@ -240,10 +240,11 @@ internal sealed class HistoryRecorder : IDisposable
         {
             _allocated = value;
         }
-        else if (path.StartsWith("Process.Gen") && path.EndsWith("Collections"))
+        else if (path.SequenceEqual("Process.Gen0Collections"))
         {
-            // NaN until the first GenN collection count of this sample, like the other derived inputs.
-            _collections = double.IsNaN(_collections) ? value : _collections + value;
+            // GC.CollectionCount(0) already counts every collection, since a gen1 or gen2 GC also collects gen0.
+            // Adding the gen1 and gen2 counts on top counted one full GC three times.
+            _collections = value;
         }
         else if (path.SequenceEqual("Buffers.RentCount"))
         {
