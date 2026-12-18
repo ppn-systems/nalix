@@ -821,8 +821,12 @@ public sealed partial class ConnectionGuard
                 LastConnectionTime = now
             };
 
-            // Clear queue if no connections and queue is large
-            if (newCount == 0 && entry.RecentConnectionTimestamps.Count > _config.MaxConnectionsPerWindow * 2)
+            // Clear queue if no connections and queue is large. Not for a trusted proxy: it is never banned, so its
+            // attempt window alone enforces MaxAttemptsPerTrustedProxyWindow, and clearing it whenever the proxy
+            // drops to zero connections would let it open a fresh window at once.
+            if (newCount == 0
+                && entry.RecentConnectionTimestamps.Count > _config.MaxConnectionsPerWindow * 2
+                && !_accessList.IsTrustedProxy(key))
             {
                 entry.RecentConnectionTimestamps.Clear();
 
