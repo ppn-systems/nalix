@@ -46,9 +46,10 @@ internal static class PartitionedRateLimit
         public TokenBucketLimiter.RateLimitPolicy AggregatePolicy { get; }
 
         /// <summary>Releases this connection's bucket. The shared aggregate bucket is left to the stale sweep.</summary>
-#pragma warning disable IDE0060 // Remove unused parameter: required by the EventHandler<IConnectionEventArgs> signature.
+        /// <param name="sender">Unused.</param>
+        /// <param name="args">Unused.</param>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "EventHandler signature.")]
         public void OnConnectionClosed(object? sender, IConnectionEventArgs args) => _ = _limiter.Remove(this.ConnectionKey);
-#pragma warning restore IDE0060
     }
 
     /// <summary>Evaluates an attribute-driven policy for the connection.</summary>
