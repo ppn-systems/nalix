@@ -11,7 +11,10 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
+using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Codec.DataFrames;
+using Nalix.Codec.ProtocolFrames;
+using Nalix.SDK.Options;
 using Nalix.Environment.Extensions;
 
 namespace Nalix.SDK.Transport.Internal;
@@ -24,6 +27,9 @@ internal interface IPendingRequestObserver
 {
     /// <summary>Gets the expected wire opcode for this pending request.</summary>
     ushort OpCode { get; }
+
+    /// <summary>Gets a value indicating whether this request also wants the server's <c>SYSTEM_DIRECTIVE</c> frames.</summary>
+    bool AcceptsDirective { get; }
 
     /// <summary>Invoked synchronously by the session when an inbound frame with matching opcode arrives.</summary>
     void OnMessageReceived([Borrowed] IBufferLease buffer);
@@ -63,6 +69,10 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     // meant for another pending request of the same opcode costs a header read instead of a full deserialization.
     private ushort _expectedSequenceId;
 
+    // Non-zero when a FAIL directive carrying this sequence id rejects the request (opt-in fail-fast).
+    private ushort _rejectSequenceId;
+    private ushort _requestOpCode;
+
     // Fallback delegates used only when the session is a custom/mock ITransportSession that does not
     // participate in TransportSession's direct pending-request table.
     private readonly EventHandler<IBufferLease> _onMessage;
@@ -92,11 +102,14 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     /// <inheritdoc/>
     public ushort OpCode => _opcode;
 
+    /// <inheritdoc/>
+    public bool AcceptsDirective => _rejectSequenceId != 0;
+
     /// <summary>
     /// Rents a pooled instance (or allocates one if the pool is empty) and binds it to
     /// <paramref name="session"/> and <paramref name="predicate"/> for one request.
     /// </summary>
-    internal static PendingRequest<TPkt> Rent(ITransportSession session, Func<TPkt, bool> predicate, ushort expectedSequenceId = 0)
+    internal static PendingRequest<TPkt> Rent(ITransportSession session, Func<TPkt, bool> predicate, ushort expectedSequenceId = 0, ushort rejectSequenceId = 0, ushort requestOpCode = 0)
     {
         if (!s_pool.TryDequeue(out PendingRequest<TPkt>? pending))
         {
@@ -110,6 +123,8 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         pending._predicate = predicate;
         pending._opcode = TPkt.StaticOpCode;
         pending._expectedSequenceId = expectedSequenceId;
+        pending._rejectSequenceId = rejectSequenceId;
+        pending._requestOpCode = requestOpCode;
         pending._subscribed = 0;
         pending._timeoutMs = 0;
         pending._ct = default;
@@ -324,6 +339,11 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         ref readonly PacketHeader header = ref buffer.Span.AsHeaderRef();
         if (header.OpCode != _opcode)
         {
+            if (header.OpCode == Directive.StaticOpCode && _rejectSequenceId != 0)
+            {
+                this.TryReject(buffer, in header, use);
+            }
+
             return;
         }
 
@@ -389,6 +409,57 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Requests.InboundFrameFailed))
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Requests.InboundFrameFailed, new DiagnosticLog("SDK.PendingRequest:OnMessageReceived", $"inbound-frame-failed type={typeof(TPkt).Name} opcode={_opcode}", ex));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Fails this request when <paramref name="buffer"/> is a FAIL directive for its sequence id (and, when the
+    /// directive names an opcode, for the opcode of the request).
+    /// </summary>
+    private void TryReject([Borrowed] IBufferLease buffer, ref readonly PacketHeader header, int use)
+    {
+        if (header.SequenceId != _rejectSequenceId)
+        {
+            return;
+        }
+
+        try
+        {
+            IPacket packet = PacketRegistry.Deserialize(buffer.Span);
+            try
+            {
+                if (packet is not Directive { Type: ControlType.FAIL } directive)
+                {
+                    return;
+                }
+
+                // Arg0 is the denied request's opcode when the sender knows it; 0 means "not stated".
+                if (directive.Arg0 > ushort.MaxValue || (directive.Arg0 != 0 && _requestOpCode != 0 && directive.Arg0 != _requestOpCode))
+                {
+                    return;
+                }
+
+                this.TrySetException(
+                    new RequestRejectedException(
+                        directive.Reason, directive.Action, (ushort)directive.Arg0, header.SequenceId,
+                        directive.Arg1 == 0 ? null : TimeSpan.FromMilliseconds(directive.Arg1),
+                        directive.Arg2),
+                    use);
+            }
+            finally
+            {
+                if (packet is IDisposable disposable)
+                {
+                    disposable.Dispose();
+                }
+            }
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Requests.InboundFrameFailed))
+            {
+                DiagnosticsEvents.Write(DiagnosticsEvents.Requests.InboundFrameFailed, new DiagnosticLog("SDK.PendingRequest:TryReject", $"inbound-directive-failed type={typeof(TPkt).Name}", ex));
             }
         }
     }

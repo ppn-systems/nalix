@@ -162,7 +162,7 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
             for (int i = 0; i < slots.Length; i++)
             {
                 Internal.IPendingRequestObserver? obs = slots[i];
-                if (obs is null || obs.OpCode != opCode)
+                if (obs is null || (obs.OpCode != opCode && !(obs.AcceptsDirective && opCode == Codec.ProtocolFrames.Directive.StaticOpCode)))
                 {
                     continue;
                 }

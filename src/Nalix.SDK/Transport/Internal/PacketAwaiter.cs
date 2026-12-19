@@ -27,17 +27,20 @@ internal static class PacketAwaiter
     /// <param name="sendAsync"></param>
     /// <param name="ct"></param>
     /// <param name="expectedSequenceId">When non-zero, frames whose header carries another SequenceId are skipped before deserialization.</param>
+    /// <param name="failOnDirective">When <see langword="true"/>, a FAIL directive for the request's sequence id fails the wait with <see cref="Nalix.SDK.Options.RequestRejectedException"/>.</param>
+    /// <param name="rejectSequenceId">The sequence id a rejecting directive must carry (delegate overload only; the request overload reads it from the stamped request).</param>
+    /// <param name="requestOpCode">The opcode a rejecting directive may name in <c>Arg0</c> (delegate overload only).</param>
     /// <exception cref="ArgumentOutOfRangeException"></exception>
     /// <exception cref="TimeoutException"></exception>
     /// <exception cref="OperationCanceledException"></exception>
     public static ValueTask<TPkt> AwaitAsync<TPkt>(
         ITransportSession client, Func<TPkt, bool> predicate,
-        int timeoutMs, Func<CancellationToken, Task> sendAsync, CancellationToken ct, ushort expectedSequenceId = 0)
+        int timeoutMs, Func<CancellationToken, Task> sendAsync, CancellationToken ct, ushort expectedSequenceId = 0, bool failOnDirective = false, ushort rejectSequenceId = 0, ushort requestOpCode = 0)
         where TPkt : class, IPacket, IPacketStaticOpcode
     {
         ArgumentNullException.ThrowIfNull(sendAsync);
 
-        return CoreAsync(client, predicate, timeoutMs, request: null, encrypt: null, sendAsync, ct, expectedSequenceId);
+        return CoreAsync(client, predicate, timeoutMs, request: null, encrypt: null, sendAsync, ct, expectedSequenceId, failOnDirective ? rejectSequenceId : (ushort)0, requestOpCode);
     }
 
     /// <summary>
@@ -53,23 +56,25 @@ internal static class PacketAwaiter
     /// <param name="encrypt">Per-send encryption override, or <see langword="null"/> for the session default.</param>
     /// <param name="ct">Cancels the exchange.</param>
     /// <param name="expectedSequenceId">When non-zero, frames whose header carries another SequenceId are skipped before deserialization.</param>
+    /// <param name="failOnDirective">When <see langword="true"/>, a FAIL directive for the request's sequence id fails the wait with <see cref="Nalix.SDK.Options.RequestRejectedException"/>.</param>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="timeoutMs"/> is negative.</exception>
     /// <exception cref="TimeoutException">Thrown when no matching packet arrives in time.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="ct"/> is cancelled.</exception>
     public static ValueTask<TPkt> AwaitAsync<TPkt>(
         ITransportSession client, Func<TPkt, bool> predicate,
-        int timeoutMs, IPacket request, bool? encrypt, CancellationToken ct, ushort expectedSequenceId = 0)
+        int timeoutMs, IPacket request, bool? encrypt, CancellationToken ct, ushort expectedSequenceId = 0, bool failOnDirective = false)
         where TPkt : class, IPacket, IPacketStaticOpcode
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        return CoreAsync(client, predicate, timeoutMs, request, encrypt, sendAsync: null, ct, expectedSequenceId);
+        return CoreAsync(client, predicate, timeoutMs, request, encrypt, sendAsync: null, ct, expectedSequenceId,
+            failOnDirective ? request.Header.SequenceId : (ushort)0, request.Header.OpCode);
     }
 
     [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(System.Runtime.CompilerServices.PoolingAsyncValueTaskMethodBuilder<>))]
     private static async ValueTask<TPkt> CoreAsync<TPkt>(
         ITransportSession client, Func<TPkt, bool> predicate, int timeoutMs,
-        IPacket? request, bool? encrypt, Func<CancellationToken, Task>? sendAsync, CancellationToken ct, ushort expectedSequenceId)
+        IPacket? request, bool? encrypt, Func<CancellationToken, Task>? sendAsync, CancellationToken ct, ushort expectedSequenceId, ushort rejectSequenceId, ushort requestOpCode)
         where TPkt : class, IPacket, IPacketStaticOpcode
     {
         ArgumentNullException.ThrowIfNull(client);
@@ -81,7 +86,7 @@ internal static class PacketAwaiter
         }
 
         bool wasAwaited = false;
-        PendingRequest<TPkt> pending = PendingRequest<TPkt>.Rent(client, predicate, expectedSequenceId);
+        PendingRequest<TPkt> pending = PendingRequest<TPkt>.Rent(client, predicate, expectedSequenceId, rejectSequenceId, requestOpCode);
         pending.Subscribe();
 
         try

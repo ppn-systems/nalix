@@ -18,6 +18,7 @@ dotnet add package Nalix.SDK
 | :--- | :--- | :--- |
 | Transport sessions | Shared client session base and concrete transports | `TransportSession`, `TcpSession`, `WebSocketSession`, `DatagramSession` |
 | Request/response | Correlated typed request matching with timeout support | `RequestAsync<TResponse>`, `RequestOptions` |
+| Fail-fast on server rejection (opt-in) | A FAIL directive (e.g. `RATE_LIMITED`) for a pending request throws instead of waiting out the timeout; optional bounded retry honouring `RetryAfter` | `RequestOptions.FailOnDirective`, `RequestOptions.RetryOnRejection`, `RequestRejectedException` |
 | Handshake and resume | X25519 connection setup and session resumption | `ConnectAsync`, `ConnectWithResumeAsync` |
 | Cipher control | Runtime cipher switching and rotation | `UpdateCipherAsync` |
 | Subscriptions | Typed packet event handlers | `On<TPacket>()`, `OnExact<TPacket>()` |
@@ -43,6 +44,28 @@ MyResponse response = await session.RequestAsync<MyResponse>(
     new MyRequest { Id = 1 },
     RequestOptions.Default.WithTimeout(5_000));
 ```
+
+### Failing fast when the server rejects a request (opt-in)
+
+By default a request the server rate-limits waits for its timeout. Opt in to fail at once:
+
+```csharp
+try
+{
+    MyResponse r = await session.RequestAsync<MyResponse>(
+        request, RequestOptions.Default.WithFailOnDirective());
+}
+catch (RequestRejectedException ex)
+{
+    // ex.Reason (RATE_LIMITED), ex.Action (RETRY), ex.OpCode, ex.RetryAfter (TimeSpan?), ex.Credit
+}
+
+// Idempotent requests only: retry a RETRY-advised rejection, waiting for RetryAfter (capped by MaxRetryAfterMs).
+MyResponse again = await session.RequestAsync<MyResponse>(
+    request, RequestOptions.Default.WithRetry(3).WithRetryDelay(200).WithRetryOnRejection());
+```
+
+`TryRequestAsync` reports `RequestOutcomeKind.Rejected` instead of throwing. The directive is matched by `SequenceId` (and `Arg0` = opcode when stated); it is sent unencrypted by the server and is accepted on encrypted sessions.
 
 ## Subscriptions
 

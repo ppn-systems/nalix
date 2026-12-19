@@ -24,6 +24,9 @@ public enum RequestOutcomeKind
 
     /// <summary>The request failed for another reason (send failure, disconnect mid-wait, etc.).</summary>
     Failed,
+
+    /// <summary>The server rejected the request with a FAIL directive (see <see cref="RequestRejectedException"/>); only with <see cref="RequestOptions.FailOnDirective"/>.</summary>
+    Rejected,
 }
 
 /// <summary>

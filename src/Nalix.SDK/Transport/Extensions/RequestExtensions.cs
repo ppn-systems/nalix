@@ -86,6 +86,10 @@ public static class RequestExtensions
     /// <exception cref="TimeoutException">
     /// No response arrived within the allotted timeout on all attempts.
     /// </exception>
+    /// <exception cref="RequestRejectedException">
+    /// Only with <see cref="RequestOptions.FailOnDirective"/> / <see cref="RequestOptions.RetryOnRejection"/>: the server
+    /// answered with a FAIL directive (for example rate limited) for this request.
+    /// </exception>
     /// <exception cref="OperationCanceledException">
     /// <paramref name="ct"/> was cancelled, or the connection dropped mid-wait.
     /// </exception>
@@ -142,6 +146,7 @@ public static class RequestExtensions
 
             ushort expectedSeqId = request.Header.SequenceId;
             Exception? lastException = null;
+            TimeSpan? retryAfter = null;
             int totalAttempts = options.TotalAttempts;
             // Without a caller predicate the reply is matched by SequenceId on the raw header (see PendingRequest),
             // so no closure is allocated and frames for other pending requests are never deserialized.
@@ -152,7 +157,7 @@ public static class RequestExtensions
             {
                 ct.ThrowIfCancellationRequested();
 
-                if (attempt > 1 && !await options.DelayBeforeRetryAsync(attempt - 1, start, ct).ConfigureAwait(false))
+                if (attempt > 1 && !await options.DelayBeforeRetryAsync(attempt - 1, start, ct, retryAfter).ConfigureAwait(false))
                 {
                     break;
                 }
@@ -185,17 +190,30 @@ public static class RequestExtensions
                         request,
                         options.ResolveEncrypt(client),
                         ct,
-                        matchSequenceId).ConfigureAwait(false);
+                        matchSequenceId,
+                        options.WantsDirective).ConfigureAwait(false);
 
                     SdkTelemetry.CompleteRequest(activity, start, responseType, SdkTelemetry.OutcomeOk, attempts);
                     return result;
                 }
                 catch (TimeoutException tex) when (attempt < totalAttempts)
                 {
-                    // Only TimeoutException is retryable.
+                    // TimeoutException (and, opt-in, a retryable rejection) is retryable.
                     // OperationCanceledException, NetworkException, etc. propagate immediately.
                     lastException = tex;
+                    retryAfter = null;
                 }
+                catch (RequestRejectedException rex) when (options.RetryOnRejection && rex.IsRetryable && attempt < totalAttempts)
+                {
+                    lastException = rex;
+                    retryAfter = rex.RetryAfter ?? TimeSpan.Zero;
+                }
+            }
+
+            if (lastException is RequestRejectedException lastRejection)
+            {
+                // The retry budget (deadline) ran out while the server was still rejecting: report the rejection.
+                throw lastRejection;
             }
 
             throw new TimeoutException(
@@ -271,6 +289,7 @@ public static class RequestExtensions
 
             ushort expectedSeqId = request.Header.SequenceId;
             Exception? lastException = null;
+            TimeSpan? retryAfter = null;
             int totalAttempts = options.TotalAttempts;
             // Without a caller predicate the reply is matched by SequenceId on the raw header (see PendingRequest),
             // so no closure is allocated and frames for other pending requests are never deserialized.
@@ -281,7 +300,7 @@ public static class RequestExtensions
             {
                 ct.ThrowIfCancellationRequested();
 
-                if (attempt > 1 && !await options.DelayBeforeRetryAsync(attempt - 1, start, ct).ConfigureAwait(false))
+                if (attempt > 1 && !await options.DelayBeforeRetryAsync(attempt - 1, start, ct, retryAfter).ConfigureAwait(false))
                 {
                     break;
                 }
@@ -310,13 +329,26 @@ public static class RequestExtensions
                         timeoutMs: attemptTimeoutMs,
                         sendAsync: token => client.SendAsync(request, encrypt: options.ResolveEncrypt(client), token),
                         ct,
-                        matchSequenceId).ConfigureAwait(false);
+                        matchSequenceId,
+                        options.WantsDirective,
+                        expectedSeqId,
+                        request.Header.OpCode).ConfigureAwait(false);
 
                     return DONE(RequestOutcome<TResponse>.Ok(result));
                 }
                 catch (TimeoutException tex) when (attempt < totalAttempts)
                 {
                     lastException = tex;
+                    retryAfter = null;
+                }
+                catch (RequestRejectedException rex) when (options.RetryOnRejection && rex.IsRetryable && attempt < totalAttempts)
+                {
+                    lastException = rex;
+                    retryAfter = rex.RetryAfter ?? TimeSpan.Zero;
+                }
+                catch (RequestRejectedException rex)
+                {
+                    return DONE(RequestOutcome<TResponse>.Fail(RequestOutcomeKind.Rejected, rex));
                 }
                 catch (TimeoutException tex)
                 {
@@ -326,6 +358,11 @@ public static class RequestExtensions
                 {
                     return DONE(RequestOutcome<TResponse>.Fail(RequestOutcomeKind.Failed, nex));
                 }
+            }
+
+            if (lastException is RequestRejectedException lastRejection)
+            {
+                return DONE(RequestOutcome<TResponse>.Fail(RequestOutcomeKind.Rejected, lastRejection));
             }
 
             return DONE(RequestOutcome<TResponse>.Fail(
@@ -350,6 +387,7 @@ public static class RequestExtensions
             {
                 RequestOutcomeKind.Ok => SdkTelemetry.OutcomeOk,
                 RequestOutcomeKind.TimedOut => SdkTelemetry.OutcomeTimeout,
+                RequestOutcomeKind.Rejected => SdkTelemetry.OutcomeRejected,
                 RequestOutcomeKind.NotConnected => SdkTelemetry.OutcomeNotConnected,
                 RequestOutcomeKind.Failed => SdkTelemetry.OutcomeNetworkError,
                 _ => SdkTelemetry.OutcomeError,
