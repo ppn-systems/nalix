@@ -1,1 +1,8 @@
 #nullable enable
+Nalix.Runtime.Options.RateLimitPartition
+Nalix.Runtime.Options.RateLimitPartition.Connection = 1 -> Nalix.Runtime.Options.RateLimitPartition
+Nalix.Runtime.Options.RateLimitPartition.Endpoint = 0 -> Nalix.Runtime.Options.RateLimitPartition
+Nalix.Runtime.Options.TokenBucketOptions.EndpointAggregateMultiplier.get -> int
+Nalix.Runtime.Options.TokenBucketOptions.EndpointAggregateMultiplier.set -> void
+Nalix.Runtime.Options.TokenBucketOptions.Partition.get -> Nalix.Runtime.Options.RateLimitPartition
+Nalix.Runtime.Options.TokenBucketOptions.Partition.set -> void

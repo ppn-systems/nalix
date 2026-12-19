@@ -118,6 +118,20 @@ public sealed partial class TokenBucketOptions : ConfigurationLoader, IValidatab
     [ValueRange(64, 8192)]
     public int MinReportCapacity { get; set; } = 256;
 
+    /// <summary>
+    /// Gets or sets the key that rate-limit buckets are partitioned by.
+    /// </summary>
+    [IniComment("Bucket partition key: Endpoint (default, one bucket per IP address) or Connection (one bucket per connection; use for NAT / shared-IP deployments)")]
+    public RateLimitPartition Partition { get; set; } = RateLimitPartition.Endpoint;
+
+    /// <summary>
+    /// Gets or sets the multiplier applied to the per-endpoint aggregate ceiling when
+    /// <see cref="Partition"/> is <see cref="RateLimitPartition.Connection"/>.
+    /// </summary>
+    [IniComment("Only with Partition=Connection: per-IP aggregate bucket sized at this multiple of each limit; soft throttle only, never a lockout (0 = no aggregate check)")]
+    [ValueRange(0, 1_000_000)]
+    public int EndpointAggregateMultiplier { get; set; }
+
     #endregion Properties
 
     /// <summary>
@@ -145,6 +159,24 @@ public sealed partial class TokenBucketOptions : ConfigurationLoader, IValidatab
         if (this.CapacityTokens * (long)this.TokenScale > long.MaxValue)
         {
             throw new Nalix.Abstractions.Exceptions.ValidationException("CapacityTokens * TokenScale is too large and may overflow Int64. Reduce values.");
+        }
+
+        if (!System.Enum.IsDefined(this.Partition))
+        {
+            throw new Nalix.Abstractions.Exceptions.ValidationException(
+                $"Partition ({(int)this.Partition}) is not a defined RateLimitPartition value.");
+        }
+
+        if (this.EndpointAggregateMultiplier < 0)
+        {
+            throw new Nalix.Abstractions.Exceptions.ValidationException(
+                "EndpointAggregateMultiplier must be >= 0 (0 disables the aggregate check).");
+        }
+
+        if ((double)this.CapacityTokens * this.EndpointAggregateMultiplier * this.TokenScale > long.MaxValue / 2.0)
+        {
+            throw new Nalix.Abstractions.Exceptions.ValidationException(
+                "CapacityTokens * EndpointAggregateMultiplier * TokenScale is too large and may overflow Int64. Reduce values.");
         }
 
         if (this.InitialTokens > this.CapacityTokens)

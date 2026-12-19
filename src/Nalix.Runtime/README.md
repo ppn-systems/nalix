@@ -20,7 +20,7 @@ dotnet add package Nalix.Runtime
 | Dispatching | Shard-aware packet dispatch channels and contexts | `PacketDispatchChannel`, `PacketContext`, `PacketDispatcherBase` |
 | Middleware | Inbound and outbound packet pipeline | `MiddlewarePipeline`, `IPacketMiddleware`, `RateLimitMiddleware`, `TimeoutMiddleware` |
 | Handlers | Built-in handshake, proof-of-work, and session handlers | `HandshakeHandlers`, `ProofOfWorkHandlers`, `SessionHandlers` |
-| Throttling | Token-bucket rate limiting | `TokenBucketLimiter`, `PolicyRateLimiter` |
+| Throttling | Token-bucket rate limiting (per endpoint, or per connection for NAT / shared-IP, see [docs/throttling.md](../../docs/throttling.md)) | `TokenBucketLimiter`, `PolicyRateLimiter` |
 | Sessions | Session services, persistence observers, and in-memory store | `SessionService`, `InMemorySessionStore`, `SessionPersistenceObserver` |
 | Timekeeping | Clock skew and synchronization helpers | `TimeSynchronizer` |
 | Options | Runtime dispatch and throttling configuration | `DispatchOptions`, `TokenBucketOptions`, `SessionStoreOptions` |
