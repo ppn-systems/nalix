@@ -1,1 +1,19 @@
 #nullable enable
+Nalix.SDK.Options.RequestRejectedException
+Nalix.SDK.Options.RequestRejectedException.Action.get -> Nalix.Abstractions.Networking.Protocols.ProtocolAdvice
+Nalix.SDK.Options.RequestRejectedException.Credit.get -> ushort
+Nalix.SDK.Options.RequestRejectedException.IsRetryable.get -> bool
+Nalix.SDK.Options.RequestRejectedException.OpCode.get -> ushort
+Nalix.SDK.Options.RequestRejectedException.Reason.get -> Nalix.Abstractions.Networking.Protocols.ProtocolReason
+Nalix.SDK.Options.RequestRejectedException.RequestRejectedException(Nalix.Abstractions.Networking.Protocols.ProtocolReason reason, Nalix.Abstractions.Networking.Protocols.ProtocolAdvice action, ushort opCode, ushort sequenceId, System.TimeSpan? retryAfter = null, ushort credit = 0) -> void
+Nalix.SDK.Options.RequestRejectedException.RetryAfter.get -> System.TimeSpan?
+Nalix.SDK.Options.RequestRejectedException.SequenceId.get -> ushort
+Nalix.SDK.Options.RequestOptions.FailOnDirective.get -> bool
+Nalix.SDK.Options.RequestOptions.FailOnDirective.init -> void
+Nalix.SDK.Options.RequestOptions.MaxRetryAfterMs.get -> int
+Nalix.SDK.Options.RequestOptions.MaxRetryAfterMs.init -> void
+Nalix.SDK.Options.RequestOptions.RetryOnRejection.get -> bool
+Nalix.SDK.Options.RequestOptions.RetryOnRejection.init -> void
+Nalix.SDK.Options.RequestOptions.WithFailOnDirective(bool enabled = true) -> Nalix.SDK.Options.RequestOptions!
+Nalix.SDK.Options.RequestOptions.WithRetryOnRejection(bool enabled = true) -> Nalix.SDK.Options.RequestOptions!
+Nalix.SDK.Options.RequestOutcomeKind.Rejected = 4 -> Nalix.SDK.Options.RequestOutcomeKind

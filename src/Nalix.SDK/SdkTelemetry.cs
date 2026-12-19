@@ -51,6 +51,7 @@ public static class SdkTelemetry
 
     internal const string OutcomeOk = "ok";
     internal const string OutcomeTimeout = "timeout";
+    internal const string OutcomeRejected = "rejected";
     internal const string OutcomeNotConnected = "not_connected";
     internal const string OutcomeNetworkError = "network_error";
     internal const string OutcomeCanceled = "canceled";
@@ -124,6 +125,7 @@ public static class SdkTelemetry
     internal static string OutcomeOf(Exception error) => error switch
     {
         TimeoutException => OutcomeTimeout,
+        Options.RequestRejectedException => OutcomeRejected,
         OperationCanceledException => OutcomeCanceled,
         NetworkException => OutcomeNetworkError,
         _ => OutcomeError,

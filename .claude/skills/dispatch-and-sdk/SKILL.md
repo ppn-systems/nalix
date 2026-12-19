@@ -42,6 +42,7 @@ Covers server-side `Nalix.Runtime` (`Dispatching/`, `Handlers/`, `Middleware/`, 
 - **`PendingRequest` Pooling & Retries:**
   - `PendingRequest` packs generation + settled state into one 64-bit word updated via CAS so a late timer callback can never time out a re-rented request.
   - Client `RequestAsync` timeout does not cancel server execution; only retry packets marked `[PacketIdempotent]` (`NALIX115`).
+  - **Server rejection (opt-in):** the server answers a rate-limited request with `Directive` FAIL / `RATE_LIMITED` / `RETRY` carrying the request's `SequenceId`, `Arg0` = opcode, and (middleware only) `Arg1` = retry-after ms, `Arg2` = credit. `RequestOptions.FailOnDirective` turns it into `RequestRejectedException` (default off, so existing `TimeoutException` handling is unchanged); `RetryOnRejection` retries `RETRY`-advised rejections within `RetryCount`/`DeadlineMs`, honouring `RetryAfter` capped by `MaxRetryAfterMs`. Retry stays opt-in because non-idempotent writes must not be resent blindly. A pending request only sees Directive frames when it opted in (`IPendingRequestObserver.AcceptsDirective`).
 
 ## Detail Reference — Load When Needed
 

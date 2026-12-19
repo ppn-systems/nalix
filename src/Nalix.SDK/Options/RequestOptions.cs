@@ -95,6 +95,31 @@ public sealed record RequestOptions
     /// </summary>
     public bool? Encrypt { get; init; }
 
+    /// <summary>
+    /// Opt-in. When <see langword="true"/>, a <c>FAIL</c> directive the server sends for this request (matched by
+    /// <c>SequenceId</c>, and by opcode when the directive states it) fails the call at once with
+    /// <see cref="RequestRejectedException"/> instead of waiting for <see cref="TimeoutMs"/>. Default
+    /// <see langword="false"/>: callers that catch <see cref="TimeoutException"/> keep working unchanged.
+    /// </summary>
+    public bool FailOnDirective { get; init; }
+
+    /// <summary>
+    /// Opt-in. When <see langword="true"/> (this also enables <see cref="FailOnDirective"/>), a rejection whose advice is
+    /// <c>RETRY</c> consumes one of the <see cref="RetryCount"/> retries: the call waits for the server's
+    /// <see cref="RequestRejectedException.RetryAfter"/> (at least the <see cref="RetryDelayMs"/> backoff, at most
+    /// <see cref="MaxRetryAfterMs"/>, never past <see cref="DeadlineMs"/>) and resends. Rejections advising anything
+    /// else propagate immediately. Like timeouts, this is safe only for idempotent requests.
+    /// </summary>
+    public bool RetryOnRejection { get; init; }
+
+    /// <summary>
+    /// Upper bound in milliseconds on how long a server-supplied retry-after is honoured (default 30 000), so a hostile
+    /// or misconfigured server cannot park the caller. Must be ≥ 0.
+    /// </summary>
+    public int MaxRetryAfterMs { get; init; } = 30_000;
+
+    internal bool WantsDirective => this.FailOnDirective || this.RetryOnRejection;
+
     // ── Validation ───────────────────────────────────────────────────────────
 
     /// <summary>
@@ -117,6 +142,11 @@ public sealed record RequestOptions
         {
             throw new ArgumentOutOfRangeException(
                 nameof(this.DeadlineMs), this.DeadlineMs, $"{nameof(this.DeadlineMs)} must be >= 0.");
+        }
+        if (this.MaxRetryAfterMs < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.MaxRetryAfterMs), this.MaxRetryAfterMs, $"{nameof(this.MaxRetryAfterMs)} must be >= 0.");
         }
         if (this.RetryDelayMs < 0)
         {
@@ -152,6 +182,18 @@ public sealed record RequestOptions
     public RequestOptions WithRetryDelay(int ms) => this with { RetryDelayMs = ms };
 
     /// <summary>
+    /// Returns a new <see cref="RequestOptions"/> with <see cref="FailOnDirective"/> changed.
+    /// </summary>
+    /// <param name="enabled">Whether a server FAIL directive fails the request immediately.</param>
+    public RequestOptions WithFailOnDirective(bool enabled = true) => this with { FailOnDirective = enabled };
+
+    /// <summary>
+    /// Returns a new <see cref="RequestOptions"/> with <see cref="RetryOnRejection"/> changed.
+    /// </summary>
+    /// <param name="enabled">Whether retryable rejections consume a retry after the server's retry-after.</param>
+    public RequestOptions WithRetryOnRejection(bool enabled = true) => this with { RetryOnRejection = enabled };
+
+    /// <summary>
     /// Gets the wait for the next attempt, or <c>-1</c> once <see cref="DeadlineMs"/> is spent.
     /// Without a deadline this is <see cref="TimeoutMs"/>.
     /// </summary>
@@ -182,12 +224,13 @@ public sealed record RequestOptions
     /// Waits before retry number <paramref name="retry"/> (1 for the first retry). Returns <see langword="false"/>
     /// when the deadline leaves no time for another attempt.
     /// </summary>
-    internal async ValueTask<bool> DelayBeforeRetryAsync(int retry, long startTimestamp, CancellationToken ct)
+    internal async ValueTask<bool> DelayBeforeRetryAsync(int retry, long startTimestamp, CancellationToken ct, TimeSpan? retryAfter = null)
     {
-        if (this.RetryDelayMs > 0)
+        int serverWaitMs = retryAfter is { } ra ? (int)Math.Min(Math.Min(ra.TotalMilliseconds, this.MaxRetryAfterMs), int.MaxValue) : 0;
+        if (this.RetryDelayMs > 0 || serverWaitMs > 0)
         {
-            double delay = this.RetryDelayMs * Math.Pow(2, retry - 1) * (0.8 + (Random.Shared.NextDouble() * 0.4));
-            int delayMs = (int)Math.Min(delay, int.MaxValue);
+            double backoff = this.RetryDelayMs > 0 ? this.RetryDelayMs * Math.Pow(2, retry - 1) * (0.8 + (Random.Shared.NextDouble() * 0.4)) : 0;
+            int delayMs = (int)Math.Min(Math.Max(backoff, serverWaitMs), int.MaxValue);
 
             if (this.DeadlineMs > 0)
             {
