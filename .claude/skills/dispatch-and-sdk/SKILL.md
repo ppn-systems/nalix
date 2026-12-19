@@ -30,6 +30,7 @@ Covers server-side `Nalix.Runtime` (`Dispatching/`, `Handlers/`, `Middleware/`, 
 - **Dispatcher Choice & Throttling:**
   - Default channel dispatcher decouples socket receive from handler work; `InlinePacketDispatcher` (`ConfigureDispatch`) executes directly on the thread pool and suits short, non-blocking handlers only.
   - `TokenBucketLimiter` uses `long` micro-tokens (zero floating-point on hot paths), remainder accumulation, soft-throttle (`RetryAfterMs`) → hard-lockout (`MaxSoftViolations`) escalation, immediate lockout past `MaxTrackedEndpoints`, and rotating-shard cleanup.
+  - **NAT / shared-IP:** `RateLimitMiddleware` keys buckets by endpoint (IP) by default. `TokenBucketOptions.Partition = RateLimitPartition.Connection` keys `[PacketRateLimit]` policies and the global fallback per connection (`Internal/RateLimiting/PartitionedRateLimit.cs`); `EndpointAggregateMultiplier > 0` adds a soft-only per-endpoint aggregate bucket (never a lockout). Per-connection entries are released on `ConnectionClosed` and are covered by the stale sweep and `MaxTrackedEndpoints`. Details: `docs/throttling.md`.
 
 ## Non-negotiables — Client Sessions (`Nalix.SDK`)
 

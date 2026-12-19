@@ -17,6 +17,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Hashing;
 using Nalix.Framework.Injection;
+using Nalix.Runtime.Internal.RateLimiting;
 using Nalix.Runtime.Options;
 
 namespace Nalix.Runtime.Throttling;
@@ -73,16 +74,31 @@ public sealed class PolicyRateLimiter : IReportable, IDisposable
         private readonly ushort _op;
         private readonly string? _policyId;
         private readonly INetworkEndpoint _inner;
+        private readonly ulong _connectionId;
+        private readonly bool _perConnection;
+        private readonly bool _isGlobal;
 
         internal TokenBucketLimiter.EndpointState? CachedState;
         internal int CachedGeneration;
 
         public ScopedEndpoint(ushort op, string? policyId, INetworkEndpoint inner)
+            : this(op, policyId, inner, perConnection: false, connectionId: 0UL, isGlobal: false)
+        {
+        }
+
+        /// <summary>
+        /// Creates a key that is additionally scoped to one connection (<paramref name="perConnection"/>) and/or
+        /// marks the global fallback bucket (<paramref name="isGlobal"/>) so it never aliases a policy bucket.
+        /// </summary>
+        public ScopedEndpoint(ushort op, string? policyId, INetworkEndpoint inner, bool perConnection, ulong connectionId, bool isGlobal)
         {
             bool hasPolicy = !string.IsNullOrEmpty(policyId);
             _op = hasPolicy ? (ushort)0 : op;
             _policyId = hasPolicy ? policyId : null;
             _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+            _perConnection = perConnection;
+            _connectionId = perConnection ? connectionId : 0UL;
+            _isGlobal = isGlobal;
         }
 
         public int Port => _inner.Port;
@@ -94,7 +110,16 @@ public sealed class PolicyRateLimiter : IReportable, IDisposable
 
         public bool TryFormatAddress(Span<char> destination, out int charsWritten) => _inner.TryFormatAddress(destination, out charsWritten);
 
-        public override int GetHashCode() => ComputeHash(_op, _policyId, _inner);
+        public override int GetHashCode()
+        {
+            int hash = ComputeHash(_op, _policyId, _inner);
+            if (_perConnection)
+            {
+                hash = (hash ^ (int)(uint)((_connectionId * 0x9E3779B97F4A7C15UL) >> 32)) & 0x7FFFFFFF;
+            }
+
+            return _isGlobal ? hash ^ 0x2545F491 : hash;
+        }
 
         public bool Equals(ScopedEndpoint? other)
         {
@@ -109,6 +134,9 @@ public sealed class PolicyRateLimiter : IReportable, IDisposable
             }
 
             return _op == other._op &&
+                   _perConnection == other._perConnection &&
+                   _connectionId == other._connectionId &&
+                   _isGlobal == other._isGlobal &&
                    string.Equals(_policyId, other._policyId, StringComparison.Ordinal) &&
                    _inner.Equals(other._inner);
         }
@@ -166,6 +194,18 @@ public sealed class PolicyRateLimiter : IReportable, IDisposable
         // Instantiate the single shared engine that will process all dynamic policies
         _policyCache = new();
         _shared = InstanceManager.Instance.GetOrCreateInstance<TokenBucketLimiter>();
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="PolicyRateLimiter"/> class on top of an explicit engine.
+    /// </summary>
+    /// <param name="shared">The engine that evaluates every policy (not owned: it is not disposed by this instance).</param>
+    internal PolicyRateLimiter(TokenBucketLimiter shared)
+    {
+        _disposed = 0;
+        _checkCounter = 0;
+        _policyCache = new();
+        _shared = shared ?? throw new ArgumentNullException(nameof(shared));
     }
 
     #endregion Constructor
@@ -334,6 +374,12 @@ public sealed class PolicyRateLimiter : IReportable, IDisposable
             }
 
             return CREATE_DENIED_DECISION(isHard: false);
+        }
+
+        if (_shared.Options.Partition == RateLimitPartition.Connection)
+        {
+            _ = Interlocked.Increment(ref _checkCounter);
+            return PartitionedRateLimit.Evaluate(_shared, connection, context.Packet.Header.OpCode, policyId, in policy);
         }
 
         ConcurrentDictionary<ushort, object> dict = connection.RateLimitCache;

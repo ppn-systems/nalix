@@ -126,6 +126,11 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
     }
 
     /// <summary>
+    /// Gets the options this limiter was created with.
+    /// </summary>
+    internal TokenBucketOptions Options => _options;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="TokenBucketLimiter"/> class with default options.
     /// </summary>
     public TokenBucketLimiter() : this(null) { }
@@ -261,6 +266,30 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
             {
                 return decision;
             }
+        }
+    }
+
+    /// <summary>
+    /// Releases the tracked state of <paramref name="key"/> (for example when its connection closed).
+    /// </summary>
+    /// <param name="key">The exact key that was passed to <c>Evaluate</c>.</param>
+    /// <returns><see langword="true"/> when a tracked state was removed.</returns>
+    internal bool Remove(INetworkEndpoint key)
+    {
+        if (_disposed || key is null)
+        {
+            return false;
+        }
+
+        Shard shard = this.SELECT_SHARD(key);
+        if (!shard.Map.TryGetValue(key, out EndpointState? state))
+        {
+            return false;
+        }
+
+        lock (state.Lock)
+        {
+            return this.TRY_RETIRE_ENDPOINT(new KeyValuePair<INetworkEndpoint, EndpointState>(key, state), shard);
         }
     }
 

@@ -13,12 +13,14 @@ using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Framework.Injection;
 using Nalix.Runtime.Internal.RateLimiting;
+using Nalix.Runtime.Options;
 using Nalix.Runtime.Throttling;
 
 namespace Nalix.Runtime.Middleware.Standard;
 
 /// <summary>
-/// Middleware that enforces rate limiting for inbound packets based on the remote IP address.
+/// Middleware that enforces rate limiting for inbound packets based on the remote IP address
+/// (default) or, with <see cref="TokenBucketOptions.Partition"/> set to <see cref="RateLimitPartition.Connection"/>, per connection.
 /// </summary>
 [MiddlewareOrder(50)] // Execute after security checks
 [MiddlewareStage(MiddlewareStage.Inbound)]
@@ -86,7 +88,19 @@ public class RateLimitMiddleware : IPacketMiddleware<IPacket>
                 // No attribute: fallback to a global per-endpoint limiter. A connection without an endpoint
                 // cannot be keyed there; deny it like the attribute path does instead of throwing.
                 INetworkEndpoint? endpoint = context.Connection.NetworkEndpoint;
-                decision = endpoint is null ? s_missingEndpointDecision : _global.Evaluate(endpoint);
+                if (endpoint is null)
+                {
+                    decision = s_missingEndpointDecision;
+                }
+                else if (_global.Options.Partition == RateLimitPartition.Connection)
+                {
+                    // NAT / shared-IP: one bucket per connection plus an optional soft-only per-endpoint aggregate.
+                    decision = PartitionedRateLimit.EvaluateGlobal(_global, context.Connection, context.Packet.Header.OpCode);
+                }
+                else
+                {
+                    decision = _global.Evaluate(endpoint);
+                }
             }
         }
         catch (ObjectDisposedException)

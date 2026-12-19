@@ -26,6 +26,9 @@ internal sealed class FakeConnection : IConnection
 
     public FakeConnection(FakeTransport tcp) => FakeTcp = tcp;
 
+    public FakeConnection(INetworkEndpoint endpoint)
+        : this(new FakeTransport()) => NetworkEndpoint = endpoint;
+
     public bool IsDisposed { get; private set; }
 
     public bool Disconnected { get; private set; }
@@ -45,7 +48,7 @@ internal sealed class FakeConnection : IConnection
 
     public IOpCodeExtractor PacketClassifier { get; set; } = new SimpleOpCodeExtractor();
 
-    public INetworkEndpoint NetworkEndpoint { get; } = new FakeEndpoint();
+    public INetworkEndpoint NetworkEndpoint { get; private set; } = new FakeEndpoint();
 
     public IObjectMap<AttributeKey, object> Attributes { get; } = ObjectMap<AttributeKey, object>.Rent();
 
