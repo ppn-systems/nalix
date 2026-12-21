@@ -293,6 +293,41 @@ public sealed partial class TokenBucketLimiter : IDisposable, IAsyncDisposable, 
         }
     }
 
+    /// <summary>
+    /// Gives back one token that the last allowed <c>Evaluate</c> of <paramref name="key"/> took from the global bucket,
+    /// for a packet a later check denied after all.
+    /// </summary>
+    /// <param name="key">The key that was just evaluated (its cached state is the one refunded).</param>
+    internal void Refund(PolicyRateLimiter.ScopedEndpoint key) => this.REFUND(key, _options.TokenScale, _capacityMicro);
+
+    /// <summary>
+    /// Gives back one token that the last allowed <c>Evaluate</c> of <paramref name="key"/> took under
+    /// <paramref name="policy"/>, for a packet a later check denied after all.
+    /// </summary>
+    /// <param name="key">The key that was just evaluated (its cached state is the one refunded).</param>
+    /// <param name="policy">The policy it was evaluated with.</param>
+    internal void Refund(PolicyRateLimiter.ScopedEndpoint key, in RateLimitPolicy policy) => this.REFUND(key, policy.TokenScale, policy.CapacityMicro);
+
+    private void REFUND(PolicyRateLimiter.ScopedEndpoint key, long microTokens, long capacityMicro)
+    {
+        EndpointState? state = key.CachedState;
+        int generation = key.CachedGeneration;
+        if (_disposed || state is null)
+        {
+            return;
+        }
+
+        lock (state.Lock)
+        {
+            if (Volatile.Read(ref state.Retired) != 0 || state.Generation != generation)
+            {
+                return;
+            }
+
+            state.MicroBalance = Math.Min(state.MicroBalance + microTokens, capacityMicro);
+        }
+    }
+
     #endregion Public API
 
     #region Endpoint State Management

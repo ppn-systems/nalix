@@ -67,7 +67,16 @@ internal static class PartitionedRateLimit
 
         TokenBucketLimiter.RateLimitPolicy aggregate = subjects.AggregatePolicy;
         TokenBucketLimiter.RateLimitDecision aggregateDecision = limiter.Evaluate(subjects.AggregateKey, in aggregate);
-        return aggregateDecision.Allowed ? decision : aggregateDecision;
+        if (aggregateDecision.Allowed)
+        {
+            return decision;
+        }
+
+        // The packet is not delivered, so it must not use up the connection's own budget either. Otherwise a
+        // connection that stays within its limit while others on the same address spend the aggregate runs dry and
+        // is hard-locked out, which the soft-only aggregate is meant to prevent.
+        limiter.Refund(subjects.ConnectionKey, in policy);
+        return aggregateDecision;
     }
 
     /// <summary>Evaluates the global fallback bucket (options-driven) for the connection.</summary>
@@ -83,7 +92,14 @@ internal static class PartitionedRateLimit
 
         TokenBucketLimiter.RateLimitPolicy aggregate = subjects.AggregatePolicy;
         TokenBucketLimiter.RateLimitDecision aggregateDecision = limiter.Evaluate(subjects.AggregateKey, in aggregate);
-        return aggregateDecision.Allowed ? decision : aggregateDecision;
+        if (aggregateDecision.Allowed)
+        {
+            return decision;
+        }
+
+        // Not delivered: give the connection's token back (see Evaluate).
+        limiter.Refund(subjects.ConnectionKey);
+        return aggregateDecision;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
