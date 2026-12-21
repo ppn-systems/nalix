@@ -244,6 +244,82 @@ public sealed class RuntimeObservationHandlersTests
         }
     }
 
+    [Fact]
+    public async Task HandleAsync_WhenSeriesMetricNamesEncodeLong_KeepsResponseWithinPayloadBudget()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "nxh-" + Path.GetRandomFileName());
+        long day = HistoryTestSupport.Day;
+        long to = day + 86_399_999;
+
+        // 32 recordable names of 254 bytes whose '+' characters the JSON writer escapes to six bytes each.
+        List<string> metrics = [.. Enumerable.Range(0, HistoryQuery.MaxMetrics).Select(i => "S." + new string('+', 249) + i.ToString("D3", System.Globalization.CultureInfo.InvariantCulture))];
+        int points = HistoryQuery.MaxPoints;
+        long step = Math.Max(1, (to - day + points - 1) / points);
+        double[] longest = [-1.021258444374908E-22, -1.0212586337015253E-22];
+        using (HistoryWriter writer = new(directory))
+        {
+            for (int b = 0; b < points; b++)
+            {
+                double value = longest[b % 2];
+                HistoryTestSupport.WriteSample(writer, day + (b * step), [.. metrics.Select(m => (m, value))]);
+            }
+        }
+
+        HistoryRecorder.Start(new ObservabilityOptions { HistoryDirectory = directory, HistoryTargets = RuntimeObservationTargets.PROCESS, HistoryRetentionDays = 100_000 });
+        try
+        {
+            string query = JsonSerializer.Serialize(new { from = day, to, points, metrics });
+            using RuntimeObservation request = HistoryRequest(query);
+            List<RuntimeObservation> chunks = await ObservationChunks.CollectAsync(RuntimeObservationHandlers.HandleAsync(CreateContext(request)));
+            try
+            {
+                RuntimeObservation response = Assert.Single(chunks);
+                Assert.Equal(ProtocolReason.NONE, response.Reason);
+                Assert.True(response.ObservationData.Length <= ObservabilityLimits.PayloadBudget,
+                    $"series response is {response.ObservationData.Length} bytes, budget {ObservabilityLimits.PayloadBudget}");
+            }
+            finally
+            {
+                ObservationChunks.DisposeAll(chunks);
+            }
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenSeriesMetricNameIsLongerThanAnyRecordable_ReturnsMalformed()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "nxh-" + Path.GetRandomFileName());
+        HistoryRecorder.Start(new ObservabilityOptions { HistoryDirectory = directory, HistoryTargets = RuntimeObservationTargets.PROCESS });
+        try
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string name = new('x', 3_000);
+            using RuntimeObservation request = HistoryRequest($$"""{"from":{{now - 1000}},"to":{{now + 1000}},"metrics":["{{name}}"]}""");
+            List<RuntimeObservation> chunks = await ObservationChunks.CollectAsync(RuntimeObservationHandlers.HandleAsync(CreateContext(request)));
+            try
+            {
+                Assert.Equal(ProtocolReason.MALFORMED_PACKET, Assert.Single(chunks).Reason);
+            }
+            finally
+            {
+                ObservationChunks.DisposeAll(chunks);
+            }
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
     private static RuntimeObservation HistoryRequest(string json)
     {
         RuntimeObservation request = PacketBase<RuntimeObservation>.Create();

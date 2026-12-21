@@ -122,7 +122,7 @@ public sealed class RuntimeObservationHandlers
 
         BufferLease payload = metrics.Count == 0
             ? HistoryQuery.Catalog(recorder, from, to, ObservabilityLimits.PayloadBudget)
-            : HistoryQuery.Series(recorder, from, to, HistoryQuery.FitPoints(points, metrics.Count, ObservabilityLimits.PayloadBudget), metrics);
+            : HistoryQuery.Series(recorder, from, to, HistoryQuery.FitPoints(points, metrics, ObservabilityLimits.PayloadBudget), metrics);
 
         response.Initialize(RuntimeObservationStage.HISTORY_RESPONSE, RuntimeObservationTargets.NONE, ProtocolReason.NONE, now);
         response.AssociateLease(payload);

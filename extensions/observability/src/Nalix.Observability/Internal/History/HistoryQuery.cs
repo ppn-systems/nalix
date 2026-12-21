@@ -31,18 +31,41 @@ internal static class HistoryQuery
     private const int BytesPerTime = 15;
     private const int BytesPerValue = 16;
 
+    // JSON bytes around each metric's name in a series response: quotes, colon, {"avg":[],"max":[]} and a comma (23), rounded up.
+    private const int BytesPerMetricFrame = 32;
+
     /// <summary>
     /// Lowers <paramref name="points"/> so a series response for <paramref name="metricCount"/> metrics stays within
-    /// <paramref name="budget"/> bytes even in the worst case (every bucket filled with long numbers).
+    /// <paramref name="budget"/> bytes even in the worst case (every bucket filled with long numbers), assuming each
+    /// name takes at most 64 bytes once encoded. Use the overload taking the names when they may be longer.
     /// </summary>
     public static int FitPoints(int points, int metricCount, int budget)
+        => FIT_POINTS(points, metricCount, budget, (long)metricCount * 96);
+
+    /// <summary>
+    /// Lowers <paramref name="points"/> so a series response for <paramref name="metrics"/> stays within
+    /// <paramref name="budget"/> bytes even in the worst case (every bucket filled with long numbers). Each name is
+    /// counted as the writer emits it: a character such as '+' or a non-ASCII letter is escaped to up to six bytes.
+    /// </summary>
+    public static int FitPoints(int points, IReadOnlyList<string> metrics, int budget)
     {
-        int perBucket = BytesPerTime + (Math.Max(1, metricCount) * 2 * BytesPerValue);
-        int fit = Math.Max(2, (budget - 1024 - (metricCount * 96)) / perBucket);
-        return Math.Clamp(points, 2, Math.Min(fit, MaxPoints));
+        long names = 0;
+        foreach (string metric in metrics)
+        {
+            names += JsonEncodedText.Encode(metric).EncodedUtf8Bytes.Length + BytesPerMetricFrame;
+        }
+
+        return FIT_POINTS(points, metrics.Count, budget, names);
     }
 
-    /// <summary>Parses a query; returns <see langword="false"/> for malformed JSON, an empty or inverted range, or bounds outside [0, <see cref="MaxUnixMilliseconds"/>].</summary>
+    private static int FIT_POINTS(int points, int metricCount, int budget, long nameBytes)
+    {
+        int perBucket = BytesPerTime + (Math.Max(1, metricCount) * 2 * BytesPerValue);
+        long fit = Math.Max(2, (budget - 1024 - nameBytes) / perBucket);
+        return (int)Math.Clamp(points, 2, Math.Min(fit, MaxPoints));
+    }
+
+    /// <summary>Parses a query; returns <see langword="false"/> for malformed JSON, an empty or inverted range, bounds outside [0, <see cref="MaxUnixMilliseconds"/>], or a metric name longer than <see cref="HistoryFormat.MaxNameBytes"/> UTF-8 bytes.</summary>
     public static bool TryParse(ReadOnlySpan<byte> json, out long from, out long to, out int points, out List<string> metrics)
     {
         from = 0;
@@ -84,7 +107,15 @@ internal static class HistoryQuery
                         {
                             if (metrics.Count < MaxMetrics)
                             {
-                                metrics.Add(reader.GetString()!);
+                                // A name longer than any the recorder keeps can never match, and echoing it back as a
+                                // series key could push the response past the budget: reject the query.
+                                string metric = reader.GetString()!;
+                                if (System.Text.Encoding.UTF8.GetByteCount(metric) > HistoryFormat.MaxNameBytes)
+                                {
+                                    return false;
+                                }
+
+                                metrics.Add(metric);
                             }
                         }
                     }
