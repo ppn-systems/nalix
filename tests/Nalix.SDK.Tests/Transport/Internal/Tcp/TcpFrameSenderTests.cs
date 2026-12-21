@@ -83,6 +83,37 @@ public sealed class TcpFrameSenderTests
         Assert.False(errorInvoked, "A send before the socket connected must not be reported as a transport failure.");
     }
 
+    [Fact]
+    public async System.Threading.Tasks.Task SendAsync_WhenSenderIsDisposed_ReturnsFalseWithoutInvokingOnError()
+    {
+        TransportOptions options = new() { Algorithm = CipherSuiteType.None, CompressionEnabled = false };
+        Exception? reported = null;
+        using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        TcpFrameSender sender = new(() => socket, options, new SessionState(), (ex, _) => reported = ex);
+        sender.Dispose();
+
+        bool sent = await sender.SendAsync(NewPlaintextLease(), encrypt: false, ct: TestContext.Current.CancellationToken);
+        bool sentSync = sender.Send(NewPlaintextLease(), encrypt: false);
+
+        Assert.False(sent);
+        Assert.False(sentSync);
+        Assert.Null(reported);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task SendAsync_WhenSessionIsDisposed_DoesNotRaiseOnError()
+    {
+        TcpSession session = new(new TransportOptions { CompressionEnabled = false });
+        Exception? reported = null;
+        session.OnError += (_, ex) => reported = ex;
+        session.Dispose();
+
+        _ = await Assert.ThrowsAsync<Nalix.Abstractions.Exceptions.NetworkException>(
+            () => session.SendAsync(new byte[64], encrypt: false, ct: TestContext.Current.CancellationToken));
+
+        Assert.Null(reported);
+    }
+
     private static BufferLease NewPlaintextLease()
     {
         byte[] frame = new byte[64];

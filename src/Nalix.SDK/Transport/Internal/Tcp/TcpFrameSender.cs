@@ -100,7 +100,6 @@ internal sealed class TcpFrameSender : IDisposable
             // The send lock covers encryption as well as the write: frames reach the wire in the order of their
             // sequence numbers and of the key they were encrypted with, so a key switch (rekey) can never let an
             // older-key frame follow the switch.
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             if (sync)
             {
 #pragma warning disable CA1849 // The synchronous Send() API takes this path; it must not await.
@@ -113,7 +112,6 @@ internal sealed class TcpFrameSender : IDisposable
             }
 
             lockTaken = true;
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
             // Captured after acquiring the send lock so a fast reconnect racing this waiter cannot
             // cause an error handler or failure path to report or close a stale socket.
@@ -146,6 +144,13 @@ internal sealed class TcpFrameSender : IDisposable
                 tooLarge = true;
                 throw new ArgumentOutOfRangeException(
                     nameof(lease), current.Length, $"Payload exceeds maximum allowed size {_fragmentOptions.MaxPayloadSize}.");
+            }
+
+            // A disposed sender belongs to a disposed session: the frame is not sent, but nothing failed, so report
+            // it as not sent instead of raising the session's OnError after it was disposed (as WsFrameSender does).
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
             }
 
             writeStarted = true;
