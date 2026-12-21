@@ -266,6 +266,18 @@ public sealed class FragmentAssembler : IDisposable
     }
 
     /// <summary>
+    /// Counts activity on an open stream without adding a chunk: a caller holding later chunks of the stream until a
+    /// missing one arrives keeps it from timing out while those chunks keep coming.
+    /// </summary>
+    internal void Touch(ushort streamId)
+    {
+        if (_streams.TryGetValue(streamId, out StreamState? state))
+        {
+            state.LastActivityMs = System.Environment.TickCount64;
+        }
+    }
+
+    /// <summary>
     /// Evicts all streams that have not received a chunk within <see cref="StreamTimeoutMs"/>.
     /// Call periodically from the receive loop (e.g. every N packets).
     /// </summary>

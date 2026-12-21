@@ -176,7 +176,7 @@ public class TcpSession : TransportSession
             // Sequence counters are not reset here: a resume continues them, and a full handshake resets them.
 
             // Initialize socket with IPv6/DualStack support (or parsed literal family) and NoDelay to reduce latency
-            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay);
+            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay, this.Options.BufferSize);
 
             using CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (this.Options.ConnectTimeoutMillis > 0)
@@ -271,7 +271,7 @@ public class TcpSession : TransportSession
             // Sequence counters are not reset here: a resume continues them, and a full handshake resets them.
 
             // Initialize socket with IPv6/DualStack support (or parsed literal family) and NoDelay to reduce latency
-            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay);
+            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay, this.Options.BufferSize);
 
             using CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (this.Options.ConnectTimeoutMillis > 0)
@@ -577,10 +577,18 @@ public class TcpSession : TransportSession
 
     #region Private
 
-    private static Socket CreateTcpSocket(string host, bool noDelay)
-        => IPAddress.TryParse(host, out IPAddress? ip)
+    private static Socket CreateTcpSocket(string host, bool noDelay, int bufferSize)
+    {
+        Socket socket = IPAddress.TryParse(host, out IPAddress? ip)
             ? new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = noDelay }
             : new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = noDelay };
+
+        // TransportOptions.BufferSize is documented as the socket send and receive buffer size (the server applies its
+        // own the same way); set it before connecting, while the receive window can still be negotiated from it.
+        socket.SendBufferSize = bufferSize;
+        socket.ReceiveBufferSize = bufferSize;
+        return socket;
+    }
 
     private void HandleError(Exception ex, Socket? originatingSocket = null)
     {
@@ -612,54 +620,7 @@ public class TcpSession : TransportSession
             this.DispatchLeaseEvent(this.OnMessageReceived, lease);
 
             // Concurrent asynchronous dispatch
-            if (this.OnMessageAsync is { } asyncHandler)
-            {
-                lease.Retain();
-
-                this.DispatchToThread(() =>
-                {
-                    Task dispatchTask;
-                    try
-                    {
-                        dispatchTask = asyncHandler(lease.Memory);
-                    }
-                    catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                    {
-                        lease.Dispose();
-                        this.DispatchEvent(this.OnError, ex);
-                        return;
-                    }
-
-                    if (dispatchTask.IsCompletedSuccessfully)
-                    {
-                        lease.Dispose();
-                    }
-                    else
-                    {
-                        _ = dispatchTask.ContinueWith(static (task, state) =>
-                        {
-                            if (state is not Tuple<TcpSession, IBufferLease> payload)
-                            {
-                                return;
-                            }
-
-                            TcpSession self = payload.Item1;
-                            IBufferLease retained = payload.Item2;
-                            try
-                            {
-                                if (task.Exception?.GetBaseException() is Exception ex)
-                                {
-                                    self.DispatchEvent(self.OnError, ex);
-                                }
-                            }
-                            finally
-                            {
-                                retained.Dispose();
-                            }
-                        }, Tuple.Create(this, lease), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                    }
-                });
-            }
+            this.DispatchAsyncMessage(this.OnMessageAsync, lease, this.OnError);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {

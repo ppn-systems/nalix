@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -291,6 +293,107 @@ public sealed class PacketDispatchOptionsTests
 
         observedException.Should().BeNull();
         connection.FakeTcp.SentMessages.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// A socket error the handler raises while the connection is still open (a database or HTTP call it made was
+    /// reset) is a handler failure, not the client's teardown: the error hook must see it and the client must get its
+    /// FAIL reply instead of waiting for its own request timeout.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, ProtocolReason.CONNECTION_RESET)]
+    [InlineData(true, false, ProtocolReason.CONNECTION_RESET)]
+    [InlineData(false, true, ProtocolReason.INTERNAL_ERROR)]
+    [InlineData(true, true, ProtocolReason.INTERNAL_ERROR)]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerThrowsSocketErrorOnOpenConnection_SendsFailReply(
+        bool handlerFailsAsynchronously, bool wrapped, ProtocolReason expectedReason)
+    {
+        Exception? observedException = null;
+        PacketDispatchOptions<TestPacket> options = new PacketDispatchOptions<TestPacket>()
+            .WithErrorHandling((ex, _) => observedException = ex);
+
+        Exception failure = new IOException("database connection reset", new SocketException((int)SocketError.ConnectionReset));
+        if (wrapped)
+        {
+            failure = new InvalidOperationException("downstream call failed", failure);
+        }
+
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(async (_, _) =>
+        {
+            if (handlerFailsAsynchronously)
+            {
+                await Task.Yield();
+            }
+
+            throw failure;
+        });
+
+        FakeConnection connection = new();
+        try
+        {
+            await options.ExecuteResolvedHandlerAsync(
+                descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+            observedException.Should().BeSameAs(failure);
+            connection.FakeTcp.SentMessages.Should().ContainSingle(
+                "a socket error from the handler's own I/O on an open connection must still produce the FAIL reply");
+            Directive reply = Directive.Deserialize(connection.FakeTcp.SentMessages[0]);
+            reply.Type.Should().Be(ControlType.FAIL);
+            reply.Reason.Should().Be(expectedReason);
+        }
+        finally
+        {
+            connection.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A socket error raised once the connection is already disposed is part of the connection's teardown, so no
+    /// FAIL reply is attempted for it and the error hook is not called.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerThrowsSocketErrorAfterConnectionDisposed_SendsNoReply()
+    {
+        Exception? observedException = null;
+        FakeConnection connection = new();
+        PacketDispatchOptions<TestPacket> options = new PacketDispatchOptions<TestPacket>()
+            .WithErrorHandling((ex, _) => observedException = ex);
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(async (_, _) =>
+        {
+            await Task.Yield();
+            connection.Dispose();
+            throw new SocketException((int)SocketError.ConnectionReset);
+        });
+
+        await options.ExecuteResolvedHandlerAsync(
+            descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+        observedException.Should().BeNull();
+        connection.FakeTcp.SentMessages.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// A failure that is not a teardown signal stays a handler failure even when the connection closed meanwhile:
+    /// the error hook still sees it.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenHandlerFailsAfterConnectionDisposed_ReportsTheFailure()
+    {
+        Exception? observedException = null;
+        FakeConnection connection = new();
+        PacketDispatchOptions<TestPacket> options = new PacketDispatchOptions<TestPacket>()
+            .WithErrorHandling((ex, _) => observedException = ex);
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(async (_, _) =>
+        {
+            await Task.Yield();
+            connection.Dispose();
+            throw new InvalidOperationException("handler bug");
+        });
+
+        await options.ExecuteResolvedHandlerAsync(
+            descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+        observedException.Should().BeOfType<InvalidOperationException>();
     }
 
     /// <summary>

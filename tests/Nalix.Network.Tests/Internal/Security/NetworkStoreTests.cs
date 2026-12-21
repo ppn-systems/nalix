@@ -49,4 +49,28 @@ public sealed class NetworkStoreTests
             }
         }
     }
+
+    [Fact]
+    public void Load_WhenIPv4EntryIsNotFourDecimalOctets_SkipsItInsteadOfReadingItAsOctal()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"nalix_networkstore_test_{Guid.NewGuid():N}");
+        string path = Path.Combine(dir, "list.txt");
+        Directory.CreateDirectory(dir);
+
+        try
+        {
+            File.WriteAllLines(path, ["192.168.001.010", "010.0.0.0/8", "127.1", "0x7f.0.0.1", "203.0.113.0/24", "10.0.0.1"]);
+
+            List<IPNetwork> loaded = NetworkStore.Load(path, maxRecords: 100);
+
+            // IPAddress.TryParse reads these as 192.168.1.8, 8.0.0.0/8, 127.0.0.1 and 127.0.0.1: unrelated addresses.
+            loaded.Should().Equal(
+                IPNetwork.Parse("203.0.113.0/24"),
+                IPNetwork.Parse("10.0.0.1/32"));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
 }

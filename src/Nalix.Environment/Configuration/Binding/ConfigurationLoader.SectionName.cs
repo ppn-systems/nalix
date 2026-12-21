@@ -25,9 +25,12 @@ public partial class ConfigurationLoader
             string? longestMatch = null;
             int longestLength = 0;
 
+            // A suffix as long as the whole name (a class called Settings or Config) is not trimmed: that would leave an
+            // empty section, which IniConfig rejects, so no property of the class would ever bind.
             foreach (string suffix in s_suffixesToTrim)
             {
                 if (suffix.Length > longestLength &&
+                    suffix.Length < section.Length &&
                     section.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
                 {
                     longestMatch = suffix;

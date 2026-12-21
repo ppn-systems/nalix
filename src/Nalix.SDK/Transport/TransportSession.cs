@@ -463,6 +463,80 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     }
 
     /// <summary>
+    /// Runs every handler subscribed to an <c>OnMessageAsync</c> event for <paramref name="lease"/>, on the dispatcher.
+    /// The lease stays alive until the last handler's task has finished, and a handler's failure (thrown or faulted)
+    /// is reported through <paramref name="onError"/> without stopping the other handlers.
+    /// </summary>
+    private protected void DispatchAsyncMessage(Func<ReadOnlyMemory<byte>, Task>? handler, [Borrowed] IBufferLease lease, EventHandler<Exception>? onError)
+    {
+        if (handler is null)
+        {
+            return;
+        }
+
+        lease.Retain();
+        try
+        {
+            this.DispatchToThread(() => this.RUN_ASYNC_MESSAGE_HANDLERS(handler, lease, onError));
+        }
+        catch
+        {
+            // The dispatcher refused the work item, so nothing will release the reference taken for it.
+            lease.Dispose();
+            throw;
+        }
+    }
+
+    private void RUN_ASYNC_MESSAGE_HANDLERS(Func<ReadOnlyMemory<byte>, Task> handler, IBufferLease lease, EventHandler<Exception>? onError)
+    {
+        try
+        {
+            // Invoked one by one: invoking the multicast delegate returns only the last handler's task, so a slower
+            // earlier handler would still be reading the buffer after it went back to the pool.
+            foreach (Delegate subscriber in handler.GetInvocationList())
+            {
+                Task task;
+                try
+                {
+                    task = ((Func<ReadOnlyMemory<byte>, Task>)subscriber)(lease.Memory);
+                }
+                catch (Exception ex) when (Nalix.Abstractions.Exceptions.ExceptionClassifier.IsNonFatal(ex))
+                {
+                    this.DispatchEvent(onError, ex);
+                    continue;
+                }
+
+                if (task.IsCompletedSuccessfully)
+                {
+                    continue;
+                }
+
+                lease.Retain();
+                _ = task.ContinueWith(static (completed, state) =>
+                {
+                    (TransportSession self, IBufferLease retained, EventHandler<Exception>? errorHandler) =
+                        ((TransportSession, IBufferLease, EventHandler<Exception>?))state!;
+                    try
+                    {
+                        if (completed.Exception?.GetBaseException() is Exception ex)
+                        {
+                            self.DispatchEvent(errorHandler, ex);
+                        }
+                    }
+                    finally
+                    {
+                        retained.Dispose();
+                    }
+                }, (this, lease, onError), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+        }
+        finally
+        {
+            lease.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Raises <see cref="OnMessageReceived"/>, retaining <paramref name="lease"/> across thread dispatch if needed.
     /// </summary>
     private protected void DispatchLeaseEvent(EventHandler<IBufferLease>? handler, [Borrowed] IBufferLease lease)

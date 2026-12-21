@@ -352,6 +352,13 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
             return default;
         }
 
+        // A private, protected or private protected nested type (or one nested in it) cannot be named from the generated
+        // top-level code (CS0122), as InstanceGenerator already handles: generate nothing for it.
+        if (!context.SemanticModel.Compilation.IsSymbolAccessibleWithin(symbol, context.SemanticModel.Compilation.Assembly))
+        {
+            return default;
+        }
+
         bool isClass = symbol.IsReferenceType;
         bool isRecord = symbol.IsRecord;
         bool isGeneric = symbol.IsGenericType;

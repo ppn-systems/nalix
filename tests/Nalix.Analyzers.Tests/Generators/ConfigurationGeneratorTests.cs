@@ -53,6 +53,40 @@ public sealed class ConfigurationGeneratorTests
     }
 
     [Fact]
+    public void Generate_PropertyOfUnsupportedType_IsLeftOutSoTheOutputCompiles()
+    {
+        const string source = """
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.Unsupported;
+
+            public sealed partial class MixedConfig : ConfigurationLoader
+            {
+                public int? Port { get; set; }
+
+                public System.Uri? Endpoint { get; set; }
+
+                public string[] Names { get; set; } = [];
+
+                public object? Anything { get; set; }
+
+                public int Timeout { get; set; } = 10;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        // Each unsupported type used to fall back to GetString and assign the string to the property (CS0029).
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        string text = result.GeneratedSources.Single().Text;
+        Assert.Contains("\"Timeout\"", text);
+        Assert.Contains("\"Anything\"", text);
+        Assert.DoesNotContain("\"Port\"", text);
+        Assert.DoesNotContain("\"Endpoint\"", text);
+        Assert.DoesNotContain("\"Names\"", text);
+    }
+
+    [Fact]
     public void Generate_ClassNotDerivedFromConfigurationLoader_EmitsNothing()
     {
         const string source = """

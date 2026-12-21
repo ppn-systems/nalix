@@ -46,8 +46,8 @@ public static class HeaderStreamExtensions
     /// sending a terminator).
     /// </param>
     /// <param name="timeoutMs">
-    /// How long to wait for the header, and separately how long to wait for the stream to complete
-    /// once it starts being awaited.
+    /// How long the send may take, how long to wait for the header, and separately how long to wait for the
+    /// stream to complete once it starts being awaited.
     /// </param>
     /// <param name="encrypt">Per-send encryption override, or <see langword="null"/> for the session default.</param>
     /// <param name="ct">Cancels the exchange.</param>
@@ -94,7 +94,7 @@ public static class HeaderStreamExtensions
         client.OnDisconnected += OnDisconnected;
         subs.Add(new DelegateDisposable(() => client.OnDisconnected -= OnDisconnected));
 
-        await SendOrFailAsync(client, request, encrypt, ct, headerTcs, tcs1).ConfigureAwait(false);
+        await SendOrFailAsync(client, request, encrypt, timeoutMs, ct, headerTcs, tcs1).ConfigureAwait(false);
 
         try
         {
@@ -159,7 +159,7 @@ public static class HeaderStreamExtensions
         client.OnDisconnected += OnDisconnected;
         subs.Add(new DelegateDisposable(() => client.OnDisconnected -= OnDisconnected));
 
-        await SendOrFailAsync(client, request, encrypt, ct, headerTcs, tcs1, tcs2).ConfigureAwait(false);
+        await SendOrFailAsync(client, request, encrypt, timeoutMs, ct, headerTcs, tcs1, tcs2).ConfigureAwait(false);
 
         try
         {
@@ -232,7 +232,7 @@ public static class HeaderStreamExtensions
         client.OnDisconnected += OnDisconnected;
         subs.Add(new DelegateDisposable(() => client.OnDisconnected -= OnDisconnected));
 
-        await SendOrFailAsync(client, request, encrypt, ct, headerTcs, tcs1, tcs2, tcs3).ConfigureAwait(false);
+        await SendOrFailAsync(client, request, encrypt, timeoutMs, ct, headerTcs, tcs1, tcs2, tcs3).ConfigureAwait(false);
 
         try
         {
@@ -385,12 +385,13 @@ public static class HeaderStreamExtensions
     /// or <c>dynamic</c>, which would defeat AOT/trimming on the WASM targets this SDK ships to.
     /// </summary>
     private static async Task SendOrFailAsync<THeader, T1>(
-        ITransportSession client, IPacket request, bool? encrypt, CancellationToken ct,
+        ITransportSession client, IPacket request, bool? encrypt, int timeoutMs, CancellationToken ct,
         TaskCompletionSource<THeader> headerTcs, TaskCompletionSource<List<T1>> tcs1)
     {
+        bool sent;
         try
         {
-            await client.SendAsync(request, encrypt, ct).ConfigureAwait(false);
+            sent = await SendWithinAsync(client, request, encrypt, timeoutMs, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -406,15 +407,24 @@ public static class HeaderStreamExtensions
             _ = tcs1.TrySetException(wrapped);
             throw wrapped;
         }
+
+        if (!sent)
+        {
+            TimeoutException timeout = new($"No {typeof(THeader).Name} received within {timeoutMs} ms (send phase).");
+            _ = headerTcs.TrySetException(timeout);
+            _ = tcs1.TrySetException(timeout);
+            throw timeout;
+        }
     }
 
     private static async Task SendOrFailAsync<THeader, T1, T2>(
-        ITransportSession client, IPacket request, bool? encrypt, CancellationToken ct,
+        ITransportSession client, IPacket request, bool? encrypt, int timeoutMs, CancellationToken ct,
         TaskCompletionSource<THeader> headerTcs, TaskCompletionSource<List<T1>> tcs1, TaskCompletionSource<List<T2>> tcs2)
     {
+        bool sent;
         try
         {
-            await client.SendAsync(request, encrypt, ct).ConfigureAwait(false);
+            sent = await SendWithinAsync(client, request, encrypt, timeoutMs, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -432,16 +442,26 @@ public static class HeaderStreamExtensions
             _ = tcs2.TrySetException(wrapped);
             throw wrapped;
         }
+
+        if (!sent)
+        {
+            TimeoutException timeout = new($"No {typeof(THeader).Name} received within {timeoutMs} ms (send phase).");
+            _ = headerTcs.TrySetException(timeout);
+            _ = tcs1.TrySetException(timeout);
+            _ = tcs2.TrySetException(timeout);
+            throw timeout;
+        }
     }
 
     private static async Task SendOrFailAsync<THeader, T1, T2, T3>(
-        ITransportSession client, IPacket request, bool? encrypt, CancellationToken ct,
+        ITransportSession client, IPacket request, bool? encrypt, int timeoutMs, CancellationToken ct,
         TaskCompletionSource<THeader> headerTcs, TaskCompletionSource<List<T1>> tcs1,
         TaskCompletionSource<List<T2>> tcs2, TaskCompletionSource<List<T3>> tcs3)
     {
+        bool sent;
         try
         {
-            await client.SendAsync(request, encrypt, ct).ConfigureAwait(false);
+            sent = await SendWithinAsync(client, request, encrypt, timeoutMs, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -460,6 +480,39 @@ public static class HeaderStreamExtensions
             _ = tcs2.TrySetException(wrapped);
             _ = tcs3.TrySetException(wrapped);
             throw wrapped;
+        }
+
+        if (!sent)
+        {
+            TimeoutException timeout = new($"No {typeof(THeader).Name} received within {timeoutMs} ms (send phase).");
+            _ = headerTcs.TrySetException(timeout);
+            _ = tcs1.TrySetException(timeout);
+            _ = tcs2.TrySetException(timeout);
+            _ = tcs3.TrySetException(timeout);
+            throw timeout;
+        }
+    }
+
+    /// <summary>
+    /// Sends the request, giving the send itself at most <paramref name="timeoutMs"/>: a send stuck behind a full
+    /// socket buffer (a peer that stopped reading) must not hang the exchange, which the header and stream timeouts
+    /// only start counting once the send has finished. Mirrors the send phase of <see cref="Internal.PacketAwaiter"/>.
+    /// </summary>
+    /// <returns><see langword="false"/> when the send did not finish in time; it is then left running.</returns>
+    private static async Task<bool> SendWithinAsync(ITransportSession client, IPacket request, bool? encrypt, int timeoutMs, CancellationToken ct)
+    {
+        Task send = client.SendAsync(request, encrypt, ct);
+        try
+        {
+            await send.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException) when (!send.IsCompleted)
+        {
+            // Observe the abandoned send's outcome so a later fault is not unobserved.
+            _ = send.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return false;
         }
     }
 

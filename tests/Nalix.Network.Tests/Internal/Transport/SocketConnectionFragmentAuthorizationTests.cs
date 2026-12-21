@@ -104,6 +104,31 @@ public sealed class SocketConnectionFragmentAuthorizationTests
         GetFragmentAssembler(connection).Should().NotBeNull();
     }
 
+    [Fact]
+    public async Task BeginReceive_WhenFragmentChunkArrives_RefreshesLastPingTime()
+    {
+        using ConnectedSocketScope scope = await ConnectedSocketScope.CreateAsync();
+        using Connection connection = new(scope.ServerSocket, s_testOpCodeExtractor);
+        connection.Level = PermissionLevel.ESTABLISHED;
+        TransportAsyncCallback.ResetStatistics();
+
+        connection.Transport.BeginReceive();
+        long before = connection.LastPingTime;
+        await Task.Delay(200);
+
+        // The first chunk of a two-chunk message: the message is not complete yet, but the peer is clearly active.
+        await scope.ClientSocket.SendAsync(CreateFrame(CreateFragmentPayload(streamId: 3, chunkIndex: 0, totalChunks: 2, isLast: false, [1, 2, 3, 4])));
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(15);
+        while (GetFragmentAssembler(connection) is null && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        GetFragmentAssembler(connection).Should().NotBeNull("the chunk reached the reassembly path");
+        connection.LastPingTime.Should().BeGreaterThan(before + 100, "a received chunk counts as activity for the idle timeout");
+    }
+
     private static async Task<IReadOnlyList<byte[]>> SendThenAwaitSentinelAsync(Connection connection, ConnectedSocketScope scope, byte[][] frames)
     {
         ConcurrentQueue<byte[]> dispatched = new();

@@ -18,6 +18,11 @@ namespace Nalix.Environment.Datagrams.Reliability;
 /// </summary>
 internal sealed class ReliableSender
 {
+    // Fragment stream ids are unique per session, where the peer's receiver keys its assemblies. The process-wide
+    // FragmentStreamId counter is shared by every session and by TCP, so 65,535 fragmented sends elsewhere could hand
+    // this session an id still being reassembled at the peer, which then closed the session with ProtocolViolation.
+    private ushort _lastStreamId;
+
     private readonly DatagramEngineOptions _options;
     private readonly OutMessageList _retransmit = new();
     private readonly OutMessageList[] _queues = new OutMessageList[DatagramEngine.PriorityLevels];
@@ -138,7 +143,7 @@ internal sealed class ReliableSender
         }
 
         OutMessageList queue = _queues[Math.Min(priority, (byte)(DatagramEngine.PriorityLevels - 1))];
-        ushort streamId = chunks > 1 ? FragmentStreamId.Next() : (ushort)0;
+        ushort streamId = chunks > 1 ? this.NEXT_STREAM_ID() : (ushort)0;
 
         for (int i = 0; i < chunks; i++)
         {
@@ -565,5 +570,12 @@ internal sealed class ReliableSender
         }
 
         return offset + m.Length;
+    }
+
+    private ushort NEXT_STREAM_ID()
+    {
+        // 0 is not a valid stream id.
+        _lastStreamId = _lastStreamId == ushort.MaxValue ? (ushort)1 : (ushort)(_lastStreamId + 1);
+        return _lastStreamId;
     }
 }
