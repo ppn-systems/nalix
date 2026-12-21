@@ -347,6 +347,51 @@ public sealed partial class TaskManagerTests
     }
 
     [Fact]
+    public async Task SetGroupConcurrencyLimit_WhenWorkersDeclareNoLimit_StillAppliesTheLimit()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromMinutes(1),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 8
+        });
+
+        manager.SetGroupConcurrencyLimit("group-no-own-limit", 1);
+
+        TaskCompletionSource<bool> holderEntered = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> releaseHolder = TaskManagerTestHost.CreateCompletionSource<bool>();
+        _ = manager.ScheduleWorker(
+            "nolimit.holder",
+            "group-no-own-limit",
+            async (context, ct) =>
+            {
+                _ = holderEntered.TrySetResult(true);
+                _ = await releaseHolder.Task.WaitAsync(ct).ConfigureAwait(false);
+            },
+            new WorkerOptions { RetainFor = TimeSpan.Zero });
+        _ = await holderEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Neither worker sets GroupConcurrencyLimit; the runtime limit of 1 must still keep the second one out.
+        int contenderRan = 0;
+        IWorkerHandle contender = manager.ScheduleWorker(
+            "nolimit.contender",
+            "group-no-own-limit",
+            async (context, ct) =>
+            {
+                _ = Interlocked.Exchange(ref contenderRan, 1);
+                _ = await releaseHolder.Task.WaitAsync(ct).ConfigureAwait(false);
+            },
+            new WorkerOptions { TryAcquireSlotImmediately = true, RetainFor = TimeSpan.Zero });
+
+        await TaskManagerTestHost.WaitUntilAsync(
+            () => Volatile.Read(ref contenderRan) == 1 || !manager.GetWorkers(runningOnly: false, group: "group-no-own-limit").Contains(contender),
+            TimeSpan.FromSeconds(10));
+        _ = releaseHolder.TrySetResult(true);
+
+        Assert.Equal(0, Volatile.Read(ref contenderRan));
+    }
+
+    [Fact]
     public async Task SetGroupConcurrencyLimit_WhenShrinkingWhileWorkersActive_ConsumesDeficiencyOnRelease()
     {
         using TaskManager manager = this.CreateManager(new TaskManagerOptions

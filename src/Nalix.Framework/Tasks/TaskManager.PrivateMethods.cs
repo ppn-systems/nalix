@@ -464,6 +464,12 @@ public partial class TaskManager
                 }
             }
         }
+        else if (_groupGates.TryGetValue(group, out Gate? runtimeGate) && runtimeGate.SetAtRuntime)
+        {
+            // A limit set with SetGroupConcurrencyLimit applies to every worker of the group, including workers
+            // whose options declare no limit of their own.
+            gate = runtimeGate;
+        }
 
         if (options.OSPriority is ThreadPriority osPriority)
         {
