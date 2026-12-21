@@ -11,6 +11,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions;
+using Nalix.Runtime.Internal.RateLimiting;
 using Nalix.Runtime.Middleware.Standard;
 using Nalix.Runtime.Options;
 using Nalix.Runtime.Tests.TestSupport;
@@ -185,6 +186,52 @@ public sealed class PartitionedRateLimitTests
         connection.RaiseConnectionClosed();
 
         TrackedCount(engine).Should().Be(1, "only the shared aggregate entry remains (bounded by the stale sweep)");
+    }
+
+    [Fact]
+    public void Evaluate_WhenAggregateIsSpentByAnotherConnection_DoesNotLockOutTheBystander()
+    {
+        using TokenBucketLimiter engine = new(CreateOptions(RateLimitPartition.Connection, multiplier: 1, capacity: 2));
+        using PolicyRateLimiter limiter = new(engine);
+        PacketRateLimitAttribute rl = new(requestsPerSecond: 1, burst: 2) { MaxSoftViolations = 2, HardLockoutSeconds = 30 };
+
+        SharedAddressEndpoint endpoint = new("10.0.0.8");
+        using FakeConnection abuser = new(endpoint);
+        using FakeConnection bystander = new(endpoint);
+
+        for (int i = 0; i < 2; i++)
+        {
+            limiter.Evaluate(new TestContext(abuser, OpCode, rl)).Allowed.Should().BeTrue();
+        }
+
+        // The abuser spent the aggregate (capacity 2 x 1). The bystander never gets a packet through, so it has not
+        // used its own budget and must only ever see the aggregate's soft throttle, never its own hard lockout.
+        for (int i = 0; i < 4; i++)
+        {
+            TokenBucketLimiter.RateLimitDecision decision = limiter.Evaluate(new TestContext(bystander, OpCode, rl));
+            decision.Reason.Should().NotBe(TokenBucketLimiter.RateLimitReason.HardLockout, "attempt {0}", i + 1);
+        }
+    }
+
+    [Fact]
+    public void EvaluateGlobal_WhenAggregateIsSpentByAnotherConnection_DoesNotLockOutTheBystander()
+    {
+        using TokenBucketLimiter global = new(CreateOptions(RateLimitPartition.Connection, multiplier: 1, capacity: 2));
+
+        SharedAddressEndpoint endpoint = new("10.0.0.9");
+        using FakeConnection abuser = new(endpoint);
+        using FakeConnection bystander = new(endpoint);
+
+        for (int i = 0; i < 2; i++)
+        {
+            PartitionedRateLimit.EvaluateGlobal(global, abuser, OpCode).Allowed.Should().BeTrue();
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            TokenBucketLimiter.RateLimitDecision decision = PartitionedRateLimit.EvaluateGlobal(global, bystander, OpCode);
+            decision.Reason.Should().NotBe(TokenBucketLimiter.RateLimitReason.HardLockout, "attempt {0}", i + 1);
+        }
     }
 
     [Fact]
