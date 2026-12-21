@@ -70,6 +70,36 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
         await runTask.WaitAsync(TestUtils.Timeout); // Should complete without throwing (OperationCanceledException swallowed internally).
     }
 
+    [Fact]
+    public async Task Run_WhenApplicationIsDisposed_EndsWithoutThrowing()
+    {
+        int port = TestUtils.GetFreePort();
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
+        builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
+
+        NetworkApplication app = builder.Build();
+        using CancellationTokenSource cts = new();
+
+        Task runTask = app.RunAsync(cts.Token);
+
+        // Wait until the listener is actually accepting.
+        using (TcpSession probe = new(new TransportOptions { Address = "127.0.0.1", Port = (ushort)port }))
+        {
+            await probe.ConnectAsync().WaitAsync(TestUtils.Timeout);
+            await probe.DisconnectAsync().WaitAsync(TestUtils.Timeout);
+        }
+
+        // The application is disposed (e.g. an `await using` scope ends) before the run token fires.
+        await app.DisposeAsync();
+        bool endedWithDispose = await Task.WhenAny(runTask, Task.Delay(TimeSpan.FromSeconds(5))) == runTask;
+
+        cts.Cancel();
+        Exception? error = await Record.ExceptionAsync(() => runTask.WaitAsync(TestUtils.Timeout));
+
+        Assert.Null(error);
+        Assert.True(endedWithDispose, "RunAsync kept running after the application was disposed.");
+    }
+
     // The protocol is created before its listener; when the listener constructor throws, the protocol is not yet
     // tracked by the application, so the failed start must dispose it.
     [Fact]
