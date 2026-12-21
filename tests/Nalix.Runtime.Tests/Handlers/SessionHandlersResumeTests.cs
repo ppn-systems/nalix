@@ -4,6 +4,9 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Identity;
@@ -186,6 +189,37 @@ public sealed class SessionHandlersResumeTests : IDisposable
 
         // The session now lives on the resumed connection, so closing the original must not save it again.
         Assert.False(new DefaultSessionPersistencePolicy().ShouldPersist(original));
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenSessionStoreFailsToSave_StillSendsTheResumeResponse()
+    {
+        Bytes32 secret = NewSecret(0x3E);
+        await StoreSessionAsync(secret);
+
+        FieldInfo field = typeof(SessionHandlers).GetField("s_sessionService", BindingFlags.NonPublic | BindingFlags.Static)!;
+        object? previous = field.GetValue(null);
+        ISessionService failing = Substitute.For<ISessionService>();
+        _ = failing.ConsumeAsync(Arg.Any<ulong>(), Arg.Any<Func<SessionEntry, bool>?>(), Arg.Any<CancellationToken>())
+            .Returns(ci => _sessionService.ConsumeAsync(ci.ArgAt<ulong>(0), ci.ArgAt<Func<SessionEntry, bool>?>(1), ci.ArgAt<CancellationToken>(2)));
+        _ = failing.SaveSessionAsync(Arg.Any<IConnection>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ValueTask.FromException(new IOException("store down")));
+        field.SetValue(null, failing);
+        try
+        {
+            using FakeConnection resumed = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()));
+
+            // The token is consumed and the state restored before the save; a store failure used to escape and
+            // leave the client without a response for a resume the server had already carried out.
+            await ResumeAsync(resumed, secret);
+
+            Assert.True(resumed.Secret == secret);
+            Assert.Single(resumed.FakeTcp.SentMessages);
+        }
+        finally
+        {
+            field.SetValue(null, previous);
+        }
     }
 
     [Fact]

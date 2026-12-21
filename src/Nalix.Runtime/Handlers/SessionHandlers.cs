@@ -20,6 +20,7 @@ using Nalix.Codec.Security.Hashing;
 using Nalix.Environment.Time;
 using Nalix.Framework.Injection;
 using Nalix.Runtime.Extensions;
+using Nalix.Runtime.Sessions;
 
 namespace Nalix.Runtime.Handlers;
 
@@ -121,7 +122,8 @@ public static partial class SessionHandlers
             await groups.MapToUserAsync(connection.UserId, connection).ConfigureAwait(false);
         }
 
-        await s_sessionService.SaveSessionAsync(connection).ConfigureAwait(false);
+        // The token is already consumed and the state restored; a store failure must not withhold the response.
+        await SessionSaving.SaveIgnoringFailureAsync(s_sessionService, connection, "RT.SessionHandlers:Resume").ConfigureAwait(false);
 
         ulong newToken = connection.ConnectionId;
 

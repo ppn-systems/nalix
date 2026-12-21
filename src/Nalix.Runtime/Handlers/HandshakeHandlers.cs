@@ -31,6 +31,7 @@ using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Internal;
 using Nalix.Runtime.Security;
+using Nalix.Runtime.Sessions;
 
 namespace Nalix.Runtime.Handlers;
 
@@ -280,7 +281,8 @@ public static partial class HandshakeHandlers
         {
             if (s_sessionService != null)
             {
-                await s_sessionService.SaveSessionAsync(connection).ConfigureAwait(false);
+                // The handshake is already committed above; a store failure must not withhold SESSION_ESTABLISHED.
+                await SessionSaving.SaveIgnoringFailureAsync(s_sessionService, connection, "RT.HandshakeHandlers:SessionProof").ConfigureAwait(false);
             }
 
             await SendSessionEstablishedAsync(context, expectedFinish, connection, sequenceId).ConfigureAwait(false);
