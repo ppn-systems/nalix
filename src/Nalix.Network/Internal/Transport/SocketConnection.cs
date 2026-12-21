@@ -762,6 +762,10 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                 return;
             }
 
+            // Each chunk is activity: a large message can take longer than IdleTimeoutMs to arrive, and the timing
+            // wheel must not close the connection mid-transfer because LastPingTime only moved once it was complete.
+            this.LastPingTime = Clock.UnixMillisecondsNow();
+
             // Direct zero-copy handoff. Only the inner chunk body is passed.
             this.HANDLE_FRAGMENTED_FRAME_DIRECT(header, rawPayloadSpan[FragmentHeader.WireSize..]);
             return;
