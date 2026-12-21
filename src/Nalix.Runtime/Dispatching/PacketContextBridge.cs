@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Framework.Memory.Objects;
@@ -84,8 +86,17 @@ public static class PacketContextBridge
     /// <typeparam name="TChunk">The stream's item type.</typeparam>
     /// <param name="source">The handler's own <see cref="IAsyncEnumerable{TChunk}"/> return value.</param>
     /// <param name="bridgeContext">The bridge context to keep alive until <paramref name="source"/> is exhausted or disposed.</param>
-    public static async IAsyncEnumerable<TChunk> WrapStream<TConcrete, TChunk>(
+    public static IAsyncEnumerable<TChunk> WrapStream<TConcrete, TChunk>(
         IAsyncEnumerable<TChunk> source, PacketContext<TConcrete> bridgeContext)
+        where TConcrete : IPacket, new()
+        => WrapStreamCore(source, bridgeContext);
+
+    // The dispatcher cancels a stream through the token it passes to GetAsyncEnumerator (timeout, shutdown).
+    // An async iterator only sees that token through an [EnumeratorCancellation] parameter, so it is taken here
+    // and handed on to the handler's own stream; without it a bridged stream would never observe cancellation.
+    private static async IAsyncEnumerable<TChunk> WrapStreamCore<TConcrete, TChunk>(
+        IAsyncEnumerable<TChunk> source, PacketContext<TConcrete> bridgeContext,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
         where TConcrete : IPacket, new()
     {
         System.ArgumentNullException.ThrowIfNull(source);
@@ -93,7 +104,7 @@ public static class PacketContextBridge
 
         try
         {
-            await foreach (TChunk item in source.ConfigureAwait(false))
+            await foreach (TChunk item in source.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 yield return item;
             }
