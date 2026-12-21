@@ -12,7 +12,7 @@ namespace Nalix.Observability.Contracts;
 /// milliseconds. Omitting <c>metrics</c> (or sending an empty list) asks for the catalog instead.</para>
 /// <para>Catalog response: <c>{"interval":ms,"days":[{"date":"2026-10-27","from":ms,"to":ms,"samples":n,"bytes":n}],
 /// "metrics":["…"],"truncated":true?}</c> — the recorded days overlapping the range and the metric names recorded in
-/// them; <c>truncated</c> is present when the names were cut to fit the payload budget.</para>
+/// them; <c>truncated</c> is present when the names, or the oldest days, were cut to fit the payload budget.</para>
 /// <para>Series response: <c>{"from":ms,"to":ms,"step":ms,"t":[ms,…],"series":{"name":{"avg":[v|null,…],
 /// "max":[v|null,…]}}}</c>. The range is cut into at most <c>points</c> buckets of <c>step</c> milliseconds;
 /// <c>t</c> holds each bucket's start and a bucket without samples is <c>null</c>. The server lowers <c>points</c>

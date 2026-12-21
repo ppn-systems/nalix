@@ -178,6 +178,34 @@ public sealed class HistoryQueryTests : IDisposable
     }
 
     [Fact]
+    public void Catalog_WhenManyDaysAreRecorded_KeepsTheMostRecentDaysWithinBudget()
+    {
+        const int Budget = 8 * 1024;
+        const int Days = 200;
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            for (int d = 0; d < Days; d++)
+            {
+                HistoryTestSupport.WriteSample(writer, s_day + (d * 86_400_000L), ("A.Value", d));
+            }
+        }
+
+        using HistoryRecorder recorder = _directory.CreateRecorder(retentionDays: 10_000);
+        using BufferLease lease = HistoryQuery.Catalog(recorder, 0, HistoryQuery.MaxUnixMilliseconds, Budget);
+        using JsonDocument json = JsonDocument.Parse(lease.Memory);
+        JsonElement days = json.RootElement.GetProperty(RuntimeObservationHistory.Days);
+
+        Assert.True(lease.Length <= Budget, $"catalog is {lease.Length} bytes");
+        Assert.True(json.RootElement.GetProperty("truncated").GetBoolean());
+        Assert.InRange(days.GetArrayLength(), 1, Days - 1);
+
+        // The newest day is kept, and the days stay in date order.
+        string newest = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(s_day + ((Days - 1) * 86_400_000L)).UtcDateTime)
+            .ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(newest, days[days.GetArrayLength() - 1].GetProperty("date").GetString());
+    }
+
+    [Fact]
     public void Series_WhenAMetricIsRequestedTwice_ReturnsItOnceWithItsValues()
     {
         using (HistoryWriter writer = new(_directory.FullPath))
