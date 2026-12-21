@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Exceptions;
@@ -89,6 +90,8 @@ internal static class PacketAwaiter
         PendingRequest<TPkt> pending = PendingRequest<TPkt>.Rent(client, predicate, expectedSequenceId, rejectSequenceId, requestOpCode);
         pending.Subscribe();
 
+        long started = Stopwatch.GetTimestamp();
+
         try
         {
             try
@@ -99,11 +102,34 @@ internal static class PacketAwaiter
                         ? client.SendAsync(request, encrypt, ct)
                         : Task.CompletedTask;
 
-                await send.ConfigureAwait(false);
+                if (timeoutMs > 0 && !send.IsCompleted)
+                {
+                    // The timeout covers the whole exchange, sending included: a send stuck behind a full socket
+                    // buffer (a peer that stopped reading) must not hang the request, a ping or the keep-alive.
+                    try
+                    {
+                        await send.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), ct).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // The send is left running; observe its outcome so a later fault is not unobserved.
+                        _ = send.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                        throw new TimeoutException($"No {typeof(TPkt).Name} received within {timeoutMs} ms (send phase).");
+                    }
+                }
+                else
+                {
+                    await send.ConfigureAwait(false);
+                }
             }
             catch (TaskCanceledException) when (!ct.IsCancellationRequested)
             {
                 throw new TimeoutException($"No {typeof(TPkt).Name} received within {timeoutMs} ms (send phase).");
+            }
+            catch (TimeoutException)
+            {
+                throw;
             }
             catch (Exception sendEx) when (ExceptionClassifier.IsNonFatal(sendEx))
             {
@@ -120,8 +146,21 @@ internal static class PacketAwaiter
                 throw;
             }
 
+            // Wait only for the time the send left over, so the call as a whole stays within timeoutMs.
+            int waitMs = timeoutMs;
+            if (timeoutMs > 0)
+            {
+                long elapsedMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                if (elapsedMs >= timeoutMs)
+                {
+                    throw new TimeoutException($"No {typeof(TPkt).Name} received within {timeoutMs} ms (send phase).");
+                }
+
+                waitMs = timeoutMs - (int)elapsedMs;
+            }
+
             wasAwaited = true;
-            return await pending.WaitAsync(timeoutMs, ct).ConfigureAwait(false);
+            return await pending.WaitAsync(waitMs, ct).ConfigureAwait(false);
         }
         finally
         {
