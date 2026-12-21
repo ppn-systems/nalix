@@ -99,8 +99,9 @@ public sealed class TraversalClient
 
         try
         {
-            // Use the candidate's own family so IPv4-only hosts can hole-punch without an IPv6 stack.
-            udpClient = new(0, targetAddress.AddressFamily);
+            // Use the candidate's own family so IPv4-only hosts can hole-punch without an IPv6 stack. The client is
+            // created unbound because the OS refuses DualMode (IPV6_V6ONLY) on a bound socket; Connect binds it.
+            udpClient = new(targetAddress.AddressFamily);
             if (targetAddress.AddressFamily == AddressFamily.InterNetworkV6)
             {
                 udpClient.Client.DualMode = true;
@@ -205,7 +206,8 @@ public sealed class TraversalClient
         UdpClient? refClient = null;
         try
         {
-            refClient = new(0, reflectorEndpoint.AddressFamily);
+            // Unbound for the same reason as the hole-punch client: DualMode must be set before the socket is bound.
+            refClient = new(reflectorEndpoint.AddressFamily);
             if (reflectorEndpoint.AddressFamily == AddressFamily.InterNetworkV6)
             {
                 refClient.Client.DualMode = true;
