@@ -13,6 +13,8 @@ using Nalix.Abstractions.Networking;
 using Nalix.Network.Internal.Protocol;
 using Nalix.Network.Internal.Tcp;
 using Nalix.Network.Listeners.Tcp;
+using Nalix.Network.Options;
+using Nalix.Network.RateLimiting;
 using NSubstitute;
 using Xunit;
 
@@ -199,6 +201,33 @@ public sealed class TcpListenerProxyProtocolTests
             Task completed = await Task.WhenAny(listener.Accepted.Task, closed, Task.Delay(TimeSpan.FromSeconds(5)));
 
             completed.Should().BeSameAs(closed, "a complete header that cannot be parsed must be rejected at once");
+            listener.Accepted.Task.IsCompleted.Should().BeFalse();
+        }
+    }
+
+    [Theory]
+    [InlineData("PROXY TCP4 0.0.0.0 198.51.100.1 40000 443\r\n")]
+    [InlineData("PROXY TCP6 ::ffff:0.0.0.0 2001:db8::1 40000 443\r\n")]
+    [InlineData("PROXY TCP6 :: 2001:db8::1 40000 443\r\n")]
+    public async Task OnProxyReadCompleted_UnspecifiedSourceAddress_ClosesSocketInsteadOfAcceptingAsTheProxy(string line)
+    {
+        IProtocol protocol = Substitute.For<IProtocol>();
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        using ConnectionGuard guard = new(new ConnectionQuotaOptions());
+        using RecordingProxyTcpListener listener = new RecordingProxyTcpListener(protocol, hub, guard);
+
+        (Socket client, Socket server) = await ConnectPairAsync();
+        using (client)
+        using (server)
+        {
+            listener.BeginProxyHeaderRead(server);
+            _ = await client.SendAsync(Encoding.ASCII.GetBytes(line), SocketFlags.None);
+
+            Task<int> closed = client.ReceiveAsync(new byte[1], SocketFlags.None);
+            Task completed = await Task.WhenAny(listener.Accepted.Task, closed, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            // 0.0.0.0 compares equal to the LOCAL marker, so it used to be accepted as the proxy's own connection.
+            completed.Should().BeSameAs(closed, "an unspecified source address is not a client and must be rejected");
             listener.Accepted.Task.IsCompleted.Should().BeFalse();
         }
     }

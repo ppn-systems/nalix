@@ -273,9 +273,12 @@ public abstract partial class TcpListenerBase
 
         // Zero-alloc reject path if using the default ConnectionGuard.
         // TryAccept(SocketEndpoint) avoids IPEndPoint construction.
-        // If the parser returned Empty (LOCAL command), fall back to socket remote endpoint.
+        // If the parser returned Empty (LOCAL command), fall back to socket remote endpoint. Equality ignores the port,
+        // so a proxied source of 0.0.0.0 also equals Empty; tell them apart by the port a parsed source always carries,
+        // so that address goes to the limiter (which rejects it, as it does ::) instead of passing as the proxy itself.
+        bool proxied = parsedEndpoint.HasPort;
         bool accepted;
-        if (parsedEndpoint != SocketEndpoint.Empty)
+        if (proxied)
         {
             if (_limiter is ConnectionGuard cg)
             {
@@ -318,7 +321,7 @@ public abstract partial class TcpListenerBase
         }
 
         // Accept path: construct IPEndPoint only now (needed for Connection constructor).
-        IPEndPoint? realIp = parsedEndpoint != SocketEndpoint.Empty
+        IPEndPoint? realIp = proxied
             ? new IPEndPoint(parsedEndpoint.ToIPAddress(), parsedEndpoint.Port)
             : null;
 
