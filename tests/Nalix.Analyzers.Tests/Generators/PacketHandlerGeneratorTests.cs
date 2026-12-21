@@ -464,4 +464,41 @@ public sealed class PacketHandlerGeneratorTests
         Assert.InRange(returnIndex, optionalIndex, callIndex);
         Assert.DoesNotContain("var __scoped_", text);
     }
+
+    [Fact]
+    public void Generate_GenericHandlerMethods_AreSkippedSoTheOutputCompiles()
+    {
+        const string source = """
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Handlers;
+
+            [Packet]
+            public sealed partial class GenericPacket : PacketBase<GenericPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x00FB;
+            }
+
+            [PacketHandler("Harness")]
+            public sealed class GenericHandlers
+            {
+                [PacketOpcode(0x00FE)]
+                public static ValueTask<T> Echo<T>(IPacketContext<T> context) where T : IPacket => default;
+
+                [PacketOpcode(0x00FD)]
+                public static ValueTask Ignore<T>(IPacketContext<GenericPacket> context) => default;
+
+                [PacketOpcode(0x00FC)]
+                public ValueTask HandleAsync(IPacketContext<GenericPacket> context) => default;
+            }
+            """;
+
+        // GeneratedHandler fails on any compile error; the generic methods used to produce CS0411 and CS0246.
+        string text = GeneratedHandler(source);
+        Assert.Contains("methodName: \"HandleAsync\",", text);
+        Assert.DoesNotContain("methodName: \"Echo\",", text);
+        Assert.DoesNotContain("methodName: \"Ignore\",", text);
+    }
 }

@@ -86,6 +86,13 @@ public sealed partial class PacketHandlerGenerator : IIncrementalGenerator
                 continue;
             }
 
+            // A generic method cannot be bound to an opcode: the generated call has no type argument to pass, so it
+            // would not compile. The analyzer (NALIX058) already treats such methods as not generated; skip them too.
+            if (method.IsGenericMethod)
+            {
+                continue;
+            }
+
             AttributeData? opcodeAttr = method.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass?.ToDisplayString() == KnownNames.PacketOpcodeAttributeMetadataName);
 
