@@ -176,7 +176,7 @@ public class TcpSession : TransportSession
             // Sequence counters are not reset here: a resume continues them, and a full handshake resets them.
 
             // Initialize socket with IPv6/DualStack support (or parsed literal family) and NoDelay to reduce latency
-            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay);
+            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay, this.Options.BufferSize);
 
             using CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (this.Options.ConnectTimeoutMillis > 0)
@@ -271,7 +271,7 @@ public class TcpSession : TransportSession
             // Sequence counters are not reset here: a resume continues them, and a full handshake resets them.
 
             // Initialize socket with IPv6/DualStack support (or parsed literal family) and NoDelay to reduce latency
-            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay);
+            _socket = CreateTcpSocket(effectiveHost, this.Options.NoDelay, this.Options.BufferSize);
 
             using CancellationTokenSource connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (this.Options.ConnectTimeoutMillis > 0)
@@ -577,10 +577,18 @@ public class TcpSession : TransportSession
 
     #region Private
 
-    private static Socket CreateTcpSocket(string host, bool noDelay)
-        => IPAddress.TryParse(host, out IPAddress? ip)
+    private static Socket CreateTcpSocket(string host, bool noDelay, int bufferSize)
+    {
+        Socket socket = IPAddress.TryParse(host, out IPAddress? ip)
             ? new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = noDelay }
             : new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = noDelay };
+
+        // TransportOptions.BufferSize is documented as the socket send and receive buffer size (the server applies its
+        // own the same way); set it before connecting, while the receive window can still be negotiated from it.
+        socket.SendBufferSize = bufferSize;
+        socket.ReceiveBufferSize = bufferSize;
+        return socket;
+    }
 
     private void HandleError(Exception ex, Socket? originatingSocket = null)
     {
