@@ -47,6 +47,55 @@ public sealed class TraversalClientHolePunchTests
     }
 
     [Fact]
+    public async Task ConnectAsync_WhenCandidateIsIPv6_HolePunchesWithoutReflector()
+    {
+        Assert.SkipUnless(Socket.OSSupportsIPv6, "This host has no IPv6 stack.");
+
+        using UdpClient candidate = new(new IPEndPoint(IPAddress.IPv6Loopback, 0));
+        ushort port = (ushort)((IPEndPoint)candidate.Client.LocalEndPoint!).Port;
+        using UdpClient reflector = new(new IPEndPoint(IPAddress.Loopback, 0));
+
+        Task responder = Task.Run(async () =>
+        {
+            UdpReceiveResult probe = await candidate.ReceiveAsync();
+            _ = await candidate.SendAsync(new byte[] { 1 }, probe.RemoteEndPoint);
+        });
+
+        FakeTraversalSession session = new();
+        session.OnSend = packet =>
+        {
+            switch (packet)
+            {
+                case PeerSignal request when request.Type == SignalType.Request:
+                    byte[] address = IPAddress.IPv6Loopback.GetAddressBytes();
+                    session.Deliver(new PeerSignal
+                    {
+                        Type = SignalType.CandidateOffer,
+                        TargetPeerId = request.TargetPeerId,
+                        AddressLow = BinaryPrimitives.ReadUInt64LittleEndian(address),
+                        AddressHigh = BinaryPrimitives.ReadUInt64LittleEndian(address.AsSpan(8)),
+                        Port = port,
+                    });
+                    break;
+
+                case ReflectorInit init:
+                    // Only reached when the direct path failed; answer so the test ends with an assertion, not a timeout.
+                    session.Deliver(new ReflectorAllocated { ReflectorToken = 1UL, Success = true, PeerId = init.TargetPeerId, RequestNonce = init.RequestNonce });
+                    break;
+            }
+        };
+
+        TraversalClient client = new(session);
+        using TraversalSocket socket = await client.ConnectAsync(
+            2UL,
+            (IPEndPoint)reflector.Client.LocalEndPoint!,
+            TimeSpan.FromSeconds(30));
+
+        await responder.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(socket.IsReflected);
+    }
+
+    [Fact]
     public async Task ConnectAsync_WhenCandidatePortOpensAfterFirstProbe_HolePunchesWithoutReflector()
     {
         // Reserve a free port and release it, so the first probes reach a closed port and draw ICMP port-unreachable

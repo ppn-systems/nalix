@@ -77,6 +77,42 @@ public sealed class TraversalClientReflectorBindingTests
         Assert.True(socket.IsReflected);
     }
 
+    [Fact]
+    public async Task ConnectAsync_WhenReflectorIsIPv6_SendsThroughIt()
+    {
+        Assert.SkipUnless(Socket.OSSupportsIPv6, "This host has no IPv6 stack.");
+
+        // A candidate that never answers, so the hole punch times out and the client falls back to the reflector.
+        using UdpClient candidate = new(new IPEndPoint(IPAddress.Loopback, 0));
+        using UdpClient reflector = new(new IPEndPoint(IPAddress.IPv6Loopback, 0));
+        FakeTraversalSession session = new();
+        TraversalClient client = new(session);
+
+        session.OnSend = packet =>
+        {
+            switch (packet)
+            {
+                case PeerSignal request when request.Type == SignalType.Request:
+                    session.Deliver(CreateCandidateOffer(request.TargetPeerId, candidate));
+                    break;
+
+                case ReflectorInit init:
+                    session.Deliver(new ReflectorAllocated { ReflectorToken = OwnToken, Success = true, PeerId = TargetPeerId, RequestNonce = init.RequestNonce });
+                    break;
+            }
+        };
+
+        using TraversalSocket socket = await client.ConnectAsync(
+            TargetPeerId,
+            (IPEndPoint)reflector.Client.LocalEndPoint!,
+            TimeSpan.FromSeconds(30));
+
+        _ = await socket.SendAsync(new byte[] { 1, 2, 3 }).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        UdpReceiveResult received = await reflector.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(socket.IsReflected);
+        Assert.Equal(OwnToken, BinaryPrimitives.ReadUInt64LittleEndian(received.Buffer));
+    }
+
     /// <summary>
     /// Runs ConnectAsync through the reflector fallback. <paramref name="answersFor"/> receives the ReflectorInit the client
     /// sent and returns the inbound allocations delivered, in order, before the client's wait completes.
