@@ -30,8 +30,8 @@ internal sealed class ReliableReceiver : IDisposable
     public const ulong ReliableWindow = 1 << 16;
 
     private readonly int _channelCount;
-    private readonly long _budget;
-    private readonly long _channelBudget;
+    private long _budget;
+    private long _channelBudget;
     private readonly int _maxMessageSize;
     private readonly long _fragmentTimeoutMs;
     private readonly ChannelState[] _channels;
@@ -42,6 +42,15 @@ internal sealed class ReliableReceiver : IDisposable
 
     private ulong _unorderedBase;
     private long _held;
+
+    /// <summary>
+    /// Raises the budgets this receiver enforces to match what was advertised to the peer. Budgets never shrink.
+    /// </summary>
+    public void RaiseBudgets(long receiveBufferBytes, long channelReceiveBufferBytes)
+    {
+        _budget = Math.Max(_budget, receiveBufferBytes);
+        _channelBudget = Math.Max(_channelBudget, channelReceiveBufferBytes);
+    }
 
     public ReliableReceiver(DatagramEngineOptions options)
     {
