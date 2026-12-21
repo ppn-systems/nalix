@@ -675,6 +675,10 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
                 written = nextWritten;
                 owner.AddBytesReceived(result.Count);
 
+                // Each chunk is activity: a large message that takes longer than the idle timeout to arrive must not
+                // get the connection closed while its chunks are still coming in.
+                owner.UpdateLastPingTime();
+
             } while (!result.EndOfMessage);
 
             if (written == 0)
