@@ -409,6 +409,9 @@ public sealed partial class DatagramConnection :
             ((IPooledConnectContextPool)this).ReleasePendingPacket();
             _ = args.ExchangeLease(null);
             args.Dispose();
+
+            // Dropped as on a full per-connection budget, and as the stream connections count it.
+            this.IncrementPacketsDropped();
             Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
             lease.Dispose();
         }
