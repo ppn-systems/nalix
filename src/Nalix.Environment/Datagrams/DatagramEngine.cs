@@ -219,6 +219,10 @@ public sealed partial class DatagramEngine : IReportable, IDisposable
         _advertisedLimits = new DatagramPeerLimits(
             Math.Max(_advertisedLimits.ReceiveBufferBytes, limits.ReceiveBufferBytes),
             Math.Max(_advertisedLimits.ChannelReceiveBufferBytes, limits.ChannelReceiveBufferBytes));
+
+        // The receiver enforces its own copy of the budgets: raise it too (before the peer can learn of the new
+        // budgets), or a peer that uses them is refused with FlowControlError and the session closes.
+        _receiver.RaiseBudgets(_advertisedLimits.ReceiveBufferBytes, _advertisedLimits.ChannelReceiveBufferBytes);
         _limitsPending = true;
     }
 
