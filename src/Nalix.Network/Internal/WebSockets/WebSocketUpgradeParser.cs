@@ -110,9 +110,22 @@ internal static class WebSocketUpgradeParser
             return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
         }
 
-        int querySeparator = rawTarget.IndexOf((byte)'?');
-        ReadOnlySpan<byte> path = querySeparator >= 0 ? rawTarget[..querySeparator] : rawTarget;
-        ReadOnlySpan<byte> query = querySeparator >= 0 ? rawTarget[(querySeparator + 1)..] : default;
+        // RFC 9112 3.2.2: a server MUST accept the absolute-form ("GET http://host/path HTTP/1.1"), and RFC 6455 4.2.1
+        // allows an absolute http/https URI for the handshake. Route on its path and query, as for the origin-form.
+        bool isAbsoluteForm = TRY_GET_ABSOLUTE_FORM_TARGET(rawTarget, out ReadOnlySpan<byte> target);
+        if (!isAbsoluteForm)
+        {
+            target = rawTarget;
+        }
+
+        int querySeparator = target.IndexOf((byte)'?');
+        ReadOnlySpan<byte> path = querySeparator >= 0 ? target[..querySeparator] : target;
+        ReadOnlySpan<byte> query = querySeparator >= 0 ? target[(querySeparator + 1)..] : default;
+        if (isAbsoluteForm && path.IsEmpty)
+        {
+            // "http://host" and "http://host?q" name the root.
+            path = "/"u8;
+        }
 
         if (path.IsEmpty || path[0] != (byte)'/')
         {
@@ -557,6 +570,38 @@ internal static class WebSocketUpgradeParser
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    /// <summary>
+    /// Returns the part of an absolute-form request target after <c>http://</c> or <c>https://</c> and its authority:
+    /// the path and query, which may be empty. Returns <see langword="false"/> for any other target, and for a target
+    /// whose authority is empty, which is malformed.
+    /// </summary>
+    private static bool TRY_GET_ABSOLUTE_FORM_TARGET(ReadOnlySpan<byte> rawTarget, out ReadOnlySpan<byte> target)
+    {
+        target = default;
+        ReadOnlySpan<byte> rest;
+        if (rawTarget.Length > 7 && System.Text.Ascii.EqualsIgnoreCase(rawTarget[..7], "http://"u8))
+        {
+            rest = rawTarget[7..];
+        }
+        else if (rawTarget.Length > 8 && System.Text.Ascii.EqualsIgnoreCase(rawTarget[..8], "https://"u8))
+        {
+            rest = rawTarget[8..];
+        }
+        else
+        {
+            return false;
+        }
+
+        int authorityEnd = rest.IndexOfAny((byte)'/', (byte)'?');
+        if (authorityEnd == 0)
+        {
+            return false;
+        }
+
+        target = authorityEnd < 0 ? default : rest[authorityEnd..];
+        return true;
+    }
+
     private static bool IsValidHeaderKey(ReadOnlySpan<byte> key)
     {
         if (key.IsEmpty)
