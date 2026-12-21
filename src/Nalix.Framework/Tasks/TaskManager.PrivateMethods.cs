@@ -487,7 +487,7 @@ public partial class TaskManager
                         SET_THREAD_AFFINITY(coreIndex, name);
                     }
 
-                    Task execution = this.EXECUTE_WORKER_ASYNC(st, gate, cts);
+                    Task execution = this.EXECUTE_WORKER_ASYNC(st, gate, cts, leaveStartingThread: false);
                     if (execution.IsCompletedSuccessfully)
                     {
                         _ = tcs.TrySetResult();
@@ -539,7 +539,7 @@ public partial class TaskManager
         }
         else
         {
-            st.Task = this.EXECUTE_WORKER_ASYNC(st, gate, cts);
+            st.Task = this.EXECUTE_WORKER_ASYNC(st, gate, cts, leaveStartingThread: true);
             bool isDebugEnabled = DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Started);
             if (isDebugEnabled)
             {
@@ -552,8 +552,17 @@ public partial class TaskManager
         }
     }
 
-    private async Task EXECUTE_WORKER_ASYNC(WorkerState st, Gate? gate, CancellationTokenSource cts)
+    private async Task EXECUTE_WORKER_ASYNC(WorkerState st, Gate? gate, CancellationTokenSource cts, bool leaveStartingThread)
     {
+        if (leaveStartingThread)
+        {
+            // Leave the thread that started the worker first: that is the ScheduleWorker caller on the fast path and
+            // the dispatch loop for a queued worker, and a work delegate with a synchronous prefix would otherwise
+            // block the caller or stop the dispatcher from starting other queued workers into free slots.
+            // A dedicated-thread worker stays on the thread created for it.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         string name = st.Name;
         string group = st.Group;
         ISnowflake id = st.Id;
