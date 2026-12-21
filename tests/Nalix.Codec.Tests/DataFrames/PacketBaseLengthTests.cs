@@ -325,6 +325,80 @@ public sealed partial class PacketBaseLengthTests
         Assert.Equal(packet.Small, result.Small);
     }
 
+    [Fact]
+    public void Length_WhenPacketContainsStructsWithHalfOrInt128Fields_MatchesSerializedByteCount()
+    {
+        WideFieldStructPacket packet = new()
+        {
+            HalfField = new HalfFieldStruct { Tag = 1, Value = (Half)2 },
+            WideField = new Int128FieldStruct { Tag = 3, Value = Int128.MaxValue },
+        };
+
+        byte[] bytes = packet.Serialize();
+        Assert.Equal(bytes.Length, packet.Length);
+
+        byte[] buffer = new byte[packet.Length];
+        int written = packet.Serialize(buffer);
+        Assert.Equal(packet.Length, written);
+
+        WideFieldStructPacket result = WideFieldStructPacket.Deserialize(buffer);
+        Assert.NotNull(result);
+        Assert.Equal(packet.HalfField, result.HalfField);
+        Assert.Equal(packet.WideField, result.WideField);
+    }
+
+    [Fact]
+    public void Length_WhenPacketContainsAutoLayoutStruct_MatchesSerializedByteCount()
+    {
+        AutoLayoutStructPacket packet = new() { Value = new AutoLayoutStruct { A = 1, B = 2, C = 3 } };
+
+        byte[] bytes = packet.Serialize();
+        Assert.Equal(bytes.Length, packet.Length);
+
+        AutoLayoutStructPacket result = AutoLayoutStructPacket.Deserialize(bytes);
+        Assert.NotNull(result);
+        Assert.Equal(packet.Value, result.Value);
+    }
+
+    internal struct HalfFieldStruct
+    {
+        public byte Tag;
+        public Half Value;
+    }
+
+    internal struct Int128FieldStruct
+    {
+        public byte Tag;
+        public Int128 Value;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+    internal struct AutoLayoutStruct
+    {
+        public byte A;
+        public long B;
+        public byte C;
+    }
+
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Sequential)]
+    internal sealed partial class WideFieldStructPacket : PacketBase<WideFieldStructPacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 9999;
+        [SerializeOrder(0)]
+        public HalfFieldStruct HalfField { get; set; }
+        [SerializeOrder(1)]
+        public Int128FieldStruct WideField { get; set; }
+    }
+
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Sequential)]
+    internal sealed partial class AutoLayoutStructPacket : PacketBase<AutoLayoutStructPacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 9999;
+        public AutoLayoutStruct Value { get; set; }
+    }
+
     internal struct PaddedTupleStruct
     {
         public byte Tag;
