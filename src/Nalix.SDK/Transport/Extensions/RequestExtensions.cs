@@ -358,6 +358,12 @@ public static class RequestExtensions
                 {
                     return DONE(RequestOutcome<TResponse>.Fail(RequestOutcomeKind.Failed, nex));
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException && ExceptionClassifier.IsNonFatal(ex))
+                {
+                    // Any other send or match failure (a CipherException near sequence overflow, an oversize frame,
+                    // a throwing predicate) is still an outcome: this method classifies instead of throwing.
+                    return DONE(RequestOutcome<TResponse>.Fail(RequestOutcomeKind.Failed, ex));
+                }
             }
 
             if (lastException is RequestRejectedException lastRejection)
@@ -389,7 +395,7 @@ public static class RequestExtensions
                 RequestOutcomeKind.TimedOut => SdkTelemetry.OutcomeTimeout,
                 RequestOutcomeKind.Rejected => SdkTelemetry.OutcomeRejected,
                 RequestOutcomeKind.NotConnected => SdkTelemetry.OutcomeNotConnected,
-                RequestOutcomeKind.Failed => SdkTelemetry.OutcomeNetworkError,
+                RequestOutcomeKind.Failed => outcome.Error is NetworkException ? SdkTelemetry.OutcomeNetworkError : SdkTelemetry.OutcomeError,
                 _ => SdkTelemetry.OutcomeError,
             };
             SdkTelemetry.CompleteRequest(activity, start, responseType, tag, attempts, outcome.Error);
