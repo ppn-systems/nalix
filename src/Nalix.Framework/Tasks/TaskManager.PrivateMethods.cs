@@ -552,7 +552,6 @@ public partial class TaskManager
         string group = st.Group;
         ISnowflake id = st.Id;
         IWorkerOptions options = st.Options;
-        WorkerOptions? concreteOptions = options as WorkerOptions;
 
         bool acquired = false;
         bool startedExecution = false;
@@ -685,12 +684,12 @@ public partial class TaskManager
                     // A worker that never started (rejected, or cancelled before it ran) did not complete.
                     if (!rejected && startedExecution)
                     {
-                        concreteOptions?.OnCompleted?.Invoke(st);
+                        options.OnCompleted?.Invoke(st);
                     }
                 }
                 else
                 {
-                    concreteOptions?.OnFailed?.Invoke(st, failure);
+                    options.OnFailed?.Invoke(st, failure);
                 }
             }
             catch (Exception cbex) when (ExceptionClassifier.IsNonFatal(cbex))
