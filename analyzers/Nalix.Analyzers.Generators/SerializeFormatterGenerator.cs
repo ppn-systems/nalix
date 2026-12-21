@@ -328,6 +328,13 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
         public IReadOnlyList<(string FieldName, string TypeName)> Fields => _fields;
     }
 
+    private static bool IS_READABLE_FROM_FORMATTER(ISymbol member, Compilation compilation) => member switch
+    {
+        IFieldSymbol field => compilation.IsSymbolAccessibleWithin(field, compilation.Assembly),
+        IPropertySymbol { GetMethod: { } getter } => compilation.IsSymbolAccessibleWithin(getter, compilation.Assembly),
+        _ => true,
+    };
+
     private static SerializeFormatterModel GetSemanticTarget(GeneratorSyntaxContext context)
     {
         if (context.Node is not TypeDeclarationSyntax typeDef)
@@ -362,6 +369,16 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
         IMethodSymbol? positionalCtor = null;
 
         List<ISymbol> members = SerializationMember.Resolve(symbol);
+
+        // A private or protected member with [SerializeOrder] is serialized (the runtime formatter reads non-public
+        // fields too), but the generated formatter is a separate class that cannot reach it (CS0122). Generate no
+        // formatter for such a type, so it keeps the runtime formatter and the same wire layout instead of breaking the build.
+        Compilation compilation = context.SemanticModel.Compilation;
+        if (members.Any(m => !IS_READABLE_FROM_FORMATTER(m, compilation)))
+        {
+            return default;
+        }
+
         bool hasInitOrRequiredMembers = members.Any(IsInitOnlyOrRequired);
         bool allMembersSettable = members.All(static m => IsReadableForAssignment(m, includeInitOnly: false));
 

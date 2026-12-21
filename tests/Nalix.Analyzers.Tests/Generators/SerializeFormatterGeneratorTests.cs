@@ -731,4 +731,40 @@ public sealed class SerializeFormatterGeneratorTests
         int end = text.IndexOf("    public ", start + 1, global::System.StringComparison.Ordinal);
         return end < 0 ? text[start..] : text[start..end];
     }
+
+    [Fact]
+    public void Generate_TypeWithPrivateOrderedMember_EmitsNoFormatterSoTheOutputCompiles()
+    {
+        const string source = """
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.PrivateMembers;
+
+            [GenerateFormatter]
+            public partial struct WithPrivateField
+            {
+                [SerializeOrder(0)]
+                private int _a;
+
+                [SerializeOrder(1)]
+                public int B;
+
+                public void Set(int a) => _a = a;
+            }
+
+            [GenerateFormatter]
+            public partial struct AllPublic
+            {
+                [SerializeOrder(0)]
+                public int C;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        // The formatter is a separate class and cannot read _a (CS0122); the type keeps the runtime formatter instead.
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        Assert.DoesNotContain(result.GeneratedSources, static s => s.HintName.Contains("WithPrivateFieldFormatter", System.StringComparison.Ordinal));
+        Assert.Contains(result.GeneratedSources, static s => s.HintName.Contains("AllPublicFormatter", System.StringComparison.Ordinal));
+    }
 }
