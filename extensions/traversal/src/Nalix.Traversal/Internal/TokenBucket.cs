@@ -63,8 +63,9 @@ internal sealed class TokenBucket
 
                 if (generated > 0)
                 {
-                    _tokens += generated;
-                    if (_tokens >= _capacity)
+                    // Compared against the room left rather than added first: with a capacity above long.MaxValue / 2
+                    // the sum would overflow to a negative balance and reject every send until the next refill.
+                    if (generated >= _capacity - _tokens)
                     {
                         // A full bucket banks nothing more, so the leftover time is dropped.
                         _tokens = _capacity;
@@ -72,6 +73,8 @@ internal sealed class TokenBucket
                     }
                     else
                     {
+                        _tokens += generated;
+
                         // Advance only by the time the whole tokens took (rounded up), so the part token earned
                         // since then carries over to the next refill instead of being thrown away.
                         _lastRefillTicks += (long)(((Int128)generated * Stopwatch.Frequency + _fillRate - 1) / _fillRate);

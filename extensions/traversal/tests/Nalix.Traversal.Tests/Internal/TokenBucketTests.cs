@@ -69,6 +69,20 @@ public sealed class TokenBucketTests
         Assert.True(bucket.TryConsume(1), "the half token left over from the first refill was discarded");
     }
 
+    [Fact]
+    public void TryConsume_WhenCapacityIsMaxValue_RefillsWithoutOverflowing()
+    {
+        // long.MaxValue is a legal capacity (a session limit set out of reach). A refill of a nearly full bucket
+        // must top it up to the capacity instead of overflowing the balance into a negative number.
+        TokenBucket bucket = new(capacity: long.MaxValue, fillRate: long.MaxValue);
+        Assert.True(bucket.TryConsume(1000));
+
+        MoveLastRefillBack(bucket, TimeSpan.FromSeconds(1));
+
+        Assert.True(bucket.TryConsume(1000));
+        Assert.True(bucket.TryConsume(1000));
+    }
+
     private static void MoveLastRefillBack(TokenBucket bucket, TimeSpan elapsed)
     {
         FieldInfo field = typeof(TokenBucket).GetField("_lastRefillTicks", BindingFlags.Instance | BindingFlags.NonPublic)!;
