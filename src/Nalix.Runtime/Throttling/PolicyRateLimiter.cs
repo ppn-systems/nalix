@@ -384,12 +384,12 @@ public sealed class PolicyRateLimiter : IReportable, IDisposable
 
         ConcurrentDictionary<ushort, object> dict = connection.RateLimitCache;
 
-        if (!dict.TryGetValue(context.Packet.Header.OpCode, out object? obj))
+        // The entry can also be a PartitionedRateLimit.Subjects left by the Connection partition before Partition was
+        // switched back to Endpoint (the options are live and reloadable). Replace it rather than failing the cast.
+        if (!dict.TryGetValue(context.Packet.Header.OpCode, out object? obj) || obj is not ScopedEndpoint subject)
         {
-            obj = this.GET_OR_CREATE_SCOPED_ENDPOINT_SLOW(dict, connection, context.Packet.Header.OpCode, policyId);
+            subject = this.GET_OR_CREATE_SCOPED_ENDPOINT_SLOW(dict, connection, context.Packet.Header.OpCode, policyId);
         }
-
-        ScopedEndpoint subject = (ScopedEndpoint)obj;
 
         _ = Interlocked.Increment(ref _checkCounter);
 
@@ -400,8 +400,16 @@ public sealed class PolicyRateLimiter : IReportable, IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ScopedEndpoint GET_OR_CREATE_SCOPED_ENDPOINT_SLOW(ConcurrentDictionary<ushort, object> dict, IConnection connection, ushort opCode, string? policyId)
     {
-        return (ScopedEndpoint)dict.GetOrAdd(opCode,
+        object entry = dict.GetOrAdd(opCode,
             static (op, arg) => new ScopedEndpoint(op, arg.policyId, arg.connection.NetworkEndpoint), (policyId, connection));
+        if (entry is ScopedEndpoint existing)
+        {
+            return existing;
+        }
+
+        ScopedEndpoint created = new(opCode, policyId, connection.NetworkEndpoint);
+        dict[opCode] = created;
+        return created;
     }
 
     #endregion Rate Limit Check
