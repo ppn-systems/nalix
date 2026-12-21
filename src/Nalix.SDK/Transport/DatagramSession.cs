@@ -674,6 +674,7 @@ public sealed class DatagramSession : TransportSession
     {
         List<(BufferLease Message, DeliveryMethod Method, byte Channel)> batch;
         Exception? closed;
+        bool connectFailed;
         lock (_engineLock)
         {
             if (_deliveries.Count == 0 && _closeError is null)
@@ -687,6 +688,10 @@ public sealed class DatagramSession : TransportSession
             _dispatching = batch;
             closed = _closeError;
             _closeError = null;
+
+            // A close before the session was established fails the ConnectAsync waiting for it, with the close as
+            // the reason; that call tears the engine down without OnDisconnected, as no OnConnected was raised.
+            connectFailed = closed is not null && _established!.TrySetException(closed);
         }
 
         foreach ((BufferLease message, DeliveryMethod _, byte _) in batch)
@@ -717,7 +722,7 @@ public sealed class DatagramSession : TransportSession
 
         batch.Clear();
 
-        if (closed is not null)
+        if (closed is not null && !connectFailed)
         {
             this.ScheduleTeardown(closed);
         }
