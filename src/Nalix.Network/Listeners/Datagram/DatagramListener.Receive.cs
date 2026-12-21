@@ -226,11 +226,13 @@ public sealed partial class DatagramListener
             onAccepted?.Invoke(connection);
             _protocol.OnAccept(connection, _cts?.Token ?? CancellationToken.None);
 
-            if (!connection.IsDisposed)
+            // A session the protocol (or the ticket's callback) closed while accepting it was refused, not accepted.
+            if (connection.IsDisposed)
             {
-                _hub.RegisterConnection(connection);
+                return;
             }
 
+            _hub.RegisterConnection(connection);
             this.Metrics.RECORD_ACCEPTED();
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
