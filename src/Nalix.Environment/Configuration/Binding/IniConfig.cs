@@ -1169,15 +1169,16 @@ public sealed class IniConfig : IDisposable
         string currentSection = string.Empty;
         Dictionary<string, string> currentSectionData;
 
+        // Parse into new maps and swap them in only once the whole file was read. A file that fails to parse
+        // (for example a duplicate key) or cannot be opened then leaves the data from the last good load in place,
+        // instead of an empty or half-filled set that a later Flush would write back over the file.
+        Dictionary<string, Dictionary<string, string>> iniData = new(StringComparer.Ordinal);
+        Dictionary<string, string> comments = new(StringComparer.Ordinal);
+
         try
         {
-            // Clear existing data
-            _iniData.Clear();
-            _valueCache.Clear();
-            _comments.Clear();
-
             currentSectionData = new(StringComparer.OrdinalIgnoreCase);
-            _iniData[currentSection] = currentSectionData;
+            iniData[currentSection] = currentSectionData;
 
             // Use a buffered reader for better performance
             using StreamReader reader = new(
@@ -1226,14 +1227,14 @@ public sealed class IniConfig : IDisposable
                     // Validate section name
                     if (pendingComments.Length > 0)
                     {
-                        _comments[currentSection] = pendingComments.ToString();
+                        comments[currentSection] = pendingComments.ToString();
                         _ = pendingComments.Clear();
                     }
 
-                    if (!_iniData.TryGetValue(currentSection, out currentSectionData!))
+                    if (!iniData.TryGetValue(currentSection, out currentSectionData!))
                     {
                         currentSectionData = new(StringComparer.Ordinal);
-                        _iniData[currentSection] = currentSectionData;
+                        iniData[currentSection] = currentSectionData;
                     }
 
                     continue;
@@ -1260,11 +1261,25 @@ public sealed class IniConfig : IDisposable
                     // Lưu comment của key này
                     if (pendingComments.Length > 0)
                     {
-                        _comments[CreateCacheKey(currentSection, key)] = pendingComments.ToString();
+                        comments[CreateCacheKey(currentSection, key)] = pendingComments.ToString();
                         _ = pendingComments.Clear();
                     }
                 }
             }
+
+            _iniData.Clear();
+            foreach (KeyValuePair<string, Dictionary<string, string>> section in iniData)
+            {
+                _iniData[section.Key] = section.Value;
+            }
+
+            _comments.Clear();
+            foreach (KeyValuePair<string, string> comment in comments)
+            {
+                _comments[comment.Key] = comment.Value;
+            }
+
+            _valueCache.Clear();
 
             // Store the last read time for file change detection
             _lastFileReadTime = File.GetLastWriteTimeUtc(_path);
