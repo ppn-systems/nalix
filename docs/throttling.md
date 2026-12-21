@@ -34,7 +34,8 @@ Set `Partition = Connection`:
   triggers a lockout, so one abuser cannot lock out the whole NAT. It still bounds an attacker who opens many
   connections from one IP. Choose a multiplier at least as large as the number of legitimate users you expect
   behind one address.
-- A packet denied by its own connection bucket does not consume aggregate tokens.
+- A packet denied by its own connection bucket does not consume aggregate tokens, and a packet denied by the
+  aggregate does not consume the connection's own tokens.
 
 ```csharp
 using Nalix.Environment.Configuration;

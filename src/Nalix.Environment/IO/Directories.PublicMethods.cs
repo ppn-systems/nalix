@@ -58,8 +58,16 @@ public static partial class Directories
             return 0;
         }
 
+        DateTime now = DateTime.UtcNow;
+
+        // An age reaching back before year 1 ("keep everything") would make the subtraction below throw.
+        if (maxAge >= now - DateTime.MinValue)
+        {
+            return 0;
+        }
+
         int deleted = 0;
-        DateTime cutoff = DateTime.UtcNow - maxAge;
+        DateTime cutoff = now - maxAge;
 
         EnumerationOptions opts = new()
         {

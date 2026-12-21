@@ -99,8 +99,13 @@ public sealed class TraversalClient
 
         try
         {
-            // Use the candidate's own family so IPv4-only hosts can hole-punch without an IPv6 stack.
-            udpClient = CREATE_BOUND_CLIENT(targetAddress.AddressFamily);
+            // Use the candidate's own family so IPv4-only hosts can hole-punch without an IPv6 stack. The client is
+            // created unbound because the OS refuses DualMode (IPV6_V6ONLY) on a bound socket; Connect binds it.
+            udpClient = new(targetAddress.AddressFamily);
+            if (targetAddress.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                udpClient.Client.DualMode = true;
+            }
             udpClient.Connect(targetEndpoint);
 
             receiveTask = this.ReceiveProbeAsync(udpClient, probeTcs, probeCts.Token);
@@ -201,7 +206,12 @@ public sealed class TraversalClient
         UdpClient? refClient = null;
         try
         {
-            refClient = CREATE_BOUND_CLIENT(reflectorEndpoint.AddressFamily);
+            // Unbound for the same reason as the hole-punch client: DualMode must be set before the socket is bound.
+            refClient = new(reflectorEndpoint.AddressFamily);
+            if (reflectorEndpoint.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                refClient.Client.DualMode = true;
+            }
             refClient.Connect(reflectorEndpoint);
 
             UdpClient result = refClient;
@@ -211,30 +221,6 @@ public sealed class TraversalClient
         finally
         {
             refClient?.Dispose();
-        }
-    }
-
-    // A UDP client bound to an ephemeral port of the given family. An IPv6 socket is made dual-mode before it is
-    // bound: UdpClient(port, family) binds in its constructor, and Linux refuses to change IPV6_V6ONLY on a bound
-    // socket (EINVAL), so setting DualMode afterwards always threw there.
-    private static UdpClient CREATE_BOUND_CLIENT(AddressFamily family)
-    {
-        UdpClient client = new(family);
-        try
-        {
-            bool ipv6 = family == AddressFamily.InterNetworkV6;
-            if (ipv6)
-            {
-                client.Client.DualMode = true;
-            }
-
-            client.Client.Bind(new IPEndPoint(ipv6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
-            return client;
-        }
-        catch
-        {
-            client.Dispose();
-            throw;
         }
     }
 

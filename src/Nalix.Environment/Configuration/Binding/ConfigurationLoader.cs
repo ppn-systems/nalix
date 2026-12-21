@@ -143,11 +143,23 @@ public abstract partial class ConfigurationLoader
         ArgumentNullException.ThrowIfNull(configFile, nameof(configFile));
 
         string section = GetSectionName(this.GetType());
-        this.BindProperties(configFile, section);
 
-        if (this is IValidatableConfiguration validatable)
+        // A reload binds into the instance that is already in use. Keep a copy of the current values so a file that
+        // binds but fails validation does not leave those values behind in the live object.
+        ConfigurationLoader previous = (ConfigurationLoader)this.MemberwiseClone();
+        try
         {
-            validatable.Validate();
+            this.BindProperties(configFile, section);
+
+            if (this is IValidatableConfiguration validatable)
+            {
+                validatable.Validate();
+            }
+        }
+        catch
+        {
+            previous.CopyPropertiesTo(this);
+            throw;
         }
 
         _ = Interlocked.Exchange(ref _isInitialized, 1);

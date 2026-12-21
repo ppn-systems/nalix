@@ -31,4 +31,18 @@ public sealed class DirectoriesTemporaryPathTests
             System.Environment.SetEnvironmentVariable("NALIX_TEMP_PATH", previous);
         }
     }
+
+    [Theory]
+    [InlineData(7, 7.0)]
+    [InlineData(int.MaxValue, double.NaN)]
+    public void TemporaryRetention_WhenDaysExceedTimeSpan_KeepsEverything(int days, double expectedDays)
+    {
+        // NALIX_TEMP_RETENTION_DAYS accepts any positive int; TimeSpan.FromDays throws past ~10.6 million days,
+        // which would fail the TemporaryDirectory lazy for the rest of the process.
+        MethodInfo retention = typeof(Directories).GetMethod("TEMP_RETENTION", BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        TimeSpan result = (TimeSpan)retention.Invoke(null, [days])!;
+
+        Assert.Equal(double.IsNaN(expectedDays) ? TimeSpan.MaxValue : TimeSpan.FromDays(expectedDays), result);
+    }
 }
