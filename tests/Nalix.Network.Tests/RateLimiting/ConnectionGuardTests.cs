@@ -4,6 +4,7 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Reflection;
 using FluentAssertions;
 using Nalix.Abstractions.Networking;
 using Nalix.Network.Options;
@@ -466,6 +467,55 @@ public sealed class ConnectionGuardTests
             if (System.IO.File.Exists(path))
             {
                 System.IO.File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void TryAccept_AfterBlacklistFileIsDeleted_AcceptsTheIpAgain()
+    {
+        using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
+        ConnectionBlacklistStoreOptions blacklistOptions = blacklistScope.Options;
+        blacklistOptions.Enabled = true;
+        blacklistOptions.StoreFileName = $"blacklist_delete_test_{Guid.NewGuid():N}.txt";
+        blacklistOptions.MaxBlacklistedIps = 10;
+
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        proxyScope.Options.StoreFileName = $"trusted_proxies_delete_test_{Guid.NewGuid():N}.txt";
+
+        string directory = Nalix.Environment.IO.Directories.ConfigurationDirectory;
+        string blacklistPath = System.IO.Path.Combine(directory, blacklistOptions.StoreFileName);
+        string proxiesPath = System.IO.Path.Combine(directory, proxyScope.Options.StoreFileName);
+        _ = System.IO.Directory.CreateDirectory(directory);
+
+        // The proxies file is older than the blacklist, so the blacklist holds the newest write time.
+        System.IO.File.WriteAllText(proxiesPath, "# none\n");
+        System.IO.File.SetLastWriteTimeUtc(proxiesPath, DateTime.UtcNow.AddHours(-1));
+        System.IO.File.WriteAllLines(blacklistPath, new[] { "203.0.113.9" });
+
+        MethodInfo checkFileChanges = typeof(ConnectionGuard).GetMethod("CHECK_FILE_CHANGES", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        IPEndPoint endpoint = new(IPAddress.Parse("203.0.113.9"), 80);
+
+        try
+        {
+            using ConnectionGuard guard = new(new ConnectionQuotaOptions { MaxConnectionsPerIpAddress = 10 });
+            _ = checkFileChanges.Invoke(guard, null);
+            guard.TryAccept(endpoint).Should().BeFalse();
+
+            // Removing the blacklist file unblocks the address on the next check, though no file got a newer write time.
+            System.IO.File.Delete(blacklistPath);
+            _ = checkFileChanges.Invoke(guard, null);
+
+            guard.TryAccept(endpoint).Should().BeTrue();
+        }
+        finally
+        {
+            foreach (string path in new[] { blacklistPath, proxiesPath })
+            {
+                if (System.IO.File.Exists(path))
+                {
+                    System.IO.File.Delete(path);
+                }
             }
         }
     }

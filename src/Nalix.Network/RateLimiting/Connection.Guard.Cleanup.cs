@@ -336,7 +336,9 @@ public sealed partial class ConnectionGuard
 
     #region Hot Reload
 
-    private DateTime _lastConfigReload = DateTime.MinValue;
+    // Last-write time of each list file as of the last reload; DateTime.MinValue while the file does not exist.
+    private DateTime _blacklistStamp = DateTime.MinValue;
+    private DateTime _proxiesStamp = DateTime.MinValue;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void INITIALIZE_HOT_RELOAD()
@@ -363,11 +365,14 @@ public sealed partial class ConnectionGuard
         {
             _configWatcher = new System.IO.FileSystemWatcher(Environment.IO.Directories.ConfigurationDirectory)
             {
-                NotifyFilter = System.IO.NotifyFilters.LastWrite,
+                NotifyFilter = System.IO.NotifyFilters.LastWrite | System.IO.NotifyFilters.FileName,
                 Filter = "*.txt",
                 EnableRaisingEvents = true
             };
             _configWatcher.Changed += this.OnFileChanged;
+            _configWatcher.Created += this.OnFileChanged;
+            _configWatcher.Deleted += this.OnFileChanged;
+            _configWatcher.Renamed += this.OnFileChanged;
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
@@ -426,29 +431,15 @@ public sealed partial class ConnectionGuard
             string blacklistPath = System.IO.Path.Combine(Environment.IO.Directories.ConfigurationDirectory, ConfigurationManager.Instance.Get<ConnectionBlacklistStoreOptions>().StoreFileName);
             string proxiesPath = System.IO.Path.Combine(Environment.IO.Directories.ConfigurationDirectory, ConfigurationManager.Instance.Get<TrustedProxyOptions>().StoreFileName);
 
-            DateTime maxConfigWrite = DateTime.MinValue;
-
-            if (System.IO.File.Exists(blacklistPath))
+            // Reload on any change to either file, not only on a newer write: deleting the blacklist, or replacing
+            // it with a file whose write time is older, must take effect too.
+            if (STAMP_OF(blacklistPath) != _blacklistStamp || STAMP_OF(proxiesPath) != _proxiesStamp)
             {
-                DateTime lw = System.IO.File.GetLastWriteTimeUtc(blacklistPath);
-                if (lw > maxConfigWrite)
-                {
-                    maxConfigWrite = lw;
-                }
-            }
-            if (System.IO.File.Exists(proxiesPath))
-            {
-                DateTime lw = System.IO.File.GetLastWriteTimeUtc(proxiesPath);
-                if (lw > maxConfigWrite)
-                {
-                    maxConfigWrite = lw;
-                }
-            }
-
-            if (maxConfigWrite > _lastConfigReload)
-            {
-                _lastConfigReload = maxConfigWrite;
                 _accessList.Reload();
+
+                // Read after the reload, which recreates a missing file, so that recreation is not seen as a change.
+                _blacklistStamp = STAMP_OF(blacklistPath);
+                _proxiesStamp = STAMP_OF(proxiesPath);
             }
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
@@ -459,6 +450,9 @@ public sealed partial class ConnectionGuard
             }
         }
     }
+
+    private static DateTime STAMP_OF(string path)
+        => System.IO.File.Exists(path) ? System.IO.File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
 
     #endregion Hot Reload
 }
