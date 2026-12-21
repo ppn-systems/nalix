@@ -612,54 +612,7 @@ public class TcpSession : TransportSession
             this.DispatchLeaseEvent(this.OnMessageReceived, lease);
 
             // Concurrent asynchronous dispatch
-            if (this.OnMessageAsync is { } asyncHandler)
-            {
-                lease.Retain();
-
-                this.DispatchToThread(() =>
-                {
-                    Task dispatchTask;
-                    try
-                    {
-                        dispatchTask = asyncHandler(lease.Memory);
-                    }
-                    catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                    {
-                        lease.Dispose();
-                        this.DispatchEvent(this.OnError, ex);
-                        return;
-                    }
-
-                    if (dispatchTask.IsCompletedSuccessfully)
-                    {
-                        lease.Dispose();
-                    }
-                    else
-                    {
-                        _ = dispatchTask.ContinueWith(static (task, state) =>
-                        {
-                            if (state is not Tuple<TcpSession, IBufferLease> payload)
-                            {
-                                return;
-                            }
-
-                            TcpSession self = payload.Item1;
-                            IBufferLease retained = payload.Item2;
-                            try
-                            {
-                                if (task.Exception?.GetBaseException() is Exception ex)
-                                {
-                                    self.DispatchEvent(self.OnError, ex);
-                                }
-                            }
-                            finally
-                            {
-                                retained.Dispose();
-                            }
-                        }, Tuple.Create(this, lease), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                    }
-                });
-            }
+            this.DispatchAsyncMessage(this.OnMessageAsync, lease, this.OnError);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
