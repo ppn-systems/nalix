@@ -229,9 +229,16 @@ public static partial class Directories
             days = envDaysParsed;
         }
 
-        _ = DeleteOldFiles(path, TimeSpan.FromDays(days));
+        _ = DeleteOldFiles(path, TEMP_RETENTION(days));
         return path ?? string.Empty;
     });
+
+    /// <summary>
+    /// The temp retention window for <paramref name="days"/>; a value past what <see cref="TimeSpan"/> holds
+    /// (NALIX_TEMP_RETENTION_DAYS accepts any positive int) means "keep everything".
+    /// </summary>
+    private static TimeSpan TEMP_RETENTION(int days)
+        => days >= TimeSpan.MaxValue.TotalDays ? TimeSpan.MaxValue : TimeSpan.FromDays(days);
 
     /// <summary>
     /// Re-initialises all internal <see cref="Lazy{T}"/> instances.
@@ -264,7 +271,7 @@ public static partial class Directories
                 {
                     days = envDaysParsed;
                 }
-                _ = DeleteOldFiles(path, TimeSpan.FromDays(days));
+                _ = DeleteOldFiles(path, TEMP_RETENTION(days));
                 return path ?? string.Empty;
             });
         }

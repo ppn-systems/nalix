@@ -25,6 +25,30 @@ public sealed class DirectoriesPublicMethodsTests : IDisposable
         Assert.True(Directory.Exists(nestedDir));
     }
 
+    [Theory]
+    [InlineData(1_000_000)]
+    [InlineData(10_000_000)]
+    public void DeleteOldFiles_WhenMaxAgeReachesBeforeYearOne_KeepsEveryFile(int days)
+    {
+        string file = Path.Combine(_root, "old.tmp");
+        File.WriteAllText(file, "x");
+
+        int deleted = Directories.DeleteOldFiles(_root, TimeSpan.FromDays(days));
+
+        Assert.Equal(0, deleted);
+        Assert.True(File.Exists(file));
+    }
+
+    [Fact]
+    public void DeleteOldFiles_WhenMaxAgeIsMaxValue_KeepsEveryFile()
+    {
+        string file = Path.Combine(_root, "old.tmp");
+        File.WriteAllText(file, "x");
+
+        Assert.Equal(0, Directories.DeleteOldFiles(_root, TimeSpan.MaxValue));
+        Assert.True(File.Exists(file));
+    }
+
     public void Dispose()
     {
         try
