@@ -206,9 +206,15 @@ public class ConfigurationGenerator : IIncrementalGenerator
         string name = symbol.ToDisplayString(s_declarationNameFormat);
         string hintName = symbol.ToDisplayString().Replace(".", "_").Replace("<", "_").Replace(">", "_");
 
+        // A type with no typed reader falls back to GetString, whose value is assigned to the property. When a string
+        // cannot be assigned to it (int?, Uri, string[] ...), that emitted CS0029 in the generated file and broke the
+        // build, although NALIX023 only warns and says such a property is not bound; leave it out instead.
+        INamedTypeSymbol stringType = context.SemanticModel.Compilation.GetSpecialType(SpecialType.System_String);
         List<IPropertySymbol> props = [.. symbol.GetMembers()
             .OfType<IPropertySymbol>()
-            .Where(IsBindableProperty)];
+            .Where(IsBindableProperty)
+            .Where(p => GetIniMethod(p.Type) != "GetString"
+                || context.SemanticModel.Compilation.ClassifyCommonConversion(stringType, p.Type).IsImplicit)];
 
         // Section comment from [IniComment] on the class
         AttributeData? sectionCommentAttr = symbol.GetAttributes()
