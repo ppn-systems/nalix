@@ -32,12 +32,13 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         public Diagnostic? Diagnostic { get; }
 
         /// <summary>
-        /// Gets whether the packet has open type parameters (its own or a containing type's), so its
-        /// <c>PacketSchema&lt;T&gt;</c> cannot be named from the module initializer.
+        /// Gets whether the packet cannot be named from the module initializer: it has open type parameters (its own or
+        /// a containing type's), or it is a private, protected or private protected nested type (CS0122 there). Its
+        /// own partial members are still generated; only its <c>PacketSchema&lt;T&gt;</c> line is left out.
         /// </summary>
-        public bool IsOpenGeneric { get; }
+        public bool CannotBeNamed { get; }
 
-        public PacketSchemaModel(string hintName, string sourceCode, string fullTypeName, int staticSize, string? generatedNamespace, Diagnostic? diagnostic, bool isOpenGeneric = false)
+        public PacketSchemaModel(string hintName, string sourceCode, string fullTypeName, int staticSize, string? generatedNamespace, Diagnostic? diagnostic, bool cannotBeNamed = false)
         {
             this.HintName = hintName;
             this.SourceCode = sourceCode;
@@ -45,7 +46,7 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
             this.StaticSize = staticSize;
             this.GeneratedNamespace = generatedNamespace;
             this.Diagnostic = diagnostic;
-            this.IsOpenGeneric = isOpenGeneric;
+            this.CannotBeNamed = cannotBeNamed;
         }
 
         public bool Equals(PacketSchemaModel other)
@@ -55,7 +56,7 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
                 this.FullTypeName != other.FullTypeName ||
                 this.StaticSize != other.StaticSize ||
                 this.GeneratedNamespace != other.GeneratedNamespace ||
-                this.IsOpenGeneric != other.IsOpenGeneric)
+                this.CannotBeNamed != other.CannotBeNamed)
             {
                 return false;
             }
@@ -85,7 +86,7 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
                 hash = (hash * 23) + this.StaticSize.GetHashCode();
                 hash = (hash * 23) + (this.GeneratedNamespace?.GetHashCode() ?? 0);
                 hash = (hash * 23) + (this.Diagnostic?.GetHashCode() ?? 0);
-                hash = (hash * 23) + this.IsOpenGeneric.GetHashCode();
+                hash = (hash * 23) + this.CannotBeNamed.GetHashCode();
                 return hash;
             }
         }
@@ -153,7 +154,9 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         }
 
         string sourceCode = GENERATE_PACKET_PARTIAL(symbol, out int staticSize);
-        return new PacketSchemaModel(hintName, sourceCode, fullTypeName, staticSize, generatedNamespace, null, symbol.IsGenericType);
+        bool cannotBeNamed = symbol.IsGenericType
+            || !context.SemanticModel.Compilation.IsSymbolAccessibleWithin(symbol, context.SemanticModel.Compilation.Assembly);
+        return new PacketSchemaModel(hintName, sourceCode, fullTypeName, staticSize, generatedNamespace, null, cannotBeNamed);
     }
 
     private void Execute(SourceProductionContext context, ImmutableArray<PacketSchemaModel> targets)
@@ -198,9 +201,9 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
 
         foreach (PacketSchemaModel m in distinctTargets)
         {
-            // A packet nested in a generic type has no closed type to name here, and PacketRegistryGenerator
-            // does not register such a packet either; it keeps the default StaticSize.
-            if (!m.IsOpenGeneric)
+            // A packet nested in a generic type has no closed type to name here, nor has a private nested one, and
+            // PacketRegistryGenerator does not register such a packet either; it keeps the default StaticSize.
+            if (!m.CannotBeNamed)
             {
                 _ = initBuilder.AppendLine($"        global::{KnownNames.PacketBaseNamespace}.{KnownNames.PacketSchemaName}<{m.FullTypeName}>.StaticSize = {m.StaticSize};");
             }
