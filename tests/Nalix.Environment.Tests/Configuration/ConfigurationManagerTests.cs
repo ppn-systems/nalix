@@ -472,6 +472,31 @@ public sealed partial class ConfigurationManagerTests : IDisposable
     }
 
     [Fact]
+    public void ReloadAll_WhenKeyIsRemoved_RestoresTheDeclaredDefaultAndWritesIt()
+    {
+        string filePath = this.WriteConfigFile(
+            "reload-removed-key.ini",
+            """
+            [DefaultedSample]
+            Limit = 50
+            """);
+
+        using ConfigurationManager manager = this.CreateManager(filePath);
+        DefaultedSampleConfig configuration = manager.Get<DefaultedSampleConfig>();
+        Assert.Equal(50, configuration.Limit);
+
+        // The operator deletes the override to go back to the default.
+        File.WriteAllText(filePath, "[DefaultedSample]".ReplaceLineEndings(System.Environment.NewLine) + System.Environment.NewLine);
+        manager.ReloadAll();
+        manager.Flush();
+
+        Assert.Equal(25, configuration.Limit);
+        string written = File.ReadAllText(filePath);
+        Assert.DoesNotContain("50", written, StringComparison.Ordinal);
+        Assert.Contains("25", written, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Get_AfterInvalidFileIsFixed_ReturnsConfigurationInsteadOfTheEarlierFailure()
     {
         string filePath = this.WriteConfigFile(
