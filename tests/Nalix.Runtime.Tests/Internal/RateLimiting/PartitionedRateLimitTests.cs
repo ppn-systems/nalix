@@ -221,17 +221,45 @@ public sealed class PartitionedRateLimitTests
         quietReached.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(RateLimitPartition.Endpoint)]
+    [InlineData(RateLimitPartition.Connection)]
+    public async Task InvokeAsync_WhenOneConnectionCyclesUnattributedOpcodes_SharesOneGlobalBucket(RateLimitPartition partition)
+    {
+        using TokenBucketLimiter global = new(CreateOptions(partition, multiplier: 0, capacity: 2));
+        using PolicyRateLimiter policy = new(global);
+        RateLimitMiddleware middleware = new(policy, global);
+
+        using FakeConnection connection = new(new SharedAddressEndpoint("10.0.0.7"));
+        IPacketSender sender = Substitute.For<IPacketSender>();
+        ushort[] opCodes = [0x0100, 0x0101, 0x0102];
+
+        int reached = 0;
+        for (int i = 0; i < 6; i++)
+        {
+            await middleware.InvokeAsync(CreateContext(connection, sender, opCodes[i % opCodes.Length]), _ =>
+            {
+                reached++;
+                return ValueTask.CompletedTask;
+            });
+        }
+
+        // docs/throttling.md: in the Connection partition the global bucket is keyed per connection with the same
+        // capacity, so switching opcodes must not hand out a fresh bucket each time.
+        reached.Should().Be(2);
+    }
+
     private static int TrackedCount(TokenBucketLimiter engine)
     {
         System.Reflection.FieldInfo field = typeof(TokenBucketLimiter).GetField("_totalEndpointCount", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
         return (int)field.GetValue(engine)!;
     }
 
-    private static IPacketContext<IPacket> CreateContext(IConnection connection, IPacketSender sender)
+    private static IPacketContext<IPacket> CreateContext(IConnection connection, IPacketSender sender, ushort? opCode = null)
     {
         IPacketContext<IPacket> context = Substitute.For<IPacketContext<IPacket>>();
         _ = context.Connection.Returns(connection);
-        _ = context.Packet.Returns(new TestPacket());
+        _ = context.Packet.Returns(opCode is ushort op ? new RawPacket(op) : new TestPacket());
         _ = context.Sender.Returns(sender);
         _ = context.Attributes.Returns(new PacketMetadata(
             new PacketOpcodeAttribute(1), timeout: null, permission: null, encryption: null, rateLimit: null));
