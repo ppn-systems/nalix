@@ -49,6 +49,14 @@ public sealed partial class PacketSchemaGenerator
         }
 
         GET_STRUCT_LAYOUT_INFO(type, out int layoutKind, out int pack, out int explicitSize);
+
+        // LayoutKind.Auto lets the runtime reorder fields, so the sequential walk below would not match the struct
+        // the formatter writes raw. Return 0 so the size is taken from Unsafe.SizeOf<T>() at run time.
+        if (layoutKind == 3)
+        {
+            return 0;
+        }
+
         int effectivePack = pack > 0 ? pack : 8;
 
         int offset = 0;
@@ -63,9 +71,9 @@ public sealed partial class PacketSchemaGenerator
             }
 
             int s = GET_FIXED_SIZE(field.Type, layout: true);
-            if (s == 0)
+            if (s == 0 || HAS_RUNTIME_ONLY_ALIGNMENT(field.Type))
             {
-                return 0; // safety: unknown field → cannot determine size
+                return 0; // safety: unknown field size or alignment → cannot determine size
             }
 
             int align = Math.Min(effectivePack, GET_STRUCT_ALIGNMENT(field.Type));
@@ -97,6 +105,14 @@ public sealed partial class PacketSchemaGenerator
         int total = (offset + maxAlign - 1) & ~(maxAlign - 1);
         return explicitSize > total ? explicitSize : total;
     }
+
+    // Half, Int128 and UInt128 have a known size but their alignment cannot be read from source: reference assemblies
+    // hide their fields behind a placeholder, and Int128's alignment depends on the platform. A struct holding one
+    // is sized at run time.
+    private static bool HAS_RUNTIME_ONLY_ALIGNMENT(ITypeSymbol type)
+        => type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named
+        && named.ContainingNamespace?.ToDisplayString() == "System"
+        && named.Name is "Half" or "Int128" or "UInt128";
 
     private static int GET_STRUCT_ALIGNMENT(ITypeSymbol type)
     {
