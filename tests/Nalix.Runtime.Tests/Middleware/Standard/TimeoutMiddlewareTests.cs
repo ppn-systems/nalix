@@ -8,6 +8,9 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions.Middleware;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Abstractions.Security;
+using Nalix.Codec.ProtocolFrames;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
 using Nalix.Runtime.Middleware.Standard;
@@ -148,6 +151,59 @@ public sealed class TimeoutMiddlewareTests
             gate.TrySetResult();
             connection.Dispose();
         }
+    }
+
+    /// <summary>
+    /// A connection that has not finished its handshake has no session key, so the TIMEOUT reply for a handler that
+    /// requires encryption (here held up by a slow later middleware, before the dispatcher's own encryption check)
+    /// cannot be encrypted. It must go out in plain text instead of throwing the refused encrypted send out of the
+    /// middleware, which left the client with no reply.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenEncryptedHandlerTimesOutBeforeHandshake_SendsPlainTimeoutReply()
+    {
+        using FakeConnection connection = new() { Algorithm = CipherSuiteType.Chacha20Poly1305 };
+
+        await TimeOutEncryptedHandlerAsync(connection);
+
+        connection.FakeTcp.SentMessages.Should().ContainSingle("the client must still learn that its request timed out");
+        Directive reply = Directive.Deserialize(connection.FakeTcp.SentMessages[0]);
+        reply.Type.Should().Be(ControlType.TIMEOUT);
+        reply.Reason.Should().Be(ProtocolReason.TIMEOUT);
+    }
+
+    /// <summary>
+    /// Once the handshake gave the connection a session key, the TIMEOUT reply for a handler that requires encryption
+    /// is still encrypted, like its responses.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenEncryptedHandlerTimesOutOnAKeyedConnection_SendsEncryptedTimeoutReply()
+    {
+        using FakeConnection connection = new() { Algorithm = CipherSuiteType.Chacha20Poly1305 };
+        SealedFrames.GiveSessionKey(connection);
+
+        await TimeOutEncryptedHandlerAsync(connection);
+
+        byte[] message = connection.FakeTcp.SentMessages.Should().ContainSingle().Subject;
+        Directive? reply = SealedFrames.OpenDirective(connection, message);
+        reply.Should().NotBeNull("the reply is sealed under the session key");
+        reply!.Reason.Should().Be(ProtocolReason.TIMEOUT);
+    }
+
+    private static async Task TimeOutEncryptedHandlerAsync(FakeConnection connection)
+    {
+        using PacketContext<IPacket> context = PacketContextFactory.Create<IPacket>(
+            new TestPacket(),
+            connection,
+            metadata: new PacketMetadata(
+                new PacketOpcodeAttribute(1),
+                timeout: new PacketTimeoutAttribute(50),
+                permission: null,
+                encryption: new PacketEncryptionAttribute(true),
+                rateLimit: null));
+
+        await new TimeoutMiddleware().InvokeAsync(
+            context, static token => new ValueTask(Task.Delay(Timeout.Infinite, token))).AsTask().WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     [MiddlewareOrder(100)]

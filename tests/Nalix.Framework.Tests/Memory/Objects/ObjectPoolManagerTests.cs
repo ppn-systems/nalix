@@ -541,4 +541,51 @@ public sealed class ObjectPoolManagerTests
 
         Assert.Contains(nameof(TestPoolable), manager.GenerateReport(), StringComparison.Ordinal);
     }
+
+    /// <summary>An object rented before a statistics reset and returned after it does not make the net count negative.</summary>
+    [Fact]
+    public void ResetStatistics_WhileObjectIsRented_KeepsItInNetObjects()
+    {
+        using ObjectPoolManager manager = new(new ObjectPoolOptions { EnableObjectTrimming = false, DefaultPreallocate = 0 });
+        TestPoolable rented = manager.Get<TestPoolable>();
+
+        manager.ResetStatistics();
+
+        Assert.Equal(1L, ReadNetObjects(manager));
+
+        manager.Return(rented);
+
+        Assert.Equal(0L, ReadNetObjects(manager));
+        Assert.Contains("Net Objects            : 0", manager.GenerateReport(), StringComparison.Ordinal);
+    }
+
+    /// <summary>The same holds across ResetMetrics, which zeroes the per-type counts.</summary>
+    [Fact]
+    public void ResetMetrics_WhileObjectIsRented_KeepsItInNetObjects()
+    {
+        using ObjectPoolManager manager = new(new ObjectPoolOptions { EnableObjectTrimming = false, DefaultPreallocate = 0 });
+        TestPoolable rented = manager.Get<TestPoolable>();
+        _ = manager.Get<HealthCheckPoolable>();
+
+        manager.ResetMetrics();
+
+        Assert.Equal(2L, ReadNetObjects(manager));
+
+        manager.Return(rented);
+
+        Assert.Equal(1L, ReadNetObjects(manager));
+        Assert.Contains("Net Objects            : 1", manager.GenerateReport(), StringComparison.Ordinal);
+    }
+
+    private static long ReadNetObjects(ObjectPoolManager manager)
+    {
+        using System.IO.MemoryStream stream = new();
+        using (System.Text.Json.Utf8JsonWriter writer = new(stream))
+        {
+            manager.WriteReportData(writer);
+        }
+
+        using System.Text.Json.JsonDocument json = System.Text.Json.JsonDocument.Parse(stream.ToArray());
+        return json.RootElement.GetProperty("NetObjects").GetInt64();
+    }
 }

@@ -157,7 +157,11 @@ public class RateLimitMiddleware : IPacketMiddleware<IPacket>
                 arg1: (uint)dec.RetryAfterMs,
                 arg2: dec.Credit);
 
-            await ctx.Sender.SendAsync(directive, ctx.CancellationToken).ConfigureAwait(false);
+            // Encrypted like the handler's responses, except on a connection that has not finished its handshake: it
+            // has no session key, so an encrypted send is refused and the client would get no reply at all.
+            bool encrypt = ctx.Attributes.Encryption is { IsEncrypted: true } && !ctx.Connection.Secret.IsZero;
+
+            await ctx.Sender.SendAsync(directive, encrypt, ctx.CancellationToken).ConfigureAwait(false);
         }
     }
 }

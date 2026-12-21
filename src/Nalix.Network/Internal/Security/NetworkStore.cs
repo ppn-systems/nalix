@@ -60,6 +60,15 @@ internal static class NetworkStore
                         continue;
                     }
 
+                    // IPAddress/IPNetwork.TryParse read a leading 0 as octal and accept short forms ("010.0.0.0/8" is
+                    // 8.0.0.0/8, "192.168.001.010" is 192.168.1.8, "127.1" is 127.0.0.1), so a padded entry in the
+                    // blacklist or trusted-proxy list would block or trust an unrelated address. Accept IPv4 only in
+                    // four dotted-decimal octets, as the forwarded-header parser does.
+                    if (!IS_ACCEPTED_ADDRESS_FORM(line))
+                    {
+                        continue;
+                    }
+
                     if (IPNetwork.TryParse(line, out IPNetwork network))
                     {
                         records.Add(network);
@@ -98,6 +107,53 @@ internal static class NetworkStore
                 throw;
             }
         }
+    }
+
+    /// <summary>
+    /// Returns <see langword="false"/> for an IPv4 entry (no ':') whose address is not four decimal octets of 0-255
+    /// without leading zeros; IPv6 entries are left to the parser.
+    /// </summary>
+    private static bool IS_ACCEPTED_ADDRESS_FORM(string line)
+    {
+        int slash = line.IndexOf('/', StringComparison.Ordinal);
+        ReadOnlySpan<char> address = slash >= 0 ? line.AsSpan(0, slash) : line.AsSpan();
+        if (address.Contains(':'))
+        {
+            return true;
+        }
+
+        int octets = 0;
+        int digits = 0;
+        int value = 0;
+        for (int i = 0; i <= address.Length; i++)
+        {
+            if (i == address.Length || address[i] == '.')
+            {
+                if (digits == 0)
+                {
+                    return false;
+                }
+
+                octets++;
+                digits = 0;
+                value = 0;
+                continue;
+            }
+
+            int digit = address[i] - '0';
+            if ((uint)digit > 9 || (digits > 0 && value == 0))
+            {
+                return false;
+            }
+
+            value = (value * 10) + digit;
+            if (++digits > 3 || value > 255)
+            {
+                return false;
+            }
+        }
+
+        return octets == 4;
     }
 
     /// <summary>

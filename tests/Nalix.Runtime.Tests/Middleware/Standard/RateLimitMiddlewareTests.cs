@@ -10,8 +10,10 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Framework.Memory.Objects;
+using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Middleware.Standard;
 using Nalix.Runtime.Options;
 using Nalix.Runtime.Tests.TestSupport;
@@ -55,6 +57,7 @@ public sealed class RateLimitMiddlewareTests
         nextCalled.Should().BeFalse("a request whose endpoint cannot be rate limited must not reach the handler");
         _ = sender.Received(1).SendAsync(
             Arg.Is<IPacket>(p => p is Directive && ((Directive)p).Reason == ProtocolReason.RATE_LIMITED),
+            false,
             Arg.Any<CancellationToken>());
     }
 
@@ -80,6 +83,65 @@ public sealed class RateLimitMiddlewareTests
         });
 
         nextCalled.Should().BeTrue();
+    }
+
+    /// <summary>
+    /// A connection that has not finished its handshake has no session key, so the RATE_LIMITED reply for a handler
+    /// that requires encryption cannot be encrypted. It must go out in plain text instead of throwing the refused
+    /// encrypted send out of the middleware, which left the client with no reply.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenEncryptedHandlerIsLimitedBeforeHandshake_SendsPlainRateLimitedReply()
+    {
+        using FakeConnection connection = new(endpoint: null!) { Algorithm = CipherSuiteType.Chacha20Poly1305 };
+
+        await LimitEncryptedHandlerAsync(connection);
+
+        connection.FakeTcp.SentMessages.Should().ContainSingle("the client must still learn when it may retry");
+        Directive reply = Directive.Deserialize(connection.FakeTcp.SentMessages[0]);
+        reply.Type.Should().Be(ControlType.FAIL);
+        reply.Reason.Should().Be(ProtocolReason.RATE_LIMITED);
+    }
+
+    /// <summary>
+    /// Once the handshake gave the connection a session key, the RATE_LIMITED reply for a handler that requires
+    /// encryption is still encrypted, like its responses.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenEncryptedHandlerLimitsAKeyedConnection_SendsEncryptedRateLimitedReply()
+    {
+        using FakeConnection connection = new(endpoint: null!) { Algorithm = CipherSuiteType.Chacha20Poly1305 };
+        SealedFrames.GiveSessionKey(connection);
+
+        await LimitEncryptedHandlerAsync(connection);
+
+        byte[] message = connection.FakeTcp.SentMessages.Should().ContainSingle().Subject;
+        Directive? reply = SealedFrames.OpenDirective(connection, message);
+        reply.Should().NotBeNull("the reply is sealed under the session key");
+        reply!.Reason.Should().Be(ProtocolReason.RATE_LIMITED);
+    }
+
+    // A connection without an endpoint is always denied on the global path, without depending on bucket timing.
+    private static async Task LimitEncryptedHandlerAsync(FakeConnection connection)
+    {
+        using TokenBucketLimiter global = new(new TokenBucketOptions());
+        using PolicyRateLimiter policy = new();
+        RateLimitMiddleware middleware = new(policy, global);
+
+        using PacketContext<IPacket> context = PacketContextFactory.Create<IPacket>(
+            new TestPacket(),
+            connection,
+            metadata: new PacketMetadata(
+                new PacketOpcodeAttribute(1), timeout: null, permission: null, encryption: new PacketEncryptionAttribute(true), rateLimit: null));
+
+        bool nextCalled = false;
+        await middleware.InvokeAsync(context, _ =>
+        {
+            nextCalled = true;
+            return ValueTask.CompletedTask;
+        });
+
+        nextCalled.Should().BeFalse();
     }
 
     private static IPacketContext<IPacket> CreateContext(IConnection connection, IPacketSender sender)

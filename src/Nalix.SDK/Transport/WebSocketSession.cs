@@ -234,7 +234,12 @@ public class WebSocketSession : TransportSession
                 {
                     ConnectCallback = async (context, cbCt) =>
                     {
-                        Socket tcp = new(SocketType.Stream, ProtocolType.Tcp) { NoDelay = this.Options.NoDelay };
+                        Socket tcp = new(SocketType.Stream, ProtocolType.Tcp)
+                        {
+                            NoDelay = this.Options.NoDelay,
+                            SendBufferSize = this.Options.BufferSize,
+                            ReceiveBufferSize = this.Options.BufferSize,
+                        };
                         try
                         {
                             await tcp.ConnectAsync(endpointToDial, cbCt).ConfigureAwait(false);

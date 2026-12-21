@@ -374,6 +374,47 @@ public sealed partial class TaskManagerTests
     }
 
     [Fact]
+    public async Task ScheduleWorker_WhenWorkerWaitsOnGroupLimit_DoesNotHoldGlobalSlot()
+    {
+        using TaskManager manager = new(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(5),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 2
+        });
+
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource otherRan = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            WorkerOptions capped = new() { GroupConcurrencyLimit = 1 };
+            _ = manager.ScheduleWorker("capped.1", "group-capped", async (context, ct) =>
+            {
+                _ = firstStarted.TrySetResult();
+                await release.Task.WaitAsync(ct).ConfigureAwait(false);
+            }, capped);
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Waits on the group limit behind capped.1; only one worker runs, so one of the two global slots is free.
+            _ = manager.ScheduleWorker("capped.2", "group-capped", async (context, ct) => await release.Task.WaitAsync(ct).ConfigureAwait(false), capped);
+            _ = manager.ScheduleWorker("other", "group-other", (_, _) =>
+            {
+                _ = otherRan.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+
+            Task winner = await Task.WhenAny(otherRan.Task, Task.Delay(TimeSpan.FromSeconds(3)));
+            Assert.True(winner == otherRan.Task, "A worker of another group did not start while only one worker ran (MaxWorkers = 2).");
+        }
+        finally
+        {
+            _ = release.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task SetGroupConcurrencyLimit_AfterGroupGoesIdle_KeepsRuntimeLimit()
     {
         using TaskManager manager = this.CreateManager(new TaskManagerOptions
