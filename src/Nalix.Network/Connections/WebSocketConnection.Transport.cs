@@ -575,6 +575,9 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
 
             if (violation is WebSocketCloseStatus status)
             {
+                // The refused message never reaches the protocol: count it, as the TCP transport counts a frame whose
+                // length prefix breaks its limit before it closes the connection.
+                owner.IncrementPacketsDropped();
                 await owner.CLOSE_FOR_VIOLATION_ASYNC(webSocket, status, buffer, length).ConfigureAwait(false);
             }
         }
