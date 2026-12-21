@@ -167,6 +167,24 @@ public sealed class PartitionedRateLimitTests
     }
 
     [Fact]
+    public void Evaluate_WhenPartitionIsSwitchedBackToEndpoint_KeepsEvaluating()
+    {
+        TokenBucketOptions options = CreateOptions(RateLimitPartition.Connection, multiplier: 0, capacity: 4);
+        using TokenBucketLimiter engine = new(options);
+        using PolicyRateLimiter limiter = new(engine);
+        PacketRateLimitAttribute rl = new(requestsPerSecond: 1, burst: 4);
+
+        using FakeConnection connection = new(new SharedAddressEndpoint("10.0.0.10"));
+        limiter.Evaluate(new TestContext(connection, OpCode, rl)).Allowed.Should().BeTrue();
+
+        // A configuration reload updates the live options object; the connection's cached entry is from the other partition.
+        options.Partition = RateLimitPartition.Endpoint;
+
+        Func<TokenBucketLimiter.RateLimitDecision> next = () => limiter.Evaluate(new TestContext(connection, OpCode, rl));
+        next.Should().NotThrow().Which.Allowed.Should().BeTrue();
+    }
+
+    [Fact]
     public void Evaluate_WhenConnectionCloses_ReleasesItsEntryButKeepsTheAggregate()
     {
         using TokenBucketLimiter engine = new(CreateOptions(RateLimitPartition.Connection, multiplier: 5, capacity: 3));
