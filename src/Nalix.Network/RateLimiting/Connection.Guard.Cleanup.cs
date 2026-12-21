@@ -115,12 +115,17 @@ public sealed partial class ConnectionGuard
 
             List<SocketEndpoint> keysToRemove = new(Math.Min(maxCleanupKeys, _map.Count));
 
+            // The limit is on entries removed per run (see ConnectionQuotaOptions.MaxCleanupKeysPerRun), not on entries
+            // looked at: every run starts from the beginning of the map, so stopping after N entries looked at would
+            // keep re-checking the same live or banned entries and never reach the stale ones behind them.
             foreach (KeyValuePair<SocketEndpoint, ConnectionLimitEntry> kvp in _map)
             {
-                if (scanned++ >= maxCleanupKeys)
+                if (keysToRemove.Count >= maxCleanupKeys)
                 {
                     break;
                 }
+
+                scanned++;
 
                 bool lockTaken = false;
                 bool shouldRemove = false;
