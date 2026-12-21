@@ -84,7 +84,8 @@ internal sealed class RaisableFakeSession : TransportSession
         }
     }
 
-    public void RaiseDisconnect(Exception ex) => OnDisconnected?.Invoke(this, ex);
+    // As the real transports raise it: through Options.Dispatcher when one is set.
+    public void RaiseDisconnect(Exception ex) => this.DispatchEvent(OnDisconnected, ex);
 
     public int DisconnectHandlerCount => OnDisconnected?.GetInvocationList().Length ?? 0;
 }

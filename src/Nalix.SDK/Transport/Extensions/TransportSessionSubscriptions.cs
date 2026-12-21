@@ -491,8 +491,17 @@ public static class TransportSessionSubscriptions
             return msgSub;
         }
 
+        int unsubscribed = 0;
+
         void DisconnectHandler(object? _, Exception ex)
         {
+            // A disconnect raised before the subscription was disposed can still arrive here afterwards (queued on
+            // the session's Dispatcher): it must not reach the callback, as for the message handler.
+            if (Volatile.Read(ref unsubscribed) != 0)
+            {
+                return;
+            }
+
             try
             {
                 onDisconnected(ex);
@@ -508,7 +517,11 @@ public static class TransportSessionSubscriptions
 
         client.OnDisconnected += DisconnectHandler;
 
-        return client.Subscribe(msgSub, new DelegateDisposable(() => client.OnDisconnected -= DisconnectHandler));
+        return client.Subscribe(msgSub, new DelegateDisposable(() =>
+        {
+            Volatile.Write(ref unsubscribed, 1);
+            client.OnDisconnected -= DisconnectHandler;
+        }));
     }
 
     /// <summary>
@@ -542,8 +555,17 @@ public static class TransportSessionSubscriptions
             return msgSub;
         }
 
+        int unsubscribed = 0;
+
         void DisconnectHandler(object? _, Exception ex)
         {
+            // A disconnect raised before the subscription was disposed can still arrive here afterwards (queued on
+            // the session's Dispatcher): it must not reach the callback, as for the message handler.
+            if (Volatile.Read(ref unsubscribed) != 0)
+            {
+                return;
+            }
+
             try
             {
                 onDisconnected(ex);
@@ -559,7 +581,11 @@ public static class TransportSessionSubscriptions
 
         client.OnDisconnected += DisconnectHandler;
 
-        return client.Subscribe(msgSub, new DelegateDisposable(() => client.OnDisconnected -= DisconnectHandler));
+        return client.Subscribe(msgSub, new DelegateDisposable(() =>
+        {
+            Volatile.Write(ref unsubscribed, 1);
+            client.OnDisconnected -= DisconnectHandler;
+        }));
     }
 
     // ── Subscribe (composite) ────────────────────────────────────────────────
