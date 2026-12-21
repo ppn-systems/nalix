@@ -569,7 +569,6 @@ internal static class WebSocketUpgradeParser
         return false;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     /// <summary>
     /// Returns the part of an absolute-form request target after <c>http://</c> or <c>https://</c> and its authority:
     /// the path and query, which may be empty. Returns <see langword="false"/> for any other target, and for a target
@@ -602,6 +601,7 @@ internal static class WebSocketUpgradeParser
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsValidHeaderKey(ReadOnlySpan<byte> key)
     {
         if (key.IsEmpty)
