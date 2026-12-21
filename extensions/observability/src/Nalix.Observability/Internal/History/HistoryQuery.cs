@@ -113,9 +113,14 @@ internal static class HistoryQuery
         return from >= 0 && to > from && to <= MaxUnixMilliseconds;
     }
 
+    // Worst-case JSON bytes of one catalog day entry: a 10-character date, two 15-digit times, an int sample count and
+    // a long file size, with their property names, braces and the separating comma (115 bytes), rounded up.
+    private const int MaxDayBytes = 128;
+
     /// <summary>
-    /// Writes the catalog: recorded days overlapping the range and the metrics recorded in them. Metric names are
-    /// listed until <paramref name="budget"/> would be exceeded; the response then carries <c>"truncated": true</c>.
+    /// Writes the catalog: recorded days overlapping the range and the metrics recorded in them. When the days would
+    /// not fit in <paramref name="budget"/>, only the most recent that fit are listed; metric names are then listed
+    /// until the budget would be exceeded. Either cut adds <c>"truncated": true</c> to the response.
     /// </summary>
     public static BufferLease Catalog(HistoryRecorder recorder, long from, long to, int budget = int.MaxValue)
     {
@@ -126,7 +131,20 @@ internal static class HistoryQuery
         writer.WriteStartObject();
         writer.WriteNumber(RuntimeObservationHistory.Interval, (long)recorder.Interval.TotalMilliseconds);
         writer.WriteStartArray(RuntimeObservationHistory.Days);
-        foreach ((DateOnly day, string path) in DAYS(recorder.Directory, from, to))
+
+        // Every overlapping day used to be listed and only the names were cut, so a long retention made the catalog
+        // outgrow the budget (and, past about 1,300 days, the frame). Keep the most recent days that fit, leaving room
+        // for the header, the closing tokens and the flag.
+        List<(DateOnly Day, string Path)> days = DAYS(recorder.Directory, from, to);
+        long dayRoom = Math.Max(0, ((long)budget - 256) / MaxDayBytes);
+        bool truncated = false;
+        if (days.Count > dayRoom)
+        {
+            days.RemoveRange(0, days.Count - (int)dayRoom);
+            truncated = true;
+        }
+
+        foreach ((DateOnly day, string path) in days)
         {
             long first = 0;
             long last = 0;
@@ -164,7 +182,6 @@ internal static class HistoryQuery
         // close. Count the escaped form the writer emits: a character such as '+' or a non-ASCII letter takes up to
         // six bytes, so counting UTF-16 characters let the catalog run past the budget.
         long used = writer.BytesCommitted + 64;
-        bool truncated = false;
         writer.WriteStartArray(RuntimeObservationHistory.Metrics);
         foreach (string metric in metrics)
         {
