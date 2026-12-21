@@ -500,6 +500,32 @@ public sealed partial class ConfigurationManagerTests : IDisposable
     }
 
     [Fact]
+    public void ReloadAll_WhenNewValuesFailValidation_KeepsTheLastValidValues()
+    {
+        string filePath = this.WriteConfigFile(
+            "reload-invalid.ini",
+            """
+            [ValidatedSample]
+            Number = 8
+            """);
+
+        using ConfigurationManager manager = this.CreateManager(filePath);
+        ValidatedSampleConfig configuration = manager.Get<ValidatedSampleConfig>();
+        Assert.Equal(8, configuration.Number);
+
+        File.WriteAllText(
+            filePath,
+            """
+            [ValidatedSample]
+            Number = 0
+            """.ReplaceLineEndings(System.Environment.NewLine));
+        manager.ReloadAll();
+
+        // The reload is reported as failed; the instance callers already hold must not carry the rejected value.
+        Assert.Equal(8, configuration.Number);
+    }
+
+    [Fact]
     public void Get_WhenInitializationFails_DoesNotReportTheTypeAsLoaded()
     {
         string filePath = this.WriteConfigFile(
