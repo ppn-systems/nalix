@@ -92,9 +92,11 @@ public class PermissionMiddleware : IPacketMiddleware<IPacket>
                     ProtocolReason.UNAUTHORIZED, ProtocolAdvice.NONE,
                     sequenceId: ctx.Packet.Header.SequenceId,
                     controlFlags: ControlFlags.NONE,
-                    arg0: 0,
+                    // Same layout as every other FAIL sender: Arg0 is the denied opcode. Arg2 is the remaining credit
+                    // (RATE_LIMITED only), which the SDK reports as RequestRejectedException.Credit.
+                    arg0: ctx.Packet.Header.OpCode,
                     arg1: 0,
-                    arg2: ctx.Packet.Header.OpCode);
+                    arg2: 0);
 
                 await ctx.Sender.SendAsync(directive).ConfigureAwait(false);
             }
