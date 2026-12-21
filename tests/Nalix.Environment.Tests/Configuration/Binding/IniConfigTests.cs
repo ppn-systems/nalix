@@ -298,4 +298,36 @@ public sealed class IniConfigTests : IDisposable
 
         Assert.False(config.GetBool("Section", "Flag"));
     }
+
+    [Fact]
+    public void GetString_AfterFileEditedWithDuplicateKey_KeepsLastGoodData()
+    {
+        File.WriteAllText(_path, "[A]\nX = 1\n[B]\nY = 2\n");
+        using IniConfig config = new(_path);
+        Assert.Equal("2", config.GetString("B", "Y"));
+
+        // An edit that fails to parse part-way (duplicate key in [A]) must not wipe what was loaded before.
+        File.WriteAllText(_path, "[A]\nX = 1\nX = 3\n[B]\nY = 2\n");
+        File.SetLastWriteTimeUtc(_path, DateTime.UtcNow.AddMinutes(1));
+
+        Assert.Equal("2", config.GetString("B", "Y"));
+    }
+
+    [Fact]
+    public void Flush_AfterFileEditedWithDuplicateKey_DoesNotDropSectionsFromTheFile()
+    {
+        File.WriteAllText(_path, "[A]\nX = 1\n[B]\nY = 2\n");
+        using IniConfig config = new(_path);
+        Assert.Equal("2", config.GetString("B", "Y"));
+
+        File.WriteAllText(_path, "[A]\nX = 1\nX = 3\n[B]\nY = 2\n");
+        File.SetLastWriteTimeUtc(_path, DateTime.UtcNow.AddMinutes(1));
+
+        config.WriteValue("C", "Z", 1);
+        config.Flush();
+
+        string written = File.ReadAllText(_path);
+        Assert.Contains("[B]", written, StringComparison.Ordinal);
+        Assert.Contains("Y", written, StringComparison.Ordinal);
+    }
 }
