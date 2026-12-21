@@ -86,6 +86,23 @@ public sealed class CipherExtensionsTests : IDisposable
         Assert.True(session.UsedSendThenSwitch);
     }
 
+    [Theory]
+    [InlineData(CipherSuiteType.None)]
+    [InlineData(CipherSuiteType.Salsa20)]
+    [InlineData(CipherSuiteType.Chacha20)]
+    public async Task UpdateCipherAsync_WithSuiteTheServerRejects_ThrowsBeforeSendingAndKeepsAlgorithm(CipherSuiteType suite)
+    {
+        ImmediateAckSession session = new();
+        session.Options.Algorithm = CipherSuiteType.Chacha20Poly1305;
+
+        // The server disconnects on a non-AEAD suite; switching locally first left the client on a suite the server never used.
+        _ = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+            await session.UpdateCipherAsync(suite, timeoutMs: 1000));
+
+        Assert.Equal(CipherSuiteType.Chacha20Poly1305, session.Options.Algorithm);
+        Assert.False(session.UsedSendThenSwitch);
+    }
+
     [Fact]
     public async Task UpdateCipherAsync_OnDatagramSession_ThrowsWithoutMutatingStreamAlgorithm()
     {

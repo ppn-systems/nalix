@@ -29,6 +29,10 @@ public static class CipherExtensions
     /// <returns>A task representing the async operation.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="session"/> is null.</exception>
     /// <exception cref="NotSupportedException">Thrown if <paramref name="session"/> is a <see cref="DatagramSession"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown if <paramref name="cipherSuite"/> is not an authenticated suite (<see cref="CipherSuiteType.Chacha20Poly1305"/>
+    /// or <see cref="CipherSuiteType.Salsa20Poly1305"/>), the only ones the server accepts.
+    /// </exception>
     /// <exception cref="NetworkException">Thrown if the session is not connected.</exception>
     public static async ValueTask UpdateCipherAsync(
         this ITransportSession session,
@@ -41,6 +45,13 @@ public static class CipherExtensions
         if (session is DatagramSession)
         {
             throw new NotSupportedException("Datagram sessions always use ChaCha20-Poly1305 and do not support dynamic cipher switching.");
+        }
+
+        // The server disconnects on any other suite, and the client, which has already switched when it sends, would keep
+        // a suite the server never used: a session resumed after the drop then has the two sides on different ciphers.
+        if (cipherSuite is not (CipherSuiteType.Chacha20Poly1305 or CipherSuiteType.Salsa20Poly1305))
+        {
+            throw new ArgumentOutOfRangeException(nameof(cipherSuite), cipherSuite, "Only the authenticated suites Chacha20Poly1305 and Salsa20Poly1305 can be negotiated.");
         }
 
         TransportSession? transport = session as TransportSession;
