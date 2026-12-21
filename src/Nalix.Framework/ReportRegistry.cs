@@ -48,7 +48,23 @@ public sealed class ReportRegistry : SingletonBase<ReportRegistry>, IReportable
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(instance);
 
-        _registry[(key, typeof(T))] = instance;
+        IReportable? replaced = null;
+        _ = _registry.AddOrUpdate(
+            (key, typeof(T)),
+            static (_, added) => added,
+            (_, previous, added) =>
+            {
+                replaced = previous;
+                return added;
+            },
+            (IReportable)instance);
+
+        // The instance this registration replaces also left aliases under its own concrete type and interfaces.
+        // Drop the ones that still point at it, or Get<ItsType>, Unregister and the report keep the old instance.
+        if (replaced is not null && !ReferenceEquals(replaced, instance))
+        {
+            this.REMOVE_ALIASES(key, replaced);
+        }
 
         Type concreteType = instance.GetType();
         _registry[(key, concreteType)] = instance;
@@ -94,22 +110,32 @@ public sealed class ReportRegistry : SingletonBase<ReportRegistry>, IReportable
         bool removed = _registry.TryRemove((key, typeof(T)), out IReportable? instance);
         if (instance is not null)
         {
-            // Remove only the aliases that still point at this instance. Another instance
-            // registered under the same key may own some of them (for example, the last
-            // registration owns the shared IReportable slot).
-            Type concreteType = instance.GetType();
-            _ = _registry.TryRemove(new KeyValuePair<(Enum Key, Type Type), IReportable>((key, concreteType), instance));
-
-            foreach (Type iface in concreteType.GetInterfaces())
-            {
-                if (typeof(IReportable).IsAssignableFrom(iface))
-                {
-                    _ = _registry.TryRemove(new KeyValuePair<(Enum Key, Type Type), IReportable>((key, iface), instance));
-                }
-            }
+            this.REMOVE_ALIASES(key, instance);
         }
 
         return removed;
+    }
+
+    /// <summary>
+    /// Removes the concrete-type and interface aliases of <paramref name="instance"/> under <paramref name="key"/>
+    /// that still point at it. Another instance registered under the same key may own some of them (for example,
+    /// the last registration owns the shared IReportable slot).
+    /// </summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2075",
+        Justification = "Same reasoning as Register: IReportable sub-interfaces are preserved through generic " +
+            "constraints and source-generated factories. This path is purely for diagnostics.")]
+    private void REMOVE_ALIASES(Enum key, IReportable instance)
+    {
+        Type concreteType = instance.GetType();
+        _ = _registry.TryRemove(new KeyValuePair<(Enum Key, Type Type), IReportable>((key, concreteType), instance));
+
+        foreach (Type iface in concreteType.GetInterfaces())
+        {
+            if (typeof(IReportable).IsAssignableFrom(iface))
+            {
+                _ = _registry.TryRemove(new KeyValuePair<(Enum Key, Type Type), IReportable>((key, iface), instance));
+            }
+        }
     }
 
     /// <summary>

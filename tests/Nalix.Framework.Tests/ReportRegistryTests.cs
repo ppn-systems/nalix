@@ -270,6 +270,39 @@ public sealed class ReportRegistryTests : IDisposable
         Assert.Null(_registry.Get<FakeTestListener>(NetworkTransport.TCP));
     }
 
+    [Fact]
+    public void Register_WhenAnotherListenerTypeReplacesTheFirst_DropsTheFirstListenersAliases()
+    {
+        FakeTestListener first = new FakeTestListener("first listener");
+        OtherTestListener second = new OtherTestListener("second listener");
+        _registry.Register<ITestListener>(NetworkTransport.TCP, first);
+        _registry.Register<ITestListener>(NetworkTransport.TCP, second);
+
+        // The replaced listener must not stay reachable under its concrete type.
+        Assert.Null(_registry.Get<FakeTestListener>(NetworkTransport.TCP));
+        Assert.Same(second, _registry.Get<OtherTestListener>(NetworkTransport.TCP));
+
+        _ = _registry.Unregister<ITestListener>(NetworkTransport.TCP);
+
+        Assert.Null(_registry.Get<FakeTestListener>(NetworkTransport.TCP));
+        Assert.Null(_registry.Get<OtherTestListener>(NetworkTransport.TCP));
+        Assert.DoesNotContain("first listener", _registry.GenerateReport(), StringComparison.Ordinal);
+    }
+
+    private sealed class OtherTestListener(string data) : ITestListener
+    {
+        public string Data { get; } = data;
+
+        public void WriteReportData(Utf8JsonWriter writer)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("Data", Data);
+            writer.WriteEndObject();
+        }
+
+        public string GenerateReport() => Data;
+    }
+
     private interface ITestListener : IReportable {}
     private interface ITestProtocol : IReportable {}
 
