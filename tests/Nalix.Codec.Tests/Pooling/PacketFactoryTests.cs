@@ -62,6 +62,34 @@ public sealed partial class PacketFactoryTests
     }
 
     [Fact]
+    public void AcquireBatch_WhenOldScopeIsDisposedAgainAfterItsArrayWasRentedAgain_LeavesTheNewBatchAlone()
+    {
+        ObjectPoolManager manager = new();
+        PacketRegistry.Configure(manager);
+
+        try
+        {
+            PacketBatchScope<PooledCollectionPacket> first = PacketFactory<PooledCollectionPacket>.AcquireBatch(4);
+            first.Dispose();
+
+            // The pool hands the same array to the next batch on this thread.
+            using PacketBatchScope<PooledCollectionPacket> second = PacketFactory<PooledCollectionPacket>.AcquireBatch(4);
+            PooledCollectionPacket packet = second[0];
+
+            // A late second Dispose of the first scope must not release the second batch's packets or array.
+            first.Dispose();
+
+            Assert.Same(packet, second[0]);
+            using PacketBatchScope<PooledCollectionPacket> third = PacketFactory<PooledCollectionPacket>.AcquireBatch(4);
+            Assert.NotSame(second[0], third[0]);
+        }
+        finally
+        {
+            PacketRegistry.Configure(null);
+        }
+    }
+
+    [Fact]
     public void Prealloc_WhenFollowedByClearPool_ReturnsNonNegativeCounts()
     {
         ObjectPoolManager manager = new();
