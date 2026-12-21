@@ -560,6 +560,7 @@ public partial class TaskManager
         IWorkerOptions options = st.Options;
 
         bool acquired = false;
+        bool globalPermitReturned = false;
         bool startedExecution = false;
         CancellationToken ct = cts.Token;
         bool completedSuccessfully = false;
@@ -603,11 +604,31 @@ public partial class TaskManager
                         return;
                     }
                 }
+                else if (gate.SemaphoreSlim.Wait(0))
+                {
+                    acquired = true;
+                }
                 else
                 {
+                    // Waiting for the group's slot must not hold a global slot too: a queued group worker would
+                    // otherwise keep a MaxWorkers permit while it runs nothing and starve the workers of other groups.
+                    // Hand the permit back while waiting and take one again before running.
+                    if (!st.BypassesGlobalGate)
+                    {
+                        globalPermitReturned = true;
+                        this.RELEASE_GLOBAL_GATE();
+                    }
+
                     await gate.SemaphoreSlim.WaitAsync(ct)
                                             .ConfigureAwait(false);
                     acquired = true;
+
+                    if (globalPermitReturned)
+                    {
+                        await _globalConcurrencyGate.WaitAsync(ct)
+                                                    .ConfigureAwait(false);
+                        globalPermitReturned = false;
+                    }
                 }
             }
 
@@ -756,7 +777,7 @@ public partial class TaskManager
 
             this.RETAIN_OR_REMOVE(st);
 
-            if (!st.BypassesGlobalGate)
+            if (!st.BypassesGlobalGate && !globalPermitReturned)
             {
                 this.RELEASE_GLOBAL_GATE();
             }
