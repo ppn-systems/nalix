@@ -108,14 +108,18 @@ internal static class PartitionedRateLimit
         TokenBucketOptions options = limiter.Options;
         INetworkEndpoint endpoint = connection.NetworkEndpoint;
 
-        PolicyRateLimiter.ScopedEndpoint connectionKey = new(opCode, policyId, endpoint, perConnection: true, connection.ConnectionId, isGlobal);
+        // The global fallback bucket is one per address in the Endpoint partition, shared by every opcode that has no
+        // [PacketRateLimit]. Key it without the opcode here too, so a connection gets one global bucket, not one per opcode.
+        ushort keyOp = isGlobal ? (ushort)0 : opCode;
+
+        PolicyRateLimiter.ScopedEndpoint connectionKey = new(keyOp, policyId, endpoint, perConnection: true, connection.ConnectionId, isGlobal);
         PolicyRateLimiter.ScopedEndpoint? aggregateKey = null;
         TokenBucketLimiter.RateLimitPolicy aggregatePolicy = default;
 
         int multiplier = options.EndpointAggregateMultiplier;
         if (multiplier > 0)
         {
-            aggregateKey = new PolicyRateLimiter.ScopedEndpoint(opCode, policyId, endpoint, perConnection: false, 0UL, isGlobal);
+            aggregateKey = new PolicyRateLimiter.ScopedEndpoint(keyOp, policyId, endpoint, perConnection: false, 0UL, isGlobal);
             aggregatePolicy = isGlobal
                 ? BUILD_AGGREGATE(options.RefillTokensPerSecond, options.CapacityTokens, options.TokenScale, options.MaxSoftViolations, multiplier)
                 : BUILD_AGGREGATE(policy.Rps, policy.CapacityMicro / (double)policy.TokenScale, policy.TokenScale, policy.MaxSoftViolations, multiplier);
