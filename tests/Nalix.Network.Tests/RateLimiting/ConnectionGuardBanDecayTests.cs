@@ -114,6 +114,39 @@ public sealed class ConnectionGuardBanDecayTests
     /// restarts at the 1-minute tier.
     /// </summary>
     [Fact]
+    public void RunCleanupOnce_WhenLiveEntriesComeFirst_StillRemovesStaleEntryBehindThem()
+    {
+        ConnectionQuotaOptions options = PermissiveQuota();
+        options.InactivityThreshold = TimeSpan.FromSeconds(1);
+        options.MaxCleanupKeysPerRun = 1;
+
+        using ConnectionGuard guard = new(options);
+        IPEndPoint a = new(GetUniqueIp(), 40001);
+        IPEndPoint b = new(GetUniqueIp(), 40002);
+        guard.TryAccept(a).Should().BeTrue();
+        guard.TryAccept(b).Should().BeTrue();
+
+        // Keep the entry the map enumerates first connected, and make the other one stale.
+        object map = typeof(ConnectionGuard).GetField("_map", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(guard)!;
+        SocketEndpoint first = default;
+        foreach (object pair in (System.Collections.IEnumerable)map)
+        {
+            first = (SocketEndpoint)pair.GetType().GetProperty("Key")!.GetValue(pair)!;
+            break;
+        }
+
+        IPEndPoint stale = first.Equals(SocketEndpoint.FromIpAddress(a.Address)) ? b : a;
+        guard.Release(stale);
+        Type infoType = s_entryType.GetField("Info", AnyInstance)!.FieldType;
+        SetField(GetEntry(guard, stale.Address)!, "Info", Activator.CreateInstance(infoType, 0, DateTime.UtcNow.AddMinutes(-10), 0)!);
+
+        // MaxCleanupKeysPerRun is the number of expired entries a run removes, so one run removes the stale entry.
+        RunCleanupOnce(guard);
+
+        MapContains(guard, stale.Address).Should().BeFalse();
+    }
+
+    [Fact]
     public void RunCleanupOnce_WhenIdleEntryCarriesEscalatedBanCount_RetainsEntry()
     {
         ConnectionQuotaOptions options = PermissiveQuota();
