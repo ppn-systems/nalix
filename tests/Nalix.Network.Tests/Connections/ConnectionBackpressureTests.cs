@@ -176,6 +176,45 @@ public sealed class ConnectionBackpressureTests
     }
 
     [Fact]
+    public async Task OnEngineMessage_WhenPerAddressBudgetIsFull_CountsTheDroppedFrame()
+    {
+        EnsureRegistered();
+        NetworkCallbackOptions options = ConfigurationManager.Instance.Get<NetworkCallbackOptions>();
+
+        // Callbacks a previous test queued still hold their address's slots until they run.
+        await WaitForIdleDispatcherAsync();
+
+        int previousPerIp = options.MaxPendingPerIp;
+        int previousPerConnection = options.MaxPerConnectionPendingPackets;
+        options.MaxPendingPerIp = 1;
+        options.MaxPerConnectionPendingPackets = 1024;
+
+        try
+        {
+            using ConnectionHub hub = new();
+            using DatagramListener listener = new(0, Substitute.For<IProtocol>(), hub, Substitute.For<IDatagramProtectionFactory>());
+            using DatagramConnection connection = NewDatagramConnection(listener);
+            using BlockingProcessor processor = new();
+            connection.MessageProcessing += processor.ProcessFrame;
+
+            for (int i = 0; i < 1000 && processor.Rejected.Count == 0; i++)
+            {
+                connection.OnEngineMessage(BufferLease.CopyFrom(BitConverter.GetBytes(i)));
+            }
+
+            _ = processor.Rejected.Should().ContainSingle("the per-address budget must fill while callbacks are queued");
+
+            // As when the per-connection budget is full, and as Connection and WebSocketConnection count it.
+            _ = connection.PacketsDropped.Should().Be(1);
+        }
+        finally
+        {
+            options.MaxPendingPerIp = previousPerIp;
+            options.MaxPerConnectionPendingPackets = previousPerConnection;
+        }
+    }
+
+    [Fact]
     public void TriggerProcessEvent_WhenPerConnectionBudgetIsFull_ReportsRejectedFrame()
     {
         EnsureRegistered();
