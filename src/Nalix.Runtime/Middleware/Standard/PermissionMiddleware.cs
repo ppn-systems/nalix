@@ -87,14 +87,16 @@ public class PermissionMiddleware : IPacketMiddleware<IPacket>
 
             try
             {
+                // Same layout as every other FAIL sender: Arg0 is the denied opcode. Arg2 is the remaining credit
+                // (RATE_LIMITED only), which the SDK reports as RequestRejectedException.Credit.
                 directive.Initialize(
                     ControlType.FAIL,
                     ProtocolReason.UNAUTHORIZED, ProtocolAdvice.NONE,
                     sequenceId: ctx.Packet.Header.SequenceId,
                     controlFlags: ControlFlags.NONE,
-                    arg0: 0,
+                    arg0: ctx.Packet.Header.OpCode,
                     arg1: 0,
-                    arg2: ctx.Packet.Header.OpCode);
+                    arg2: 0);
 
                 await ctx.Sender.SendAsync(directive).ConfigureAwait(false);
             }
