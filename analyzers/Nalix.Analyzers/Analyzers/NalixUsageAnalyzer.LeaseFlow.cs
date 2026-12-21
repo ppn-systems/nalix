@@ -475,8 +475,17 @@ public sealed partial class NalixUsageAnalyzer
                 bool takenWhen = block.ConditionKind == ControlFlowConditionKind.WhenTrue;
                 bool refines = this.TryGetNullTest(block.BranchValue, out int group, out bool nullWhenTrue);
 
-                this.Follow(conditional, block, contextId, refines ? Refine(state, group, nullWhenTrue == takenWhen) : state);
-                if (fallThrough is not null)
+                // Two names of one alias group hold the same lease, so a branch taken only when they
+                // differ cannot run.
+                bool sameWhenTrue = false;
+                bool sameLease = !refines && this.TryGetSameLeaseTest(block.BranchValue, state, out sameWhenTrue);
+
+                if (!sameLease || sameWhenTrue == takenWhen)
+                {
+                    this.Follow(conditional, block, contextId, refines ? Refine(state, group, nullWhenTrue == takenWhen) : state);
+                }
+
+                if (fallThrough is not null && (!sameLease || sameWhenTrue != takenWhen))
                 {
                     this.Follow(fallThrough, block, contextId, refines ? Refine(state, group, nullWhenTrue != takenWhen) : state);
                 }

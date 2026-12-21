@@ -362,6 +362,55 @@ public sealed partial class NalixUsageAnalyzer
             }
         }
 
+        // 'ReferenceEquals(a, b)' or 'a == b' where a and b are names of the same followed lease.
+        private bool TryGetSameLeaseTest(IOperation? condition, byte[] state, out bool sameWhenTrue)
+        {
+            sameWhenTrue = true;
+            while (true)
+            {
+                switch (condition)
+                {
+                    case IConversionOperation conversion:
+                        condition = conversion.Operand;
+                        continue;
+
+                    case IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } not:
+                        sameWhenTrue = !sameWhenTrue;
+                        condition = not.Operand;
+                        continue;
+
+                    case IInvocationOperation { TargetMethod: { Name: "ReferenceEquals", ContainingType.SpecialType: SpecialType.System_Object }, Arguments.Length: 2 } invocation:
+                        return this.IsSameLease(invocation.Arguments[0].Value, invocation.Arguments[1].Value, state);
+
+                    case IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals, OperatorMethod: null } binary:
+                        if (binary.OperatorKind == BinaryOperatorKind.NotEquals)
+                        {
+                            sameWhenTrue = !sameWhenTrue;
+                        }
+
+                        return this.IsSameLease(binary.LeftOperand, binary.RightOperand, state);
+
+                    default:
+                        return false;
+                }
+            }
+        }
+
+        private bool IsSameLease(IOperation left, IOperation right, byte[] state)
+        {
+            ISymbol? first = this.TrackedSymbol(left);
+            ISymbol? second = this.TrackedSymbol(right);
+            if (first is null || second is null || SymbolEqualityComparer.Default.Equals(first, second))
+            {
+                return false;
+            }
+
+            int group = this.GroupOf(first);
+
+            // A null assigned to one of the names, or an escaped name, may no longer hold the lease.
+            return group == this.GroupOf(second) && this.IsFollowed(group, state[group]) && (state[group] & LeaseNull) == 0;
+        }
+
         // ── Events ──────────────────────────────────────────────────────────
 
         private bool IsFollowed(int group, byte current)
