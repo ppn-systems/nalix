@@ -485,11 +485,11 @@ public sealed partial class PacketDispatchOptions<TPacket>
         // raised by the handler itself: it only means teardown once the connection has closed.
         // Otherwise it is a handler failure, and the client must get its FAIL (TIMEOUT) reply.
         // The same holds for an ObjectDisposedException (e.g. a service the handler disposed): on an open
-        // connection it gets its FAIL (NETWORK_ERROR) reply. A send that fails because the transport closed
-        // is still skipped by TrySendControlAsync.
-        bool teardownException = exception is OperationCanceledException or ObjectDisposedException
-            ? context.Connection.IsDisposed
-            : IsConnectionTeardownException(exception);
+        // connection it gets its FAIL (NETWORK_ERROR) reply. A socket error is no different: on an open connection
+        // it most likely came from the handler's own I/O (a database or HTTP call that was reset), and the client
+        // must get its FAIL reply. A send that fails because the transport closed is still skipped by
+        // TrySendControlAsync.
+        bool teardownException = context.Connection.IsDisposed && IsConnectionTeardownException(exception);
         if (teardownException)
         {
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))

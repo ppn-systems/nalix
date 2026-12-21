@@ -74,7 +74,12 @@ public sealed partial class PacketHandlerGenerator : IIncrementalGenerator
                 _ => ""
             };
             string prefix = member.IsStatic ? "" : "Instance.";
-            injectedAssignments.Add($"            {prefix}{SerializationMember.AccessName(member)} = global::Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<{typeName}>()!;");
+            string target = $"{prefix}{SerializationMember.AccessName(member)}";
+
+            // A member with an initializer (for example `= ObjectPoolManager.Shared`) keeps that value when nothing is
+            // registered for its type, instead of being overwritten with null on every InitializeDependencies.
+            string fallback = HAS_INITIALIZER(member) ? $" ?? {target}" : "!";
+            injectedAssignments.Add($"            {target} = global::Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<{typeName}>(){fallback};");
         }
 
         ImmutableArray<HandlerMethodModel>.Builder methods = ImmutableArray.CreateBuilder<HandlerMethodModel>();
@@ -82,6 +87,13 @@ public sealed partial class PacketHandlerGenerator : IIncrementalGenerator
         foreach (IMethodSymbol method in controller.GetMembers().OfType<IMethodSymbol>())
         {
             if (method.DeclaredAccessibility != Accessibility.Public && method.DeclaredAccessibility != Accessibility.Internal)
+            {
+                continue;
+            }
+
+            // A generic method cannot be bound to an opcode: the generated call has no type argument to pass, so it
+            // would not compile. The analyzer (NALIX058) already treats such methods as not generated; skip them too.
+            if (method.IsGenericMethod)
             {
                 continue;
             }
@@ -341,5 +353,22 @@ public sealed partial class PacketHandlerGenerator : IIncrementalGenerator
         _ = sb.AppendLine("}");
 
         context.AddSource($"PacketHandlerGenerated.cs", sb.ToString());
+    }
+
+    private static bool HAS_INITIALIZER(ISymbol member)
+    {
+        foreach (SyntaxReference reference in member.DeclaringSyntaxReferences)
+        {
+            switch (reference.GetSyntax())
+            {
+                case VariableDeclaratorSyntax { Initializer: not null }:
+                case PropertyDeclarationSyntax { Initializer: not null }:
+                    return true;
+                default:
+                    break;
+            }
+        }
+
+        return false;
     }
 }

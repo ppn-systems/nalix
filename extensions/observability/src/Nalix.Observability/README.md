@@ -26,7 +26,7 @@ Every chunk stays under `ObservabilityOptions.MaxPayloadBytes` (96 KiB by defaul
 frame limit (`VarIntFramingOptions.MaxPayloadSize`). Sections are packed into as many chunks as needed, streamed
 back in order, each listing its sections in `Targets`; no follow-up request is required. A single section larger
 than the budget (long worker or instance lists) has its arrays capped and is marked `"_truncated": true`. History series lower their bucket count to fit, and a catalog cuts
-its metric list (`"truncated": true`).
+its oldest days and its metric list (`"truncated": true`).
 
 ## History
 

@@ -30,8 +30,8 @@ internal sealed class ReliableReceiver : IDisposable
     public const ulong ReliableWindow = 1 << 16;
 
     private readonly int _channelCount;
-    private readonly long _budget;
-    private readonly long _channelBudget;
+    private long _budget;
+    private long _channelBudget;
     private readonly int _maxMessageSize;
     private readonly long _fragmentTimeoutMs;
     private readonly ChannelState[] _channels;
@@ -42,6 +42,15 @@ internal sealed class ReliableReceiver : IDisposable
 
     private ulong _unorderedBase;
     private long _held;
+
+    /// <summary>
+    /// Raises the budgets this receiver enforces to match what was advertised to the peer. Budgets never shrink.
+    /// </summary>
+    public void RaiseBudgets(long receiveBufferBytes, long channelReceiveBufferBytes)
+    {
+        _budget = Math.Max(_budget, receiveBufferBytes);
+        _channelBudget = Math.Max(_channelBudget, channelReceiveBufferBytes);
+    }
 
     public ReliableReceiver(DatagramEngineOptions options)
     {
@@ -230,6 +239,13 @@ internal sealed class ReliableReceiver : IDisposable
             _ = BitConverter.TryWriteBytes(copy, payload.Length);
             payload.CopyTo(copy.AsSpan(sizeof(int)));
             state.Held[orderIndex] = copy;
+
+            // A held chunk of a message whose earlier chunks are already being assembled is activity on that message.
+            if (FragmentAssembler.IsFragmentedFrame(payload, out FragmentHeader heldHeader))
+            {
+                this.TOUCH_ASSEMBLY(heldHeader.StreamId);
+            }
+
             return DatagramCloseCode.NoError;
         }
 
@@ -281,6 +297,7 @@ internal sealed class ReliableReceiver : IDisposable
             _ = BitConverter.TryWriteBytes(copy, payload.Length);
             payload.CopyTo(copy.AsSpan(sizeof(int)));
             fragments.Chunks[header.ChunkIndex] = copy;
+            this.TOUCH_ASSEMBLY(header.StreamId);
             return DatagramCloseCode.NoError;
         }
 
@@ -371,6 +388,21 @@ internal sealed class ReliableReceiver : IDisposable
         deliveries.Add(new Delivery(BufferLease.CopyFrom(payload, zeroOnDispose: true), method, channel));
 #pragma warning restore CA2000
         return DatagramCloseCode.NoError;
+    }
+
+    /// <summary>
+    /// Refreshes an assembly that a held (out-of-order) chunk belongs to. Only chunks fed to the assembler used to
+    /// count, so a message whose one missing chunk took longer than the fragment timeout was evicted while its later
+    /// chunks kept arriving: the retransmitted chunk then closed the session (ordered) or the message was lost
+    /// (unordered), although the peer behaved correctly.
+    /// </summary>
+    private void TOUCH_ASSEMBLY(ushort streamId)
+    {
+        _assembler.Touch(streamId);
+        if (_assemblyCosts.TryGetValue(streamId, out AssemblyCost cost))
+        {
+            _assemblyCosts[streamId] = cost with { LastActivityMs = System.Environment.TickCount64 };
+        }
     }
 
     private bool TryHold(byte channel, long cost)

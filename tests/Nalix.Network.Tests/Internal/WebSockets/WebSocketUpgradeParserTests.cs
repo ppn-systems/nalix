@@ -37,6 +37,45 @@ public sealed class WebSocketUpgradeParserTests
     }
 
     [Theory]
+    [InlineData("http://example.com/ws/?room=1", "/ws/", "room=1")]
+    [InlineData("HTTPS://example.com:8443/healthz", "/healthz", "")]
+    [InlineData("http://example.com", "/", "")]
+    [InlineData("http://example.com?x=2", "/", "x=2")]
+    public void Parse_AbsoluteFormTarget_UsesItsPathAndQuery(string target, string expectedPath, string expectedQuery)
+    {
+        byte[] request = Encoding.ASCII.GetBytes(
+            $"GET {target} HTTP/1.1\r\n" +
+            "Host: example.com\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Version: 13\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        // RFC 9112 3.2.2: a server MUST accept the absolute-form; it used to be answered 400 as malformed.
+        Assert.False(result.IsMalformed);
+        Assert.True(result.IsValid);
+        Assert.Equal(expectedPath, Encoding.ASCII.GetString(result.Path));
+        Assert.Equal(expectedQuery, Encoding.ASCII.GetString(result.Query));
+    }
+
+    [Theory]
+    [InlineData("http:///ws/")]
+    [InlineData("ftp://example.com/ws/")]
+    [InlineData("ws/")]
+    public void Parse_TargetThatIsNeitherOriginNorHttpAbsoluteForm_IsMalformed(string target)
+    {
+        byte[] request = Encoding.ASCII.GetBytes(
+            $"GET {target} HTTP/1.1\r\n" +
+            "Host: example.com\r\n" +
+            "\r\n");
+
+        Assert.True(WebSocketUpgradeParser.Parse(request).IsMalformed);
+    }
+
+    [Theory]
     [InlineData("websocket", "Upgrade", true)]
     [InlineData("WebSocket", "keep-alive, Upgrade", true)]
     [InlineData("h2c, websocket", "upgrade ,keep-alive", true)]

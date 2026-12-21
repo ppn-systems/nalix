@@ -570,4 +570,72 @@ public sealed class C
     }
 }
 """);
+
+    [Fact]
+    public Task Analyze_ReturnBeforeTransformThenDisposeTransformedAndOriginalInFinally_ReportsNoDiagnostic() => AssertAsync("""
+public sealed class C
+{
+    public int M(Lease lease, bool closed)
+    {
+        Lease current = lease;
+        try
+        {
+            if (closed)
+            {
+                return 0;
+            }
+
+            Transform(ref current);
+            return current.Length;
+        }
+        finally
+        {
+            if (!ReferenceEquals(current, lease))
+            {
+                current.Dispose();
+            }
+
+            lease.Dispose();
+        }
+    }
+
+    private static void Transform(ref Lease lease) { }
+}
+""");
+
+    [Fact]
+    public Task Analyze_DisposeAliasOnlyWhenItIsAnotherLease_ReportsNoDiagnostic() => AssertAsync("""
+public sealed class C
+{
+    public void M()
+    {
+        Lease lease = Lease.Rent();
+        Lease current = lease;
+        if (current != lease)
+        {
+            current.Dispose();
+        }
+
+        lease.Dispose();
+    }
+}
+""");
+
+    [Fact]
+    public Task Analyze_DisposeAliasWhenItIsTheSameLeaseThenOriginal_ReportsNalix108() => AssertAsync("""
+public sealed class C
+{
+    public void M()
+    {
+        Lease lease = Lease.Rent();
+        Lease current = lease;
+        if (ReferenceEquals(current, lease))
+        {
+            current.Dispose();
+        }
+
+        lease.Dispose();
+    }
+}
+""", "NALIX108");
 }

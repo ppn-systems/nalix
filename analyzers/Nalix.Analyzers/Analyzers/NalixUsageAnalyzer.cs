@@ -169,7 +169,7 @@ public sealed partial class NalixUsageAnalyzer : DiagnosticAnalyzer
                 Microsoft.CodeAnalysis.CSharp.SyntaxKind.LocalDeclarationStatement);
 
             startContext.RegisterSyntaxNodeAction(
-                AnalyzeFieldDeclaration,
+                syntaxContext => AnalyzeFieldDeclaration(syntaxContext, symbols),
                 Microsoft.CodeAnalysis.CSharp.SyntaxKind.FieldDeclaration);
 
             startContext.RegisterOperationBlockAction(
@@ -185,33 +185,10 @@ public sealed partial class NalixUsageAnalyzer : DiagnosticAnalyzer
         });
     }
 
-    private static void AnalyzeFieldDeclaration(SyntaxNodeAnalysisContext context)
+    private static void AnalyzeFieldDeclaration(SyntaxNodeAnalysisContext context, SymbolSet symbols)
     {
         FieldDeclarationSyntax fieldDeclaration = (FieldDeclarationSyntax)context.Node;
-
-        bool hasInjectAttribute = false;
-        foreach (AttributeListSyntax attributeList in fieldDeclaration.AttributeLists)
-        {
-            foreach (AttributeSyntax attribute in attributeList.Attributes)
-            {
-                String name = attribute.Name.ToString();
-                if (name == "Inject"
-                    || name == "InjectAttribute"
-                    || name.EndsWith(".Inject", StringComparison.Ordinal)
-                    || name.EndsWith(".InjectAttribute", StringComparison.Ordinal))
-                {
-                    hasInjectAttribute = true;
-                    break;
-                }
-            }
-
-            if (hasInjectAttribute)
-            {
-                break;
-            }
-        }
-
-        if (!hasInjectAttribute)
+        if (symbols.InjectAttribute is null || fieldDeclaration.AttributeLists.Count == 0)
         {
             return;
         }
@@ -226,9 +203,17 @@ public sealed partial class NalixUsageAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        if (isReadOnly)
+        if (!isReadOnly)
         {
-            foreach (VariableDeclaratorSyntax variable in fieldDeclaration.Declaration.Variables)
+            return;
+        }
+
+        // Bound, not matched by name: [Inject] may be written through an alias, and another library's
+        // InjectAttribute is not the one the generator assigns.
+        foreach (VariableDeclaratorSyntax variable in fieldDeclaration.Declaration.Variables)
+        {
+            if (context.SemanticModel.GetDeclaredSymbol(variable, context.CancellationToken) is IFieldSymbol field
+                && HasAttribute(field, symbols.InjectAttribute))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     DiagnosticDescriptors.InjectFieldCannotBeReadOnly,

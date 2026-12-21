@@ -575,6 +575,9 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
 
             if (violation is WebSocketCloseStatus status)
             {
+                // The refused message never reaches the protocol: count it, as the TCP transport counts a frame whose
+                // length prefix breaks its limit before it closes the connection.
+                owner.IncrementPacketsDropped();
                 await owner.CLOSE_FOR_VIOLATION_ASYNC(webSocket, status, buffer, length).ConfigureAwait(false);
             }
         }
@@ -674,6 +677,10 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
                 buffer.AsSpan(0, result.Count).CopyTo(payload.AsSpan(written));
                 written = nextWritten;
                 owner.AddBytesReceived(result.Count);
+
+                // Each chunk is activity: a large message that takes longer than the idle timeout to arrive must not
+                // get the connection closed while its chunks are still coming in.
+                owner.UpdateLastPingTime();
 
             } while (!result.EndOfMessage);
 

@@ -118,12 +118,10 @@ internal sealed partial class SocketConnection
                 // Elastic Resizing
                 if (pendingFrameSize.HasValue)
                 {
+                    // Already bounded: the header check above refused any payload over MaxPayloadSize, and the header
+                    // is at most 5 bytes. (Checking against MaxPayloadSize + 5 here overflowed for a limit near
+                    // int.MaxValue and refused every frame that needed a larger buffer.)
                     int requiredSize = pendingFrameSize.Value;
-
-                    if (requiredSize > _maxVarIntPayloadSize + 5)
-                    {
-                        throw Throw.GetMessageSize();
-                    }
 
                     if (requiredSize > _buffer!.Length)
                     {

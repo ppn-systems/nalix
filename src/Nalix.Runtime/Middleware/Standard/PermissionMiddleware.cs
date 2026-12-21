@@ -98,7 +98,11 @@ public class PermissionMiddleware : IPacketMiddleware<IPacket>
                     arg1: 0,
                     arg2: 0);
 
-                await ctx.Sender.SendAsync(directive).ConfigureAwait(false);
+                // Encrypted like the handler's responses, except on a connection that has not finished its handshake:
+                // it has no session key, so an encrypted send is refused and the client would get no reply at all.
+                bool encrypt = ctx.Attributes.Encryption is { IsEncrypted: true } && !ctx.Connection.Secret.IsZero;
+
+                await ctx.Sender.SendAsync(directive, encrypt).ConfigureAwait(false);
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {

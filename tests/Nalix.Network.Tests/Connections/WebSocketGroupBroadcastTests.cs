@@ -259,6 +259,30 @@ public sealed class WebSocketGroupBroadcastTests : IDisposable
     }
 
     [Fact]
+    public async Task Dispose_WithObserver_RaisesConnectionUnregisteredAndRemovesConnectionsFromGroups()
+    {
+        ConnectionHub hub = new();
+        InMemoryGroupStore groupStore = new();
+        using GroupMembershipObserver observer = new(hub, groupStore);
+
+        using TrackingStubWebSocket socket1 = new();
+        WebSocketConnection ws1 = new(socket1, _extractor, new IPEndPoint(IPAddress.Loopback, 8081));
+
+        int unregistered = 0;
+        hub.ConnectionUnregistered += _ => Interlocked.Increment(ref unregistered);
+
+        hub.RegisterConnection(ws1);
+        await groupStore.AddToGroupAsync("room1", ws1);
+
+        hub.Dispose(); // closes every connection the hub still holds
+
+        ws1.IsDisposed.Should().BeTrue();
+        Volatile.Read(ref unregistered).Should().Be(1, "every connection the hub drops on dispose leaves it like a normal close");
+        groupStore.GetGroupMembers("room1").Should().BeEmpty(
+            "observers of ConnectionUnregistered must get the chance to release connections the hub disposed");
+    }
+
+    [Fact]
     public async Task MulticastAsync_WithEmptyGroup_ReturnsImmediately()
     {
         using ConnectionHub hub = new();

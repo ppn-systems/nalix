@@ -2,8 +2,10 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions;
@@ -112,6 +114,72 @@ public sealed class PacketContextBridgeLeakTests
             $"seed={seed}: all {iterations} concurrent Create/Return round trips must complete without leaking or corrupting the shared pool");
     }
 
+    /// <summary>
+    /// The dispatcher cancels a stream response through the token it passes to <c>GetAsyncEnumerator</c>. A bridged
+    /// stream handler's own enumerable must receive that token, as an unbridged one does.
+    /// </summary>
+    [Fact]
+    public async Task WrapStream_WhenEnumeratedWithToken_PassesTheTokenToTheSource()
+    {
+        PacketContext<TestPacket> baseContext = RentInitializedBaseContext();
+        PacketContext<TestPacket> bridge = PacketContextBridge.Create(baseContext, new TestPacket());
+        TokenRecordingStream source = new();
+        using CancellationTokenSource cts = new();
+
+        IAsyncEnumerator<int> enumerator = PacketContextBridge.WrapStream(source, bridge).GetAsyncEnumerator(cts.Token);
+        try
+        {
+            (await enumerator.MoveNextAsync()).Should().BeTrue();
+            enumerator.Current.Should().Be(7);
+            (await enumerator.MoveNextAsync()).Should().BeFalse();
+        }
+        finally
+        {
+            await enumerator.DisposeAsync();
+        }
+
+        source.ReceivedToken.CanBeCanceled.Should().BeTrue("the wrapper must hand the caller's token on to the handler's stream");
+        cts.Cancel();
+        source.ReceivedToken.IsCancellationRequested.Should().BeTrue();
+
+        baseContext.Dispose();
+    }
+
+    /// <summary>
+    /// A bridged stream that waits for its next item (here a channel reader) must stop when the dispatch cancels
+    /// the enumeration, and the bridge context must still be returned.
+    /// </summary>
+    [Fact]
+    public async Task WrapStream_WhenCancelledWhileWaitingForAnItem_StopsAndReturnsTheBridgeContext()
+    {
+        PacketContext<TestPacket> baseContext = RentInitializedBaseContext();
+        PacketContext<TestPacket> bridge = PacketContextBridge.Create(baseContext, new TestPacket());
+        Channel<int> channel = Channel.CreateUnbounded<int>();
+        using CancellationTokenSource cts = new();
+
+        IAsyncEnumerator<int> enumerator = PacketContextBridge.WrapStream(channel.Reader.ReadAllAsync(), bridge)
+                                                             .GetAsyncEnumerator(cts.Token);
+        try
+        {
+            ValueTask<bool> next = enumerator.MoveNextAsync();
+            next.IsCompleted.Should().BeFalse("the channel holds no item yet");
+
+            cts.Cancel();
+
+            Func<Task> act = () => next.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            _ = await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+        finally
+        {
+            await enumerator.DisposeAsync();
+            _ = channel.Writer.TryComplete();
+        }
+
+        bridge.Connection.Should().BeNull("the bridge context goes back to the pool once the stream ends");
+
+        baseContext.Dispose();
+    }
+
     private static PacketContext<TestPacket> RentInitializedBaseContext()
     {
         PacketContext<TestPacket> context = ObjectPoolManager.Shared.Get<PacketContext<TestPacket>>();
@@ -130,6 +198,33 @@ public sealed class PacketContextBridgeLeakTests
             ownsPacket: true);
 
         return context;
+    }
+
+    private sealed class TokenRecordingStream : IAsyncEnumerable<int>
+    {
+        public CancellationToken ReceivedToken { get; private set; }
+
+        public IAsyncEnumerator<int> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+        {
+            this.ReceivedToken = cancellationToken;
+            return new SingleItemEnumerator();
+        }
+
+        private sealed class SingleItemEnumerator : IAsyncEnumerator<int>
+        {
+            private bool _moved;
+
+            public int Current => 7;
+
+            public ValueTask<bool> MoveNextAsync()
+            {
+                bool hasItem = !_moved;
+                _moved = true;
+                return new ValueTask<bool>(hasItem);
+            }
+
+            public ValueTask DisposeAsync() => default;
+        }
     }
 
     private sealed class TestPacket : IPacket, IDisposable

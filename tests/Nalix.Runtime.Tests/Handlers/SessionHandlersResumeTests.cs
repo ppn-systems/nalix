@@ -223,6 +223,43 @@ public sealed class SessionHandlersResumeTests : IDisposable
     }
 
     [Fact]
+    public async Task HandleAsync_WhenOriginalConnectionStillLive_ResumesWithItsCurrentLevelUserAndAttributes()
+    {
+        Bytes32 secret = NewSecret(0x3D);
+        FakeConnection original = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()))
+        {
+            Secret = secret,
+            Algorithm = CipherSuiteType.Chacha20Poly1305,
+            Level = PermissionLevel.ESTABLISHED,
+        };
+        ConnectionRuntimeStateAccessor.SetHandshakeEstablished(original, true);
+
+        // Saved at handshake time, before the application logged the user in.
+        SessionEntry saved = new SessionFactory().CreateSession(original);
+        await _store.StoreAsync(saved);
+
+        AttributeKey roomKey = AttributeKey.FromName("resume.test.room");
+        original.Level = PermissionLevel.USER;
+        original.UserId = "alice";
+        original.Attributes[roomKey] = "lobby";
+
+        IConnectionHub hub = Substitute.For<IConnectionHub>();
+        _ = hub.GetConnection(original.ConnectionId).Returns(original);
+
+        FakeConnection resumed = new(new FakeTransport(new SequenceCounter(), new SequenceCounter()));
+        resumed.Attributes[ConnectionAttributes.OwnerHub] = hub;
+
+        await ResumeAsync(resumed, secret, saved.Snapshot.SessionToken);
+
+        // The original is closed for good, so the resume must carry its current state, not the handshake snapshot.
+        Assert.True(original.Disconnected);
+        Assert.Equal(PermissionLevel.USER, resumed.Level);
+        Assert.Equal("alice", resumed.UserId);
+        Assert.True(resumed.Attributes.TryGetValue(roomKey, out object? room));
+        Assert.Equal("lobby", room);
+    }
+
+    [Fact]
     public async Task HandleAsync_WhenOriginalConnectionClosesWhileTakenOver_RefusesResume()
     {
         Bytes32 secret = NewSecret(0x5D);

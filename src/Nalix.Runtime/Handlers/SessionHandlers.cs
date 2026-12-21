@@ -98,7 +98,7 @@ public static partial class SessionHandlers
             return;
         }
 
-        if (!TryTakeOverLiveConnection(connection, session.Snapshot.SessionToken, out uint liveSendSequence, out uint liveReceiveSequence))
+        if (!TryTakeOverLiveConnection(connection, session.Snapshot.SessionToken, out uint liveSendSequence, out uint liveReceiveSequence, out LiveSessionState? live))
         {
             await HandleFailureAsync(context, ProtocolReason.SESSION_EXPIRED).ConfigureAwait(false);
             return;
@@ -106,6 +106,10 @@ public static partial class SessionHandlers
 
         // Token was already consumed atomically by ConsumeAsync — no separate RemoveAsync needed.
         RestoreSessionSnapshot(connection, session);
+        if (live is { } liveState)
+        {
+            APPLY_LIVE_STATE(connection, liveState);
+        }
         connection.GetRuntimeState().HandshakeEstablished = true;
         connection.RestoreIdleTimeoutAfterHandshake();
 
@@ -178,10 +182,12 @@ public static partial class SessionHandlers
     /// used by one connection only.
     /// </remarks>
     /// <returns><see langword="false"/> when the original connection closed while its counters were read.</returns>
-    private static bool TryTakeOverLiveConnection(IConnection connection, ulong sessionToken, out uint sendSequence, out uint receiveSequence)
+    private static bool TryTakeOverLiveConnection(
+        IConnection connection, ulong sessionToken, out uint sendSequence, out uint receiveSequence, out LiveSessionState? live)
     {
         sendSequence = 0;
         receiveSequence = 0;
+        live = null;
 
         IConnection? original = connection.GetHub()?.GetConnection(sessionToken);
         if (original is null || ReferenceEquals(original, connection) || original.IsDisposed)
@@ -193,6 +199,21 @@ public static partial class SessionHandlers
         {
             sendSequence = original.Transport.SendSequence.Current();
             receiveSequence = original.Transport.ReceiveSequence.Current();
+
+            // The same holds for what the application set on it since that save: a login (Level, UserId) or its
+            // attributes. Without them the resumed connection would fall back to the handshake-time state.
+            List<KeyValuePair<AttributeKey, object>> attributes = [];
+            foreach (KeyValuePair<AttributeKey, object> attribute in original.Attributes)
+            {
+                if (attribute.Key != ConnectionAttributes.SequenceState &&
+                    attribute.Key != ConnectionAttributes.RuntimeState &&
+                    attribute.Key != ConnectionAttributes.OwnerHub)
+                {
+                    attributes.Add(attribute);
+                }
+            }
+
+            live = new LiveSessionState(original.Level, original.UserId, attributes);
 
             // The session moved: closing the original must not save it again under its old token.
             original.GetRuntimeState().HandshakeEstablished = false;
@@ -206,6 +227,22 @@ public static partial class SessionHandlers
         original.Disconnect("Session resumed on another connection.");
         return true;
     }
+
+    /// <summary>
+    /// Applies the state taken from a still-open original connection over the restored snapshot.
+    /// </summary>
+    private static void APPLY_LIVE_STATE(IConnection connection, LiveSessionState live)
+    {
+        connection.Level = live.Level;
+        connection.UserId = live.UserId;
+        foreach (KeyValuePair<AttributeKey, object> attribute in live.Attributes)
+        {
+            connection.Attributes[attribute.Key] = attribute.Value;
+        }
+    }
+
+    /// <summary>The application state of a still-open original connection at the moment the resume takes it over.</summary>
+    private readonly record struct LiveSessionState(PermissionLevel Level, string? UserId, List<KeyValuePair<AttributeKey, object>> Attributes);
 
     private static bool IsResumeProofValid(SessionEntry session, ulong sessionToken, Bytes32 proof)
     {

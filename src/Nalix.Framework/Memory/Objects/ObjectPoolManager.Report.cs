@@ -42,7 +42,7 @@ public sealed partial class ObjectPoolManager
         _ = sb.AppendLine("Operation Statistics:");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Get Operations   : {this.TotalGetOperations:N0}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Return Operations: {this.TotalReturnOperations:N0}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Net Objects            : {this.TotalGetOperations - this.TotalReturnOperations:N0}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Net Objects            : {this.SUM_OUTSTANDING():N0}");
 
         double uptimeSec = this.Uptime.TotalSeconds;
         if (uptimeSec > 0)
@@ -197,7 +197,7 @@ public sealed partial class ObjectPoolManager
         writer.WriteNumber(nameof(this.CacheHitRate), this.CacheHitRate);
         writer.WriteNumber("Throughput", this.Uptime.TotalSeconds > 0 ? this.TotalGetOperations / this.Uptime.TotalSeconds : 0);
         writer.WriteNumber("CreationRate", this.Uptime.TotalSeconds > 0 ? Interlocked.Read(ref _totalCreated) / this.Uptime.TotalSeconds : 0);
-        writer.WriteNumber("NetObjects", this.TotalGetOperations - this.TotalReturnOperations);
+        writer.WriteNumber("NetObjects", this.SUM_OUTSTANDING());
 
         List<KeyValuePair<Type, ObjectPool>> sortedPools = new(_poolDict.Count);
         foreach (KeyValuePair<Type, ObjectPool> kvp in _poolDict)
@@ -276,6 +276,19 @@ public sealed partial class ObjectPoolManager
         writer.WriteEndObject();
     }
 
+    // Objects checked out now, summed over the types. The manager-wide get and return totals start again from zero
+    // after ResetStatistics or ResetMetrics, so their difference went negative once objects rented before the reset
+    // came back; each type's outstanding count carries those objects over a reset.
+    private long SUM_OUTSTANDING()
+    {
+        long outstanding = 0;
+        foreach (PoolMetrics metrics in _metricsDict.Values)
+        {
+            outstanding += metrics.Outstanding;
+        }
+
+        return outstanding;
+    }
 
     private void AppendSuspiciousObjects(StringBuilder sb)
     {

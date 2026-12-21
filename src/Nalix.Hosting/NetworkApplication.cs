@@ -38,7 +38,10 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 {
     #region Fields
 
+#pragma warning disable CA2213 // Never allocates an OS WaitHandle; left undisposed so a RunAsync still finishing when the application is disposed can stop it.
     private readonly SemaphoreSlim _gate = new(1, 1);
+#pragma warning restore CA2213
+    private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ILogger _logger;
     private readonly Action _prepareCallbacks;
     private readonly Func<IPacketDispatch> _dispatchFactory;
@@ -117,6 +120,7 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
     /// <param name="cancellationToken">A token that stops the host when canceled.</param>
     /// <returns>A task that completes when the host has stopped.</returns>
     /// <remarks>
+    /// The run also ends when the application is disposed.
     /// Canceling <paramref name="cancellationToken"/> starts a graceful shutdown through
     /// <see cref="DeactivateAsync(CancellationToken)"/>, so connected WebSocket clients get a
     /// 1001 (endpoint unavailable) close frame. The token only stops the run; it is not handed to
@@ -132,7 +136,8 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
 
         try
         {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            // Disposing the application stops it as well, so the run ends then instead of waiting for the token.
+            await _disposed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -146,9 +151,13 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
     /// <inheritdoc />
     public async Task ActivateAsync(CancellationToken cancellationToken = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _isDisposed), this);
+
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _isDisposed), this);
+
             if (_isStarted)
             {
                 return;
@@ -446,7 +455,7 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
             }
         }
 
-        _gate.Dispose();
+        _ = _disposed.TrySetResult();
     }
 
     /// <inheritdoc />
@@ -484,7 +493,7 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
             }
         }
 
-        _gate.Dispose();
+        _ = _disposed.TrySetResult();
     }
 
     private void UnregisterTransportReports()

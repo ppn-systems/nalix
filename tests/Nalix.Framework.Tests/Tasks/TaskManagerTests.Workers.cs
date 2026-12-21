@@ -292,6 +292,47 @@ public sealed partial class TaskManagerTests
     }
 
     [Fact]
+    public async Task ScheduleWorker_WhenWorkerWaitsOnGroupLimit_DoesNotHoldGlobalSlot()
+    {
+        using TaskManager manager = new(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(5),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 2
+        });
+
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource otherRan = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            WorkerOptions capped = new() { GroupConcurrencyLimit = 1 };
+            _ = manager.ScheduleWorker("capped.1", "group-capped", async (context, ct) =>
+            {
+                _ = firstStarted.TrySetResult();
+                await release.Task.WaitAsync(ct).ConfigureAwait(false);
+            }, capped);
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Waits on the group limit behind capped.1; only one worker runs, so one of the two global slots is free.
+            _ = manager.ScheduleWorker("capped.2", "group-capped", async (context, ct) => await release.Task.WaitAsync(ct).ConfigureAwait(false), capped);
+            _ = manager.ScheduleWorker("other", "group-other", (_, _) =>
+            {
+                _ = otherRan.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+
+            Task winner = await Task.WhenAny(otherRan.Task, Task.Delay(TimeSpan.FromSeconds(3)));
+            Assert.True(winner == otherRan.Task, "A worker of another group did not start while only one worker ran (MaxWorkers = 2).");
+        }
+        finally
+        {
+            _ = release.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task SetGroupConcurrencyLimit_AfterGroupGoesIdle_KeepsRuntimeLimit()
     {
         using TaskManager manager = this.CreateManager(new TaskManagerOptions
@@ -340,6 +381,51 @@ public sealed partial class TaskManagerTests
 
         await TaskManagerTestHost.WaitUntilAsync(
             () => Volatile.Read(ref contenderRan) == 1 || !manager.GetWorkers(runningOnly: false, group: "group-idle").Contains(contender),
+            TimeSpan.FromSeconds(10));
+        _ = releaseHolder.TrySetResult(true);
+
+        Assert.Equal(0, Volatile.Read(ref contenderRan));
+    }
+
+    [Fact]
+    public async Task SetGroupConcurrencyLimit_WhenWorkersDeclareNoLimit_StillAppliesTheLimit()
+    {
+        using TaskManager manager = this.CreateManager(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromMinutes(1),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 8
+        });
+
+        manager.SetGroupConcurrencyLimit("group-no-own-limit", 1);
+
+        TaskCompletionSource<bool> holderEntered = TaskManagerTestHost.CreateCompletionSource<bool>();
+        TaskCompletionSource<bool> releaseHolder = TaskManagerTestHost.CreateCompletionSource<bool>();
+        _ = manager.ScheduleWorker(
+            "nolimit.holder",
+            "group-no-own-limit",
+            async (context, ct) =>
+            {
+                _ = holderEntered.TrySetResult(true);
+                _ = await releaseHolder.Task.WaitAsync(ct).ConfigureAwait(false);
+            },
+            new WorkerOptions { RetainFor = TimeSpan.Zero });
+        _ = await holderEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Neither worker sets GroupConcurrencyLimit; the runtime limit of 1 must still keep the second one out.
+        int contenderRan = 0;
+        IWorkerHandle contender = manager.ScheduleWorker(
+            "nolimit.contender",
+            "group-no-own-limit",
+            async (context, ct) =>
+            {
+                _ = Interlocked.Exchange(ref contenderRan, 1);
+                _ = await releaseHolder.Task.WaitAsync(ct).ConfigureAwait(false);
+            },
+            new WorkerOptions { TryAcquireSlotImmediately = true, RetainFor = TimeSpan.Zero });
+
+        await TaskManagerTestHost.WaitUntilAsync(
+            () => Volatile.Read(ref contenderRan) == 1 || !manager.GetWorkers(runningOnly: false, group: "group-no-own-limit").Contains(contender),
             TimeSpan.FromSeconds(10));
         _ = releaseHolder.TrySetResult(true);
 
