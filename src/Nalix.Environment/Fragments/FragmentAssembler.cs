@@ -266,11 +266,6 @@ public sealed class FragmentAssembler : IDisposable
     }
 
     /// <summary>
-    /// Evicts all streams that have not received a chunk within <see cref="StreamTimeoutMs"/>.
-    /// Call periodically from the receive loop (e.g. every N packets).
-    /// </summary>
-    /// <returns>Number of streams evicted.</returns>
-    /// <summary>
     /// Counts activity on an open stream without adding a chunk: a caller holding later chunks of the stream until a
     /// missing one arrives keeps it from timing out while those chunks keep coming.
     /// </summary>
@@ -282,6 +277,11 @@ public sealed class FragmentAssembler : IDisposable
         }
     }
 
+    /// <summary>
+    /// Evicts all streams that have not received a chunk within <see cref="StreamTimeoutMs"/>.
+    /// Call periodically from the receive loop (e.g. every N packets).
+    /// </summary>
+    /// <returns>Number of streams evicted.</returns>
     public int EvictExpired()
     {
         if (_streams.Count == 0)
