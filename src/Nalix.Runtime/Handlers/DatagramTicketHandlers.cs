@@ -50,7 +50,7 @@ public static partial class DatagramTicketHandlers
         {
             refusal = ProtocolReason.UNAUTHENTICATED;
         }
-        else if (connection.Transport is IDatagramTransport)
+        else if (connection.IsDatagramSession())
         {
             refusal = ProtocolReason.STATE_VIOLATION;
         }

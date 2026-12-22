@@ -4,13 +4,13 @@
 using System;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Diagnostics;
-using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Security;
+using Nalix.Runtime.Extensions;
 
 namespace Nalix.Runtime.Handlers;
 
@@ -31,7 +31,7 @@ public static class ProofOfWorkHandlers
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return;

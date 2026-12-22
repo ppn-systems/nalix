@@ -12,7 +12,6 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Injection;
 using Nalix.Abstractions.Networking;
-using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Networking.Sessions;
@@ -130,7 +129,7 @@ public static partial class SystemControlHandlers
     /// </summary>
     private static ValueTask HandlePowRequest(IPacketContext<Control> context)
     {
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return default;
@@ -184,7 +183,7 @@ public static partial class SystemControlHandlers
 
     private static ValueTask HandleCipherUpdate(IPacketContext<Control> context, Control packet)
     {
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             return default;
         }
@@ -219,7 +218,7 @@ public static partial class SystemControlHandlers
 
     private static ValueTask HandleSessionRekey(IPacketContext<Control> context, Control packet)
     {
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return default;
@@ -483,7 +482,7 @@ public static partial class SystemControlHandlers
 
     private static ValueTask HandlePublicKeyRequest(IPacketContext<Control> context, Control packet)
     {
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return default;
