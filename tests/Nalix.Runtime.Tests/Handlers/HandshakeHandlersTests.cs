@@ -222,6 +222,56 @@ public sealed class HandshakeHandlersTests
         }
     }
 
+    /// <summary>
+    /// A connection that dies around the challenge may raise no close event the handler can see: the event already fired
+    /// before it subscribed, or the send just fails. The context must go back to the pool anyway.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleSessionInitAsync_WhenConnectionDiesWithoutCloseEvent_ReturnsHandshakeContext(bool sendFails)
+    {
+        string certPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nalix-hs-{System.Guid.NewGuid():N}.private");
+        System.IO.File.WriteAllText(certPath, "0000000000000000000000000000000000000000000000000000000000000001");
+        try
+        {
+            HandshakeHandlers.SetCertificatePath(certPath);
+
+            using FakeConnection connection = new();
+            object? published = null;
+            connection.FakeTcp.BeforeSend = async () =>
+            {
+                published = ConnectionRuntimeStateAccessor.GetHandshakeState(connection);
+                await Task.Yield();
+                if (sendFails)
+                {
+                    throw new System.IO.IOException("connection reset");
+                }
+
+                connection.Dispose();
+            };
+
+            Nalix.Codec.Security.Asymmetric.X25519.X25519KeyPair pair = Nalix.Codec.Security.Asymmetric.X25519.GenerateKeyPair();
+            SessionInit init = new();
+            init.Initialize(pair.PublicKey, pair.PublicKey);
+            pair.Wipe();
+
+            using PacketContext<SessionInit> ctx = PacketContextFactory.Create(init, connection, encryptedOnWire: false);
+            System.Exception? failure = await Record.ExceptionAsync(async () => await HandshakeHandlers.HandleSessionInitAsync(ctx));
+
+            (failure is not null).Should().Be(sendFails);
+            published.Should().NotBeNull();
+
+            // Returning the context to the pool wipes it.
+            Bytes32 sessionKey = (Bytes32)published!.GetType().GetField("SessionKey")!.GetValue(published)!;
+            sessionKey.IsZero.Should().BeTrue("the context must be wiped and returned to the pool");
+        }
+        finally
+        {
+            System.IO.File.Delete(certPath);
+        }
+    }
+
     [Fact]
     public async Task SetCertificatePath_ConcurrentWithServerPublicKeyReads_NeverObservesTornIdentity()
     {

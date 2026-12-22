@@ -15,6 +15,9 @@ internal sealed class FakeTransport : IConnection.ITransport
 {
     public List<byte[]> SentMessages { get; } = [];
 
+    /// <summary>Runs before each asynchronous send is recorded; may fail the send or change the connection.</summary>
+    public Func<Task>? BeforeSend { get; set; }
+
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
     public TransportFraming Framing => TransportFraming.UInt16LengthPrefixed;
@@ -49,6 +52,7 @@ internal sealed class FakeTransport : IConnection.ITransport
         await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            await RunBeforeSendAsync().ConfigureAwait(false);
             SentMessages.Add(message.ToArray());
         }
         finally
@@ -57,11 +61,13 @@ internal sealed class FakeTransport : IConnection.ITransport
         }
     }
 
-    public ValueTask SendAsyncCore(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default)
+    public async ValueTask SendAsyncCore(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default)
     {
+        await RunBeforeSendAsync().ConfigureAwait(false);
         SentMessages.Add(message.ToArray());
-        return ValueTask.CompletedTask;
     }
+
+    private Task RunBeforeSendAsync() => BeforeSend?.Invoke() ?? Task.CompletedTask;
 
     public async ValueTask<IAsyncDisposable> AcquireSendLockAsync(CancellationToken cancellationToken = default)
     {

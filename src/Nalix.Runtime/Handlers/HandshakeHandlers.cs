@@ -93,10 +93,18 @@ public static partial class HandshakeHandlers
             }
         }
 
-        if (!TryAcquireHandshakeSlot(connection))
+        // Kept for the whole handler: once the connection is disposed its attributes can no longer be read, and the
+        // context published below must still be found and returned.
+        RuntimeConnectionState runtimeState = connection.GetRuntimeState();
+
+        if (!TryAcquireHandshakeSlot(runtimeState))
         {
             return RejectHandshakeAsync(connection, context.Sender, ProtocolReason.STATE_VIOLATION);
         }
+
+        // Subscribed before the key agreement, not after: a client that drops during it then releases the slot, and
+        // publishing below fails instead of storing a context that no close event will ever reclaim.
+        connection.ConnectionClosed += s_onConnectionClosed;
 
         X25519.X25519KeyPair serverKey = X25519.GenerateKeyPair();
 
@@ -155,10 +163,8 @@ public static partial class HandshakeHandlers
             state.TranscriptHash = transcriptHash;
             state.SessionKey = HandshakeX25519.DeriveSessionKey(masterSecret, packet.Nonce, serverNonce, transcriptHash);
 
-            connection.ConnectionClosed += s_onConnectionClosed;
-            if (!TryPublishHandshakeState(connection, state))
+            if (!TryPublishHandshakeState(runtimeState, state))
             {
-                connection.ConnectionClosed -= s_onConnectionClosed;
                 s_pool.Return(state);
                 return RejectHandshakeAsync(connection, context.Sender, ProtocolReason.STATE_VIOLATION);
             }
@@ -171,11 +177,11 @@ public static partial class HandshakeHandlers
                 reply.Initialize(serverKey.PublicKey, serverNonce, HandshakeX25519.ComputeServerProof(masterSecret, transcriptHash));
                 reply.SequenceId = packet.SequenceId;
 
-                return context.Sender.SendAsync(reply).DisposeOnCompletionAsync(lease);
+                return AwaitChallengeAsync(context.Sender.SendAsync(reply).DisposeOnCompletionAsync(lease), connection, runtimeState);
             }
             catch
             {
-                ReclaimHandshakeState(connection);
+                ReclaimHandshakeState(connection, runtimeState);
                 lease.Dispose();
                 throw;
             }
@@ -186,6 +192,25 @@ public static partial class HandshakeHandlers
             Bytes32.Wipe(ref sharedSecretEE);
             Bytes32.Wipe(ref sharedSecretSE);
             Bytes32.Wipe(ref masterSecret);
+        }
+
+        // A client that never got the challenge cannot answer it, and a connection that was already closing when the
+        // handler subscribed raises no further close event: in both cases nothing else would return the context.
+        static async ValueTask AwaitChallengeAsync(ValueTask pending, IConnection connection, RuntimeConnectionState runtimeState)
+        {
+            bool sent = false;
+            try
+            {
+                await pending.ConfigureAwait(false);
+                sent = true;
+            }
+            finally
+            {
+                if (!sent || connection.IsDisposed)
+                {
+                    ReclaimHandshakeState(connection, runtimeState);
+                }
+            }
         }
     }
 
@@ -481,9 +506,11 @@ public static partial class HandshakeHandlers
         => ReclaimHandshakeState(e.Connection);
 
     private static void ReclaimHandshakeState(IConnection connection)
+        => ReclaimHandshakeState(connection, connection.GetRuntimeState());
+
+    private static void ReclaimHandshakeState(IConnection connection, RuntimeConnectionState runtimeState)
     {
         connection.ConnectionClosed -= s_onConnectionClosed;
-        RuntimeConnectionState runtimeState = connection.GetRuntimeState();
         if (Interlocked.Exchange(ref runtimeState.HandshakeState, null) is HandshakeContext contextState)
         {
             s_pool.Return(contextState);
@@ -511,17 +538,12 @@ public static partial class HandshakeHandlers
             }
         }
     }
-    private static bool TryAcquireHandshakeSlot(IConnection connection)
-    {
-        RuntimeConnectionState runtimeState = ConnectionExtensions.GetRuntimeState(connection);
-        return Interlocked.CompareExchange(ref runtimeState.HandshakeState, s_handshakeClaimToken, null) == null;
-    }
 
-    private static bool TryPublishHandshakeState(IConnection connection, HandshakeContext state)
-    {
-        RuntimeConnectionState runtimeState = ConnectionExtensions.GetRuntimeState(connection);
-        return Interlocked.CompareExchange(ref runtimeState.HandshakeState, state, s_handshakeClaimToken) == s_handshakeClaimToken;
-    }
+    private static bool TryAcquireHandshakeSlot(RuntimeConnectionState runtimeState)
+        => Interlocked.CompareExchange(ref runtimeState.HandshakeState, s_handshakeClaimToken, null) == null;
+
+    private static bool TryPublishHandshakeState(RuntimeConnectionState runtimeState, HandshakeContext state)
+        => Interlocked.CompareExchange(ref runtimeState.HandshakeState, state, s_handshakeClaimToken) == s_handshakeClaimToken;
 
     private static bool IS_USING_SHARED_DEFAULT_CONFIG_DIRECTORY(string configDir)
     {
