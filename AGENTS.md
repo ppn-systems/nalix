@@ -17,7 +17,7 @@ Level 0    : Nalix.Analyzers / .CodeFixes / .Generators  (Roslyn only, netstanda
 Level 0    : Nalix.Abstractions                          (zero internal deps, packs analyzers)
 Level 1    : Nalix.Environment                           -> Abstractions
 Level 2    : Nalix.Codec                                 -> Abstractions, Environment (+ Analyzers.Generators)
-Level 2    : Nalix.Framework                             -> Abstractions, Environment, Codec
+Level 2    : Nalix.Framework                             -> Abstractions, Environment (no Codec reference)
 Level 3    : Nalix.Runtime                               -> Abstractions, Framework, Codec
 Level 3    : Nalix.Network                               -> Abstractions, Framework (no Codec reference)
 Level 3    : Nalix.SDK                                   -> Codec
