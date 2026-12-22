@@ -605,13 +605,37 @@ public abstract partial class WebSocketListenerBase
     }
 
     /// <summary>
+    /// Gives the configured upgrade path a leading <c>/</c>, as every request path has one and as the SDK dials it,
+    /// so that a value such as <c>ws</c> can match. An empty value means the default <c>/ws/</c>.
+    /// </summary>
+    private static string NormalizeUpgradePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return "/ws/";
+        }
+
+        string trimmed = path.Trim();
+        return trimmed[0] == '/' ? trimmed : "/" + trimmed;
+    }
+
+    /// <summary>
     /// Case-insensitive match of the request path against the configured path: exact, or the
     /// configured path followed by <c>/</c> or <c>?</c> (any prefix when it already ends with <c>/</c>).
+    /// A configured path ending with <c>/</c> also matches the same path without it, as clients commonly dial it.
     /// </summary>
     private static bool IsPathMatch(string requestPath, string path)
     {
         if (!requestPath.StartsWith(path, StringComparison.OrdinalIgnoreCase))
         {
+            if (path.Length > 1 && path[^1] == '/')
+            {
+                ReadOnlySpan<char> bare = path.AsSpan(0, path.Length - 1);
+                ReadOnlySpan<char> request = requestPath.AsSpan();
+                return request.StartsWith(bare, StringComparison.OrdinalIgnoreCase)
+                    && (request.Length == bare.Length || request[bare.Length] == '?');
+            }
+
             return false;
         }
 
