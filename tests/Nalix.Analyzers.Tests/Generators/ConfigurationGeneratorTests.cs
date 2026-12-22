@@ -204,10 +204,11 @@ public sealed class ConfigurationGeneratorTests
 
         Assert.Empty(result.GeneratorDiagnostics);
 
-        // IniConfig.GetDouble parses with the invariant culture, so the default must be written with it too.
+        // IniConfig.GetDouble parses with the invariant culture, so the default must be written with it too:
+        // the value goes to WriteValue as is, which formats it with the invariant culture.
         (string HintName, string Text) generated = result.GeneratedSources.Single();
         Assert.Contains(
-            "configFile.WriteValue(section, \"Ratio\", global::System.Convert.ToString(this.Ratio, global::System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);",
+            "configFile.WriteValue(section, \"Ratio\", (object?)this.Ratio ?? string.Empty);",
             generated.Text);
         Assert.DoesNotContain("this.Ratio.ToString()", generated.Text);
 

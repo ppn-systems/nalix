@@ -597,11 +597,12 @@ public class ConfigurationGenerator : IIncrementalGenerator
             _ = sb.AppendLine($"{ind}configFile.WriteComment(section, \"{propName}\", \"{Escape(p.Comment)}\");");
         }
 
-        // Format with the invariant culture: the Get* readers parse numbers and dates with it, so a default written
-        // in the current culture (for example "0,5" under de-DE) would not read back, or would read back wrong.
+        // Hand the value itself to WriteValue: it formats it the way the Get* readers parse it (the invariant
+        // culture, and the round-trip "O" format for dates). A value turned into text here first lost a date's
+        // milliseconds and kind, so a default read back after a reload was not the default.
         string valueExpr = p.IsString
             ? $"this.{member} ?? string.Empty"
-            : $"global::System.Convert.ToString(this.{member}, global::System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty";
+            : $"(object?)this.{member} ?? string.Empty";
         _ = sb.AppendLine($"{ind}configFile.WriteValue(section, \"{propName}\", {valueExpr});");
     }
 

@@ -21,6 +21,17 @@ public sealed partial class ConfigurationManagerTests
     }
 
     /// <summary>
+    /// Represents a configuration whose date default carries milliseconds and a UTC kind.
+    /// </summary>
+    public sealed partial class DatedSampleConfig : ConfigurationLoader
+    {
+        /// <summary>
+        /// Gets or sets a date whose declared default is 2024-01-02 03:04:05.678 UTC.
+        /// </summary>
+        public System.DateTime Since { get; set; } = new(2024, 1, 2, 3, 4, 5, 678, System.DateTimeKind.Utc);
+    }
+
+    /// <summary>
     /// Represents a sample configuration used to validate scalar value binding.
     /// </summary>
     /// <remarks>

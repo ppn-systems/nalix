@@ -497,6 +497,26 @@ public sealed partial class ConfigurationManagerTests : IDisposable
     }
 
     [Fact]
+    public void Get_WhenDateKeyIsMissing_WritesDefaultThatReadsBackUnchanged()
+    {
+        string filePath = this.WriteConfigFile("dated-default.ini", "[DatedSample]");
+        System.DateTime expected = new(2024, 1, 2, 3, 4, 5, 678, System.DateTimeKind.Utc);
+
+        using (ConfigurationManager first = this.CreateManager(filePath))
+        {
+            Assert.Equal(expected, first.Get<DatedSampleConfig>().Since);
+            first.Flush();
+        }
+
+        // A fresh load reads the default that the first load wrote for the missing key.
+        using ConfigurationManager second = this.CreateManager(filePath);
+        DatedSampleConfig reloaded = second.Get<DatedSampleConfig>();
+
+        Assert.Equal(expected, reloaded.Since);
+        Assert.Equal(System.DateTimeKind.Utc, reloaded.Since.Kind);
+    }
+
+    [Fact]
     public void Get_AfterInvalidFileIsFixed_ReturnsConfigurationInsteadOfTheEarlierFailure()
     {
         string filePath = this.WriteConfigFile(
