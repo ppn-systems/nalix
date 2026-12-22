@@ -89,11 +89,14 @@ public sealed class TimeoutMiddleware : IPacketMiddleware<IPacket>
         Func<CancellationToken, ValueTask> next,
         CancellationToken token)
     {
+        // Read the caller's token before running the handler: the dispatcher hands the handler its own token
+        // through the context, and that one is cancelled by this timeout too.
+        CancellationToken outer = context.CancellationToken;
         try
         {
             await next(token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested && !context.CancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested && !outer.IsCancellationRequested)
         {
             if (!DirectiveGuard.TryAcquire(context.Connection,
                 state => state.InboundDirectiveTimeoutLastSentAtMs,

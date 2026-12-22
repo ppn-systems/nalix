@@ -71,6 +71,50 @@ public sealed class TimeoutMiddlewareTests
     }
 
     /// <summary>
+    /// A handler only gets the context, so once its <see cref="PacketTimeoutAttribute"/> timeout expires it must see
+    /// that through <see cref="IPacketContext{TPacket}.CancellationToken"/>. Otherwise it keeps running, and the
+    /// dispatch, which waits for it before recycling the context, never finishes.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenHandlerExceedsTimeout_HandlerSeesCancellationThroughContextToken()
+    {
+        PacketDispatchOptions<IPacket> options = new PacketDispatchOptions<IPacket>()
+            .WithMiddleware(new TimeoutMiddleware());
+
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> observed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        PacketHandler<IPacket> descriptor = PacketHandlerFactory.CreateDescriptor<IPacket>(
+            async (_, ctx) =>
+            {
+                Task cancelled = Task.Delay(Timeout.Infinite, ctx.CancellationToken);
+                Task done = await Task.WhenAny(cancelled, release.Task);
+                _ = observed.TrySetResult(ReferenceEquals(done, cancelled));
+                ctx.CancellationToken.ThrowIfCancellationRequested();
+                return (object?)null;
+            },
+            timeoutMs: 50);
+
+        FakeConnection connection = new();
+        try
+        {
+            Task dispatch = options.ExecuteResolvedHandlerAsync(
+                descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+            Task first = await Task.WhenAny(observed.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+            first.Should().BeSameAs(observed.Task, "the handler must learn that its timeout expired");
+            (await observed.Task).Should().BeTrue();
+
+            await dispatch.WaitAsync(TimeSpan.FromSeconds(30));
+            connection.FakeTcp.SentMessages.Should().NotBeEmpty("the TIMEOUT directive is still sent");
+        }
+        finally
+        {
+            _ = release.TrySetResult();
+            connection.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Cancellation of the caller-supplied root token (not the internal timeout CTS) must propagate
     /// as <see cref="OperationCanceledException"/> to the caller, and must not be misreported as a
     /// TIMEOUT directive.

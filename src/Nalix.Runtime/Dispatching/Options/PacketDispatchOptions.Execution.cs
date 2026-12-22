@@ -83,6 +83,11 @@ public sealed partial class PacketDispatchOptions<TPacket>
             return SendDenyControlAsync(this, descriptor, context, denyReason);
         }
 
+        // The handler only sees the context, so hand it the token the pipeline built for it: when a
+        // [PacketTimeout] expires or the dispatch shuts down, the pipeline stops waiting, and without this the
+        // handler was never told and kept the context and packet lease held until it ended on its own.
+        context.CancellationToken = ct;
+
         // Handler execution — try sync fast-path.
         ValueTask<object?> handlerResult = descriptor.ExecuteAsync(context);
 
