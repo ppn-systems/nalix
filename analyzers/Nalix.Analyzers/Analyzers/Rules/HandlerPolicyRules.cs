@@ -9,49 +9,23 @@ using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
+using Nalix.Analyzers.Analyzers.Internal;
 using Nalix.Analyzers.Diagnostics;
 
-namespace Nalix.Analyzers.Analyzers;
+namespace Nalix.Analyzers.Analyzers.Rules;
 
-// NALIX111–NALIX114: handler policy attributes ([PacketPermission], [PacketRateLimit], [PacketTimeout]).
-//
-// How the runtime treats them (verified in Nalix.Runtime):
-//   * [PacketPermission] is enforced inline by PacketHandler<T>.CanExecute and is fail-closed: a handler
-//     without it is rejected with UNAUTHORIZED.
-//   * [PacketRateLimit] / [PacketTimeout] are enforced only by RateLimitMiddleware / TimeoutMiddleware,
-//     which NetworkApplicationBuilder does not register on its own.
-public sealed partial class NalixUsageAnalyzer
+/// <summary>NALIX111 to NALIX114: handler policy attributes (<c>[PacketPermission]</c>, <c>[PacketRateLimit]</c>, <c>[PacketTimeout]</c>).</summary>
+/// <remarks>
+/// How the runtime treats them (verified in Nalix.Runtime):
+/// <list type="bullet">
+/// <item><c>[PacketPermission]</c> is enforced inline by <c>PacketHandler&lt;T&gt;.CanExecute</c> and is fail-closed: a handler
+/// without it is rejected with UNAUTHORIZED.</item>
+/// <item><c>[PacketRateLimit]</c> and <c>[PacketTimeout]</c> are enforced only by <c>RateLimitMiddleware</c> and
+/// <c>TimeoutMiddleware</c>, which <c>NetworkApplicationBuilder</c> does not register on its own.</item>
+/// </list>
+/// </remarks>
+internal static class HandlerPolicyRules
 {
-    private sealed class PolicySymbols
-    {
-        private PolicySymbols(Compilation compilation)
-        {
-            this.PacketPermissionAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.PacketPermissionAttribute");
-            this.PacketRateLimitAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.PacketRateLimitAttribute");
-            this.PacketTimeoutAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.PacketTimeoutAttribute");
-            this.PacketIdempotentAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.PacketIdempotentAttribute");
-            this.RateLimitMiddleware = compilation.GetTypeByMetadataName("Nalix.Runtime.Middleware.Standard.RateLimitMiddleware");
-            this.TimeoutMiddleware = compilation.GetTypeByMetadataName("Nalix.Runtime.Middleware.Standard.TimeoutMiddleware");
-            this.TransportSessionSubscriptions = compilation.GetTypeByMetadataName("Nalix.SDK.Transport.Extensions.TransportSessionSubscriptions");
-            this.SubscriptionExtensions = compilation.GetTypeByMetadataName("Nalix.SDK.Extensions.SubscriptionExtensions");
-            this.MemoryExtensions = compilation.GetTypeByMetadataName("System.MemoryExtensions");
-            this.Enumerable = compilation.GetTypeByMetadataName("System.Linq.Enumerable");
-        }
-
-        public INamedTypeSymbol? PacketPermissionAttribute { get; }
-        public INamedTypeSymbol? PacketRateLimitAttribute { get; }
-        public INamedTypeSymbol? PacketTimeoutAttribute { get; }
-        public INamedTypeSymbol? PacketIdempotentAttribute { get; }
-        public INamedTypeSymbol? RateLimitMiddleware { get; }
-        public INamedTypeSymbol? TimeoutMiddleware { get; }
-        public INamedTypeSymbol? TransportSessionSubscriptions { get; }
-        public INamedTypeSymbol? SubscriptionExtensions { get; }
-        public INamedTypeSymbol? MemoryExtensions { get; }
-        public INamedTypeSymbol? Enumerable { get; }
-
-        public static PolicySymbols Create(Compilation compilation) => new(compilation);
-    }
-
     /// <summary>Per-compilation facts gathered concurrently for NALIX114 and evaluated at compilation end.</summary>
     private sealed class PolicyUsageState
     {
@@ -82,18 +56,7 @@ public sealed partial class NalixUsageAnalyzer
         public bool IsRateLimit { get; } = isRateLimit;
     }
 
-    private static void RegisterPolicyAnalysis(CompilationStartAnalysisContext startContext, SymbolSet symbols)
-    {
-        PolicySymbols policy = PolicySymbols.Create(startContext.Compilation);
-
-        RegisterHandlerPolicyAnalysis(startContext, symbols, policy);
-
-        startContext.RegisterOperationAction(
-            operationContext => AnalyzePolicyInvocation(operationContext, symbols, policy),
-            OperationKind.Invocation);
-    }
-
-    private static void RegisterHandlerPolicyAnalysis(CompilationStartAnalysisContext startContext, SymbolSet symbols, PolicySymbols policy)
+    internal static void RegisterHandlerPolicyAnalysis(CompilationStartAnalysisContext startContext, SymbolSet symbols, PolicySymbols policy)
     {
         if (policy.PacketPermissionAttribute is null
             && policy.PacketRateLimitAttribute is null
@@ -124,8 +87,6 @@ public sealed partial class NalixUsageAnalyzer
 
         startContext.RegisterCompilationEndAction(endContext => ReportMissingPolicyMiddleware(endContext, state));
     }
-
-    // ─── NALIX111 / NALIX112 / NALIX113 ─────────────────────────────────────
 
     private static void AnalyzeHandlerPolicyMethod(
         SymbolAnalysisContext context,
@@ -167,7 +128,7 @@ public sealed partial class NalixUsageAnalyzer
             && policy.PacketPermissionAttribute is not null
             && IsGeneratedHandlerMethod(method, symbols))
         {
-            Report(context, DiagnosticDescriptors.HandlerMissingPermission, method, method.Name);
+            DiagnosticReporter.Report(context, DiagnosticDescriptors.HandlerMissingPermission, method, method.Name);
         }
     }
 
@@ -182,8 +143,8 @@ public sealed partial class NalixUsageAnalyzer
         if (method.MethodKind != MethodKind.Ordinary
             || method.IsGenericMethod
             || method.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal)
-            || !HasSupportedParameterSignature(method, symbols)
-            || !HasSupportedReturnType(method.ReturnType, symbols))
+            || !HandlerShape.HasSupportedParameterSignature(method, symbols)
+            || !HandlerShape.HasSupportedReturnType(method.ReturnType, symbols))
         {
             return false;
         }
@@ -194,8 +155,8 @@ public sealed partial class NalixUsageAnalyzer
             return false;
         }
 
-        return HasAttributeExact(method, symbols.PacketOpcodeAttribute)
-               && HasAttributeExact(type, symbols.ControllerAttribute);
+        return SymbolMatching.HasAttributeExact(method, symbols.PacketOpcodeAttribute)
+               && SymbolMatching.HasAttributeExact(type, symbols.ControllerAttribute);
     }
 
     private static void AnalyzePacketRateLimitAttribute(
@@ -261,8 +222,6 @@ public sealed partial class NalixUsageAnalyzer
         }
     }
 
-    // ─── NALIX114 ────────────────────────────────────────────────────────────
-
     private static void AnalyzePolicyMiddlewareCreation(OperationAnalysisContext context, PolicySymbols policy, PolicyUsageState state)
     {
         if (context.Operation is not IObjectCreationOperation { Type: INamedTypeSymbol createdType })
@@ -290,7 +249,7 @@ public sealed partial class NalixUsageAnalyzer
 
         IMethodSymbol target = ((IInvocationOperation)context.Operation).TargetMethod;
         if (target.Name == "Build"
-            && IsNetworkApplicationBuilder(target.ContainingType, symbols.NetworkApplicationBuilderType))
+            && SymbolMatching.IsNetworkApplicationBuilder(target.ContainingType, symbols.NetworkApplicationBuilderType))
         {
             state.MarkHost();
         }
@@ -322,30 +281,10 @@ public sealed partial class NalixUsageAnalyzer
         }
     }
 
-    // ─── helpers ─────────────────────────────────────────────────────────────
-
-    private static Location GetAttributeLocation(AttributeData attribute, ISymbol fallback, CancellationToken cancellationToken)
+    internal static Location GetAttributeLocation(AttributeData attribute, ISymbol fallback, CancellationToken cancellationToken)
     {
         Location? location = attribute.ApplicationSyntaxReference?.GetSyntax(cancellationToken).GetLocation();
         return location ?? fallback.Locations.FirstOrDefault(static l => l.IsInSource) ?? Location.None;
-    }
-
-    private static bool HasAttributeExact(ISymbol symbol, INamedTypeSymbol? attributeSymbol)
-    {
-        if (attributeSymbol is null)
-        {
-            return false;
-        }
-
-        foreach (AttributeData attribute in symbol.GetAttributes())
-        {
-            if (SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, attributeSymbol))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static bool DerivesFromOrEquals(INamedTypeSymbol type, INamedTypeSymbol? baseType)

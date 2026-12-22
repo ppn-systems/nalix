@@ -8,19 +8,20 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Nalix.Analyzers.Diagnostics;
 
-namespace Nalix.Analyzers.Analyzers;
+namespace Nalix.Analyzers.Analyzers.Rules;
 
-// NALIX118: validation attributes on ConfigurationLoader properties.
-//
-// ConfigurationGenerator reads these attributes and writes the validation code, so a mismatch shows up as
-// generated code that does not compile, a runtime failure while the configuration is validated, or (for
-// [AllowedEnum] and [Required]) a check that is silently left out.
-public sealed partial class NalixUsageAnalyzer
+/// <summary>NALIX118: validation attributes on <c>ConfigurationLoader</c> properties.</summary>
+/// <remarks>
+/// <c>ConfigurationGenerator</c> reads these attributes and writes the validation code, so a mismatch shows up as generated code
+/// that does not compile, a runtime failure while the configuration is validated, or (for <c>[AllowedEnum]</c> and
+/// <c>[Required]</c>) a check that is silently left out.
+/// </remarks>
+internal static class ConfigurationValidationRules
 {
     private const string ValidationNamespace = "Nalix.Abstractions.Validation";
     private const string DataAnnotationsNamespace = "System.ComponentModel.DataAnnotations";
 
-    private static void AnalyzeValidationAttributes(SymbolAnalysisContext context, INamedTypeSymbol typeSymbol, IPropertySymbol property)
+    internal static void AnalyzeValidationAttributes(SymbolAnalysisContext context, INamedTypeSymbol typeSymbol, IPropertySymbol property)
     {
         foreach (AttributeData attribute in property.GetAttributes())
         {
@@ -58,7 +59,7 @@ public sealed partial class NalixUsageAnalyzer
             string attributeName = attributeClass.Name.Substring(0, attributeClass.Name.Length - "Attribute".Length);
             context.ReportDiagnostic(Diagnostic.Create(
                 DiagnosticDescriptors.ConfigurationValidationAttributeInvalid,
-                GetAttributeLocation(attribute, property, context.CancellationToken),
+                HandlerPolicyRules.GetAttributeLocation(attribute, property, context.CancellationToken),
                 attributeName,
                 typeSymbol.Name + "." + property.Name,
                 problem));

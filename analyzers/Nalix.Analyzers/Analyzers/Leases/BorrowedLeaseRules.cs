@@ -8,22 +8,11 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 using Nalix.Analyzers.Diagnostics;
 
-namespace Nalix.Analyzers.Analyzers;
+namespace Nalix.Analyzers.Analyzers.Leases;
 
-// ─── NALIX108 / NALIX109 / NALIX110 / NALIX119: IBufferLease ownership ──────
-//
-// Ownership contract (shared with NALIX039):
-//   * A parameter, field or property marked [Borrowed] does NOT own the lease.
-//   * A parameter inherits [Borrowed] from the interface member or base method it implements.
-//   * Any other parameter of a lease type takes ownership of the argument.
-//   * Dispose() releases ownership. Retain() on a borrowed parameter grants one release;
-//     on an owned lease it adds an owner (analysis is skipped).
-//   * A borrowed lease must not outlive the call: it cannot be returned, stored (nor its
-//     Memory), or captured by a lambda queued to Task/ThreadPool without Retain().
-//
-// This file holds the signature-based checks for [Borrowed] parameters (NALIX110, NALIX119).
-// The flow-sensitive checks for owned leases live in NalixUsageAnalyzer.LeaseFlow.cs.
-public sealed partial class NalixUsageAnalyzer
+/// <summary>Signature-based checks for <c>[Borrowed]</c> parameters (NALIX110, NALIX119).</summary>
+/// <remarks>The flow-sensitive checks for owned leases live in <see cref="LeaseFlow"/>.</remarks>
+internal static class BorrowedLeaseRules
 {
     private enum LeaseEventKind : byte
     {
@@ -63,14 +52,8 @@ public sealed partial class NalixUsageAnalyzer
         public int FirstPosition { get; }
     }
 
-    private static void AnalyzeLeaseOwnership(OperationBlockAnalysisContext context, SymbolSet symbols)
+    internal static void AnalyzeLeaseOwnership(OperationBlockAnalysisContext context, INamedTypeSymbol leaseType)
     {
-        INamedTypeSymbol? leaseType = symbols.BufferLeaseType;
-        if (leaseType is null)
-        {
-            return;
-        }
-
         List<LeaseEvent>? borrowedViolations = null;
         Dictionary<ISymbol, RetainInfo>? retains = null;
 
@@ -104,8 +87,6 @@ public sealed partial class NalixUsageAnalyzer
         {
             ReportBorrowedViolations(context, borrowedViolations, retains);
         }
-
-        AnalyzeLeaseFlow(context, leaseType, symbols.PoolableInterface);
     }
 
     private static void ReportBorrowedViolations(
@@ -170,9 +151,9 @@ public sealed partial class NalixUsageAnalyzer
     {
         foreach (IParameterSymbol parameter in method.Parameters)
         {
-            if (IsLeaseType(parameter.Type, leaseType)
-                && IsBorrowed(parameter)
-                && TryFindBaseParameter(parameter, borrowed: false, out IParameterSymbol? baseParameter)
+            if (LeaseSemantics.IsLeaseType(parameter.Type, leaseType)
+                && LeaseSemantics.IsBorrowed(parameter)
+                && LeaseSemantics.TryFindBaseParameter(parameter, borrowed: false, out IParameterSymbol? baseParameter)
                 && parameter.Locations.Length > 0)
             {
                 context.ReportDiagnostic(Diagnostic.Create(
@@ -193,16 +174,16 @@ public sealed partial class NalixUsageAnalyzer
         ref List<LeaseEvent>? borrowedViolations,
         ref Dictionary<ISymbol, RetainInfo>? retains)
     {
-        if (type is null || !IsLeaseType(type, leaseType))
+        if (type is null || !LeaseSemantics.IsLeaseType(type, leaseType))
         {
             return;
         }
 
-        bool isBorrowedParameter = symbol is IParameterSymbol parameterSymbol && IsBorrowedParameter(parameterSymbol);
+        bool isBorrowedParameter = symbol is IParameterSymbol parameterSymbol && LeaseSemantics.IsBorrowedParameter(parameterSymbol);
 
         // References captured by a lambda or local function are not tracked: their
         // execution order relative to the enclosing method is unknown.
-        if (!SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, GetEnclosingFunction(reference, context.OwningSymbol)))
+        if (!SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, LeaseSemantics.GetEnclosingFunction(reference, context.OwningSymbol)))
         {
             if (isBorrowedParameter && GetDeferredLambdaTarget(reference) is { } queuedTo)
             {
@@ -235,7 +216,7 @@ public sealed partial class NalixUsageAnalyzer
                 }
 
                 anchor = invocation;
-                if (IsParameterlessDispose(invocation))
+                if (LeaseSemantics.IsParameterlessDispose(invocation))
                 {
                     kind = LeaseEventKind.Release;
                     description = "disposed";
@@ -253,7 +234,7 @@ public sealed partial class NalixUsageAnalyzer
                         return;
                     }
 
-                    if (IsParameterlessDispose(whenNotNull))
+                    if (LeaseSemantics.IsParameterlessDispose(whenNotNull))
                     {
                         kind = LeaseEventKind.Release;
                         description = "disposed";
@@ -275,17 +256,17 @@ public sealed partial class NalixUsageAnalyzer
                     return;
                 }
 
-                if (TakesOwnership(target, argument.Parent, leaseType))
+                if (LeaseSemantics.TakesOwnership(target, argument.Parent, leaseType))
                 {
                     kind = LeaseEventKind.Release;
-                    description = $"passed to '{GetCalleeName(argument.Parent)}', which takes ownership (parameter '{target.Name}' is not [Borrowed])";
+                    description = $"passed to '{LeaseSemantics.GetCalleeName(argument.Parent)}', which takes ownership (parameter '{target.Name}' is not [Borrowed])";
                 }
 
                 break;
 
             case ISimpleAssignmentOperation assignment when ReferenceEquals(assignment.Value, node):
                 anchor = assignment;
-                if (isBorrowedParameter && GetAssignedMember(assignment.Target) is { } member && !IsBorrowed(member))
+                if (isBorrowedParameter && GetAssignedMember(assignment.Target) is { } member && !LeaseSemantics.IsBorrowed(member))
                 {
                     borrowedViolations ??= [];
                     borrowedViolations.Add(new LeaseEvent(symbol, LeaseEventKind.Release, assignment, $"stored in '{member.Name}', which is not [Borrowed]"));
@@ -316,83 +297,6 @@ public sealed partial class NalixUsageAnalyzer
             borrowedViolations ??= [];
             borrowedViolations.Add(new LeaseEvent(symbol, kind, anchor, description));
         }
-    }
-
-    private static bool IsLeaseType(ITypeSymbol type, INamedTypeSymbol leaseType)
-    {
-        if (SymbolEqualityComparer.Default.Equals(type, leaseType))
-        {
-            return true;
-        }
-
-        foreach (INamedTypeSymbol @interface in type.AllInterfaces)
-        {
-            if (SymbolEqualityComparer.Default.Equals(@interface, leaseType))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsBorrowed(ISymbol symbol)
-    {
-        foreach (AttributeData attribute in symbol.GetAttributes())
-        {
-            if (attribute.AttributeClass?.Name is "BorrowedAttribute" or "NoDisposeAttribute")
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    // A parameter is borrowed when it, or the parameter it implements or overrides, is marked [Borrowed].
-    private static bool IsBorrowedParameter(IParameterSymbol parameter)
-        => IsBorrowed(parameter) || TryFindBaseParameter(parameter, borrowed: true, out _);
-
-    // Finds the matching parameter of an overridden method or implemented interface member whose
-    // borrowed state equals 'borrowed'.
-    private static bool TryFindBaseParameter(IParameterSymbol parameter, bool borrowed, out IParameterSymbol? baseParameter)
-    {
-        baseParameter = null;
-        if (parameter.ContainingSymbol is not IMethodSymbol method)
-        {
-            return false;
-        }
-
-        int ordinal = parameter.Ordinal;
-        if (method.OverriddenMethod is { } overridden
-            && overridden.Parameters.Length > ordinal
-            && IsBorrowedParameter(overridden.Parameters[ordinal]) == borrowed)
-        {
-            baseParameter = overridden.Parameters[ordinal];
-            return true;
-        }
-
-        if (method.ContainingType is not { } type || method.IsStatic)
-        {
-            return false;
-        }
-
-        foreach (INamedTypeSymbol @interface in type.AllInterfaces)
-        {
-            foreach (ISymbol member in @interface.GetMembers())
-            {
-                if (member is IMethodSymbol interfaceMethod
-                    && interfaceMethod.Parameters.Length > ordinal
-                    && SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(interfaceMethod), method)
-                    && IsBorrowedParameter(interfaceMethod.Parameters[ordinal]) == borrowed)
-                {
-                    baseParameter = interfaceMethod.Parameters[ordinal];
-                    return true;
-                }
-            }
-        }
-
-        return false;
     }
 
     private static void Retain(ISymbol symbol, bool isBorrowedParameter, IOperation call, ref Dictionary<ISymbol, RetainInfo>? retains)
@@ -434,7 +338,7 @@ public sealed partial class NalixUsageAnalyzer
         return node.Parent is ISimpleAssignmentOperation assignment
                && ReferenceEquals(assignment.Value, node)
                && GetAssignedMember(assignment.Target) is { } member
-               && !IsBorrowed(member)
+               && !LeaseSemantics.IsBorrowed(member)
             ? member
             : null;
     }
@@ -465,63 +369,12 @@ public sealed partial class NalixUsageAnalyzer
         return null;
     }
 
-    private static bool IsParameterlessDispose(IInvocationOperation invocation)
-        => invocation.TargetMethod.Name == "Dispose" && invocation.Arguments.Length == 0;
-
-    // A parameter takes ownership when it is a lease-typed, non-[Borrowed] parameter of a
-    // regular method or constructor. Delegate/event invocations and generic parameters
-    // (e.g. Tuple.Create<T>) cannot carry [Borrowed], so they are treated as borrowing.
-    private static bool TakesOwnership(IParameterSymbol target, IOperation? call, INamedTypeSymbol leaseType)
-    {
-        if (IsBorrowedParameter(target)
-            || target.OriginalDefinition.Type is ITypeParameterSymbol
-            || !IsLeaseType(target.Type, leaseType)
-            || IsConditionalTransfer(call))
-        {
-            return false;
-        }
-
-        return call is not IInvocationOperation { TargetMethod.MethodKind: MethodKind.DelegateInvoke };
-    }
-
-    // A method that returns bool ('TryEnqueue(lease)', 'Push(lease)') transfers ownership only on
-    // success; the caller disposes on failure, so it is not treated as an unconditional release.
-    private static bool IsConditionalTransfer(IOperation? call)
-        => call is IInvocationOperation invocation
-           && invocation.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean;
-
-    private static string GetCalleeName(IOperation? call) => call switch
-    {
-        IInvocationOperation invocation => invocation.TargetMethod.Name,
-        IObjectCreationOperation creation => creation.Type?.Name ?? "constructor",
-        _ => "method"
-    };
-
     private static ISymbol? GetAssignedMember(IOperation target) => target switch
     {
         IFieldReferenceOperation field => field.Field,
         IPropertyReferenceOperation property => property.Property,
         _ => null
     };
-
-    private static ISymbol GetEnclosingFunction(IOperation operation, ISymbol owningSymbol)
-    {
-        for (IOperation? current = operation.Parent; current is not null; current = current.Parent)
-        {
-            switch (current)
-            {
-                case IAnonymousFunctionOperation lambda:
-                    return lambda.Symbol;
-                case ILocalFunctionOperation localFunction:
-                    return localFunction.Symbol;
-
-                default:
-                    break;
-            }
-        }
-
-        return owningSymbol;
-    }
 
     // True when 'anchor' always runs as part of one statement of a block, i.e. no
     // branch, loop, try/catch, short-circuit or lambda sits between them.

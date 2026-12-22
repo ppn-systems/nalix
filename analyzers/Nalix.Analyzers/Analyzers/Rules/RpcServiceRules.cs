@@ -3,20 +3,22 @@
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Nalix.Analyzers.Analyzers.Internal;
 using Nalix.Analyzers.Diagnostics;
 
-namespace Nalix.Analyzers.Analyzers;
+namespace Nalix.Analyzers.Analyzers.Rules;
 
-public sealed partial class NalixUsageAnalyzer
+/// <summary>Rules for the members of <c>[RpcService]</c> interfaces.</summary>
+internal static class RpcServiceRules
 {
-    private static void AnalyzeRpcServiceType(SymbolAnalysisContext context, INamedTypeSymbol typeSymbol, SymbolSet symbols)
+    internal static void AnalyzeRpcServiceType(SymbolAnalysisContext context, INamedTypeSymbol typeSymbol, SymbolSet symbols)
     {
         if (typeSymbol.TypeKind != TypeKind.Interface)
         {
             return;
         }
 
-        bool hasRpcAttribute = HasAttribute(typeSymbol, symbols.RpcServiceAttribute);
+        bool hasRpcAttribute = SymbolMatching.HasAttribute(typeSymbol, symbols.RpcServiceAttribute);
         if (!hasRpcAttribute)
         {
             return;
@@ -26,7 +28,7 @@ public sealed partial class NalixUsageAnalyzer
         {
             if (member.Kind != SymbolKind.Method)
             {
-                Report(context, DiagnosticDescriptors.RpcServiceContainsInvalidMembers, member, typeSymbol.Name, member.Name);
+                DiagnosticReporter.Report(context, DiagnosticDescriptors.RpcServiceContainsInvalidMembers, member, typeSymbol.Name, member.Name);
                 continue;
             }
 
@@ -48,12 +50,12 @@ public sealed partial class NalixUsageAnalyzer
 
         if (returnType is INamedTypeSymbol namedReturn)
         {
-            if (IsSymbol(namedReturn.OriginalDefinition, symbols.RpcCallType) ||
-                IsSymbol(namedReturn.OriginalDefinition, symbols.RpcStreamType) ||
-                IsSymbol(namedReturn.OriginalDefinition, symbols.ValueTaskType) ||
-                IsSymbol(namedReturn.OriginalDefinition, symbols.GenericValueTaskType) ||
-                IsSymbol(namedReturn.OriginalDefinition, symbols.TaskType) ||
-                IsSymbol(namedReturn.OriginalDefinition, symbols.GenericTaskType))
+            if (SymbolMatching.IsSymbol(namedReturn.OriginalDefinition, symbols.RpcCallType) ||
+                SymbolMatching.IsSymbol(namedReturn.OriginalDefinition, symbols.RpcStreamType) ||
+                SymbolMatching.IsSymbol(namedReturn.OriginalDefinition, symbols.ValueTaskType) ||
+                SymbolMatching.IsSymbol(namedReturn.OriginalDefinition, symbols.GenericValueTaskType) ||
+                SymbolMatching.IsSymbol(namedReturn.OriginalDefinition, symbols.TaskType) ||
+                SymbolMatching.IsSymbol(namedReturn.OriginalDefinition, symbols.GenericTaskType))
             {
                 isSupportedReturnType = true;
             }
@@ -61,20 +63,20 @@ public sealed partial class NalixUsageAnalyzer
 
         if (!isSupportedReturnType)
         {
-            Report(context, DiagnosticDescriptors.RpcServiceInvalidReturnType, method, method.Name);
+            DiagnosticReporter.Report(context, DiagnosticDescriptors.RpcServiceInvalidReturnType, method, method.Name);
         }
 
         // 2. Verify parameters
         if (method.Parameters.Length == 0)
         {
-            Report(context, DiagnosticDescriptors.RpcServiceInvalidParameters, method, method.Name);
+            DiagnosticReporter.Report(context, DiagnosticDescriptors.RpcServiceInvalidParameters, method, method.Name);
             return;
         }
 
         ITypeSymbol firstParameterType = method.Parameters[0].Type;
-        if (!Implements(firstParameterType, symbols.PacketInterface))
+        if (!SymbolMatching.Implements(firstParameterType, symbols.PacketInterface))
         {
-            Report(context, DiagnosticDescriptors.RpcServiceInvalidParameters, method, method.Name);
+            DiagnosticReporter.Report(context, DiagnosticDescriptors.RpcServiceInvalidParameters, method, method.Name);
             return;
         }
 
@@ -83,8 +85,8 @@ public sealed partial class NalixUsageAnalyzer
             ITypeSymbol paramType = method.Parameters[i].Type;
             bool isSupportedParam = false;
 
-            if (IsSymbol(paramType, symbols.RequestOptionsType) ||
-                IsSymbol(paramType, symbols.CancellationTokenType))
+            if (SymbolMatching.IsSymbol(paramType, symbols.RequestOptionsType) ||
+                SymbolMatching.IsSymbol(paramType, symbols.CancellationTokenType))
             {
                 isSupportedParam = true;
             }
@@ -104,7 +106,7 @@ public sealed partial class NalixUsageAnalyzer
 
             if (!isSupportedParam)
             {
-                Report(context, DiagnosticDescriptors.RpcServiceInvalidParameters, method, method.Name);
+                DiagnosticReporter.Report(context, DiagnosticDescriptors.RpcServiceInvalidParameters, method, method.Name);
                 break;
             }
         }
