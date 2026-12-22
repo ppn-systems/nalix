@@ -39,6 +39,7 @@ public sealed partial class Connection :
     IConnection,
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
+    IConnectionPendingPackets,
     IPooledConnectContextPool,
     IPooledEventArgsOwner,
     TimingWheel.ITimeoutTrackedConnection,

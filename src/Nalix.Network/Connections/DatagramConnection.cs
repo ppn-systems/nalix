@@ -47,6 +47,7 @@ public sealed partial class DatagramConnection :
     IConnection,
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
+    IConnectionPendingPackets,
     IPooledConnectContextPool,
     IPooledEventArgsOwner,
     ICloseSignaledConnection

@@ -37,6 +37,7 @@ public sealed partial class WebSocketConnection :
     IConnection,
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
+    IConnectionPendingPackets,
     IPooledConnectContextPool,
     IPooledEventArgsOwner,
     TimingWheel.ITimeoutTrackedConnection,
