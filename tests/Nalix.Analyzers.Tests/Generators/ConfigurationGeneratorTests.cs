@@ -87,6 +87,42 @@ public sealed class ConfigurationGeneratorTests
     }
 
     [Fact]
+    public void Generate_OwnTypeNamedTimeSpanOrGuid_IsLeftOutSoTheOutputCompiles()
+    {
+        const string source = """
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.Shadowed;
+
+            public readonly struct TimeSpan { }
+
+            public sealed class Guid { }
+
+            public sealed partial class WindowConfig : ConfigurationLoader
+            {
+                public TimeSpan Window { get; set; }
+
+                public Guid? Owner { get; set; }
+
+                public System.TimeSpan Delay { get; set; } = System.TimeSpan.FromSeconds(5);
+
+                public System.Guid Id { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        // Only System.TimeSpan and System.Guid have readers; a type of the same name elsewhere was bound through
+        // GetTimeSpan or GetGuid, whose result cannot be assigned to it (CS0029), and that broke the build.
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        string text = result.GeneratedSources.Single().Text;
+        Assert.Contains("GetTimeSpan(section, \"Delay\")", text);
+        Assert.Contains("GetGuid(section, \"Id\")", text);
+        Assert.DoesNotContain("\"Window\"", text);
+        Assert.DoesNotContain("\"Owner\"", text);
+    }
+
+    [Fact]
     public void Generate_ClassNotDerivedFromConfigurationLoader_EmitsNothing()
     {
         const string source = """

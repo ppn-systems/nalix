@@ -641,7 +641,14 @@ public class ConfigurationGenerator : IIncrementalGenerator
             SpecialType.System_Decimal => "GetDecimal",
             SpecialType.System_DateTime => "GetDateTime",
             SpecialType.System_String => "GetString",
-            SpecialType.None or _ => type.Name == "TimeSpan" ? "GetTimeSpan" : type.Name == "Guid" ? "GetGuid" : "GetString"
+            // Matched by full name: an own type called TimeSpan or Guid has no reader, and GetTimeSpan or GetGuid
+            // returns a value that cannot be assigned to it (CS0029).
+            SpecialType.None or _ => type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) switch
+            {
+                "global::System.TimeSpan" => "GetTimeSpan",
+                "global::System.Guid" => "GetGuid",
+                _ => "GetString"
+            }
         };
     }
 
