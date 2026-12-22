@@ -27,6 +27,14 @@ public sealed class ProviderRegistry
     {
         ArgumentNullException.ThrowIfNull(connection);
 
+        // An owner can close while its own registration is adding the handler below: once the connection has read its
+        // ConnectionClosed handlers, a handler added later never runs, though the connection is not disposed yet. Such a
+        // channel is never released by the event, so a later registration releases it when it finds the owner disposed.
+        if (_providers.TryGetValue(channelId, out IConnection? owner) && owner.IsDisposed)
+        {
+            _ = this.TryUnregister(channelId, owner);
+        }
+
         if (_providers.TryAdd(channelId, connection))
         {
             // Bind lifecycle: release the channel when its owning connection closes

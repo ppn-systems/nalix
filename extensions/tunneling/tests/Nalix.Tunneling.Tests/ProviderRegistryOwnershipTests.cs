@@ -1,8 +1,13 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Net;
+using System.Net.Sockets;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Network.Connections;
 using Nalix.Tunneling.Tests.TestSupport;
+using NSubstitute;
 
 namespace Nalix.Tunneling.Tests;
 
@@ -92,6 +97,25 @@ public sealed class ProviderRegistryOwnershipTests
         Assert.True(registered);
         Assert.True(registry.TryGetProvider(7, out IConnection? connection));
         Assert.Same(next, connection);
+    }
+
+    [Fact]
+    public void TryRegister_WhenOwnerClosesWhileRegistering_AllowsNewOwner()
+    {
+        // The owner's TUNNEL_PROVIDE runs while the connection closes: the connection has already read its
+        // ConnectionClosed handlers, so the handler the registry adds never runs, yet the connection is not disposed yet.
+        ProviderRegistry registry = new();
+        using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Connection owner = new(socket, Substitute.For<IOpCodeExtractor>(), new IPEndPoint(IPAddress.Loopback, 0));
+        owner.ConnectionClosed += (_, _) => _ = registry.TryRegister(7, owner);
+        owner.Dispose();
+        FakeConnection replacement = new();
+
+        bool registered = registry.TryRegister(7, replacement);
+
+        Assert.True(registered);
+        Assert.True(registry.TryGetProvider(7, out IConnection? connection));
+        Assert.Same(replacement, connection);
     }
 
     [Fact]
