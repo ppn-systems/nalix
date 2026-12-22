@@ -139,12 +139,7 @@ public static class RequestExtensions
                 await AwaitReadyOrThrowAsync(client, options.AttemptTimeoutMs(start), responseType, ct).ConfigureAwait(false);
             }
 
-            if (client is TransportSession session)
-            {
-                _ = session.StampSequenceIdForOperation(request);
-            }
-
-            ushort expectedSeqId = request.Header.SequenceId;
+            ushort expectedSeqId = client.PrepareSequenceId(request);
             Exception? lastException = null;
             TimeSpan? retryAfter = null;
             int totalAttempts = options.TotalAttempts;
@@ -282,12 +277,7 @@ public static class RequestExtensions
                 }
             }
 
-            if (client is TransportSession session)
-            {
-                _ = session.StampSequenceIdForOperation(request);
-            }
-
-            ushort expectedSeqId = request.Header.SequenceId;
+            ushort expectedSeqId = client.PrepareSequenceId(request);
             Exception? lastException = null;
             TimeSpan? retryAfter = null;
             int totalAttempts = options.TotalAttempts;

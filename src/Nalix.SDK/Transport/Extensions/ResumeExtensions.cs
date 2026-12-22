@@ -62,8 +62,7 @@ public static class ResumeExtensions
         HmacKeccak256.Compute(session.State.Secret.AsSpan(), messageBytes, proofBytes);
         request.Proof = new Bytes32(proofBytes);
 
-        TransportSession? transportSession = session as TransportSession;
-        transportSession?.EnterNegotiation();
+        using NegotiationScope negotiation = session.BeginNegotiation();
 
         try
         {
@@ -126,7 +125,7 @@ public static class ResumeExtensions
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.Resumed, new DiagnosticLog("SDK.ResumeExtensions:Resume", "resumed"));
             }
-            transportSession?.NotifyReady();
+            negotiation.NotifyReady();
             return ProtocolReason.NONE;
         }
         catch (OperationCanceledException ex)
@@ -160,10 +159,6 @@ public static class ResumeExtensions
                 DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.Failed, new DiagnosticLog("SDK.ResumeExtensions:Resume", "resume-failed reason=invalid-state", ex));
             }
             return ProtocolReason.STATE_VIOLATION;
-        }
-        finally
-        {
-            transportSession?.ExitNegotiation();
         }
     }
 
@@ -213,14 +208,7 @@ public static class ResumeExtensions
         }
         else
         {
-            TransportSession? transportSession = session as TransportSession;
-            bool suppressDisconnect = session.Options.ResumeFallbackToHandshake && transportSession is not null;
-            if (suppressDisconnect)
-            {
-                transportSession!.EnterSuppressDisconnect();
-            }
-
-            try
+            using (session.Options.ResumeFallbackToHandshake ? session.SuppressDisconnects() : default)
             {
                 reason = await session.ResumeSessionAsync(ct).ConfigureAwait(false);
                 if (reason == ProtocolReason.NONE)
@@ -242,26 +230,7 @@ public static class ResumeExtensions
                     DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.Fallback, new DiagnosticLog("SDK.ResumeExtensions:ConnectWithResume", $"resume-fallback reason={reason}"));
                 }
 
-                if (transportSession is not null)
-                {
-                    await transportSession.ReconnectForResumeFallbackAsync(host, port, ct).ConfigureAwait(false);
-                }
-                else
-                {
-                    if (session.IsConnected)
-                    {
-                        await session.DisconnectAsync().ConfigureAwait(false);
-                    }
-
-                    await session.ConnectAsync(host, port, ct).ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                if (suppressDisconnect)
-                {
-                    transportSession!.ExitSuppressDisconnect();
-                }
+                await session.ReplaceConnectionAsync(host, port, ct).ConfigureAwait(false);
             }
         }
 
