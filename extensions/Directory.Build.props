@@ -1,6 +1,11 @@
 <Project>
   <Import Project="$(MSBuildThisFileDirectory)..\src\Version.props" Condition="Exists('$(MSBuildThisFileDirectory)..\src\Version.props')" />
 
+  <!-- Extensions are not NuGet packages: release-extensions.yml ships them as release zip assets. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
   <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
     <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\build\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
     <OutputPath>$(MSBuildThisFileDirectory)..\build\bin\$(Configuration)\$(MSBuildProjectName)\</OutputPath>

@@ -26,7 +26,7 @@ Match validation strictly to what changed (`AGENTS.md` forbids running builds/te
 
 ## Gate 2 — Public API Tracking (`RS0016` / `RS0017`)
 
-`Directory.Build.targets` attaches `Microsoft.CodeAnalysis.PublicApiAnalyzers` to every project with `IsPackable=true` (all 8 `src/Nalix.*` projects plus `Nalix.Traversal`, `Nalix.Traversal.Contracts`, and `Nalix.SDK.Traversal`; `Observability` and `Tunneling` are not `IsPackable`):
+`Directory.Build.targets` attaches `Microsoft.CodeAnalysis.PublicApiAnalyzers` to every project with `IsPackable=true` (the 8 `src/Nalix.*` projects; everything under `extensions/` is `IsPackable=false`):
 
 1. Keep `#nullable enable` as line 1 of both `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt`.
 2. Add new public APIs to `PublicAPI.Unshipped.txt` (`dotnet format analyzers <project>.csproj --diagnostics RS0016`), never to `PublicAPI.Shipped.txt` mid-cycle (entries move to `Shipped` only at release time).

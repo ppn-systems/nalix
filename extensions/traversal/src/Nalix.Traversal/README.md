@@ -63,9 +63,7 @@ This package is intended for **server hosts**. For client-side packets and utili
 
 ## Installation
 
-```bash
-dotnet add package Nalix.Traversal
-```
+Not published to NuGet. Download `Nalix.Traversal.zip` from the [GitHub releases](https://github.com/ppn-systems/nalix/releases), or reference the project from source.
 
 ## Quick Start
 

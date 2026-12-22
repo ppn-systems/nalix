@@ -5,21 +5,12 @@
 		<IsAotCompatible>true</IsAotCompatible>
 
 		<Nullable>enable</Nullable>
-		<IsPackable>true</IsPackable>
 		<IsTrimmable>false</IsTrimmable>
 		<OutputType>Library</OutputType>
 		<Deterministic>true</Deterministic>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<DisableImplicitMicrosoftCSharpReference>true</DisableImplicitMicrosoftCSharpReference>
-
-		<Description><![CDATA[
-Nalix.Traversal provides NAT traversal, STUN signaling, and UDP hole punching capabilities for Nalix networks.
-		]]></Description>
-
 	</PropertyGroup>
-
-	<Import Project="..\..\..\..\src\Nalix.Build.props" />
-	<Import Project="..\..\..\..\src\Package.Build.props" />
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Nalix.Traversal.Tests" Condition="'$(NalixInternalsVisibleTo)' != 'false'" />
