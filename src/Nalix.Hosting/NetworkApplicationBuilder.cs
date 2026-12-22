@@ -183,11 +183,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
         return this;
     }
 
-    /// <summary>
-    /// Explicitly registers a <see cref="IObjectPoolManager"/> instance to be used by the application.
-    /// </summary>
-    /// <param name="manager">The manager instance to use.</param>
-    /// <returns>The current builder instance.</returns>
+    /// <inheritdoc />
     public INetworkApplicationBuilder UseObjectPoolManager(IObjectPoolManager manager)
     {
         ArgumentNullException.ThrowIfNull(manager);
@@ -377,10 +373,16 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
 
             IObjectPoolManager? objectManager = InstanceManager.Instance.GetExistingInstance<IObjectPoolManager>();
 
+            if (objectManager is not null)
+            {
+                BufferLease.Configure(objectManager);
+                PacketRegistry.Configure(objectManager);
+            }
+
+            // The pools inside the framework need the concrete type. With any other implementation they keep the
+            // default RegisterObjectPoolManager configured above.
             if (objectManager is ObjectPoolManager concreteManager)
             {
-                BufferLease.Configure(concreteManager);
-                PacketRegistry.Configure(concreteManager);
                 ObjectPoolManager.Configure(concreteManager);
             }
         }
