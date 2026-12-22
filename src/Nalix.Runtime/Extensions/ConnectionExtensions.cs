@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Codec.Pooling;
@@ -46,6 +47,13 @@ public static partial class ConnectionExtensions
 
         return GetOrAddState(connection, ConnectionAttributes.SequenceState, new ConnectionSequenceState());
     }
+
+    /// <summary>
+    /// Tells whether the connection is a datagram session, which inherits its handshake from a stream connection and
+    /// protects every datagram itself, so the session control protocol and frame encryption do not apply to it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsDatagramSession(this IConnection connection) => connection.Transport is IDatagramTransport;
 
     /// <summary>
     /// Gives a connection that just became established its configured idle timeout back when the proof-of-work stage

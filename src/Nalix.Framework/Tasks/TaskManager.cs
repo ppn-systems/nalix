@@ -35,9 +35,6 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
 {
     #region Fields
 
-    // Longest wait that Task.Delay, CancellationTokenSource.CancelAfter and PeriodicTimer accept (0xFFFFFFFE ms, about 49.7 days).
-    private static readonly TimeSpan s_maxTimerDuration = TimeSpan.FromMilliseconds(uint.MaxValue - 1L);
-
     private readonly Task _cleanupTask;
     private readonly PeriodicTimer _cleanupPeriodicTimer;
     private readonly CancellationTokenSource _cleanupCts;
@@ -50,22 +47,16 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     private readonly SemaphoreSlim _globalConcurrencyGate;
     private readonly CancellationTokenSource _workerDispatcherCts;
     private readonly PriorityQueue<WorkerState, (int priorityKey, long sequence)> _pendingWorkers;
-    private readonly ConcurrentDictionary<string, Gate> _groupGates;
+    private readonly ConcurrentDictionary<string, WorkerGroupGate> _groupGates;
     private readonly ConcurrentDictionary<ISnowflake, WorkerState> _workers;
-    private readonly ConcurrentDictionary<string, RecurringState> _recurring;
-    private readonly ConcurrentDictionary<(string Group, WorkerPriority Priority, string Tag), WorkerStartBatch> _startBatches;
 
-    private int _workerErrorCount;
-    private int _runningWorkerCount;
-    private int _peakRunningWorkerCount;
-    private int _recurringErrorCount;
-    private long _workerWaitTicks;
-    private long _workerUptimeTicks;
-    private long _workerCompletionCount;
+    private readonly TaskMetrics _metrics = new();
+    private readonly CpuUsageMeter _cpuUsage = new();
+    private readonly WorkerStartLog _startLog = new();
+    private readonly RecurringJobScheduler _recurring;
+    private readonly TaskManagerReport _report;
+
     private long _workerScheduleSequence;
-    private long _recurringExecutionTicks;
-    private long _recurringExecutionCount;
-    private readonly long[] _workerUptimeBuckets = new long[11];
 
     private volatile bool _disposed;
     private volatile int _currentConcurrencyLimit;
@@ -89,7 +80,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
         {
             int recurring = _recurring.Count;
             int totalWorkers = _workers.Count;
-            int runningWorkers = Volatile.Read(ref _runningWorkerCount);
+            int runningWorkers = _metrics.RunningWorkerCount;
             return $"Workers: {runningWorkers} running / {totalWorkers} total | Recurring: {recurring}";
         }
     }
@@ -105,8 +96,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     /// of completed executions, so it reflects the long-term average rather than
     /// the most recent run.
     /// </remarks>
-    public double AverageWorkerUptime =>
-        _workerCompletionCount == 0 ? 0 : _workerUptimeTicks / (double)_workerCompletionCount / Stopwatch.Frequency * 1000;
+    public double AverageWorkerUptime => _metrics.AverageWorkerUptime;
 
     /// <summary>
     /// Gets the average execution time for recurring tasks in milliseconds.
@@ -115,8 +105,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     /// This uses the same tick-based accounting as worker timings so the report
     /// stays consistent across both task types.
     /// </remarks>
-    public double AverageRecurringExecutionTime =>
-        _recurringExecutionCount == 0 ? 0 : _recurringExecutionTicks / (double)_recurringExecutionCount / Stopwatch.Frequency * 1000;
+    public double AverageRecurringExecutionTime => _metrics.AverageRecurringExecutionTime;
 
     /// <summary>
     /// Gets the total worker errors observed.
@@ -125,7 +114,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     /// The counter is read with <see langword="Volatile.Read"/> because it
     /// may be incremented from worker completion paths on different threads.
     /// </remarks>
-    public int WorkerErrorCount => Volatile.Read(ref _workerErrorCount);
+    public int WorkerErrorCount => _metrics.WorkerErrorCount;
 
     /// <summary>
     /// Gets the total recurring task errors observed.
@@ -134,28 +123,27 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     /// The counter is read with <see langword="Volatile.Read"/> because it
     /// may be updated concurrently by recurring execution paths.
     /// </remarks>
-    public int RecurringErrorCount => Volatile.Read(ref _recurringErrorCount);
+    public int RecurringErrorCount => _metrics.RecurringErrorCount;
 
     /// <summary>
     /// Gets the peak number of concurrently running workers observed.
     /// </summary>
-    public int PeakRunningWorkerCount => Volatile.Read(ref _peakRunningWorkerCount);
+    public int PeakRunningWorkerCount => _metrics.PeakRunningWorkerCount;
 
     /// <summary>
     /// Gets the average time workers spent in the queue before starting, in milliseconds.
     /// </summary>
-    public double AverageWorkerWaitTime =>
-        _workerCompletionCount == 0 ? 0 : (double)_workerWaitTicks / _workerCompletionCount / 10000.0;
+    public double AverageWorkerWaitTime => _metrics.AverageWorkerWaitTime;
 
     /// <summary>
     /// Gets the 95th percentile worker uptime in milliseconds (approximation).
     /// </summary>
-    public double P95WorkerUptime => this.GET_WORKER_UPTIME_PERCENTILE(0.95);
+    public double P95WorkerUptime => _metrics.P95WorkerUptime;
 
     /// <summary>
     /// Gets the 99th percentile worker uptime in milliseconds (approximation).
     /// </summary>
-    public double P99WorkerUptime => this.GET_WORKER_UPTIME_PERCENTILE(0.99);
+    public double P99WorkerUptime => _metrics.P99WorkerUptime;
 
     #endregion Properties
 
@@ -177,10 +165,10 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
         _options.Validate();
 
         _workers = new();
-        _recurring = new();
-        _startBatches = new();
+        _recurring = new(_options, _metrics);
         _cleanupCts = new();
         _groupGates = new(StringComparer.Ordinal);
+        _report = new(_options, _metrics, _recurring, _workers, _groupGates);
         _groupGatesLock = new();
         _pendingWorkers = new();
         _pendingWorkersLock = new();
@@ -193,7 +181,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
         _workerDispatcherTask = this.WORKER_DISPATCH_LOOP_ASYNC(_workerDispatcherCts.Token);
 
         // PeriodicTimer rejects periods past its timer range; a longer interval waits the longest period it accepts.
-        _cleanupPeriodicTimer = new PeriodicTimer(_options.CleanupInterval > s_maxTimerDuration ? s_maxTimerDuration : _options.CleanupInterval);
+        _cleanupPeriodicTimer = new PeriodicTimer(_options.CleanupInterval > TimerLimits.MaxDuration ? TimerLimits.MaxDuration : _options.CleanupInterval);
         _cleanupTask = Task.Run(async () =>
         {
             try
@@ -388,27 +376,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
         ObjectDisposedException.ThrowIf(_disposed, nameof(TaskManager));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
 
-        options ??= new RecurringOptions();
-#pragma warning disable CA2000 // Ownership is transferred to RecurringState and disposed after its loop stops.
-        CancellationTokenSource cts = new();
-        RecurringState st = new(name, interval, options, cts) { Owner = this };
-#pragma warning restore CA2000
-
-        if (!_recurring.TryAdd(name, st))
-        {
-            _ = Interlocked.Increment(ref _recurringErrorCount);
-            throw new InternalErrorException($"[{nameof(TaskManager)}] duplicate recurring name: {name}");
-        }
-
-        st.Task = this.RECURRING_LOOP_ASYNC(st, work);
-
-        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Started))
-        {
-            string intervalMs = interval.TotalMilliseconds.ToString("0.000", CultureInfo.InvariantCulture);
-            DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Started, new DiagnosticLog("FW.TaskManager",
-                $"recurring name={name} interval-ms={intervalMs} non-reentrant={options.NonReentrant} tag={options.Tag ?? "-"}"));
-        }
-        return st;
+        return _recurring.Schedule(name, interval, work, options);
     }
 
     /// <inheritdoc/>
@@ -484,15 +452,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     {
         ArgumentNullException.ThrowIfNull(name);
 
-        if (_recurring.TryGetValue(name, out RecurringState? st))
-        {
-            st.Pause();
-
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Dispatcher, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-paused name={name}"));
-            }
-        }
+        _recurring.Pause(name);
     }
 
     /// <summary>
@@ -513,15 +473,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     {
         ArgumentNullException.ThrowIfNull(name);
 
-        if (_recurring.TryGetValue(name, out RecurringState? st))
-        {
-            st.Resume();
-
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Dispatcher, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-resumed name={name}"));
-            }
-        }
+        _recurring.Resume(name);
     }
 
     /// <inheritdoc/>
@@ -629,75 +581,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     {
         ArgumentNullException.ThrowIfNull(name, nameof(name));
 
-#pragma warning disable CA2000 // RecurringState is disposed asynchronously after its running task observes cancellation.
-        if (!_recurring.TryRemove(name, out RecurringState? st))
-#pragma warning restore CA2000
-        {
-            return;
-        }
-
-        st.Cancel();
-
-        Task? t = st.Task;
-
-        if (t is not null)
-        {
-            _ = t.ContinueWith(_ =>
-            {
-                try { st.CancellationTokenSource.Dispose(); }
-                catch (ObjectDisposedException) { }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"cts-dispose-error name={name}", ex));
-                    }
-                }
-                try { st.Gate.Dispose(); }
-                catch (ObjectDisposedException) { }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"gate-dispose-error name={name}", ex));
-                    }
-                }
-            },
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default
-            );
-        }
-        else
-        {
-            try
-            {
-                st.CancellationTokenSource.Dispose();
-            }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-            {
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"cts-dispose-error-sync name={name}", ex));
-                }
-            }
-            try
-            {
-                st.Gate.Dispose();
-            }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-            {
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"gate-dispose-error-sync name={name}", ex));
-                }
-            }
-        }
-
-        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Cancelled))
-        {
-            DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Cancelled, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-cancelled name={name}"));
-        }
+        _recurring.Cancel(name);
     }
 
     /// <inheritdoc/>
@@ -726,16 +610,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     /// <inheritdoc/>
     [Pure]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public IReadOnlyCollection<IRecurringHandle> GetRecurring()
-    {
-        List<IRecurringHandle> list = new(_recurring.Count);
-        foreach (KeyValuePair<string, RecurringState> kv in _recurring)
-        {
-            list.Add(kv.Value);
-        }
-
-        return list;
-    }
+    public IReadOnlyCollection<IRecurringHandle> GetRecurring() => _recurring.Snapshot();
 
     /// <inheritdoc/>
     [Pure]
@@ -752,7 +627,7 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public bool TryGetRecurring(string name, [NotNullWhen(true)] out IRecurringHandle? handle)
     {
-        if (_recurring.TryGetValue(name, out RecurringState? st)) { handle = st; return true; }
+        if (_recurring.TryGet(name, out RecurringState? st)) { handle = st; return true; }
         handle = null;
         return false;
     }
@@ -806,4 +681,20 @@ public sealed partial class TaskManager : ITaskManager, IDisposable
     }
 
     #endregion APIs
+
+    #region IReportable
+
+    /// <inheritdoc/>
+    [StackTraceHidden]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public string GenerateReport() => _report.WriteText(_currentConcurrencyLimit);
+
+    /// <inheritdoc/>
+    public void WriteReportData(System.Text.Json.Utf8JsonWriter writer)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        _report.WriteJson(writer, _currentConcurrencyLimit);
+    }
+
+    #endregion IReportable
 }

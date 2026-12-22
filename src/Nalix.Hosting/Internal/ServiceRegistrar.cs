@@ -252,41 +252,52 @@ internal static class ServiceRegistrar
         }
     }
 
+    /// <summary>
+    /// Registers the default object pool manager unless another one is in place, and always leaves
+    /// <see cref="ObjectPoolManager.Shared"/> configured: the pools inside the framework use it whichever manager
+    /// the application chose.
+    /// </summary>
     [SuppressMessage(
         "Reliability",
         "CA2000:Dispose objects before losing scope",
-        Justification = "On successful registration InstanceManager owns the SessionService lifetime; registration failure disposes the local instance.")]
+        Justification = "The manager is ObjectPoolManager.Shared, which lives as long as the process.")]
     public static void RegisterObjectPoolManager(HostingBuilderContext state)
     {
-        if (state.HasCustomObjectPoolManager || InstanceManager.Instance.GetExistingInstance<IObjectPoolManager>() != null)
+        IObjectPoolManager? registered = InstanceManager.Instance.GetExistingInstance<IObjectPoolManager>();
+        ObjectPoolManager shared = EnsureSharedObjectPoolManager(registered as ObjectPoolManager);
+
+        if (registered is not null and not ObjectPoolManager && !InstanceManager.Instance.HasInstance<ObjectPoolManager>())
+        {
+            // Class only: the default must not take the IObjectPoolManager slot, which would also dispose the
+            // custom manager. The second call puts the custom manager back as the reported one.
+            InstanceManager.Instance.RegisterForClassOnly<ObjectPoolManager>(shared);
+            InstanceManager.Instance.Register<IObjectPoolManager>(registered);
+        }
+
+        if (state.HasCustomObjectPoolManager || registered is not null)
         {
             return;
         }
 
-        ObjectPoolManager manager;
+        InstanceManager.Instance.Register<ObjectPoolManager>(shared);
+        InstanceManager.Instance.Register<IObjectPoolManager>(shared);
+    }
+
+    /// <summary>
+    /// Returns <see cref="ObjectPoolManager.Shared"/>, configuring it first when nothing has: with
+    /// <paramref name="registered"/> when the application registered a concrete manager, otherwise with a default one.
+    /// </summary>
+    private static ObjectPoolManager EnsureSharedObjectPoolManager(ObjectPoolManager? registered)
+    {
         try
         {
-            manager = ObjectPoolManager.Shared;
+            return ObjectPoolManager.Shared;
         }
         catch (InvalidOperationException)
         {
-            manager = new ObjectPoolManager();
+            ObjectPoolManager manager = registered ?? new ObjectPoolManager();
             ObjectPoolManager.Configure(manager);
-        }
-
-        try
-        {
-            InstanceManager.Instance.Register<ObjectPoolManager>(manager);
-            InstanceManager.Instance.Register<IObjectPoolManager>(manager);
-        }
-        catch
-        {
-            if (manager != null)
-            {
-                // Note: Only dispose if it's a newly created one? 
-                // We'll just rely on the test's cleanup, or catch and ignore.
-            }
-            throw;
+            return manager;
         }
     }
 }

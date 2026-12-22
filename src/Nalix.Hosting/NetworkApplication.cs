@@ -17,7 +17,6 @@ using Nalix.Framework.Tasks;
 using Nalix.Hosting.Internal;
 using Nalix.Hosting.Options;
 using Nalix.Hosting.Protocols;
-using Nalix.Network.Connections;
 using Nalix.Runtime.Dispatching;
 
 #pragma warning disable NALIX040 // NetworkApplicationBuilder should configure BufferPoolManager
@@ -390,7 +389,7 @@ public sealed class NetworkApplication : IActivatableAsync, IAsyncDisposable
                 bool hasPending = false;
                 foreach (IConnection conn in hub.ListConnections())
                 {
-                    if (conn is Connection { PendingPackets: > 0 } or WebSocketConnection { PendingPackets: > 0 } or DatagramConnection { PendingPackets: > 0 })
+                    if (conn is IConnectionPendingPackets { PendingPackets: > 0 })
                     {
                         hasPending = true;
                         break;

@@ -35,17 +35,12 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
 
     private readonly NetworkSocketOptions _socketOptions = ConfigurationManager.Instance.Get<NetworkSocketOptions>();
 
-    private SemaphoreSlim SendLock => _sendLockScope.Lock;
+    private SemaphoreSlim SendLock => _sendGate.Lock;
 
-    // The scope handed out by AcquireSendLockAsync. A separate object, not the connection itself: if the connection
-    // implemented IAsyncDisposable, `await using` (or any disposer that prefers DisposeAsync) would release the lock
-    // instead of closing the connection. One per connection, as master allocated one per Initialize.
-#pragma warning disable CA2213 // Holds only a SemaphoreSlim without AvailableWaitHandle: no unmanaged resource.
-    private readonly SendLockScope _sendLockScope = new();
+#pragma warning disable CA2213 // Closed through DisposeTimeout; its DisposeAsync releases the send lock.
+    private readonly ConnectionSendGate _sendGate = new();
 #pragma warning restore CA2213
     private TransportFraming _tcpFraming = TransportFraming.None;
-    private int _pendingSends;
-    private CancellationTokenSource? _sendTimeoutCts;
 
     #endregion Transport Fields
 
@@ -166,7 +161,7 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
         ObjectDisposedException.ThrowIf(!this.TryCaptureSendTarget(out SocketConnection socket, out int generation), typeof(Connection));
 
         int maxPending = _socketOptions.MaxPendingSends;
-        if (!this.TryEnterPendingSend(maxPending))
+        if (!_sendGate.TryEnterPending(maxPending))
         {
             throw new NetworkException($"TCP send queue limit ({maxPending}) exceeded.");
         }
@@ -212,7 +207,7 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
                 _ = this.SendLock.Release();
             }
 
-            _ = Interlocked.Decrement(ref _pendingSends);
+            _sendGate.LeavePending();
         }
     }
 
@@ -232,7 +227,7 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
         }
 
         int maxPending = _socketOptions.MaxPendingSends;
-        if (!this.TryEnterPendingSend(maxPending))
+        if (!_sendGate.TryEnterPending(maxPending))
         {
             return ValueTask.FromException(new NetworkException($"TCP send queue limit ({maxPending}) exceeded."));
         }
@@ -244,50 +239,7 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
     [StackTraceHidden]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     ValueTask<IAsyncDisposable> IConnection.ITransport.AcquireSendLockAsync(CancellationToken cancellationToken)
-    {
-        if (!cancellationToken.IsCancellationRequested && this.SendLock.Wait(0, cancellationToken))
-        {
-            return new ValueTask<IAsyncDisposable>(_sendLockScope.Enter());
-        }
-
-        return this.ACQUIRE_SEND_LOCK_ASYNC(cancellationToken);
-    }
-
-    private async ValueTask<IAsyncDisposable> ACQUIRE_SEND_LOCK_ASYNC(CancellationToken cancellationToken)
-    {
-        await this.SendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        return _sendLockScope.Enter();
-    }
-
-    /// <summary>
-    /// Releases the send lock taken by <see cref="IConnection.ITransport.AcquireSendLockAsync"/>. Only the first dispose
-    /// of an acquisition releases the lock; a repeated dispose is a no-op.
-    /// </summary>
-    private sealed class SendLockScope : IAsyncDisposable
-    {
-#pragma warning disable CA2213 // A SemaphoreSlim without AvailableWaitHandle holds no unmanaged resource.
-        public readonly SemaphoreSlim Lock = new(1, 1);
-#pragma warning restore CA2213
-
-        // 1 while the lock was handed out through this scope and the scope has not been disposed yet.
-        private int _held;
-
-        public SendLockScope Enter()
-        {
-            Volatile.Write(ref _held, 1);
-            return this;
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            if (Interlocked.Exchange(ref _held, 0) == 1)
-            {
-                _ = this.Lock.Release();
-            }
-
-            return ValueTask.CompletedTask;
-        }
-    }
+        => _sendGate.AcquireScopeAsync(cancellationToken);
 
     /// <inheritdoc/>
     ValueTask IConnection.ITransport.SendAsyncCore(ReadOnlyMemory<byte> message, CancellationToken cancellationToken)
@@ -446,72 +398,6 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
                 : Throw.GetSendFailed();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryEnterPendingSend(int maxPending)
-    {
-        int pending = Interlocked.Increment(ref _pendingSends);
-        if (maxPending > 0 && pending > maxPending)
-        {
-            _ = Interlocked.Decrement(ref _pendingSends);
-            return false;
-        }
-
-        return true;
-    }
-
-    private CancellationTokenSource? AcquireTimeoutCts(int timeoutMs, CancellationToken callerToken, out bool pooled)
-    {
-        if (timeoutMs <= 0)
-        {
-            pooled = false;
-            return null;
-        }
-
-        if (!callerToken.CanBeCanceled)
-        {
-            CancellationTokenSource? cts = Interlocked.Exchange(ref _sendTimeoutCts, null);
-            if (cts is null || !cts.TryReset())
-            {
-                cts?.Dispose();
-                cts = new CancellationTokenSource();
-            }
-
-            cts.CancelAfter(timeoutMs);
-            pooled = true;
-            return cts;
-        }
-
-        CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
-        linked.CancelAfter(timeoutMs);
-        pooled = false;
-        return linked;
-    }
-
-    private void ReleaseTimeoutCts(CancellationTokenSource? cts, bool pooled)
-    {
-        if (cts is null)
-        {
-            return;
-        }
-
-        if (pooled)
-        {
-            try
-            {
-                cts.CancelAfter(Timeout.Infinite);
-                if (!this.IsDisposed && Interlocked.CompareExchange(ref _sendTimeoutCts, cts, null) is null)
-                {
-                    return;
-                }
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-        }
-
-        cts.Dispose();
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ValueTask SEND_WITH_LOCK_ASYNC(SocketConnection socket, int generation, ReadOnlyMemory<byte> message, CancellationToken cancellationToken)
     {
         int timeoutMs = _socketOptions.SendTimeoutMs;
@@ -527,14 +413,14 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
                 catch
                 {
                     _ = this.SendLock.Release();
-                    _ = Interlocked.Decrement(ref _pendingSends);
+                    _sendGate.LeavePending();
                     throw;
                 }
 
                 if (vt.IsCompletedSuccessfully)
                 {
                     _ = this.SendLock.Release();
-                    _ = Interlocked.Decrement(ref _pendingSends);
+                    _sendGate.LeavePending();
                     return default;
                 }
 
@@ -555,13 +441,13 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
             finally
             {
                 _ = connection.SendLock.Release();
-                _ = Interlocked.Decrement(ref connection._pendingSends);
+                connection._sendGate.LeavePending();
             }
         }
 
         static async ValueTask AWAIT_HOLDING_LOCK_WITH_TIMEOUT_ASYNC(Connection connection, SocketConnection socket, int generation, ReadOnlyMemory<byte> msg, int timeoutMs, CancellationToken ct)
         {
-            CancellationTokenSource? timeoutCts = connection.AcquireTimeoutCts(timeoutMs, ct, out bool pooled);
+            CancellationTokenSource? timeoutCts = connection._sendGate.AcquireTimeout(timeoutMs, ct, out bool pooled);
             CancellationToken effectiveToken = timeoutCts?.Token ?? ct;
             try
             {
@@ -577,9 +463,9 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
             }
             finally
             {
-                connection.ReleaseTimeoutCts(timeoutCts, pooled);
+                connection._sendGate.ReleaseTimeout(timeoutCts, pooled, ref connection._backing);
                 _ = connection.SendLock.Release();
-                _ = Interlocked.Decrement(ref connection._pendingSends);
+                connection._sendGate.LeavePending();
             }
         }
 
@@ -602,7 +488,7 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
 
                 lockTaken = true;
 
-                CancellationTokenSource? timeoutCts = connection.AcquireTimeoutCts(timeoutMs, ct, out bool pooled);
+                CancellationTokenSource? timeoutCts = connection._sendGate.AcquireTimeout(timeoutMs, ct, out bool pooled);
                 CancellationToken effectiveToken = timeoutCts?.Token ?? ct;
                 try
                 {
@@ -618,7 +504,7 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
                 }
                 finally
                 {
-                    connection.ReleaseTimeoutCts(timeoutCts, pooled);
+                    connection._sendGate.ReleaseTimeout(timeoutCts, pooled, ref connection._backing);
                 }
             }
             finally
@@ -628,7 +514,7 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
                     _ = connection.SendLock.Release();
                 }
 
-                _ = Interlocked.Decrement(ref connection._pendingSends);
+                connection._sendGate.LeavePending();
             }
         }
     }

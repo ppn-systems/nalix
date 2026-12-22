@@ -345,6 +345,44 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
     }
 
     [Fact]
+    public async Task DeactivateAsync_WhenCustomConnectionReportsPendingPackets_WaitsUntilDrainedThenDisconnects()
+    {
+        HostingOptions hostingOpts = ConfigurationManager.Instance.Get<HostingOptions>();
+        int origDrain = hostingOpts.GracefulDrainTimeoutMs;
+        hostingOpts.GracefulDrainTimeoutMs = 10_000;
+
+        try
+        {
+            // A connection type the host does not know, which only declares the capability.
+            IConnection conn = Substitute.For<IConnection, IConnectionPendingPackets>();
+            int reads = 0;
+            int readsAtDisconnect = -1;
+            ((IConnectionPendingPackets)conn).PendingPackets.Returns(_ => Interlocked.Increment(ref reads) < 3 ? 1 : 0);
+            conn.When(x => x.Disconnect(Arg.Any<string?>())).Do(_ => readsAtDisconnect = Volatile.Read(ref reads));
+
+            IConnectionHub hub = Substitute.For<IConnectionHub>();
+            hub.Count.Returns(1);
+            hub.ListConnections().Returns([conn]);
+            InstanceManager.Instance.Register<IConnectionHub>(hub);
+
+            using NetworkApplication app = new(
+                NullLogger.Instance,
+                static () => { },
+                () => new DisposablePacketDispatch(),
+                []);
+            await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+
+            await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+
+            readsAtDisconnect.Should().Be(3, "the connection may only be closed once it reports nothing pending");
+        }
+        finally
+        {
+            hostingOpts.GracefulDrainTimeoutMs = origDrain;
+        }
+    }
+
+    [Fact]
     public async Task DeactivateAsync_WhenTokenCanceledDuringDrain_StillShutsDownAndCanActivateAgain()
     {
         HostingOptions hostingOpts = ConfigurationManager.Instance.Get<HostingOptions>();

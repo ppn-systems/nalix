@@ -12,7 +12,6 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Injection;
 using Nalix.Abstractions.Networking;
-using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Networking.Sessions;
@@ -30,6 +29,7 @@ using Nalix.Framework.Injection;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Internal;
+using Nalix.Runtime.Internal.Sessions;
 using Nalix.Runtime.Security;
 using Nalix.Runtime.Sessions;
 
@@ -52,7 +52,7 @@ public static partial class HandshakeHandlers
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return default;
@@ -61,14 +61,15 @@ public static partial class HandshakeHandlers
         SessionInit packet = context.Packet;
         IConnection connection = context.Connection;
 
-        if (connection.GetRuntimeState().HandshakeEstablished)
+        SecureSession session = new(connection);
+        if (session.IsEstablished)
         {
             return RejectHandshakeAsync(connection, context.Sender, ProtocolReason.STATE_VIOLATION);
         }
 
         if (s_powPolicy != null && s_powPolicy.IsUnderAttack)
         {
-            if (connection.Level < PermissionLevel.POW_VERIFIED)
+            if (!session.IsProofOfWorkVerified)
             {
                 // Adaptive Timeout: Expected solve time + 5 seconds network buffer, clamped to [5s, 60s]
                 // to prevent 32-bit signed left-shift overflow when CurrentDifficulty >= 31.
@@ -224,7 +225,7 @@ public static partial class HandshakeHandlers
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return default;
@@ -233,14 +234,15 @@ public static partial class HandshakeHandlers
         SessionProof packet = context.Packet;
         IConnection connection = context.Connection;
 
-        if (connection.GetRuntimeState().HandshakeEstablished)
+        SecureSession session = new(connection);
+        if (session.IsEstablished)
         {
             return RejectHandshakeAsync(connection, context.Sender, ProtocolReason.STATE_VIOLATION);
         }
 
         if (s_powPolicy != null && s_powPolicy.IsUnderAttack)
         {
-            if (connection.Level < PermissionLevel.POW_VERIFIED)
+            if (!session.IsProofOfWorkVerified)
             {
                 PacketScope<Control> error = PacketFactory<Control>.Acquire();
                 try
@@ -270,13 +272,7 @@ public static partial class HandshakeHandlers
                 return RejectHandshakeAsync(connection, context.Sender, ProtocolReason.SIGNATURE_INVALID);
             }
 
-            connection.Secret = state.SessionKey;
-            connection.Algorithm = CipherSuiteType.Chacha20Poly1305;
-
-            // A new key starts a new session: both directions restart at 0, as the client's do (and as on rekey).
-            // Without this, receive progress made before the key would reject the session's first frames as replays.
-            connection.Transport.SendSequence.Reset();
-            connection.Transport.ReceiveSequence.Reset();
+            session.InstallKey(state.SessionKey);
 
             expectedFinish = HandshakeX25519.ComputeServerFinishProof(state.SharedSecret, state.TranscriptHash);
         }
@@ -285,15 +281,7 @@ public static partial class HandshakeHandlers
             s_pool.Return(state);
         }
 
-        if (context.Connection.Level < PermissionLevel.ESTABLISHED)
-        {
-            connection.Level = PermissionLevel.ESTABLISHED;
-        }
-
-        RuntimeConnectionState runtimeState = connection.GetRuntimeState();
-
-        runtimeState.HandshakeEstablished = true;
-        connection.RestoreIdleTimeoutAfterHandshake();
+        session.CompleteHandshake();
 
         if (s_sessionService != null)
         {

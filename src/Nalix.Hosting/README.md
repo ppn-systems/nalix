@@ -92,8 +92,8 @@ several packages, not just Hosting.
 
 What to do instead:
 
-- **Several ports or transports:** use one host and call `MapTcp<T>()`, `MapUdp<T>()` and `MapWebSocket<T>()`
-  as many times as needed. All bindings share one dispatch pipeline, one identity and one set of pools.
+- **Several ports or transports:** use one host and call `MapTcp<T>()`, `MapWebSocket<T>()` as many
+  times as needed, and `MapDatagram<T>()` once. All bindings share one dispatch pipeline, one identity and one set of pools.
 - **Isolated servers** (different identities, handlers or limits): run each one in its own process.
 - **Tests:** dispose a host (`await app.DisposeAsync()`) before you build the next one. Do not run tests that
   build hosts in parallel.

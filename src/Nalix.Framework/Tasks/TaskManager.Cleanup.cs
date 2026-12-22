@@ -27,6 +27,34 @@ public sealed partial class TaskManager
 
         _disposed = true;
 
+        // The order matters: nothing may start new workers or prune the registry any more before the jobs and workers
+        // are cancelled, and the gates go last because workers may still be finishing.
+        this.STOP_DISPATCHER();
+        this.STOP_CLEANUP_LOOP();
+        _recurring.CancelAll();
+        this.CANCEL_ALL_FOR_DISPOSAL();
+
+        _recurring.Clear();
+        _workers.Clear();
+
+        this.DISPOSE_GROUP_GATES();
+        this.DISPOSE_SCHEDULING_PRIMITIVES();
+
+        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Disposed))
+        {
+            DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Disposed, new DiagnosticLog("FW.TaskManager:Internal", "disposed"));
+        }
+
+        GC.SuppressFinalize(this);
+    }
+
+    #endregion IDisposable
+
+    #region Private Methods
+
+    /// <summary>Stops the dispatch loop, waiting up to one second for it.</summary>
+    private void STOP_DISPATCHER()
+    {
         try
         {
             _workerDispatcherCts.Cancel();
@@ -68,7 +96,11 @@ public sealed partial class TaskManager
                 DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", "dispatcher-stop-error", ex));
             }
         }
+    }
 
+    /// <summary>Stops the periodic cleanup, waiting up to three seconds for it.</summary>
+    private void STOP_CLEANUP_LOOP()
+    {
         try
         {
             _cleanupCts.Cancel();
@@ -89,66 +121,11 @@ public sealed partial class TaskManager
                 DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", "cleanup-shutdown-error", ex));
             }
         }
+    }
 
-        foreach (KeyValuePair<string, RecurringState> kv in _recurring)
-        {
-            RecurringState st = kv.Value;
-            st.Cancel();
-
-            Task? t = st.Task;
-            if (t is not null)
-            {
-                _ = t.ContinueWith(_ =>
-                    {
-                        try { st.CancellationTokenSource.Dispose(); }
-                        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-cts-dispose-error name={st.Name}", ex));
-                            }
-                        }
-                        try { st.Gate.Dispose(); }
-                        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-gate-dispose-error name={st.Name}", ex));
-                            }
-                        }
-                    },
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default
-                );
-            }
-            else
-            {
-                try
-                {
-                    st.CancellationTokenSource.Dispose();
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-cts-dispose-error-sync name={st.Name}", ex));
-                    }
-                }
-                try
-                {
-                    st.Gate.Dispose();
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-gate-dispose-error-sync name={st.Name}", ex));
-                    }
-                }
-            }
-        }
-
+    /// <summary>Cancels every worker and releases its token source once it has ended.</summary>
+    private void CANCEL_ALL_FOR_DISPOSAL()
+    {
         foreach (KeyValuePair<ISnowflake, WorkerState> kv in _workers)
         {
             WorkerState st = kv.Value;
@@ -209,12 +186,14 @@ public sealed partial class TaskManager
                 }
             }
         }
+    }
 
-        _recurring.Clear(); _workers.Clear();
-
+    /// <summary>Disposes and forgets the gate of every group.</summary>
+    private void DISPOSE_GROUP_GATES()
+    {
         lock (_groupGatesLock)
         {
-            foreach (KeyValuePair<string, Gate> g in _groupGates)
+            foreach (KeyValuePair<string, WorkerGroupGate> g in _groupGates)
             {
                 try
                 {
@@ -231,7 +210,11 @@ public sealed partial class TaskManager
 
             _groupGates.Clear();
         }
+    }
 
+    /// <summary>Disposes the queue signal, the global gate and the dispatcher's token source.</summary>
+    private void DISPOSE_SCHEDULING_PRIMITIVES()
+    {
         try
         {
             _pendingWorkersSignal.Dispose();
@@ -267,15 +250,8 @@ public sealed partial class TaskManager
                 DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", "dispatcher-cts-dispose-error", ex));
             }
         }
-
-        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Disposed))
-        {
-            DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Disposed, new DiagnosticLog("FW.TaskManager:Internal", "disposed"));
-        }
-
-        GC.SuppressFinalize(this);
     }
 
-    #endregion IDisposable
+    #endregion Private Methods
 }
 

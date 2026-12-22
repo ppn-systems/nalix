@@ -68,48 +68,96 @@ internal static class WebSocketUpgradeParser
             firstLineEnd = headersSpan.Length;
         }
 
-        if (firstLineEnd == 0)
+        if (!TryParseRequestLine(headersSpan[..firstLineEnd], out RequestLine requestLine))
         {
             return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
         }
 
-        ReadOnlySpan<byte> requestLine = headersSpan[..firstLineEnd];
-        if (ContainsInvalidRequestLineChars(requestLine))
-        {
-            return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
-        }
-
+        // 2. Parse Headers. The fields read before a malformed one are still reported.
         headersSpan = firstLineEnd < headersSpan.Length ? headersSpan[(firstLineEnd + 2)..] : default;
+        bool isMalformed = !TryParseHeaders(headersSpan, out HeaderFields fields);
 
-        int methodEnd = requestLine.IndexOf((byte)' ');
+        // Reject non-zero request body on non-POST requests (GET/OPTIONS) or on WebSocket upgrade requests.
+        if (fields.ContentLength > 0 && (!requestLine.Method.SequenceEqual(PostMethod) || fields.HasUpgrade || fields.HasSecWebSocketKey))
+        {
+            isMalformed = true;
+        }
+
+        return new WebSocketUpgradeResult
+        {
+            IsValid = !isMalformed && IsUpgradeRequest(in requestLine, in fields),
+            IsHeaderComplete = true,
+            IsMalformed = isMalformed,
+            ContentLength = fields.ContentLength,
+            SecWebSocketKey = fields.SecWebSocketKey,
+            Path = requestLine.Path,
+            Query = requestLine.Query,
+            Origin = fields.Origin,
+            SubProtocol = fields.SubProtocol,
+            HttpMethod = requestLine.Method,
+            ContentType = fields.ContentType,
+            CfConnectingIp = fields.CfConnectingIp,
+            XRealIp = fields.XRealIp,
+            XForwardedFor = fields.XForwardedFor,
+            Authorization = fields.Authorization,
+            BytesConsumed = totalBytesConsumed,
+            HasUnsupportedVersion = fields.HasUnsupportedVersion
+        };
+    }
+
+    /// <summary>
+    /// Splits <c>method SP request-target SP HTTP-version</c>. Returns <see langword="false"/> when the line is malformed.
+    /// </summary>
+    private static bool TryParseRequestLine(ReadOnlySpan<byte> line, out RequestLine requestLine)
+    {
+        requestLine = default;
+
+        if (line.IsEmpty || ContainsInvalidRequestLineChars(line))
+        {
+            return false;
+        }
+
+        int methodEnd = line.IndexOf((byte)' ');
         if (methodEnd <= 0)
         {
-            return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
+            return false;
         }
 
-        ReadOnlySpan<byte> method = requestLine[..methodEnd];
+        ReadOnlySpan<byte> method = line[..methodEnd];
         if (!IsValidHeaderKey(method))
         {
-            return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
+            return false;
         }
 
-        ReadOnlySpan<byte> remainingRequestLine = requestLine[(methodEnd + 1)..];
-
-        int pathEnd = remainingRequestLine.IndexOf((byte)' ');
-        if (pathEnd <= 0)
+        ReadOnlySpan<byte> remaining = line[(methodEnd + 1)..];
+        int targetEnd = remaining.IndexOf((byte)' ');
+        if (targetEnd <= 0)
         {
-            return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
+            return false;
         }
 
-        ReadOnlySpan<byte> rawTarget = remainingRequestLine[..pathEnd];
-        ReadOnlySpan<byte> httpVersion = remainingRequestLine[(pathEnd + 1)..];
+        ReadOnlySpan<byte> httpVersion = remaining[(targetEnd + 1)..];
         bool isHttp11 = httpVersion.SequenceEqual(Http11Version);
-        bool isHttp10 = httpVersion.SequenceEqual(Http10Version);
-        if (!isHttp11 && !isHttp10)
+        if (!isHttp11 && !httpVersion.SequenceEqual(Http10Version))
         {
-            return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
+            return false;
         }
 
+        if (!TryParseTarget(remaining[..targetEnd], out ReadOnlySpan<byte> path, out ReadOnlySpan<byte> query))
+        {
+            return false;
+        }
+
+        requestLine = new RequestLine { Method = method, Path = path, Query = query, IsHttp11 = isHttp11 };
+        return true;
+    }
+
+    /// <summary>
+    /// Splits a request target into its path and query. Returns <see langword="false"/> when the target is neither in
+    /// origin-form nor an absolute http/https URI.
+    /// </summary>
+    private static bool TryParseTarget(ReadOnlySpan<byte> rawTarget, out ReadOnlySpan<byte> path, out ReadOnlySpan<byte> query)
+    {
         // RFC 9112 3.2.2: a server MUST accept the absolute-form ("GET http://host/path HTTP/1.1"), and RFC 6455 4.2.1
         // allows an absolute http/https URI for the handshake. Route on its path and query, as for the origin-form.
         bool isAbsoluteForm = TRY_GET_ABSOLUTE_FORM_TARGET(rawTarget, out ReadOnlySpan<byte> target);
@@ -119,57 +167,35 @@ internal static class WebSocketUpgradeParser
         }
 
         int querySeparator = target.IndexOf((byte)'?');
-        ReadOnlySpan<byte> path = querySeparator >= 0 ? target[..querySeparator] : target;
-        ReadOnlySpan<byte> query = querySeparator >= 0 ? target[(querySeparator + 1)..] : default;
+        path = querySeparator >= 0 ? target[..querySeparator] : target;
+        query = querySeparator >= 0 ? target[(querySeparator + 1)..] : default;
         if (isAbsoluteForm && path.IsEmpty)
         {
             // "http://host" and "http://host?q" name the root.
             path = "/"u8;
         }
 
-        if (path.IsEmpty || path[0] != (byte)'/')
-        {
-            return new WebSocketUpgradeResult { IsValid = false, IsHeaderComplete = true, IsMalformed = true, BytesConsumed = totalBytesConsumed };
-        }
+        return !path.IsEmpty && path[0] == (byte)'/';
+    }
 
-        // 2. Parse Headers
-        bool hasHost = false;
-        bool hasUpgrade = false;
-        bool hasConnection = false;
-        bool hasVersion = false;
-        bool hasUnsupportedVersion = false;
-        bool hasSecWebSocketKey = false;
-        bool hasOrigin = false;
-        bool hasContentLength = false;
-        bool hasContentType = false;
-        bool hasCfConnectingIp = false;
-        bool hasXRealIp = false;
-        bool hasXForwardedFor = false;
-        bool hasAuthorization = false;
-        bool isMalformed = false;
-        int contentLength = 0;
-        ReadOnlySpan<byte> secWebSocketKey = default;
-        ReadOnlySpan<byte> origin = default;
-        ReadOnlySpan<byte> subProtocol = default;
-        bool subProtocolJoined = false;
-        ReadOnlySpan<byte> contentType = default;
-        ReadOnlySpan<byte> cfConnectingIp = default;
-        ReadOnlySpan<byte> xRealIp = default;
-        ReadOnlySpan<byte> xForwardedFor = default;
-        ReadOnlySpan<byte> authorization = default;
-
+    /// <summary>
+    /// Reads every header line into <paramref name="fields"/>. Returns <see langword="false"/> at the first malformed
+    /// line, leaving the fields read before it.
+    /// </summary>
+    private static bool TryParseHeaders(ReadOnlySpan<byte> headers, out HeaderFields fields)
+    {
+        fields = default;
         Span<byte> lowerKeyBuffer = stackalloc byte[128]; // Max expected header key length
 
-        while (headersSpan.Length > 0)
+        while (headers.Length > 0)
         {
-            int lineEnd = headersSpan.IndexOf(Crlf);
-            ReadOnlySpan<byte> line = lineEnd >= 0 ? headersSpan[..lineEnd] : headersSpan;
+            int lineEnd = headers.IndexOf(Crlf);
+            ReadOnlySpan<byte> line = lineEnd >= 0 ? headers[..lineEnd] : headers;
 
             int colonIndex = line.IndexOf((byte)':');
             if (colonIndex <= 0)
             {
-                isMalformed = true;
-                break;
+                return false;
             }
 
             // RFC 9112 §5.1 / §5.2: Reject whitespace before colon, obs-fold, or invalid token chars in field-name.
@@ -177,208 +203,39 @@ internal static class WebSocketUpgradeParser
             ReadOnlySpan<byte> rawValue = line[(colonIndex + 1)..];
             if (key.Length > lowerKeyBuffer.Length || !IsValidHeaderKey(key) || ContainsInvalidHeaderValueChars(rawValue))
             {
-                isMalformed = true;
-                break;
+                return false;
             }
 
-            ReadOnlySpan<byte> value = TrimSpace(rawValue);
             Span<byte> lowerKey = lowerKeyBuffer[..key.Length];
             ToLowerAscii(key, lowerKey);
 
-            if (lowerKey.SequenceEqual(HostKey[..^1]))
+            if (!fields.TryApply(lowerKey, TrimSpace(rawValue), headers))
             {
-                if (hasHost || value.IsEmpty)
-                {
-                    isMalformed = true;
-                    break;
-                }
-                hasHost = true;
-            }
-            else if (lowerKey.SequenceEqual(UpgradeKey[..^1])) // Exclude colon
-            {
-                if (ContainsListToken(value, UpgradeWebSocketValue))
-                {
-                    hasUpgrade = true;
-                }
-            }
-            else if (lowerKey.SequenceEqual(ConnectionKey[..^1]))
-            {
-                if (ContainsListToken(value, ConnectionUpgradeValue))
-                {
-                    hasConnection = true;
-                }
-            }
-            else if (lowerKey.SequenceEqual(SecWebSocketVersionKey[..^1]))
-            {
-                if (hasVersion || hasUnsupportedVersion)
-                {
-                    isMalformed = true;
-                    break;
-                }
-
-                // RFC 6455 section 4.4: another version is a well-formed request this server cannot serve. It is
-                // answered with 426 and the supported version, not rejected as a malformed request.
-                if (value.SequenceEqual(Version13Value))
-                {
-                    hasVersion = true;
-                }
-                else
-                {
-                    hasUnsupportedVersion = true;
-                }
-            }
-            else if (lowerKey.SequenceEqual(SecWebSocketKeyKey[..^1]))
-            {
-                if (hasSecWebSocketKey || value.IsEmpty)
-                {
-                    isMalformed = true;
-                    break;
-                }
-                hasSecWebSocketKey = true;
-                secWebSocketKey = value;
-            }
-            else if (lowerKey.SequenceEqual(OriginKey[..^1]))
-            {
-                if (hasOrigin)
-                {
-                    isMalformed = true;
-                    break;
-                }
-                hasOrigin = true;
-                origin = value;
-            }
-            else if (lowerKey.SequenceEqual(SecWebSocketProtocolKey[..^1]))
-            {
-                // RFC 6455 §11.3.4: the field may appear more than once, which means the same as one field
-                // listing every value. The first repeat joins this and every later line in one pass.
-                if (subProtocol.IsEmpty)
-                {
-                    subProtocol = value;
-                }
-                else if (!subProtocolJoined && !value.IsEmpty)
-                {
-                    subProtocol = JoinRepeatedField(subProtocol, headersSpan, SecWebSocketProtocolKey[..^1]);
-                    subProtocolJoined = true;
-                }
-            }
-            else if (lowerKey.SequenceEqual(CfConnectingIpKey[..^1]))
-            {
-                if (hasCfConnectingIp || value.IsEmpty)
-                {
-                    isMalformed = true;
-                    break;
-                }
-                hasCfConnectingIp = true;
-                cfConnectingIp = value;
-            }
-            else if (lowerKey.SequenceEqual(XRealIpKey[..^1]))
-            {
-                if (hasXRealIp || value.IsEmpty)
-                {
-                    isMalformed = true;
-                    break;
-                }
-                hasXRealIp = true;
-                xRealIp = value;
-            }
-            else if (lowerKey.SequenceEqual(XForwardedForKey[..^1]))
-            {
-                if (hasXForwardedFor || value.IsEmpty)
-                {
-                    isMalformed = true;
-                    break;
-                }
-                hasXForwardedFor = true;
-                xForwardedFor = value;
-            }
-            else if (lowerKey.SequenceEqual(ContentLengthKey[..^1]))
-            {
-                // RFC 9112 §6.3 & RFC 9110 §8.6: Reject duplicate Content-Length or non-DIGIT characters (e.g. +10, -0).
-                if (hasContentLength ||
-                    !IsAllAsciiDigits(value) ||
-                    !Utf8Parser.TryParse(value, out int parsedLen, out int consumed) ||
-                    consumed != value.Length ||
-                    parsedLen < 0)
-                {
-                    isMalformed = true;
-                    break;
-                }
-
-                hasContentLength = true;
-                contentLength = parsedLen;
-            }
-            else if (lowerKey.SequenceEqual(ContentTypeKey[..^1]))
-            {
-                if (hasContentType)
-                {
-                    isMalformed = true;
-                    break;
-                }
-                hasContentType = true;
-                contentType = value;
-            }
-            else if (lowerKey.SequenceEqual(AuthorizationKey[..^1]))
-            {
-                if (hasAuthorization)
-                {
-                    isMalformed = true;
-                    break;
-                }
-                hasAuthorization = true;
-                authorization = value;
-            }
-            else if (lowerKey.SequenceEqual(TransferEncodingKey[..^1]))
-            {
-                // Strict constraint: Transfer-Encoding (e.g. chunked) is never allowed.
-                isMalformed = true;
-                break;
+                return false;
             }
 
             if (lineEnd < 0)
             {
                 break;
             }
-            headersSpan = headersSpan[(lineEnd + 2)..];
+            headers = headers[(lineEnd + 2)..];
         }
 
-        // Reject non-zero request body on non-POST requests (GET/OPTIONS) or on WebSocket upgrade requests.
-        if (contentLength > 0 && (!method.SequenceEqual(PostMethod) || hasUpgrade || hasSecWebSocketKey))
-        {
-            isMalformed = true;
-        }
-
-        // Validate all required fields are present for a WebSocket upgrade
-        bool isValid = !isMalformed &&
-                       isHttp11 &&
-                       method.SequenceEqual(GetMethod) &&
-                       hasHost &&
-                       contentLength == 0 &&
-                       hasUpgrade &&
-                       hasConnection &&
-                       hasVersion &&
-                       IsValidSecWebSocketKey(secWebSocketKey);
-
-        return new WebSocketUpgradeResult
-        {
-            IsValid = isValid,
-            IsHeaderComplete = true,
-            IsMalformed = isMalformed,
-            ContentLength = contentLength,
-            SecWebSocketKey = secWebSocketKey,
-            Path = path,
-            Query = query,
-            Origin = origin,
-            SubProtocol = subProtocol,
-            HttpMethod = method,
-            ContentType = contentType,
-            CfConnectingIp = cfConnectingIp,
-            XRealIp = xRealIp,
-            XForwardedFor = xForwardedFor,
-            Authorization = authorization,
-            BytesConsumed = totalBytesConsumed,
-            HasUnsupportedVersion = hasUnsupportedVersion
-        };
+        return true;
     }
+
+    /// <summary>
+    /// Whether all required fields are present for a WebSocket upgrade.
+    /// </summary>
+    private static bool IsUpgradeRequest(in RequestLine requestLine, in HeaderFields fields)
+        => requestLine.IsHttp11 &&
+           requestLine.Method.SequenceEqual(GetMethod) &&
+           fields.HasHost &&
+           fields.ContentLength == 0 &&
+           fields.HasUpgrade &&
+           fields.HasConnection &&
+           fields.HasVersion &&
+           IsValidSecWebSocketKey(fields.SecWebSocketKey);
 
     /// <summary>
     /// Computes the Sec-WebSocket-Accept key required for the handshake response.
@@ -689,6 +546,206 @@ internal static class WebSocketUpgradeParser
             }
 
             list = list[(comma + 1)..];
+        }
+    }
+
+    /// <summary>
+    /// The parts of a well-formed request line, as slices of the request.
+    /// </summary>
+    private readonly ref struct RequestLine
+    {
+        public bool IsHttp11 { get; init; }
+        public ReadOnlySpan<byte> Path { get; init; }
+        public ReadOnlySpan<byte> Query { get; init; }
+        public ReadOnlySpan<byte> Method { get; init; }
+    }
+
+    /// <summary>
+    /// The header fields this server reads, collected one line at a time. Values are slices of the request, except a
+    /// joined <see cref="SubProtocol"/>.
+    /// </summary>
+    private ref struct HeaderFields
+    {
+        public bool HasHost;
+        public bool HasUpgrade;
+        public bool HasConnection;
+        public bool HasVersion;
+        public bool HasUnsupportedVersion;
+        public bool HasSecWebSocketKey;
+        public int ContentLength;
+
+        public ReadOnlySpan<byte> SecWebSocketKey;
+        public ReadOnlySpan<byte> Origin;
+        public ReadOnlySpan<byte> SubProtocol;
+        public ReadOnlySpan<byte> ContentType;
+        public ReadOnlySpan<byte> CfConnectingIp;
+        public ReadOnlySpan<byte> XRealIp;
+        public ReadOnlySpan<byte> XForwardedFor;
+        public ReadOnlySpan<byte> Authorization;
+
+        private bool _hasOrigin;
+        private bool _hasContentLength;
+        private bool _hasContentType;
+        private bool _hasCfConnectingIp;
+        private bool _hasXRealIp;
+        private bool _hasXForwardedFor;
+        private bool _hasAuthorization;
+        private bool _subProtocolJoined;
+
+        /// <summary>
+        /// Records one field; a field this server does not read is ignored. Returns <see langword="false"/> when the
+        /// field makes the request malformed.
+        /// </summary>
+        /// <param name="lowerKey">The field name in lower case.</param>
+        /// <param name="value">The trimmed field value.</param>
+        /// <param name="remaining">The header lines from this field on, to join a repeated sub-protocol field.</param>
+        public bool TryApply(scoped ReadOnlySpan<byte> lowerKey, ReadOnlySpan<byte> value, ReadOnlySpan<byte> remaining)
+        {
+            if (lowerKey.SequenceEqual(HostKey[..^1])) // Exclude colon
+            {
+                return !value.IsEmpty && TrySetOnce(ref HasHost);
+            }
+
+            if (lowerKey.SequenceEqual(UpgradeKey[..^1]))
+            {
+                HasUpgrade |= ContainsListToken(value, UpgradeWebSocketValue);
+                return true;
+            }
+
+            if (lowerKey.SequenceEqual(ConnectionKey[..^1]))
+            {
+                HasConnection |= ContainsListToken(value, ConnectionUpgradeValue);
+                return true;
+            }
+
+            if (lowerKey.SequenceEqual(SecWebSocketVersionKey[..^1]))
+            {
+                return this.TryApplyVersion(value);
+            }
+
+            if (lowerKey.SequenceEqual(SecWebSocketKeyKey[..^1]))
+            {
+                return !value.IsEmpty && TrySetOnce(ref HasSecWebSocketKey, ref SecWebSocketKey, value);
+            }
+
+            if (lowerKey.SequenceEqual(OriginKey[..^1]))
+            {
+                return TrySetOnce(ref _hasOrigin, ref Origin, value);
+            }
+
+            if (lowerKey.SequenceEqual(SecWebSocketProtocolKey[..^1]))
+            {
+                this.ApplySubProtocol(value, remaining);
+                return true;
+            }
+
+            if (lowerKey.SequenceEqual(CfConnectingIpKey[..^1]))
+            {
+                return !value.IsEmpty && TrySetOnce(ref _hasCfConnectingIp, ref CfConnectingIp, value);
+            }
+
+            if (lowerKey.SequenceEqual(XRealIpKey[..^1]))
+            {
+                return !value.IsEmpty && TrySetOnce(ref _hasXRealIp, ref XRealIp, value);
+            }
+
+            if (lowerKey.SequenceEqual(XForwardedForKey[..^1]))
+            {
+                return !value.IsEmpty && TrySetOnce(ref _hasXForwardedFor, ref XForwardedFor, value);
+            }
+
+            if (lowerKey.SequenceEqual(ContentLengthKey[..^1]))
+            {
+                return this.TryApplyContentLength(value);
+            }
+
+            if (lowerKey.SequenceEqual(ContentTypeKey[..^1]))
+            {
+                return TrySetOnce(ref _hasContentType, ref ContentType, value);
+            }
+
+            if (lowerKey.SequenceEqual(AuthorizationKey[..^1]))
+            {
+                return TrySetOnce(ref _hasAuthorization, ref Authorization, value);
+            }
+
+            // Strict constraint: Transfer-Encoding (e.g. chunked) is never allowed.
+            return !lowerKey.SequenceEqual(TransferEncodingKey[..^1]);
+        }
+
+        private bool TryApplyVersion(ReadOnlySpan<byte> value)
+        {
+            if (HasVersion || HasUnsupportedVersion)
+            {
+                return false;
+            }
+
+            // RFC 6455 section 4.4: another version is a well-formed request this server cannot serve. It is
+            // answered with 426 and the supported version, not rejected as a malformed request.
+            if (value.SequenceEqual(Version13Value))
+            {
+                HasVersion = true;
+            }
+            else
+            {
+                HasUnsupportedVersion = true;
+            }
+
+            return true;
+        }
+
+        private void ApplySubProtocol(ReadOnlySpan<byte> value, ReadOnlySpan<byte> remaining)
+        {
+            // RFC 6455 §11.3.4: the field may appear more than once, which means the same as one field
+            // listing every value. The first repeat joins this and every later line in one pass.
+            if (SubProtocol.IsEmpty)
+            {
+                SubProtocol = value;
+            }
+            else if (!_subProtocolJoined && !value.IsEmpty)
+            {
+                SubProtocol = JoinRepeatedField(SubProtocol, remaining, SecWebSocketProtocolKey[..^1]);
+                _subProtocolJoined = true;
+            }
+        }
+
+        private bool TryApplyContentLength(ReadOnlySpan<byte> value)
+        {
+            // RFC 9112 §6.3 & RFC 9110 §8.6: Reject duplicate Content-Length or non-DIGIT characters (e.g. +10, -0).
+            if (_hasContentLength ||
+                !IsAllAsciiDigits(value) ||
+                !Utf8Parser.TryParse(value, out int parsedLen, out int consumed) ||
+                consumed != value.Length ||
+                parsedLen < 0)
+            {
+                return false;
+            }
+
+            _hasContentLength = true;
+            ContentLength = parsedLen;
+            return true;
+        }
+
+        private static bool TrySetOnce(ref bool seen)
+        {
+            if (seen)
+            {
+                return false;
+            }
+
+            seen = true;
+            return true;
+        }
+
+        private static bool TrySetOnce(ref bool seen, ref ReadOnlySpan<byte> field, ReadOnlySpan<byte> value)
+        {
+            if (!TrySetOnce(ref seen))
+            {
+                return false;
+            }
+
+            field = value;
+            return true;
         }
     }
 }

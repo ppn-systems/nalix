@@ -4,13 +4,14 @@
 using System;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Diagnostics;
-using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Security;
+using Nalix.Runtime.Extensions;
+using Nalix.Runtime.Internal.Sessions;
 
 namespace Nalix.Runtime.Handlers;
 
@@ -31,13 +32,14 @@ public static class ProofOfWorkHandlers
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return;
         }
 
-        if (context.Connection.Level >= PermissionLevel.POW_VERIFIED)
+        SecureSession session = new(context.Connection);
+        if (session.IsProofOfWorkVerified)
         {
             // Already verified, ignore silently without re-running PoW or disconnecting.
             return;
@@ -78,10 +80,6 @@ public static class ProofOfWorkHandlers
             return;
         }
 
-        if (context.Connection.Level < PermissionLevel.POW_VERIFIED)
-        {
-            // Already verified, ignore silently.
-            context.Connection.Level = PermissionLevel.POW_VERIFIED;
-        }
+        session.GrantProofOfWork();
     }
 }

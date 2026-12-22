@@ -39,7 +39,9 @@ public sealed partial class Connection :
     IConnection,
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
+    IConnectionPendingPackets,
     IPooledConnectContextPool,
+    IPooledEventArgsOwner,
     TimingWheel.ITimeoutTrackedConnection,
     ICloseSignaledConnection
 {
@@ -138,14 +140,7 @@ public sealed partial class Connection :
     /// Gets a value indicating whether the close of this connection has been signaled, i.e. the
     /// <see cref="ConnectionClosed"/> invocation list has been (or is about to be) snapshotted.
     /// </summary>
-    internal bool IsCloseSignaled
-    {
-        get
-        {
-            ConnectionBacking? backing = Volatile.Read(ref _backing);
-            return backing is null || Volatile.Read(ref backing.CloseSignaled) != 0;
-        }
-    }
+    internal bool IsCloseSignaled => ConnectionBacking.IsCloseSignaled(Volatile.Read(ref _backing));
 
     bool ICloseSignaledConnection.IsCloseSignaled => this.IsCloseSignaled;
 
@@ -281,14 +276,7 @@ public sealed partial class Connection :
     public long PacketsDropped => Volatile.Read(ref _backing)?.PacketsDropped ?? 0;
 
     /// <inheritdoc />
-    public void IncrementPacketsDropped()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Increment(ref backing.PacketsDropped);
-        }
-    }
+    public void IncrementPacketsDropped() => Volatile.Read(ref _backing)?.AddDroppedPacket();
 
     #endregion Properties
 
@@ -396,11 +384,8 @@ public sealed partial class Connection :
             return;
         }
 
-        long windowTicks = (long)(s_options.ErrorWindow.TotalSeconds * Clock.TicksPerSecond);
-        int count = backing.RecordError(nowTicks, windowTicks);
-
         // SEC-54: Disconnect persistent noisy/malformed connections
-        if (s_options.MaxErrorThreshold > 0 && count >= s_options.MaxErrorThreshold)
+        if (backing.RecordErrorAndCheckLimit(nowTicks, s_options))
         {
             this.Disconnect("Exceeded maximum error threshold.");
         }
@@ -408,25 +393,11 @@ public sealed partial class Connection :
 
     /// <inheritdoc />
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void IncrementBytesSent(int bytes)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Add(ref backing.BytesSent, bytes);
-        }
-    }
+    public void IncrementBytesSent(int bytes) => Volatile.Read(ref _backing)?.AddBytesSent(bytes);
 
     /// <inheritdoc />
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void IncrementBytesReceived(int bytes)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Add(ref backing.BytesReceived, bytes);
-        }
-    }
+    public void IncrementBytesReceived(int bytes) => Volatile.Read(ref _backing)?.AddBytesReceived(bytes);
 
     /// <inheritdoc />
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -446,30 +417,7 @@ public sealed partial class Connection :
     }
 
     /// <inheritdoc />
-    public void UpdateIdleTimeout(int newTimeoutMs)
-    {
-        if (newTimeoutMs <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(newTimeoutMs), "Idle timeout must be a positive integer.");
-        }
-
-        if (this.IdleTimeoutMs == newTimeoutMs)
-        {
-            return; // No change needed
-        }
-
-        this.IdleTimeoutMs = newTimeoutMs;
-
-        // Only reschedule a connection the wheel is tracking. One that was never registered (its listener has
-        // idle timeouts disabled) or has already closed must not be put into the wheel by a timeout change.
-        if (!this.IsRegisteredInWheel)
-        {
-            return;
-        }
-
-        _timingWheel.Unregister(this);
-        _timingWheel.Register(this);
-    }
+    public void UpdateIdleTimeout(int newTimeoutMs) => ConnectionIdleTimeout.Update(this, _timingWheel, newTimeoutMs);
 
     /// <inheritdoc />
     void IConnection.ResetIdleTimeout() => this.UpdateIdleTimeout(s_timingWheelOptions.IdleTimeoutMs);
@@ -502,29 +450,15 @@ public sealed partial class Connection :
                 if (Interlocked.Exchange(ref backing.CloseSignaled, 1) == 0)
                 {
                     signaledHere = true;
-                    if (backing.ConnectionClosed != null)
+                    EventHandler<IConnectionEventArgs>? closed = backing.ConnectionClosed;
+                    if (closed != null)
                     {
                         ConnectionEventArgs args = s_pool.Get<ConnectionEventArgs>();
                         args.Initialize(this);
 
                         try
                         {
-                            Delegate[] handlers = backing.ConnectionClosed.GetInvocationList();
-                            for (int i = 0; i < handlers.Length; i++)
-                            {
-                                EventHandler<IConnectionEventArgs> handler = (EventHandler<IConnectionEventArgs>)handlers[i];
-                                try
-                                {
-                                    handler(this, args);
-                                }
-                                catch (Exception handlerEx) when (ExceptionClassifier.IsNonFatal(handlerEx))
-                                {
-                                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Error))
-                                    {
-                                        DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Error, new DiagnosticLog("NW.Connection:Dispose", "close-handler-error", handlerEx));
-                                    }
-                                }
-                            }
+                            ConnectionEventDispatch.RaiseConnectionClosed(closed, this, args, "NW.Connection:Dispose", "close-handler-error");
                         }
                         finally
                         {
@@ -595,17 +529,12 @@ public sealed partial class Connection :
             // High-Performance Cleanup: Break the TimingWheel reference chain instantly.
             // This allows the GC to collect the Connection immediately instead of 
             // waiting for the 102s wheel rotation.
-            TimingWheel.TimeoutTask? task = ((TimingWheel.ITimeoutTrackedConnection)this).TimeoutTask;
-            if (task is not null)
-            {
-                task.Conn = null;
-                ((TimingWheel.ITimeoutTrackedConnection)this).TimeoutTask = null;
-            }
+            ConnectionIdleTimeout.BreakWheelReference(this);
 
             try { backing.Socket?.Dispose(); }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { LOG_ERROR(ex, "socket"); }
 
-            Interlocked.Exchange(ref _sendTimeoutCts, null)?.Dispose();
+            _sendGate.DisposeTimeout();
 
             // DO NOT call backing.ArgsPool.Destroy() or backing.ContextPool.Destroy()
             // in order to safely pool the local pool for reuse.
@@ -636,80 +565,24 @@ public sealed partial class Connection :
     #region Internal Pooling
 
     /// <summary>
-    /// Acquires an EventArgs from the connection's local pool for packet processing.
-    /// Returns null if the local pool is exhausted (throttle reached).
+    /// Acquires an EventArgs from the connection's local pool for packet processing, or from the shared pool when
+    /// the local one is exhausted.
     /// </summary>
-    internal ConnectionEventArgs AcquireEventArgs()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        ConnectionEventArgs? arg_local = backing?.ArgsPool.Acquire(this, static (arg, self) => arg.Initialize(self));
-        if (arg_local != null)
-        {
-            return arg_local;
-        }
+    internal ConnectionEventArgs AcquireEventArgs() => ConnectionBacking.AcquireEventArgs(Volatile.Read(ref _backing), this);
 
-        ConnectionEventArgs? arg_global = s_pool.Get<ConnectionEventArgs>();
-        arg_global.Initialize(this);
-
-        return arg_global;
-    }
-
-    internal void ReturnEventArgs(ConnectionEventArgs args)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            backing.ArgsPool.Return(args);
-        }
-        else
-        {
-            s_pool.Return(args);
-        }
-    }
+    void IPooledEventArgsOwner.ReturnEventArgs(ConnectionEventArgs args) => ConnectionBacking.ReturnEventArgs(Volatile.Read(ref _backing), args);
 
     /// <summary>
     /// Acquires a transition context from the connection's local pool.
     /// Used by AsyncCallback to execute packet handoffs without global pooling.
     /// </summary>
-    PooledConnectEventContext IPooledConnectContextPool.AcquireContext()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        PooledConnectEventContext? arg_local = backing?.ContextPool.Acquire(this, static (ctx, self) => ctx.LocalOwner = self);
-        if (arg_local != null)
-        {
-            arg_local.LocalOwner = this;
-            return arg_local;
-        }
-
-        PooledConnectEventContext? arg_global = s_pool.Get<PooledConnectEventContext>();
-        arg_global.LocalOwner = this;
-
-        return arg_global;
-    }
+    PooledConnectEventContext IPooledConnectContextPool.AcquireContext() => ConnectionBacking.AcquireContext(Volatile.Read(ref _backing), this);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    void IPooledConnectContextPool.ReleasePendingPacket()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Decrement(ref backing.PendingProcessCallbacks);
-        }
-    }
+    void IPooledConnectContextPool.ReleasePendingPacket() => Volatile.Read(ref _backing)?.ReleasePendingPacket();
 
     void IPooledConnectContextPool.ReturnContext(PooledConnectEventContext context)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-
-        if (backing != null)
-        {
-            backing.ContextPool.Return(context);
-        }
-        else
-        {
-            s_pool.Return(context);
-        }
-    }
+        => ConnectionBacking.ReturnContext(Volatile.Read(ref _backing), context);
 
     #endregion Internal Pooling
 
@@ -737,21 +610,9 @@ public sealed partial class Connection :
             return true;
         }
 
-        int pending = Interlocked.Increment(ref backing.PendingProcessCallbacks);
-
-        if (pending > s_callbackOptions.MaxPerConnectionPendingPackets)
+        if (!backing.TryReservePendingPacket(s_callbackOptions.MaxPerConnectionPendingPackets))
         {
-            _ = Interlocked.Decrement(ref backing.PendingProcessCallbacks);
-
-            if (s_callbackOptions.OverflowPolicy == NetworkOverflowPolicy.Disconnect)
-            {
-                this.Disconnect("Exceeded MaxPerConnectionPendingPackets threshold.");
-            }
-            else
-            {
-                Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
-            }
-
+            ConnectionEventDispatch.RejectOverflow(backing, this, lease, s_callbackOptions.OverflowPolicy);
             return false;
         }
 
@@ -760,7 +621,7 @@ public sealed partial class Connection :
 
         if (!Internal.Transport.AsyncCallback.Invoke(MessageProcessingBridge, this, args, CallbackLane.Process, releasePendingPacketOnCompletion: true))
         {
-            _ = Interlocked.Decrement(ref backing.PendingProcessCallbacks);
+            backing.ReleasePendingPacket();
             _ = args.ExchangeLease(null);
             args.Dispose();
             Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
@@ -775,25 +636,9 @@ public sealed partial class Connection :
     {
         // Only pay for event args + a thread-pool hop when someone listens to MessageProcessed.
         EventHandler<IConnectionEventArgs>? processed = Volatile.Read(ref _backing)?.MessageProcessed;
-        if (processed is null)
+        if (processed is not null)
         {
-            return;
-        }
-
-        ConnectionEventArgs args = this.AcquireEventArgs();
-        args.Initialize(this);
-
-        // A protocol whose post-processing only counts the message runs it here: a thread-pool hop per sent message
-        // cost a work item and a thread wake-up for that.
-        if (Internal.Transport.AsyncCallback.CanPostProcessInline(processed))
-        {
-            Internal.Transport.AsyncCallback.InvokeInline(MessageProcessedBridge, this, args);
-            return;
-        }
-
-        if (!Internal.Transport.AsyncCallback.Invoke(MessageProcessedBridge, this, args, CallbackLane.Post))
-        {
-            args.Dispose();
+            ConnectionEventDispatch.DispatchMessageProcessed(processed, MessageProcessedBridge, this, this.AcquireEventArgs());
         }
     }
 
@@ -832,65 +677,11 @@ public sealed partial class Connection :
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     private static void MessageProcessingBridge(object? sender, IConnectionEventArgs e)
-    {
-        if (e is null)
-        {
-            return;
-        }
-
-        if (sender is not Connection self)
-        {
-            e.Dispose();
-            return;
-        }
-
-        SAFE_PROCESS_EVENT_BRIDGE(self, e);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void SAFE_PROCESS_EVENT_BRIDGE(Connection self, IConnectionEventArgs e)
-    {
-        try
-        {
-            ConnectionBacking? backing = Volatile.Read(ref self._backing);
-            backing?.MessageProcessing?.Invoke(self, e);
-        }
-        finally
-        {
-            e.Dispose();
-        }
-    }
+        => ConnectionEventDispatch.RaiseMessageProcessing(sender is Connection self ? Volatile.Read(ref self._backing) : null, sender, e);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     private static void MessageProcessedBridge(object? sender, IConnectionEventArgs e)
-    {
-        if (e is null)
-        {
-            return;
-        }
-
-        if (sender is not Connection self)
-        {
-            e.Dispose();
-            return;
-        }
-
-        SAFE_POST_PROCESS_EVENT_BRIDGE(self, e);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void SAFE_POST_PROCESS_EVENT_BRIDGE(Connection self, IConnectionEventArgs e)
-    {
-        try
-        {
-            ConnectionBacking? backing = Volatile.Read(ref self._backing);
-            backing?.MessageProcessed?.Invoke(self, e);
-        }
-        finally
-        {
-            e.Dispose();
-        }
-    }
+        => ConnectionEventDispatch.RaiseMessageProcessed(sender is Connection self ? Volatile.Read(ref self._backing) : null, sender, e);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     private static void ConnectionClosedDispatchBridge(object? sender, IConnectionEventArgs e)
@@ -916,24 +707,10 @@ public sealed partial class Connection :
             }
 
             _ = Interlocked.Exchange(ref backing.IsDispatchingClose, 1);
-            if (backing.ConnectionClosed != null)
+            EventHandler<IConnectionEventArgs>? closed = backing.ConnectionClosed;
+            if (closed != null)
             {
-                Delegate[] handlers = backing.ConnectionClosed.GetInvocationList();
-                for (int i = 0; i < handlers.Length; i++)
-                {
-                    EventHandler<IConnectionEventArgs> handler = (EventHandler<IConnectionEventArgs>)handlers[i];
-                    try
-                    {
-                        handler(self, e);
-                    }
-                    catch (Exception handlerEx) when (ExceptionClassifier.IsNonFatal(handlerEx))
-                    {
-                        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Error))
-                        {
-                            DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Error, new DiagnosticLog("NW.Connection:Internal", "close-handler-error", handlerEx));
-                        }
-                    }
-                }
+                ConnectionEventDispatch.RaiseConnectionClosed(closed, self, e, "NW.Connection:Internal", "close-handler-error");
             }
         }
         finally

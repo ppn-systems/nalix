@@ -128,6 +128,37 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
         protocol.Received(1).Dispose();
     }
 
+    // Listeners are created per activation, grouped by transport whatever the order of the Map* calls.
+    [Fact]
+    public async Task ActivateAsync_WhenTransportsAreMappedInMixedOrder_CreatesListenersInTransportOrder()
+    {
+        List<string> created = [];
+        IProtocol Create(string name)
+        {
+            created.Add(name);
+            return Substitute.For<IProtocol>();
+        }
+
+        NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
+        builder.AddListener(() =>
+        {
+            created.Add("custom");
+            return Substitute.For<IListener>();
+        });
+        builder.MapDatagram<TestUtils.IntegrationTestProtocol>().OnPort((ushort)TestUtils.GetFreePort()).WithFactory(_ => Create("datagram"));
+        builder.MapWebSocket<TestUtils.IntegrationTestProtocol>().OnPort((ushort)TestUtils.GetFreePort()).WithFactory(_ => Create("websocket"));
+        builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)TestUtils.GetFreePort()).WithFactory(_ => Create("tcp-1"));
+        builder.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)TestUtils.GetFreePort()).WithFactory(_ => Create("tcp-2"));
+
+        using NetworkApplication app = builder.Build();
+        Assert.Empty(created);
+
+        await app.ActivateAsync().WaitAsync(TestUtils.Timeout);
+        await app.DeactivateAsync().WaitAsync(TestUtils.Timeout);
+
+        Assert.Equal(["tcp-1", "tcp-2", "websocket", "datagram", "custom"], created);
+    }
+
     [Fact]
     public async Task StartStopStart_OnSamePort_Succeeds()
     {

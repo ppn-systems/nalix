@@ -2,15 +2,12 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
-using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
-using Nalix.Environment.Extensions;
 using Nalix.Environment.Memory;
 using Nalix.SDK.Options;
 
@@ -44,6 +41,8 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     protected TransportSession(SessionState? state = null)
     {
         this.State = state ?? new SessionState();
+        _events = new Internal.SessionEventDispatcher(this);
+        this.KeepAlive = new Internal.KeepAliveMonitor(this);
         this.ReconnectSupervisor = new Internal.ReconnectSupervisor(this);
     }
 
@@ -72,15 +71,7 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     private int _deferReadyCount;
     private int _negotiationDepth;
     private int _outboundSeq;
-
-    private readonly Lock _keepAliveLock = new();
-#pragma warning disable CA2213
-    private CancellationTokenSource? _keepAliveCts;
-#pragma warning restore CA2213
-
-    private readonly Lock _pendingRequestsLock = new();
-    private Internal.IPendingRequestObserver?[] _pendingRequests = new Internal.IPendingRequestObserver?[8];
-    private int _pendingRequestsCount;
+    private readonly Internal.SessionEventDispatcher _events;
 
     /// <summary>
     /// Gets a value indicating whether this session dispatches inbound frames and disconnect
@@ -89,238 +80,15 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     /// </summary>
     internal virtual bool HasDirectPendingDispatch => false;
 
-    internal void RegisterPendingRequest(Internal.IPendingRequestObserver observer)
-    {
-        lock (_pendingRequestsLock)
-        {
-            Internal.IPendingRequestObserver?[] slots = _pendingRequests;
-            for (int i = 0; i < slots.Length; i++)
-            {
-                if (slots[i] is null)
-                {
-                    slots[i] = observer;
-                    _ = Interlocked.Increment(ref _pendingRequestsCount);
-                    return;
-                }
-            }
+    /// <summary>
+    /// Gets the requests waiting for a reply on this session. Only fed by sessions whose
+    /// <see cref="HasDirectPendingDispatch"/> is <see langword="true"/>.
+    /// </summary>
+    internal Internal.PendingRequestTable PendingRequests { get; } = new();
 
-            int oldLen = slots.Length;
-            Internal.IPendingRequestObserver?[] expanded = new Internal.IPendingRequestObserver?[oldLen * 2];
-            Array.Copy(slots, expanded, oldLen);
-            expanded[oldLen] = observer;
-            _pendingRequests = expanded;
-            _ = Interlocked.Increment(ref _pendingRequestsCount);
-        }
-    }
+    internal void DispatchPendingMessage([Borrowed] IBufferLease lease) => this.PendingRequests.DispatchMessage(lease);
 
-    internal void UnregisterPendingRequest(Internal.IPendingRequestObserver observer)
-    {
-        if (Volatile.Read(ref _pendingRequestsCount) == 0)
-        {
-            return;
-        }
-
-        lock (_pendingRequestsLock)
-        {
-            Internal.IPendingRequestObserver?[] slots = _pendingRequests;
-            for (int i = 0; i < slots.Length; i++)
-            {
-                if (ReferenceEquals(slots[i], observer))
-                {
-                    slots[i] = null;
-                    _ = Interlocked.Decrement(ref _pendingRequestsCount);
-                    return;
-                }
-            }
-        }
-    }
-
-    internal void DispatchPendingMessage([Borrowed] IBufferLease lease)
-    {
-        if (Volatile.Read(ref _pendingRequestsCount) == 0 || lease.Length < PacketConstants.HeaderSize)
-        {
-            return;
-        }
-
-        ushort opCode = lease.Span.AsHeaderRef().OpCode;
-
-        Internal.IPendingRequestObserver? obs0 = null;
-        Internal.IPendingRequestObserver? obs1 = null;
-        Internal.IPendingRequestObserver? obs2 = null;
-        Internal.IPendingRequestObserver? obs3 = null;
-        Internal.IPendingRequestObserver[]? overflow = null;
-        int matchCount = 0;
-
-        lock (_pendingRequestsLock)
-        {
-            if (_pendingRequestsCount == 0)
-            {
-                return;
-            }
-
-            Internal.IPendingRequestObserver?[] slots = _pendingRequests;
-            for (int i = 0; i < slots.Length; i++)
-            {
-                Internal.IPendingRequestObserver? obs = slots[i];
-                if (obs is null || (obs.OpCode != opCode && !(obs.AcceptsDirective && opCode == Codec.ProtocolFrames.Directive.StaticOpCode)))
-                {
-                    continue;
-                }
-
-                switch (matchCount)
-                {
-                    case 0:
-                        obs0 = obs;
-                        break;
-                    case 1:
-                        obs1 = obs;
-                        break;
-                    case 2:
-                        obs2 = obs;
-                        break;
-                    case 3:
-                        obs3 = obs;
-                        break;
-                    default:
-                        overflow ??= ArrayPool<Internal.IPendingRequestObserver>.Shared.Rent(slots.Length);
-                        overflow[matchCount - 4] = obs;
-                        break;
-                }
-
-                matchCount++;
-            }
-        }
-
-        if (matchCount == 0)
-        {
-            return;
-        }
-
-        obs0!.OnMessageReceived(lease);
-        if (matchCount > 1)
-        {
-            obs1!.OnMessageReceived(lease);
-        }
-        if (matchCount > 2)
-        {
-            obs2!.OnMessageReceived(lease);
-        }
-        if (matchCount > 3)
-        {
-            obs3!.OnMessageReceived(lease);
-        }
-
-        if (overflow is not null)
-        {
-            int extraCount = matchCount - 4;
-            try
-            {
-                for (int i = 0; i < extraCount; i++)
-                {
-                    overflow[i].OnMessageReceived(lease);
-                }
-            }
-            finally
-            {
-                Array.Clear(overflow, 0, extraCount);
-                ArrayPool<Internal.IPendingRequestObserver>.Shared.Return(overflow);
-            }
-        }
-    }
-
-    internal void DispatchPendingDisconnect(Exception error)
-    {
-        if (Volatile.Read(ref _pendingRequestsCount) == 0)
-        {
-            return;
-        }
-
-        Internal.IPendingRequestObserver? obs0 = null;
-        Internal.IPendingRequestObserver? obs1 = null;
-        Internal.IPendingRequestObserver? obs2 = null;
-        Internal.IPendingRequestObserver? obs3 = null;
-        Internal.IPendingRequestObserver[]? overflow = null;
-        int count = 0;
-
-        lock (_pendingRequestsLock)
-        {
-            if (_pendingRequestsCount == 0)
-            {
-                return;
-            }
-
-            Internal.IPendingRequestObserver?[] slots = _pendingRequests;
-            for (int i = 0; i < slots.Length; i++)
-            {
-                Internal.IPendingRequestObserver? obs = slots[i];
-                if (obs is null)
-                {
-                    continue;
-                }
-
-                slots[i] = null;
-                switch (count)
-                {
-                    case 0:
-                        obs0 = obs;
-                        break;
-                    case 1:
-                        obs1 = obs;
-                        break;
-                    case 2:
-                        obs2 = obs;
-                        break;
-                    case 3:
-                        obs3 = obs;
-                        break;
-                    default:
-                        overflow ??= ArrayPool<Internal.IPendingRequestObserver>.Shared.Rent(slots.Length);
-                        overflow[count - 4] = obs;
-                        break;
-                }
-
-                count++;
-            }
-
-            _ = Interlocked.Exchange(ref _pendingRequestsCount, 0);
-        }
-
-        if (count == 0)
-        {
-            return;
-        }
-
-        obs0!.OnDisconnected(error);
-        if (count > 1)
-        {
-            obs1!.OnDisconnected(error);
-        }
-        if (count > 2)
-        {
-            obs2!.OnDisconnected(error);
-        }
-        if (count > 3)
-        {
-            obs3!.OnDisconnected(error);
-        }
-
-        if (overflow is not null)
-        {
-            int extraCount = count - 4;
-            try
-            {
-                for (int i = 0; i < extraCount; i++)
-                {
-                    overflow[i].OnDisconnected(error);
-                }
-            }
-            finally
-            {
-                Array.Clear(overflow, 0, extraCount);
-                ArrayPool<Internal.IPendingRequestObserver>.Shared.Return(overflow);
-            }
-        }
-    }
+    internal void DispatchPendingDisconnect(Exception error) => this.PendingRequests.DispatchDisconnect(error);
 
     internal virtual bool SupportsAutoReconnect => true;
 
@@ -331,6 +99,11 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     /// is toggled dynamically.
     /// </summary>
     internal Internal.ReconnectSupervisor ReconnectSupervisor { get; }
+
+    /// <summary>
+    /// Gets the monitor that pings the server while the session is connected and faults it when replies stop.
+    /// </summary>
+    internal Internal.KeepAliveMonitor KeepAlive { get; }
 
     /// <summary>
     /// Marks the next <see cref="EventHandler{Exception}"/> raise of <c>OnDisconnected</c> as
@@ -373,6 +146,9 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
 
     internal void ExitDeferReady() => Interlocked.Decrement(ref _deferReadyCount);
 
+    /// <summary>Gets whether a handshake or resume is in progress, during which keep-alive probes are held back.</summary>
+    internal bool IsNegotiating => Volatile.Read(ref _negotiationDepth) > 0;
+
     internal void EnterNegotiation() => Interlocked.Increment(ref _negotiationDepth);
 
     internal void ExitNegotiation() => Interlocked.Decrement(ref _negotiationDepth);
@@ -383,7 +159,7 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     /// </summary>
     internal void NotifyReady()
     {
-        this.StartKeepAliveIfEnabled();
+        this.KeepAlive.StartIfEnabled();
 
         if (Volatile.Read(ref _deferReadyCount) == 0)
         {
@@ -392,62 +168,22 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     }
 
     /// <summary>
-    /// Invokes <paramref name="action"/> via <see cref="Options.TransportOptions.Dispatcher"/> when a custom
-    /// dispatcher is configured, or runs it inline otherwise.
-    /// </summary>
-    private protected void DispatchToThread(Action action)
-    {
-        ArgumentNullException.ThrowIfNull(action);
-
-        if (this.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
-        {
-            dispatcher.Post(action);
-        }
-        else
-        {
-            action();
-        }
-    }
-
-    /// <summary>
     /// Raises an <see cref="EventHandler"/> using <see cref="Options.TransportOptions.Dispatcher"/> when configured.
     /// </summary>
-    private protected void DispatchEvent(EventHandler? handler)
-    {
-        if (handler is null)
-        {
-            return;
-        }
-
-        if (this.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
-        {
-            dispatcher.Post(() => handler.Invoke(this, EventArgs.Empty));
-        }
-        else
-        {
-            handler.Invoke(this, EventArgs.Empty);
-        }
-    }
+    private protected void DispatchEvent(EventHandler? handler) => _events.Raise(handler);
 
     /// <summary>
     /// Raises an <see cref="EventHandler{TEventArgs}"/> using <see cref="Options.TransportOptions.Dispatcher"/> when configured.
     /// </summary>
-    private protected void DispatchEvent<TEventArgs>(EventHandler<TEventArgs>? handler, TEventArgs args)
-    {
-        if (handler is null)
-        {
-            return;
-        }
+    private protected void DispatchEvent<TEventArgs>(EventHandler<TEventArgs>? handler, TEventArgs args) => _events.Raise(handler, args);
 
-        if (this.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
-        {
-            dispatcher.Post(() => handler.Invoke(this, args));
-        }
-        else
-        {
-            handler.Invoke(this, args);
-        }
-    }
+    /// <inheritdoc cref="Internal.SessionEventDispatcher.RaiseWithLease"/>
+    private protected void DispatchLeaseEvent(EventHandler<IBufferLease>? handler, [Borrowed] IBufferLease lease)
+        => _events.RaiseWithLease(handler, lease);
+
+    /// <inheritdoc cref="Internal.SessionEventDispatcher.RunAsyncHandlers"/>
+    private protected void DispatchAsyncMessage(Func<ReadOnlyMemory<byte>, Task>? handler, [Borrowed] IBufferLease lease, EventHandler<Exception>? onError)
+        => _events.RunAsyncHandlers(handler, lease, onError);
 
     /// <summary>
     /// Raises <see cref="OnDisconnected"/> while keeping <see cref="ReconnectSupervisor"/> synchronized on the caller thread.
@@ -460,119 +196,6 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
         }
 
         this.DispatchEvent(handler, error);
-    }
-
-    /// <summary>
-    /// Runs every handler subscribed to an <c>OnMessageAsync</c> event for <paramref name="lease"/>, on the dispatcher.
-    /// The lease stays alive until the last handler's task has finished, and a handler's failure (thrown or faulted)
-    /// is reported through <paramref name="onError"/> without stopping the other handlers.
-    /// </summary>
-    private protected void DispatchAsyncMessage(Func<ReadOnlyMemory<byte>, Task>? handler, [Borrowed] IBufferLease lease, EventHandler<Exception>? onError)
-    {
-        if (handler is null)
-        {
-            return;
-        }
-
-        lease.Retain();
-        try
-        {
-            this.DispatchToThread(() => this.RUN_ASYNC_MESSAGE_HANDLERS(handler, lease, onError));
-        }
-        catch
-        {
-            // The dispatcher refused the work item, so nothing will release the reference taken for it.
-            lease.Dispose();
-            throw;
-        }
-    }
-
-    private void RUN_ASYNC_MESSAGE_HANDLERS(Func<ReadOnlyMemory<byte>, Task> handler, IBufferLease lease, EventHandler<Exception>? onError)
-    {
-        try
-        {
-            // Invoked one by one: invoking the multicast delegate returns only the last handler's task, so a slower
-            // earlier handler would still be reading the buffer after it went back to the pool.
-            foreach (Delegate subscriber in handler.GetInvocationList())
-            {
-                Task task;
-                try
-                {
-                    task = ((Func<ReadOnlyMemory<byte>, Task>)subscriber)(lease.Memory);
-                }
-                catch (Exception ex) when (Nalix.Abstractions.Exceptions.ExceptionClassifier.IsNonFatal(ex))
-                {
-                    this.DispatchEvent(onError, ex);
-                    continue;
-                }
-
-                if (task.IsCompletedSuccessfully)
-                {
-                    continue;
-                }
-
-                lease.Retain();
-                _ = task.ContinueWith(static (completed, state) =>
-                {
-                    (TransportSession self, IBufferLease retained, EventHandler<Exception>? errorHandler) =
-                        ((TransportSession, IBufferLease, EventHandler<Exception>?))state!;
-                    try
-                    {
-                        if (completed.Exception?.GetBaseException() is Exception ex)
-                        {
-                            self.DispatchEvent(errorHandler, ex);
-                        }
-                    }
-                    finally
-                    {
-                        retained.Dispose();
-                    }
-                }, (this, lease, onError), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            }
-        }
-        finally
-        {
-            lease.Dispose();
-        }
-    }
-
-    /// <summary>
-    /// Raises <see cref="OnMessageReceived"/>, retaining <paramref name="lease"/> across thread dispatch if needed.
-    /// </summary>
-    private protected void DispatchLeaseEvent(EventHandler<IBufferLease>? handler, [Borrowed] IBufferLease lease)
-    {
-        if (handler is null)
-        {
-            return;
-        }
-
-        if (this.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
-        {
-            lease.Retain();
-            try
-            {
-                dispatcher.Post(() =>
-                {
-                    try
-                    {
-                        handler.Invoke(this, lease);
-                    }
-                    finally
-                    {
-                        lease.Dispose();
-                    }
-                });
-            }
-            catch
-            {
-                lease.Dispose();
-                throw;
-            }
-        }
-        else
-        {
-            handler.Invoke(this, lease);
-        }
     }
 
     /// <summary>
@@ -604,136 +227,11 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     internal virtual Task ReconnectForResumeFallbackAsync(string? host = null, ushort? port = null, CancellationToken ct = default)
         => this.ConnectAsync(host, port, ct);
 
-    internal void StartKeepAliveIfEnabled()
-    {
-        if (this.Options.KeepAliveIntervalMillis <= 0 || !this.IsConnected)
-        {
-            return;
-        }
-
-        CancellationTokenSource? previous;
-        CancellationTokenSource next = new();
-        lock (_keepAliveLock)
-        {
-            previous = _keepAliveCts;
-            _keepAliveCts = next;
-        }
-
-        if (previous is not null)
-        {
-            try
-            {
-#pragma warning disable CA1849
-                previous.Cancel();
-#pragma warning restore CA1849
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-            finally
-            {
-                previous.Dispose();
-            }
-        }
-
-        _ = this.KeepAliveLoopAsync(next);
-    }
-
-    internal void StopKeepAlive()
-    {
-        CancellationTokenSource? previous;
-        lock (_keepAliveLock)
-        {
-            previous = _keepAliveCts;
-            _keepAliveCts = null;
-        }
-
-        if (previous is not null)
-        {
-            try
-            {
-#pragma warning disable CA1849
-                previous.Cancel();
-#pragma warning restore CA1849
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-            finally
-            {
-                previous.Dispose();
-            }
-        }
-    }
-
-    private async Task KeepAliveLoopAsync(CancellationTokenSource cts)
-    {
-        CancellationToken ct = cts.Token;
-        int consecutiveMisses = 0;
-
-        try
-        {
-            while (!ct.IsCancellationRequested && this.IsConnected)
-            {
-                int intervalMs = this.Options.KeepAliveIntervalMillis;
-                if (intervalMs <= 0)
-                {
-                    break;
-                }
-
-                await Task.Delay(intervalMs, ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested || !this.IsConnected)
-                {
-                    break;
-                }
-
-                if (Volatile.Read(ref _negotiationDepth) > 0)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    int timeoutMs = Math.Max(100, this.Options.KeepAliveTimeoutMillis);
-                    _ = await Extensions.PingExtensions.PingAsync(this, timeoutMs, ct).ConfigureAwait(false);
-                    consecutiveMisses = 0;
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex) when (Nalix.Abstractions.Exceptions.ExceptionClassifier.IsNonFatal(ex))
-                {
-                    consecutiveMisses++;
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.KeepAlive.Missed))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.KeepAlive.Missed, new DiagnosticLog("SDK.TransportSession:KeepAlive", $"pong-missed misses={consecutiveMisses} threshold={Math.Max(1, this.Options.KeepAliveMissThreshold)}", ex));
-                    }
-                    int threshold = Math.Max(1, this.Options.KeepAliveMissThreshold);
-                    if (consecutiveMisses >= threshold && !ct.IsCancellationRequested && this.IsConnected)
-                    {
-                        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.KeepAlive.Failed))
-                        {
-                            DiagnosticsEvents.Write(DiagnosticsEvents.KeepAlive.Failed, new DiagnosticLog("SDK.TransportSession:KeepAlive", $"keepalive-failed misses={consecutiveMisses}"));
-                        }
-                        await this.FaultFromKeepAliveAsync(
-                            new Nalix.Abstractions.Exceptions.NetworkException(
-                                $"Keepalive failed after {consecutiveMisses} missed PONG response(s): {ex.Message}", ex)).ConfigureAwait(false);
-                        break;
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-        }
-    }
-
     /// <summary>
     /// Tears down the active transport as an unexpected fault when keepalive probes fail,
     /// allowing <see cref="ReconnectSupervisor"/> to recover the session.
     /// </summary>
-    private protected virtual Task FaultFromKeepAliveAsync(Exception ex) => Task.CompletedTask;
+    internal virtual Task FaultFromKeepAliveAsync(Exception ex) => Task.CompletedTask;
 
     /// <summary>
     /// Gets whether a SESSION_REKEY sent on this transport is guaranteed to reach the server in order (TCP, WebSocket).

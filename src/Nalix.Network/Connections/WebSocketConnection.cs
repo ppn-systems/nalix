@@ -37,7 +37,9 @@ public sealed partial class WebSocketConnection :
     IConnection,
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
+    IConnectionPendingPackets,
     IPooledConnectContextPool,
+    IPooledEventArgsOwner,
     TimingWheel.ITimeoutTrackedConnection,
     ICloseSignaledConnection
 {
@@ -114,14 +116,7 @@ public sealed partial class WebSocketConnection :
     /// <summary>
     /// Gets a value indicating whether close signaling has begun or the connection backing has already been released.
     /// </summary>
-    internal bool IsCloseSignaled
-    {
-        get
-        {
-            ConnectionBacking? backing = Volatile.Read(ref _backing);
-            return backing is null || Volatile.Read(ref backing.CloseSignaled) != 0;
-        }
-    }
+    internal bool IsCloseSignaled => ConnectionBacking.IsCloseSignaled(Volatile.Read(ref _backing));
 
     bool ICloseSignaledConnection.IsCloseSignaled => this.IsCloseSignaled;
 
@@ -188,36 +183,15 @@ public sealed partial class WebSocketConnection :
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void IncrementBytesSent(int bytes)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Add(ref backing.BytesSent, bytes);
-        }
-    }
+    public void IncrementBytesSent(int bytes) => Volatile.Read(ref _backing)?.AddBytesSent(bytes);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void IncrementBytesReceived(int bytes)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Add(ref backing.BytesReceived, bytes);
-        }
-    }
+    public void IncrementBytesReceived(int bytes) => Volatile.Read(ref _backing)?.AddBytesReceived(bytes);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void IncrementPacketsDropped()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Increment(ref backing.PacketsDropped);
-        }
-    }
+    public void IncrementPacketsDropped() => Volatile.Read(ref _backing)?.AddDroppedPacket();
 
     /// <summary>
     /// Gets or sets the timestamp (in milliseconds) of the last received ping.
@@ -311,23 +285,10 @@ public sealed partial class WebSocketConnection :
 
     #region Internal Helpers
 
-    internal void AddBytesSent(long count)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Add(ref backing.BytesSent, count);
-        }
-    }
+    internal void AddBytesSent(long count) => Volatile.Read(ref _backing)?.AddBytesSent(count);
 
-    internal void AddBytesReceived(long count)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Add(ref backing.BytesReceived, count);
-        }
-    }
+    internal void AddBytesReceived(long count) => Volatile.Read(ref _backing)?.AddBytesReceived(count);
+
     internal void UpdateLastPingTime() => this.LastPingTime = Clock.UnixMillisecondsNow();
 
     /// <summary>Test seam: invoked at the start of the post-send notification, on the thread that completed the send.</summary>
@@ -339,25 +300,9 @@ public sealed partial class WebSocketConnection :
 
         // Only pay for event args + a thread-pool hop when someone listens to MessageProcessed.
         EventHandler<IConnectionEventArgs>? processed = Volatile.Read(ref _backing)?.MessageProcessed;
-        if (processed is null)
+        if (processed is not null)
         {
-            return;
-        }
-
-        ConnectionEventArgs args = this.AcquireEventArgs();
-        args.Initialize(this);
-
-        // A protocol whose post-processing only counts the message runs it here: a thread-pool hop per sent message
-        // cost a work item and a thread wake-up for that.
-        if (Internal.Transport.AsyncCallback.CanPostProcessInline(processed))
-        {
-            Internal.Transport.AsyncCallback.InvokeInline(MessageProcessedBridge, this, args);
-            return;
-        }
-
-        if (!Internal.Transport.AsyncCallback.Invoke(MessageProcessedBridge, this, args, CallbackLane.Post))
-        {
-            args.Dispose();
+            ConnectionEventDispatch.DispatchMessageProcessed(processed, MessageProcessedBridge, this, this.AcquireEventArgs());
         }
     }
 
@@ -380,22 +325,11 @@ public sealed partial class WebSocketConnection :
             return;
         }
 
-        int pending = Interlocked.Increment(ref backing.PendingProcessCallbacks);
-
-        if (pending > s_callbackOptions.MaxPerConnectionPendingPackets)
+        if (!backing.TryReservePendingPacket(s_callbackOptions.MaxPerConnectionPendingPackets))
         {
-            _ = Interlocked.Decrement(ref backing.PendingProcessCallbacks);
             this.IncrementPacketsDropped();
 
-            if (s_callbackOptions.OverflowPolicy == NetworkOverflowPolicy.Disconnect)
-            {
-                this.Disconnect("Exceeded MaxPerConnectionPendingPackets threshold.");
-            }
-            else
-            {
-                Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
-            }
-
+            ConnectionEventDispatch.RejectOverflow(backing, this, lease, s_callbackOptions.OverflowPolicy);
             lease.Dispose();
 
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
@@ -424,65 +358,11 @@ public sealed partial class WebSocketConnection :
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     private static void MessageProcessingBridge(object? sender, IConnectionEventArgs e)
-    {
-        if (e is null)
-        {
-            return;
-        }
-
-        if (sender is not WebSocketConnection self)
-        {
-            e.Dispose();
-            return;
-        }
-
-        SAFE_PROCESS_EVENT_BRIDGE(self, e);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void SAFE_PROCESS_EVENT_BRIDGE(WebSocketConnection self, IConnectionEventArgs e)
-    {
-        try
-        {
-            ConnectionBacking? backing = Volatile.Read(ref self._backing);
-            backing?.MessageProcessing?.Invoke(self, e);
-        }
-        finally
-        {
-            e.Dispose();
-        }
-    }
+        => ConnectionEventDispatch.RaiseMessageProcessing(sender is WebSocketConnection self ? Volatile.Read(ref self._backing) : null, sender, e);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     private static void MessageProcessedBridge(object? sender, IConnectionEventArgs e)
-    {
-        if (e is null)
-        {
-            return;
-        }
-
-        if (sender is not WebSocketConnection self)
-        {
-            e.Dispose();
-            return;
-        }
-
-        SAFE_POST_PROCESS_EVENT_BRIDGE(self, e);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void SAFE_POST_PROCESS_EVENT_BRIDGE(WebSocketConnection self, IConnectionEventArgs e)
-    {
-        try
-        {
-            ConnectionBacking? backing = Volatile.Read(ref self._backing);
-            backing?.MessageProcessed?.Invoke(self, e);
-        }
-        finally
-        {
-            e.Dispose();
-        }
-    }
+        => ConnectionEventDispatch.RaiseMessageProcessed(sender is WebSocketConnection self ? Volatile.Read(ref self._backing) : null, sender, e);
 
     #endregion Internal Helpers
 
@@ -517,40 +397,14 @@ public sealed partial class WebSocketConnection :
             return;
         }
 
-        long windowTicks = (long)(s_limitOptions.ErrorWindow.TotalSeconds * Clock.TicksPerSecond);
-        int count = backing.RecordError(Clock.MonoTicksNow(), windowTicks);
-
-        if (s_limitOptions.MaxErrorThreshold > 0 && count >= s_limitOptions.MaxErrorThreshold)
+        if (backing.RecordErrorAndCheckLimit(Clock.MonoTicksNow(), s_limitOptions))
         {
             this.Disconnect("Exceeded maximum error threshold.");
         }
     }
 
     /// <inheritdoc />
-    public void UpdateIdleTimeout(int newTimeoutMs)
-    {
-        if (newTimeoutMs <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(newTimeoutMs), "Idle timeout must be a positive integer.");
-        }
-
-        if (this.IdleTimeoutMs == newTimeoutMs)
-        {
-            return; // No change needed
-        }
-
-        this.IdleTimeoutMs = newTimeoutMs;
-
-        // Only reschedule a connection the wheel is tracking. One that was never registered (its listener has
-        // idle timeouts disabled) or has already closed must not be put into the wheel by a timeout change.
-        if (!this.IsRegisteredInWheel)
-        {
-            return;
-        }
-
-        _timingWheel.Unregister(this);
-        _timingWheel.Register(this);
-    }
+    public void UpdateIdleTimeout(int newTimeoutMs) => ConnectionIdleTimeout.Update(this, _timingWheel, newTimeoutMs);
 
     /// <inheritdoc />
     void IConnection.ResetIdleTimeout() => this.UpdateIdleTimeout(s_timingWheelOptions.IdleTimeoutMs);
@@ -575,28 +429,13 @@ public sealed partial class WebSocketConnection :
 
         try
         {
-            if (Interlocked.Exchange(ref backing.CloseSignaled, 1) == 0 && backing.ConnectionClosed != null)
+            if (Interlocked.Exchange(ref backing.CloseSignaled, 1) == 0 && backing.ConnectionClosed is { } closed)
             {
                 ConnectionEventArgs args = this.AcquireEventArgs();
                 args.Initialize(this);
                 try
                 {
-                    Delegate[] handlers = backing.ConnectionClosed.GetInvocationList();
-                    for (int i = 0; i < handlers.Length; i++)
-                    {
-                        EventHandler<IConnectionEventArgs> handler = (EventHandler<IConnectionEventArgs>)handlers[i];
-                        try
-                        {
-                            handler(this, args);
-                        }
-                        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Error))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Error, new DiagnosticLog("NW.WebSocketConnection:Dispose", "Close event error", ex));
-                            }
-                        }
-                    }
+                    ConnectionEventDispatch.RaiseConnectionClosed(closed, this, args, "NW.WebSocketConnection:Dispose", "Close event error");
                 }
                 finally
                 {
@@ -606,12 +445,7 @@ public sealed partial class WebSocketConnection :
 
             // Break timing wheel reference AFTER close handlers have run
             // so TimingWheel.Unregister can retrieve and remove the TimeoutTask from the bucket.
-            TimingWheel.TimeoutTask? task = ((TimingWheel.ITimeoutTrackedConnection)this).TimeoutTask;
-            if (task is not null)
-            {
-                task.Conn = null;
-                ((TimingWheel.ITimeoutTrackedConnection)this).TimeoutTask = null;
-            }
+            ConnectionIdleTimeout.BreakWheelReference(this);
         }
         finally
         {
@@ -645,72 +479,17 @@ public sealed partial class WebSocketConnection :
 
     #region Internal Pooling
 
-    internal ConnectionEventArgs AcquireEventArgs()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        ConnectionEventArgs? argLocal = backing?.ArgsPool.Acquire(this, static (arg, self) => arg.Initialize(self));
-        if (argLocal != null)
-        {
-            return argLocal;
-        }
+    internal ConnectionEventArgs AcquireEventArgs() => ConnectionBacking.AcquireEventArgs(Volatile.Read(ref _backing), this);
 
-        ConnectionEventArgs args = s_pool.Get<ConnectionEventArgs>();
-        args.Initialize(this);
+    void IPooledEventArgsOwner.ReturnEventArgs(ConnectionEventArgs args) => ConnectionBacking.ReturnEventArgs(Volatile.Read(ref _backing), args);
 
-        return args;
-    }
-
-    internal void ReturnEventArgs(ConnectionEventArgs args)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            backing.ArgsPool.Return(args);
-        }
-        else
-        {
-            s_pool.Return(args);
-        }
-    }
-
-    PooledConnectEventContext IPooledConnectContextPool.AcquireContext()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        PooledConnectEventContext? ctxLocal = backing?.ContextPool.Acquire(this, static (ctx, self) => ctx.LocalOwner = self);
-        if (ctxLocal != null)
-        {
-            ctxLocal.LocalOwner = this;
-            return ctxLocal;
-        }
-
-        PooledConnectEventContext ctxGlobal = s_pool.Get<PooledConnectEventContext>();
-        ctxGlobal.LocalOwner = this;
-
-        return ctxGlobal;
-    }
+    PooledConnectEventContext IPooledConnectContextPool.AcquireContext() => ConnectionBacking.AcquireContext(Volatile.Read(ref _backing), this);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    void IPooledConnectContextPool.ReleasePendingPacket()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Decrement(ref backing.PendingProcessCallbacks);
-        }
-    }
+    void IPooledConnectContextPool.ReleasePendingPacket() => Volatile.Read(ref _backing)?.ReleasePendingPacket();
 
     void IPooledConnectContextPool.ReturnContext(PooledConnectEventContext context)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            backing.ContextPool.Return(context);
-        }
-        else
-        {
-            s_pool.Return(context);
-        }
-    }
+        => ConnectionBacking.ReturnContext(Volatile.Read(ref _backing), context);
 
     #endregion Internal Pooling
 }

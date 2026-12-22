@@ -194,6 +194,8 @@ internal static class NetworkStore
                 writer.WriteLine("#");
                 writer.WriteLine("# 4. IPv6 CIDR Range:");
                 writer.WriteLine("#    2001:db8::/32       # Matches all IPv6 addresses starting with 2001:db8");
+                writer.WriteLine("#");
+                writer.WriteLine("# IPv6 ranges never match IPv4 clients: to cover every address, list both 0.0.0.0/0 and ::/0.");
                 writer.WriteLine("# ------------------------------------------------------------------------------");
                 writer.WriteLine();
 

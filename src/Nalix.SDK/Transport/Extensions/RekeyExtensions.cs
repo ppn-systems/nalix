@@ -52,7 +52,6 @@ public static class RekeyExtensions
         Control rekeyPacket = lease.Value;
         rekeyPacket.Initialize(ControlType.SESSION_REKEY, seqId, PacketFlags.SYSTEM, ProtocolReason.NONE);
 
-        TransportSession? transport = session as TransportSession;
         bool switched = false;
 
         void SWITCH_KEY()
@@ -75,18 +74,7 @@ public static class RekeyExtensions
             using Control ack = await PacketAwaiter.AwaitAsync<Control>(
                 session,
                 predicate: p => p.Type == ControlType.SESSION_REKEY_ACK && p.SequenceId == seqId,
-                sendAsync: async token =>
-                {
-                    if (transport is not null)
-                    {
-                        await transport.SendThenSwitchAsync(rekeyPacket, SWITCH_KEY, token).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await session.SendAsync(rekeyPacket, token).ConfigureAwait(false);
-                        SWITCH_KEY();
-                    }
-                },
+                sendAsync: token => session.SendAndSwitchAsync(rekeyPacket, SWITCH_KEY, token),
                 timeoutMs: session.Options.ConnectTimeoutMillis > 0 ? session.Options.ConnectTimeoutMillis : 5000,
                 ct: ct).ConfigureAwait(false);
 
@@ -105,7 +93,7 @@ public static class RekeyExtensions
                     DiagnosticsEvents.Write(DiagnosticsEvents.Rekey.Failed, new DiagnosticLog("SDK.RekeyExtensions:Rekey", "rekey-failed stage=send key=unchanged", ex));
                 }
             }
-            else if (transport is { DeliversRekeyReliably: true })
+            else if (session.DeliversSwitchReliably())
             {
                 // The request was written on an ordered transport, and the server switches as soon as it reads it. The
                 // acknowledgement is only late or lost: going back to the old key would leave the two sides on different

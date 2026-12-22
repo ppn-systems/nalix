@@ -73,13 +73,29 @@ public interface INetworkApplicationBuilder
     /// <summary>
     /// Explicitly registers a <see cref="IBufferPoolManager"/> instance to be used by the application.
     /// </summary>
+    /// <remarks>
+    /// Any implementation works: the framework uses the manager only through this interface and needs no default beside it.
+    /// </remarks>
     /// <param name="manager">The manager instance to use.</param>
     /// <returns>The current builder instance.</returns>
     INetworkApplicationBuilder UseBufferPoolManager(IBufferPoolManager manager);
 
     /// <summary>
-    /// Explicitly registers a <see cref="ObjectPoolManager"/> instance to be used by the application.
+    /// Explicitly registers a <see cref="IObjectPoolManager"/> instance to be used by the application.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An <see cref="ObjectPoolManager"/> also becomes <see cref="ObjectPoolManager.Shared"/> and serves every pool.
+    /// </para>
+    /// <para>
+    /// Any other implementation serves packets and buffer leases, and is what the application resolves as
+    /// <see cref="IObjectPoolManager"/>. The pools inside the framework (connections, dispatch contexts, timers) need
+    /// the concrete type and keep using <see cref="ObjectPoolManager.Shared"/>, which the host configures with a default
+    /// manager when nothing else has. Such an implementation must call <see cref="IPoolRentable.OnRent"/> on every rented
+    /// object that supports it and <see cref="IPoolable.ResetForPool"/> on every returned one; without the
+    /// former, packets and leases are not returned to it.
+    /// </para>
+    /// </remarks>
     /// <param name="manager">The manager instance to use.</param>
     /// <returns>The current builder instance.</returns>
     INetworkApplicationBuilder UseObjectPoolManager(IObjectPoolManager manager);

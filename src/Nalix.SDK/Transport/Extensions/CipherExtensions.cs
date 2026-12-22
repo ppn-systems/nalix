@@ -80,23 +80,12 @@ public static class CipherExtensions
                 session,
                 predicate: p => p.Type == ControlType.CIPHER_UPDATE_ACK && p.SequenceId == seq,
                 timeoutMs: timeoutMs,
-                sendAsync: async token =>
-                {
-                    if (transport is not null)
-                    {
-                        await transport.SendThenSwitchAsync(req, SWITCH_CIPHER, token).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await session.SendAsync(req, token).ConfigureAwait(false);
-                        SWITCH_CIPHER();
-                    }
-                },
+                sendAsync: token => session.SendAndSwitchAsync(req, SWITCH_CIPHER, token),
                 ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            if (switched && transport is not { DeliversRekeyReliably: true })
+            if (switched && !session.DeliversSwitchReliably())
             {
                 RestoreCipher(session, previousCipher);
             }

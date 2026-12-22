@@ -62,32 +62,13 @@ internal sealed class NetworkAccessList
 
     #region APIs
 
+    /// <summary>
+    /// Whether <paramref name="address"/> is blacklisted. Decided on the <see cref="SocketEndpoint"/> form, which unmaps
+    /// IPv4-mapped clients (::ffff:a.b.c.d) and ignores an IPv6 scope id, so every entry point gets the same answer.
+    /// An IPv4 client therefore matches IPv4 entries only: blocking both families takes 0.0.0.0/0 and ::/0.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool IsBlacklisted(IPAddress address)
-    {
-        AccessListState state = _state;
-
-        // Look up the exact-match entries through the SocketEndpoint set, as the SocketEndpoint overload does: it
-        // unmaps IPv4-mapped clients (::ffff:a.b.c.d) and ignores an IPv6 scope id. IPAddress equality compares the
-        // scope id, so a link-local client (fe80::1%3) never matched its fe80::1 entry in the IPAddress set.
-        if (state.BlacklistedEndpoints.Contains(SocketEndpoint.FromIpAddress(address)))
-        {
-            return true;
-        }
-
-        if (state.BlacklistedNetworks.Count > 0)
-        {
-            for (int i = 0; i < state.BlacklistedNetworks.Count; i++)
-            {
-                if (state.BlacklistedNetworks[i].Contains(address))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+    public bool IsBlacklisted(IPAddress address) => this.IsBlacklisted(SocketEndpoint.FromIpAddress(address));
 
     /// <summary>
     /// Zero-allocation blacklist check using SocketEndpoint.
@@ -124,24 +105,12 @@ internal sealed class NetworkAccessList
         return false;
     }
 
+    /// <summary>
+    /// Whether <paramref name="address"/> is a trusted proxy. Decided on the <see cref="SocketEndpoint"/> form, as
+    /// <see cref="IsBlacklisted(IPAddress)"/> is.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool IsTrustedProxy(IPAddress address)
-    {
-        AccessListState state = _state;
-
-        if (state.TrustedProxies.Count > 0)
-        {
-            for (int i = 0; i < state.TrustedProxies.Count; i++)
-            {
-                if (state.TrustedProxies[i].Contains(address))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+    public bool IsTrustedProxy(IPAddress address) => this.IsTrustedProxy(SocketEndpoint.FromIpAddress(address));
 
     /// <summary>
     /// Zero-allocation trusted proxy check using SocketEndpoint.
@@ -369,8 +338,7 @@ internal sealed class NetworkAccessList
 
     /// <summary>
     /// Rewrites an IPv4-mapped IPv6 entry (<c>::ffff:a.b.c.d</c>, <c>::ffff:a.b.c.0/120</c>) as the IPv4 entry it
-    /// stands for. Both lookup paths then match it for IPv4 and IPv4-mapped clients alike: <see cref="IPNetwork.Contains"/>
-    /// matches an IPv4-mapped address against an IPv4 network, but not an IPv4 address against an IPv4-mapped network.
+    /// stands for, because lookups see IPv4-mapped clients as IPv4.
     /// </summary>
     /// <remarks>
     /// A valid network with an IPv4-mapped base address always has a prefix of at least 96 bits: a shorter one

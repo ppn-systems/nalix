@@ -14,7 +14,7 @@ description: >-
 - **Strict upward-only layer DAG — never skip or invert levels:**
   - **Level 0:** `analyzers/Nalix.Analyzers`, `analyzers/Nalix.Analyzers.CodeFixes`, `analyzers/Nalix.Analyzers.Generators` (`netstandard2.0`, Roslyn only) and `src/Nalix.Abstractions` (zero internal deps; packs all three analyzer DLLs into `analyzers/dotnet/cs`).
   - **Level 1:** `src/Nalix.Environment` → `Abstractions`.
-  - **Level 2:** `src/Nalix.Codec` → `Abstractions`, `Environment` (+ `Analyzers.Generators`); `src/Nalix.Framework` → `Abstractions`, `Environment`, `Codec`.
+  - **Level 2:** `src/Nalix.Codec` → `Abstractions`, `Environment` (+ `Analyzers.Generators`); `src/Nalix.Framework` → `Abstractions`, `Environment` (**does not reference `Codec`**).
   - **Level 3:** `src/Nalix.Runtime` → `Abstractions`, `Framework`, `Codec`; `src/Nalix.Network` → `Abstractions`, `Framework` (**does not reference `Codec`**); `src/Nalix.SDK` → `Codec`.
   - **Level 4:** `src/Nalix.Hosting` → `Abstractions`, `Framework`, `Codec`, `Runtime`, `Network`.
   - **Extensions (`extensions/<module>/src/`):** Sit above `Hosting` / `Runtime` / `SDK`, grouped by domain (`observability/`, `traversal/`, `tunneling/`), each split into `src/` (`<Module>`, `<Module>.Contracts`, plus `Nalix.SDK.Traversal` in `traversal/src/`) and `tests/`. Wire `*.Contracts` depend only on `Abstractions` + `Codec`.
@@ -37,7 +37,7 @@ description: >-
 
 1. **Contract / Attribute / Opcode:** `src/Nalix.Abstractions/Networking/` (or `extensions/<module>/src/Nalix.<Module>.Contracts/`).
 2. **Wire Frame & Crypto / Compression:** `src/Nalix.Codec/ProtocolFrames/` or `DataFrames/`, `Serialization/`, `Security/`.
-3. **Compile-Time Generation & Diagnostics:** `analyzers/Nalix.Analyzers.Generators/Internal/KnownNames.cs` → generator class → `analyzers/Nalix.Analyzers/Analyzers/NalixUsageAnalyzer.*.cs`.
+3. **Compile-Time Generation & Diagnostics:** `analyzers/Nalix.Analyzers.Generators/Internal/KnownNames.cs` → generator class → `analyzers/Nalix.Analyzers/Analyzers/Rules/*.cs`.
 4. **Transport Socket / Guard / Hub:** `src/Nalix.Network/Listeners/`, `Connections/`, `Internal/Datagram/`, `Internal/Security/`.
 5. **Server Handler & Middleware:** `src/Nalix.Runtime/Handlers/`, `Middleware/Standard/`, `Dispatching/`.
 6. **Host Builder Wiring:** `src/Nalix.Hosting/INetworkApplicationBuilder.cs` and `NetworkApplicationBuilder.Extensions.cs` (`Map*`, `Use*`).
