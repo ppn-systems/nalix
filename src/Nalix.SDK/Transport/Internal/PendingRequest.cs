@@ -61,7 +61,7 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     private int _timeoutMs;
 
     private ITransportSession? _session;
-    private TransportSession? _directSession;
+    private PendingRequestTable? _directTable;
     private Func<TPkt, bool>? _predicate;
     private ushort _opcode;
 
@@ -119,7 +119,7 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         pending._deadline = 0;
         Volatile.Write(ref pending._status, OpenStatus(pending.CurrentUse + 1));
         pending._session = session;
-        pending._directSession = session is TransportSession { HasDirectPendingDispatch: true } direct ? direct : null;
+        pending._directTable = session is TransportSession { HasDirectPendingDispatch: true } direct ? direct.PendingRequests : null;
         pending._predicate = predicate;
         pending._opcode = TPkt.StaticOpCode;
         pending._expectedSequenceId = expectedSequenceId;
@@ -151,7 +151,7 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
             if (!settled)
             {
                 _session = null;
-                _directSession = null;
+                _directTable = null;
                 _predicate = null;
                 _ct = default;
 
@@ -184,7 +184,7 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
 
         _core.Reset();
         _session = null;
-        _directSession = null;
+        _directTable = null;
         _predicate = null;
         _ct = default;
 
@@ -198,9 +198,9 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     internal void Subscribe()
     {
         _subscribed = 1;
-        if (_directSession is not null)
+        if (_directTable is not null)
         {
-            _directSession.RegisterPendingRequest(this);
+            _directTable.Register(this);
         }
         else
         {
@@ -217,9 +217,9 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
             return;
         }
 
-        if (_directSession is not null)
+        if (_directTable is not null)
         {
-            _directSession.UnregisterPendingRequest(this);
+            _directTable.Unregister(this);
         }
         else if (_session is not null)
         {

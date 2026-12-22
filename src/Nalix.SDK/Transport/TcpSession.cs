@@ -210,7 +210,7 @@ public class TcpSession : TransportSession
 
             _loopTask = Task.Factory.StartNew(() => _reader.ReceiveLoopAsync(_loopCts.Token),
                 _loopCts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
-            this.StartKeepAliveIfEnabled();
+            this.KeepAlive.StartIfEnabled();
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
@@ -315,7 +315,7 @@ public class TcpSession : TransportSession
 
             _loopTask = Task.Factory.StartNew(() => _reader.ReceiveLoopAsync(_loopCts.Token),
                 _loopCts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
-            this.StartKeepAliveIfEnabled();
+            this.KeepAlive.StartIfEnabled();
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
@@ -427,7 +427,7 @@ public class TcpSession : TransportSession
             }
 
             socket.Dispose();
-            this.StopKeepAlive();
+            this.KeepAlive.Stop();
 
             // Keep the transport's reason (a reset, a keepalive failure) so OnDisconnected and in-flight requests can see why.
             NetworkException disconnectEx = cause is null
@@ -536,7 +536,7 @@ public class TcpSession : TransportSession
         }
 
         this.MarkIntentionalDisconnect();
-        this.StopKeepAlive();
+        this.KeepAlive.Stop();
 
         await _connectionLock.WaitAsync().ConfigureAwait(false);
         try
@@ -560,14 +560,14 @@ public class TcpSession : TransportSession
         // Disposal is an application decision: the OnDisconnected raised below must not
         // start an auto-reconnect loop against a disposed session.
         this.MarkIntentionalDisconnect();
-        this.StopKeepAlive();
+        this.KeepAlive.Stop();
         _ = this.DisconnectInternalAsync();
         _sender.Dispose();
         _reader.Dispose();
     }
 
     /// <inheritdoc/>
-    private protected override async Task FaultFromKeepAliveAsync(Exception ex)
+    internal override async Task FaultFromKeepAliveAsync(Exception ex)
     {
         this.DispatchEvent(this.OnError, ex);
         await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true, cause: ex).ConfigureAwait(false);

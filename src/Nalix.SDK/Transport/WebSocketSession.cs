@@ -277,7 +277,7 @@ public class WebSocketSession : TransportSession
             // runtimes (Blazor WASM). The async loop yields correctly via
             // ConfigureAwait(false) on both desktop and WASM.
             _loopTask = _reader.ReceiveLoopAsync(_loopCts.Token);
-            this.StartKeepAliveIfEnabled();
+            this.KeepAlive.StartIfEnabled();
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
@@ -400,7 +400,7 @@ public class WebSocketSession : TransportSession
         if (socket is not null)
         {
             socket.Dispose();
-            this.StopKeepAlive();
+            this.KeepAlive.Stop();
 
             // Keep the transport's reason (for example the server's close status) so in-flight requests can see why.
             NetworkException disconnectEx = cause is null
@@ -515,7 +515,7 @@ public class WebSocketSession : TransportSession
         }
 
         this.MarkIntentionalDisconnect();
-        this.StopKeepAlive();
+        this.KeepAlive.Stop();
 
         await _connectionLock.WaitAsync().ConfigureAwait(false);
         try
@@ -539,14 +539,14 @@ public class WebSocketSession : TransportSession
         // Disposal is an application decision: the OnDisconnected raised below must not
         // start an auto-reconnect loop against a disposed session.
         this.MarkIntentionalDisconnect();
-        this.StopKeepAlive();
+        this.KeepAlive.Stop();
         _ = this.DisconnectInternalAsync();
         _sender.Dispose();
         _reader.Dispose();
     }
 
     /// <inheritdoc/>
-    private protected override async Task FaultFromKeepAliveAsync(Exception ex)
+    internal override async Task FaultFromKeepAliveAsync(Exception ex)
     {
         this.DispatchEvent(this.OnError, ex);
         await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true, cause: ex).ConfigureAwait(false);
