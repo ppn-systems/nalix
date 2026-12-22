@@ -434,6 +434,13 @@ public class ConfigurationGenerator : IIncrementalGenerator
             return false;
         }
 
+        // Only a public property with a public setter is bound, as NALIX024 tells the user: a property kept out of
+        // reach of callers must not be read from the file or written into it.
+        if (p.DeclaredAccessibility != Accessibility.Public || p.SetMethod.DeclaredAccessibility != Accessibility.Public)
+        {
+            return false;
+        }
+
         if (p.GetAttributes().Any(a => a.AttributeClass?.Name == KnownNames.ConfiguredIgnoreAttribute))
         {
             return false;
