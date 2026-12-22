@@ -40,6 +40,7 @@ public sealed partial class Connection :
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
     IPooledConnectContextPool,
+    IPooledEventArgsOwner,
     TimingWheel.ITimeoutTrackedConnection,
     ICloseSignaledConnection
 {
@@ -654,7 +655,7 @@ public sealed partial class Connection :
         return arg_global;
     }
 
-    internal void ReturnEventArgs(ConnectionEventArgs args)
+    void IPooledEventArgsOwner.ReturnEventArgs(ConnectionEventArgs args)
     {
         ConnectionBacking? backing = Volatile.Read(ref _backing);
         if (backing != null)

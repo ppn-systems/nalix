@@ -48,6 +48,7 @@ public sealed partial class DatagramConnection :
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
     IPooledConnectContextPool,
+    IPooledEventArgsOwner,
     ICloseSignaledConnection
 {
     #region Fields
@@ -493,7 +494,7 @@ public sealed partial class DatagramConnection :
         return args;
     }
 
-    internal void ReturnEventArgs(ConnectionEventArgs args)
+    void IPooledEventArgsOwner.ReturnEventArgs(ConnectionEventArgs args)
     {
         ConnectionBacking? backing = Volatile.Read(ref _backing);
         if (backing != null)

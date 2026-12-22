@@ -38,6 +38,7 @@ public sealed partial class WebSocketConnection :
     IConnectionErrorTracked,
     IConnectionTrafficMetrics,
     IPooledConnectContextPool,
+    IPooledEventArgsOwner,
     TimingWheel.ITimeoutTrackedConnection,
     ICloseSignaledConnection
 {
@@ -660,7 +661,7 @@ public sealed partial class WebSocketConnection :
         return args;
     }
 
-    internal void ReturnEventArgs(ConnectionEventArgs args)
+    void IPooledEventArgsOwner.ReturnEventArgs(ConnectionEventArgs args)
     {
         ConnectionBacking? backing = Volatile.Read(ref _backing);
         if (backing != null)
