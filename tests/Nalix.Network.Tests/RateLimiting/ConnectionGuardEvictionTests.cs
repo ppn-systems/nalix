@@ -25,6 +25,7 @@ using Nalix.Environment.Time;
 using Nalix.Framework.Identifiers;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Network.Connections;
+using Nalix.Network.Internal.Security;
 using Nalix.Network.Internal.Time;
 using Nalix.Network.Internal.Transport;
 using Nalix.Network.Options;
@@ -107,17 +108,18 @@ public sealed class ConnectionGuardEvictionTests : IDisposable
             guard.Release(ep);
         }
 
-        FieldInfo subnetV4Field = typeof(ConnectionGuard).GetField("_subnetMapV4", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        FieldInfo subnetV6Field = typeof(ConnectionGuard).GetField("_subnetMapV6", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        System.Collections.ICollection subnetMapV4 = (System.Collections.ICollection) subnetV4Field.GetValue(guard)!;
-        System.Collections.ICollection subnetMapV6 = (System.Collections.ICollection) subnetV6Field.GetValue(guard)!;
+        object subnetQuota = typeof(ConnectionGuard).GetField("_subnetQuota", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(guard)!;
+        FieldInfo subnetV4Field = typeof(SubnetQuotaTracker).GetField("_mapV4", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        FieldInfo subnetV6Field = typeof(SubnetQuotaTracker).GetField("_mapV6", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        System.Collections.ICollection subnetMapV4 = (System.Collections.ICollection) subnetV4Field.GetValue(subnetQuota)!;
+        System.Collections.ICollection subnetMapV6 = (System.Collections.ICollection) subnetV6Field.GetValue(subnetQuota)!;
 
         subnetMapV4.Count.Should().Be(5);
 
         // Adding a 6th distinct /24 subnet when the previous 5 are idle should evict one idle subnet entry
         IPEndPoint sixthEp = new(new IPAddress([198, 99, 1, 1]), 1234);
         guard.TryAccept(sixthEp).Should().BeTrue();
-        subnetMapV4.Count.Should().BeLessThanOrEqualTo(5, "_subnetMapV4 must evict idle subnet entries when reaching MaxTrackedEndpoints");
+        subnetMapV4.Count.Should().BeLessThanOrEqualTo(5, "the IPv4 subnet map must evict idle subnet entries when reaching MaxTrackedEndpoints");
 
         // Also add an IPv6 entry
         IPEndPoint v6Ep = new(IPAddress.Parse("2606:4700:4700::1111"), 1234);
@@ -126,8 +128,8 @@ public sealed class ConnectionGuardEvictionTests : IDisposable
 
         guard.Dispose();
 
-        subnetMapV4.Count.Should().Be(0, "Dispose() must clear _subnetMapV4");
-        subnetMapV6.Count.Should().Be(0, "Dispose() must clear _subnetMapV6");
+        subnetMapV4.Count.Should().Be(0, "Dispose() must clear the IPv4 subnet map");
+        subnetMapV6.Count.Should().Be(0, "Dispose() must clear the IPv6 subnet map");
     }
 
     [Fact]

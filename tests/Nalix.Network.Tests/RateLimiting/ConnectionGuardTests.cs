@@ -7,6 +7,7 @@ using System.Net;
 using System.Reflection;
 using FluentAssertions;
 using Nalix.Abstractions.Networking;
+using Nalix.Network.Internal.Security;
 using Nalix.Network.Options;
 using Nalix.Network.RateLimiting;
 using Nalix.Network.Tests.TestSupport;
@@ -493,18 +494,18 @@ public sealed class ConnectionGuardTests
         System.IO.File.SetLastWriteTimeUtc(proxiesPath, DateTime.UtcNow.AddHours(-1));
         System.IO.File.WriteAllLines(blacklistPath, new[] { "203.0.113.9" });
 
-        MethodInfo checkFileChanges = typeof(ConnectionGuard).GetMethod("CHECK_FILE_CHANGES", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        FieldInfo reloaderField = typeof(ConnectionGuard).GetField("_accessListReloader", BindingFlags.Instance | BindingFlags.NonPublic)!;
         IPEndPoint endpoint = new(IPAddress.Parse("203.0.113.9"), 80);
 
         try
         {
             using ConnectionGuard guard = new(new ConnectionQuotaOptions { MaxConnectionsPerIpAddress = 10 });
-            _ = checkFileChanges.Invoke(guard, null);
+            ((AccessListReloader)reloaderField.GetValue(guard)!).CheckFileChanges();
             guard.TryAccept(endpoint).Should().BeFalse();
 
             // Removing the blacklist file unblocks the address on the next check, though no file got a newer write time.
             System.IO.File.Delete(blacklistPath);
-            _ = checkFileChanges.Invoke(guard, null);
+            ((AccessListReloader)reloaderField.GetValue(guard)!).CheckFileChanges();
 
             guard.TryAccept(endpoint).Should().BeTrue();
         }
@@ -871,18 +872,19 @@ public sealed class ConnectionGuardTests
         using ConnectionGuard guard = new(options);
 
         // Access internal field _ewmaConnectionRate to simulate rate changes
-        System.Reflection.FieldInfo? ewmaField = typeof(ConnectionGuard).GetField("_ewmaConnectionRate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        object rateMeter = typeof(ConnectionGuard).GetField("_rateMeter", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(guard)!;
+        System.Reflection.FieldInfo? ewmaField = typeof(ConnectionRateMeter).GetField("_ewmaConnectionRate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         
         // Test Min
-        ewmaField!.SetValue(guard, 5.0);
+        ewmaField!.SetValue(rateMeter, 5.0);
         guard.CurrentDifficulty.Should().Be(12);
 
         // Test Max
-        ewmaField.SetValue(guard, 150.0);
+        ewmaField.SetValue(rateMeter, 150.0);
         guard.CurrentDifficulty.Should().Be(24);
 
         // Test Scaling (Midpoint)
-        ewmaField.SetValue(guard, 55.0); // (55-10)/90 = 45/90 = 0.5. diff = 12 + 0.5*12 = 18
+        ewmaField.SetValue(rateMeter, 55.0); // (55-10)/90 = 45/90 = 0.5. diff = 12 + 0.5*12 = 18
         guard.CurrentDifficulty.Should().Be(18);
     }
 
@@ -897,8 +899,9 @@ public sealed class ConnectionGuardTests
         };
         using ConnectionGuard guard = new(options);
 
-        System.Reflection.FieldInfo? ewmaField = typeof(ConnectionGuard).GetField("_ewmaConnectionRate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        ewmaField!.SetValue(guard, 200.0); // Rate is high, but adaptive is disabled
+        object rateMeter = typeof(ConnectionGuard).GetField("_rateMeter", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(guard)!;
+        System.Reflection.FieldInfo? ewmaField = typeof(ConnectionRateMeter).GetField("_ewmaConnectionRate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        ewmaField!.SetValue(rateMeter, 200.0); // Rate is high, but adaptive is disabled
 
         guard.CurrentDifficulty.Should().Be(15);
     }

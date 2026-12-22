@@ -8,14 +8,11 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Diagnostics;
-using Nalix.Abstractions.Exceptions;
-using Nalix.Environment.Configuration;
 using Nalix.Environment.Time;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Options;
 using Nalix.Framework.Tasks;
 using Nalix.Network.Internal.Transport;
-using Nalix.Network.Options;
 
 namespace Nalix.Network.RateLimiting;
 
@@ -78,7 +75,7 @@ public sealed partial class ConnectionGuard
             interval: TimeSpan.FromSeconds(1),
             work: _ =>
             {
-                this.UPDATE_EWMA_SHARED();
+                _rateMeter.Update(ref _totalConnectionAttempts);
                 return ValueTask.CompletedTask;
             },
             options: new RecurringOptions
@@ -186,58 +183,7 @@ public sealed partial class ConnectionGuard
                 }
             }
 
-            long subnetCutoffTicks = Clock.NowUtc().Ticks - _windowTicks;
-            int subnetRemoved = 0;
-
-            foreach (KeyValuePair<uint, SubnetLimitEntry> kvp in _subnetMapV4)
-            {
-                if (SHOULD_REMOVE_SUBNET_ENTRY(kvp.Value, subnetCutoffTicks))
-                {
-                    bool lockTaken = false;
-                    try
-                    {
-                        kvp.Value.SpinLock.Enter(ref lockTaken);
-                        if (SHOULD_REMOVE_SUBNET_ENTRY(kvp.Value, subnetCutoffTicks))
-                        {
-                            kvp.Value.IsRemoved = true;
-                            _ = _subnetMapV4.TryRemove(kvp.Key, out _);
-                            subnetRemoved++;
-                        }
-                    }
-                    finally
-                    {
-                        if (lockTaken)
-                        {
-                            kvp.Value.SpinLock.Exit();
-                        }
-                    }
-                }
-            }
-
-            foreach (KeyValuePair<long, SubnetLimitEntry> kvp in _subnetMapV6)
-            {
-                if (SHOULD_REMOVE_SUBNET_ENTRY(kvp.Value, subnetCutoffTicks))
-                {
-                    bool lockTaken = false;
-                    try
-                    {
-                        kvp.Value.SpinLock.Enter(ref lockTaken);
-                        if (SHOULD_REMOVE_SUBNET_ENTRY(kvp.Value, subnetCutoffTicks))
-                        {
-                            kvp.Value.IsRemoved = true;
-                            _ = _subnetMapV6.TryRemove(kvp.Key, out _);
-                            subnetRemoved++;
-                        }
-                    }
-                    finally
-                    {
-                        if (lockTaken)
-                        {
-                            kvp.Value.SpinLock.Exit();
-                        }
-                    }
-                }
-            }
+            int subnetRemoved = _subnetQuota.RemoveIdle(Clock.NowUtc().Ticks);
 
             _ = Interlocked.Add(ref _totalCleanedEntries, removed);
 
@@ -329,130 +275,5 @@ public sealed partial class ConnectionGuard
         return info.CurrentConnections <= 0 && info.LastConnectionTime < cutoff;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool SHOULD_REMOVE_SUBNET_ENTRY(SubnetLimitEntry entry, long cutoffTicks) => entry.CurrentConnections <= 0 && Volatile.Read(ref entry.LastSeenAtTicks) < cutoffTicks;
-
     #endregion Cleanup
-
-    #region Hot Reload
-
-    // Last-write time of each list file as of the last reload; DateTime.MinValue while the file does not exist.
-    private DateTime _blacklistStamp = DateTime.MinValue;
-    private DateTime _proxiesStamp = DateTime.MinValue;
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void INITIALIZE_HOT_RELOAD()
-    {
-        TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
-
-        _hotReloadJob = InstanceManager.Instance.GetOrCreateInstance<TaskManager>().ScheduleRecurring(
-            name: TaskNaming.Recurring.CleanupJobId(RecurringName + ".reload", this.GetHashCode()),
-            interval: TimeSpan.FromSeconds(60),
-            work: _ =>
-            {
-                this.CHECK_FILE_CHANGES();
-                return ValueTask.CompletedTask;
-            },
-            options: new RecurringOptions
-            {
-                NonReentrant = true,
-                Tag = TaskNaming.Tags.Service,
-                Jitter = TimeSpan.FromSeconds(5)
-            }
-        );
-
-        try
-        {
-            _configWatcher = new System.IO.FileSystemWatcher(Environment.IO.Directories.ConfigurationDirectory)
-            {
-                NotifyFilter = System.IO.NotifyFilters.LastWrite | System.IO.NotifyFilters.FileName,
-                Filter = "*.txt",
-                EnableRaisingEvents = true
-            };
-            _configWatcher.Changed += this.OnFileChanged;
-            _configWatcher.Created += this.OnFileChanged;
-            _configWatcher.Deleted += this.OnFileChanged;
-            _configWatcher.Renamed += this.OnFileChanged;
-        }
-        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-        {
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.ConnectionGuard:Internal", "watcher-init-failed relying-on-polling=true", ex));
-            }
-        }
-    }
-
-    private void OnFileChanged(object sender, System.IO.FileSystemEventArgs e)
-    {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            return;
-        }
-
-        if (e.Name != null && (
-            e.Name.Equals(ConfigurationManager.Instance.Get<ConnectionBlacklistStoreOptions>().StoreFileName, StringComparison.OrdinalIgnoreCase) ||
-            e.Name.Equals(ConfigurationManager.Instance.Get<TrustedProxyOptions>().StoreFileName, StringComparison.OrdinalIgnoreCase)))
-        {
-            if (Interlocked.CompareExchange(ref _reloadPending, 1, 0) == 0)
-            {
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(300).ConfigureAwait(false);
-                    try
-                    {
-                        this.CHECK_FILE_CHANGES();
-                    }
-                    catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                    {
-                        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
-                        {
-                            DiagnosticsEvents.Write(DiagnosticsEvents.Internal.LoopFaulted, new DiagnosticLog("NW.ConnectionGuard:OnFileChanged", "hot-reload-failed", ex));
-                        }
-                    }
-                    finally
-                    {
-                        _ = Interlocked.Exchange(ref _reloadPending, 0);
-                    }
-                });
-            }
-        }
-    }
-
-    private void CHECK_FILE_CHANGES()
-    {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            return;
-        }
-
-        try
-        {
-            string blacklistPath = System.IO.Path.Combine(Environment.IO.Directories.ConfigurationDirectory, ConfigurationManager.Instance.Get<ConnectionBlacklistStoreOptions>().StoreFileName);
-            string proxiesPath = System.IO.Path.Combine(Environment.IO.Directories.ConfigurationDirectory, ConfigurationManager.Instance.Get<TrustedProxyOptions>().StoreFileName);
-
-            // Reload on any change to either file, not only on a newer write: deleting the blacklist, or replacing
-            // it with a file whose write time is older, must take effect too.
-            if (STAMP_OF(blacklistPath) != _blacklistStamp || STAMP_OF(proxiesPath) != _proxiesStamp)
-            {
-                _accessList.Reload();
-
-                // Read after the reload, which recreates a missing file, so that recreation is not seen as a change.
-                _blacklistStamp = STAMP_OF(blacklistPath);
-                _proxiesStamp = STAMP_OF(proxiesPath);
-            }
-        }
-        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-        {
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.LoopFaulted, new DiagnosticLog("NW.ConnectionGuard:Internal", "hot-reload-check-failed", ex));
-            }
-        }
-    }
-
-    private static DateTime STAMP_OF(string path)
-        => System.IO.File.Exists(path) ? System.IO.File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
-
-    #endregion Hot Reload
 }
