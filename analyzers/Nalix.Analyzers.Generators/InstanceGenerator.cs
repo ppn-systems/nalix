@@ -130,22 +130,28 @@ public sealed class InstanceGenerator : IIncrementalGenerator
                 classFullName, null, generatedNamespace,
                 Diagnostic.Create(GeneratorDiagnosticDescriptors.NoAccessibleConstructor, symbol.Locations.FirstOrDefault() ?? Location.None, symbol.Name));
         }
-        IEnumerable<IGrouping<int, IMethodSymbol>> ctorsByArity = ctors.GroupBy(static c => c.Parameters.Length);
-        foreach (IGrouping<int, IMethodSymbol> group in ctorsByArity)
+        // The activator picks a constructor by the arguments it is given, and a ConfigurationLoader parameter takes
+        // none (it is resolved from ConfigurationManager), so constructors are compared on their other parameters.
+        // The parameterless constructor is the activator's fallback and is not compared.
+        IEnumerable<IGrouping<int, List<ITypeSymbol>>> ctorsByArgumentCount = ctors
+            .Where(static c => c.Parameters.Length > 0)
+            .Select(static c => c.Parameters.Select(static p => p.Type).Where(static t => t.IsValueType || !INHERITS_FROM_CONFIGURATION_LOADER(t)).ToList())
+            .GroupBy(static args => args.Count);
+        foreach (IGrouping<int, List<ITypeSymbol>> group in ctorsByArgumentCount)
         {
-            List<IMethodSymbol> groupCtors = [.. group];
+            List<List<ITypeSymbol>> groupCtors = [.. group];
             if (groupCtors.Count > 1)
             {
                 for (int i = 0; i < groupCtors.Count; i++)
                 {
                     for (int j = i + 1; j < groupCtors.Count; j++)
                     {
-                        IMethodSymbol c1 = groupCtors[i];
-                        IMethodSymbol c2 = groupCtors[j];
+                        List<ITypeSymbol> c1 = groupCtors[i];
+                        List<ITypeSymbol> c2 = groupCtors[j];
                         bool isDisjoint = false;
-                        for (int p = 0; p < c1.Parameters.Length; p++)
+                        for (int p = 0; p < c1.Count; p++)
                         {
-                            if (ARE_TYPES_DISJOINT(c1.Parameters[p].Type, c2.Parameters[p].Type, context.SemanticModel.Compilation))
+                            if (ARE_TYPES_DISJOINT(c1[p], c2[p], context.SemanticModel.Compilation))
                             {
                                 isDisjoint = true;
                                 break;
