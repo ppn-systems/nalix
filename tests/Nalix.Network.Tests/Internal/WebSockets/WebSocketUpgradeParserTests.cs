@@ -434,6 +434,124 @@ public sealed class WebSocketUpgradeParserTests
         Assert.False(result.IsValid);
     }
 
+    [Theory]
+    [InlineData("GET")]
+    [InlineData(" /ws/ HTTP/1.1")]
+    [InlineData("G@T /ws/ HTTP/1.1")]
+    [InlineData("GET /ws/")]
+    [InlineData("GET  HTTP/1.1")]
+    [InlineData("GET ?room=1 HTTP/1.1")]
+    [InlineData("GET /w\u007Fs/ HTTP/1.1")]
+    [InlineData("GET /w\u00E9s/ HTTP/1.1")]
+    [InlineData("GET /w\ts/ HTTP/1.1")]
+    public void Parse_WithInvalidRequestLine_ReturnsOnlyMalformedAndConsumedBytes(string requestLine)
+    {
+        byte[] request = Encoding.Latin1.GetBytes(requestLine + "\r\nHost: example.com\r\n\r\nextra");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.True(result.IsMalformed);
+        Assert.False(result.IsValid);
+        Assert.Equal(request.Length - "extra".Length, result.BytesConsumed);
+        Assert.True(result.HttpMethod.IsEmpty);
+        Assert.True(result.Path.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData("Host:\r\n")]
+    [InlineData("Host: example.com\r\nSec-WebSocket-Key: \r\n")]
+    [InlineData("Host: example.com\r\nCF-Connecting-IP: \r\n")]
+    [InlineData("Host: example.com\r\nX-Real-IP: \r\n")]
+    [InlineData("Host: example.com\r\nX-Forwarded-For: \r\n")]
+    [InlineData("Host: example.com\r\nContent-Length: \r\n")]
+    [InlineData("Host: example.com\r\nContent-Length: 1x\r\n")]
+    [InlineData("Host: example.com\r\nContent-Length: 2147483648\r\n")]
+    [InlineData("Host: example.com\r\nX-Other: a\u0001b\r\n")]
+    [InlineData("Host: example.com\r\nX-Other: a\u007Fb\r\n")]
+    [InlineData("Host: example.com\r\n: value\r\n")]
+    public void Parse_WithInvalidHeaderValue_ReturnsMalformed(string headers)
+    {
+        byte[] request = Encoding.ASCII.GetBytes("POST /webhook HTTP/1.1\r\n" + headers + "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.True(result.IsMalformed);
+        Assert.False(result.IsValid);
+    }
+
+    [Theory]
+    [InlineData("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")]
+    [InlineData("Content-Type: text/plain\r\nContent-Type: text/plain\r\n")]
+    [InlineData("Authorization: Bearer a\r\nAuthorization: Bearer b\r\n")]
+    [InlineData("Origin:\r\nOrigin: https://a.com\r\n")]
+    [InlineData("Content-Type:\r\nContent-Type: text/plain\r\n")]
+    [InlineData("Authorization:\r\nAuthorization: Bearer b\r\n")]
+    public void Parse_WithRepeatedSingletonHeader_ReturnsMalformed(string headers)
+    {
+        byte[] request = Encoding.ASCII.GetBytes("GET /webhook HTTP/1.1\r\nHost: example.com\r\n" + headers + "\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.True(result.IsMalformed);
+    }
+
+    [Fact]
+    public void Parse_WithEmptyOptionalHeadersAndLongestHeaderKey_IsNotMalformed()
+    {
+        string longestKey = new('X', 128);
+        byte[] request = Encoding.ASCII.GetBytes(
+            $"GET /webhook HTTP/1.1\r\nHost: example.com\r\nOrigin:\r\nContent-Type:\r\nAuthorization:\r\n{longestKey}: value\r\n\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.True(result.IsHeaderComplete);
+        Assert.False(result.IsMalformed);
+    }
+
+    [Theory]
+    [InlineData("Upgrade: websocket\r\n")]
+    [InlineData("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")]
+    public void Parse_PostWithBodyAndUpgradeField_ReturnsMalformed(string header)
+    {
+        byte[] request = Encoding.ASCII.GetBytes(
+            "POST /ws/ HTTP/1.1\r\nHost: example.com\r\n" + header + "Content-Length: 5\r\n\r\nhello");
+
+        Assert.True(WebSocketUpgradeParser.Parse(request).IsMalformed);
+    }
+
+    [Theory]
+    [InlineData("GET /ws/ HTTP/1.0")]
+    [InlineData("POST /ws/ HTTP/1.1")]
+    [InlineData("get /ws/ HTTP/1.1")]
+    public void Parse_UpgradeWithOtherMethodOrHttp10_IsWellFormedButNotValid(string requestLine)
+    {
+        byte[] request = Encoding.ASCII.GetBytes(
+            requestLine + "\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+            "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(request);
+
+        Assert.False(result.IsMalformed);
+        Assert.False(result.IsValid);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("GET /ws/ HTTP/1.1\r\nHost: example.com\r\n")]
+    [InlineData("GET /ws/ HTTP/1.1\nHost: example.com\n\n")]
+    public void Parse_WithoutEndOfHeaders_ReportsIncompleteInsteadOfMalformed(string partial)
+    {
+        WebSocketUpgradeResult result = WebSocketUpgradeParser.Parse(Encoding.ASCII.GetBytes(partial));
+
+        Assert.False(result.IsHeaderComplete);
+        Assert.False(result.IsMalformed);
+        Assert.False(result.IsValid);
+        Assert.Equal(0, result.BytesConsumed);
+    }
+
     [Fact]
     public void FormatHttpResponseHeader_WithCrlfInContentType_SanitizesToPreventResponseSplitting()
     {
