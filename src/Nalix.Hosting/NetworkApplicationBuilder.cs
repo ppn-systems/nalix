@@ -9,11 +9,9 @@ using Microsoft.Extensions.Logging;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Injection;
 using Nalix.Abstractions.Networking;
-using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.DataFrames;
-using Nalix.Codec.Security.Datagram;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Configuration.Binding;
 using Nalix.Environment.Memory;
@@ -22,9 +20,6 @@ using Nalix.Framework.Memory.Buffers;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Hosting.Internal;
 using Nalix.Network.Connections;
-using Nalix.Network.Listeners.Datagram;
-using Nalix.Network.Listeners.Web;
-using Nalix.Network.Options;
 using Nalix.Network.RateLimiting;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Handlers;
@@ -276,8 +271,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
             dispatch => builder.Factory is not null
                 ? builder.Factory(dispatch)
                 : this.CreateProtocol<TProtocol>(dispatch),
-            Port: null,
-            BindingBuilder: builder));
+            builder));
 
         return builder;
     }
@@ -312,7 +306,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
     public INetworkApplicationBuilder AddListener(Func<IListener> factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
-        _state.CustomListeners.Add(factory);
+        _state.CustomListeners.Add(new CustomListenerRegistration(factory));
         return this;
     }
 
@@ -328,9 +322,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
             dispatch => builder.Factory is not null
                 ? builder.Factory(dispatch)
                 : this.CreateProtocol<TProtocol>(dispatch),
-            Port: null,
-            Path: null,
-            BindingBuilder: builder));
+            builder));
 
         return builder;
     }
@@ -354,112 +346,9 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
 
         List<Func<IPacketDispatch, ListenerBinding>> serverFactories = [];
 
-        foreach (TcpProtocolBinding registration in _state.TcpBindings)
+        foreach (IListenerRegistration registration in _state.ListenerRegistrations)
         {
-            serverFactories.Add(dispatch =>
-            {
-                IConnectionHub hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>()
-                    ?? throw new InvalidOperationException("IConnectionHub is not registered. Call UseConnectionHub or ensure Build() is invoked.");
-
-                IConnectionGuard guard = InstanceManager.Instance.GetExistingInstance<IConnectionGuard>()
-                    ?? throw new InvalidOperationException("IConnectionGuard is not registered.");
-
-                return BindProtocol(registration.Factory(dispatch), registration.ProtocolType, NetworkTransport.TCP, protocol =>
-                {
-                    ushort? port = registration.Port;
-
-                    if (registration.BindingBuilder is ProtocolBindingBuilder tcpBuilder)
-                    {
-                        port = tcpBuilder.Port ?? port;
-                    }
-
-                    return port.HasValue
-                        ? new TcpServerListener(port.Value, protocol, hub, guard)
-                        : new TcpServerListener(protocol, hub, guard);
-                });
-            });
-        }
-
-        foreach (WebSocketProtocolBinding registration in _state.WebSocketBindings)
-        {
-            serverFactories.Add(dispatch =>
-            {
-                IConnectionHub hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>()
-                    ?? throw new InvalidOperationException("IConnectionHub is not registered. Call UseConnectionHub or ensure Build() is invoked.");
-
-                IConnectionGuard guard = InstanceManager.Instance.GetExistingInstance<IConnectionGuard>()
-                    ?? throw new InvalidOperationException("IConnectionGuard is not registered.");
-
-                return BindProtocol(registration.Factory(dispatch), registration.ProtocolType, NetworkTransport.WEBSOCKET, protocol =>
-                {
-                    ushort? port = registration.Port;
-                    string? path = registration.Path;
-                    WebSocketBindingBuilder? wsBuilder = registration.BindingBuilder as WebSocketBindingBuilder;
-
-                    if (wsBuilder is not null)
-                    {
-                        port = wsBuilder.Port ?? port;
-                        path = wsBuilder.Path ?? path;
-                    }
-
-                    WebSocketServerListener listener;
-                    if (port.HasValue || path is not null)
-                    {
-                        NetworkWebSocketOptions wsOpt = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
-                        listener = new(port ?? wsOpt.Port, path ?? wsOpt.Path, protocol, hub, guard);
-                    }
-                    else
-                    {
-                        listener = new(protocol, hub, guard);
-                    }
-
-                    if (wsBuilder is not null)
-                    {
-                        for (int i = 0; i < wsBuilder.HttpRoutes.Count; i++)
-                        {
-                            HttpRouteRegistration route = wsBuilder.HttpRoutes[i];
-                            if (route.Method == HttpMethodType.Post)
-                            {
-                                listener.MapPost(route.Path, route.Handler);
-                            }
-                            else
-                            {
-                                listener.MapGet(route.Path, route.Handler);
-                            }
-                        }
-                    }
-
-                    return listener;
-                });
-            });
-        }
-
-        foreach (DatagramProtocolBinding registration in _state.DatagramBindings)
-        {
-            serverFactories.Add(dispatch =>
-            {
-                IConnectionHub hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>()
-                    ?? throw new InvalidOperationException("IConnectionHub is not registered. Call UseConnectionHub or ensure Build() is invoked.");
-
-                IConnectionGuard guard = InstanceManager.Instance.GetExistingInstance<IConnectionGuard>()
-                    ?? throw new InvalidOperationException("IConnectionGuard is not registered.");
-
-                return BindProtocol(registration.Factory(dispatch), registration.ProtocolType, NetworkTransport.DATAGRAM, protocol =>
-                {
-                    DatagramListener listener = new(
-                        registration.BindingBuilder.Port ?? 0, protocol, hub, ChaCha20Poly1305DatagramProtectionFactory.Instance, guard);
-
-                    // The ticket handler finds the listener through the instance manager.
-                    InstanceManager.Instance.Register<IDatagramTicketIssuer>(listener);
-
-                    return listener;
-                });
-            });
-        }
-
-        foreach (Func<IListener> factory in _state.CustomListeners)
-        {
-            serverFactories.Add(_ => new ListenerBinding(factory(), protocol: null, protocolType: null, transport: null));
+            serverFactories.Add(registration.CreateListener);
         }
 
         return new NetworkApplication(_state.Logger, PrepareCallbacks, DispatchFactory, serverFactories);
@@ -541,24 +430,6 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
 
         // 3. Fallback to parameterless (or let the source-generator activator handle/throw)
         return (IProtocol)InstanceManager.Instance.CreateInstance(protocolType);
-    }
-
-    /// <summary>
-    /// Creates the listener for a freshly created protocol. The protocol is not yet in the application's list, so
-    /// when the listener cannot be created (for example, invalid socket options) it is disposed here instead of leaking.
-    /// </summary>
-    private static ListenerBinding BindProtocol(
-        IProtocol protocol, Type protocolType, NetworkTransport transport, Func<IProtocol, IListener> createListener)
-    {
-        try
-        {
-            return new ListenerBinding(createListener(protocol), protocol, protocolType, transport);
-        }
-        catch
-        {
-            protocol.Dispose();
-            throw;
-        }
     }
 
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2072",

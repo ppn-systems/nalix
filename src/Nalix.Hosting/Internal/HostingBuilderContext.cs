@@ -49,9 +49,16 @@ internal sealed class HostingBuilderContext
     public List<DatagramProtocolBinding> DatagramBindings { get; } = [];
 
     /// <summary>
-    /// Gets the factories of listeners added with <see cref="INetworkApplicationBuilder.AddListener"/>.
+    /// Gets the listeners added with <see cref="INetworkApplicationBuilder.AddListener"/>.
     /// </summary>
-    public List<Func<IListener>> CustomListeners { get; } = [];
+    public List<CustomListenerRegistration> CustomListeners { get; } = [];
+
+    /// <summary>
+    /// Gets every configured listener in the order the host activates them: by transport, whatever the order of the
+    /// <c>Map*</c> calls, and listeners added with <see cref="INetworkApplicationBuilder.AddListener"/> last.
+    /// </summary>
+    public IReadOnlyList<IListenerRegistration> ListenerRegistrations
+        => [.. this.TcpBindings, .. this.WebSocketBindings, .. this.DatagramBindings, .. this.CustomListeners];
 
     /// <summary>
     /// Gets the configuration delegates applied to
@@ -211,57 +218,3 @@ internal sealed class HandlerDescriptor(
 
     public Func<object> Factory { get; } = factory;
 }
-
-
-
-/// <summary>
-/// Represents a binding between a TCP transport and a protocol implementation.
-/// </summary>
-/// <param name="ProtocolType">
-/// The protocol runtime type.
-/// </param>
-/// <param name="Factory">
-/// A factory delegate that creates the protocol using an
-/// <see cref="IPacketDispatch"/> instance.
-/// </param>
-/// <param name="Port">
-/// Optional explicit port to listen on. If null, the default configured port is used.
-/// </param>
-/// <param name="BindingBuilder">
-/// Optional mutable builder populated by <c>ListenTcp</c> fluent API.
-/// When present, <see cref="Port"/> is resolved from this builder at build time.
-/// </param>
-internal sealed record TcpProtocolBinding(
-    Type ProtocolType,
-    Func<IPacketDispatch, IProtocol> Factory,
-    ushort? Port = null,
-    object? BindingBuilder = null);
-
-/// <summary>
-/// Represents a binding between a protocol type and its creation factory for WebSocket.
-/// </summary>
-/// <param name="ProtocolType">The type of the protocol.</param>
-/// <param name="Factory">The factory used to create the protocol instance.</param>
-/// <param name="Port">The optional port to listen on.</param>
-/// <param name="Path">The optional HTTP path prefix to listen on.</param>
-/// <param name="BindingBuilder">
-/// Optional mutable builder populated by <c>ListenWebSocket</c> fluent API.
-/// When present, <see cref="Port"/> and <see cref="Path"/> are resolved from this builder at build time.
-/// </param>
-internal sealed record WebSocketProtocolBinding(
-    Type ProtocolType,
-    Func<IPacketDispatch, IProtocol> Factory,
-    ushort? Port = null,
-    string? Path = null,
-    object? BindingBuilder = null);
-
-/// <summary>
-/// A datagram (NDP) protocol binding: the protocol and the builder that holds its port and factory.
-/// </summary>
-/// <param name="ProtocolType">The protocol type.</param>
-/// <param name="Factory">Creates the protocol for a dispatch.</param>
-/// <param name="BindingBuilder">The fluent builder with the configured port.</param>
-internal sealed record DatagramProtocolBinding(
-    Type ProtocolType,
-    Func<IPacketDispatch, IProtocol> Factory,
-    ProtocolBindingBuilder BindingBuilder);
