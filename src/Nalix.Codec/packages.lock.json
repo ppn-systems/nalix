@@ -20,7 +20,7 @@
       "nalix.environment": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.2, )"
+          "Nalix.Abstractions": "[14.4.5, )"
         }
       }
     },
@@ -45,7 +45,7 @@
       "nalix.environment": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.2, )"
+          "Nalix.Abstractions": "[14.4.5, )"
         }
       }
     },
