@@ -90,6 +90,13 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     /// </summary>
     private readonly System.Threading.Lock _stateMutationLock = new();
 
+    /// <summary>
+    /// The hub this channel subscribed to. Kept so disposal leaves that same hub, even when another one was
+    /// registered (or this one removed) in the meantime.
+    /// </summary>
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "The hub is shared; the channel only subscribes to it.")]
+    private readonly IConnectionHub? _hub;
+
     private int _activeConnections;
     private int _readyConnections;
     private long _totalEvicted;
@@ -217,8 +224,8 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         _stateBuckets = new Node[bucketCount];
         _stateMask = bucketCount - 1;
 
-        InstanceManager.Instance.GetExistingInstance<IConnectionHub>()?
-                       .ConnectionUnregistered += this.OnUnregistered;
+        _hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>();
+        _hub?.ConnectionUnregistered += this.OnUnregistered;
     }
 
     #endregion Constructors
@@ -407,8 +414,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     /// <inheritdoc/>
     public void Dispose()
     {
-        InstanceManager.Instance.GetExistingInstance<IConnectionHub>()?
-                       .ConnectionUnregistered -= this.OnUnregistered;
+        _hub?.ConnectionUnregistered -= this.OnUnregistered;
 
         for (int i = 0; i < _stateBuckets.Length; i++)
         {

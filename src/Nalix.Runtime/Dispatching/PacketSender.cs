@@ -15,6 +15,7 @@ using Nalix.Abstractions.Primitives;
 using Nalix.Codec.Options;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Memory;
+using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Internal.Pipelines;
 
 #if DEBUG
@@ -253,7 +254,7 @@ public sealed class PacketSender : IPacketSender
     /// A datagram session protects every datagram with its own AEAD, so frames sent on it are not encrypted again.
     /// </summary>
     internal static bool NeedsEncryption(IConnection connection, bool requested)
-        => requested && connection.Transport is not IDatagramTransport;
+        => requested && !connection.IsDatagramSession();
 
     private static IConnection.ITransport GetTransport(IConnection connection, PacketMetadata attributes)
     {

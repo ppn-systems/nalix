@@ -12,7 +12,6 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Injection;
 using Nalix.Abstractions.Networking;
-using Nalix.Abstractions.Networking.Datagrams;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Networking.Sessions;
@@ -27,6 +26,7 @@ using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Internal;
 using Nalix.Runtime.Internal.Pipelines;
 using Nalix.Runtime.Internal.RateLimiting;
+using Nalix.Runtime.Internal.Sessions;
 using Nalix.Runtime.Sessions;
 
 namespace Nalix.Runtime.Handlers;
@@ -130,7 +130,7 @@ public static partial class SystemControlHandlers
     /// </summary>
     private static ValueTask HandlePowRequest(IPacketContext<Control> context)
     {
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return default;
@@ -184,23 +184,20 @@ public static partial class SystemControlHandlers
 
     private static ValueTask HandleCipherUpdate(IPacketContext<Control> context, Control packet)
     {
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             return default;
         }
 
         IConnection connection = context.Connection;
-        if (!connection.GetRuntimeState().HandshakeEstablished || !context.EncryptedOnWire)
+        if (!new SecureSession(connection).IsEstablished || !context.EncryptedOnWire)
         {
             connection.Disconnect("CIPHER_UPDATE requires an established, encrypted session.");
             return default;
         }
 
         CipherSuiteType requestedCipher = (CipherSuiteType)packet.Reason;
-        // Only authenticated (AEAD) suites may be negotiated: the plain stream ciphers carry no integrity
-        // protection and the AEAD envelope engine rejects them, so accepting one would only weaken or break the session.
-        if ((ushort)packet.Reason > byte.MaxValue ||
-            requestedCipher is not (CipherSuiteType.Chacha20Poly1305 or CipherSuiteType.Salsa20Poly1305))
+        if ((ushort)packet.Reason > byte.MaxValue || !SecureSession.IsNegotiableCipher(requestedCipher))
         {
             connection.Disconnect("Invalid or disallowed cipher suite requested.");
             return default;
@@ -219,7 +216,7 @@ public static partial class SystemControlHandlers
 
     private static ValueTask HandleSessionRekey(IPacketContext<Control> context, Control packet)
     {
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return default;
@@ -227,7 +224,7 @@ public static partial class SystemControlHandlers
 
         IConnection connection = context.Connection;
 
-        if (!connection.GetRuntimeState().HandshakeEstablished || !context.EncryptedOnWire)
+        if (!new SecureSession(connection).IsEstablished || !context.EncryptedOnWire)
         {
             connection.Disconnect("Cannot perform Rekey before Handshake is established.");
             return default;
@@ -305,18 +302,15 @@ public static partial class SystemControlHandlers
     {
         try
         {
+            // The change and its acknowledgement happen under the send lock, so no other frame goes out between them.
+            SecureSession session = new(connection);
             if (isRekey)
             {
-                // Apply the new secret using HKDF Ratcheting
-                connection.Secret = HandshakeX25519.DeriveRekeySecret(connection.Secret);
-
-                // Reset the sequence counters to prevent overflow
-                connection.Transport.SendSequence.Reset();
-                connection.Transport.ReceiveSequence.Reset();
+                session.Rekey();
             }
             else
             {
-                connection.Algorithm = requestedCipher;
+                session.ChangeCipher(requestedCipher);
             }
 
             BufferLease rawLease;
@@ -483,14 +477,14 @@ public static partial class SystemControlHandlers
 
     private static ValueTask HandlePublicKeyRequest(IPacketContext<Control> context, Control packet)
     {
-        if (context.Connection.Transport is IDatagramTransport)
+        if (context.Connection.IsDatagramSession())
         {
             // Session control runs on the stream connection only, not on datagram sessions.
             return default;
         }
 
         // Key exchange must happen BEFORE handshake.
-        if (context.Connection.GetRuntimeState().HandshakeEstablished)
+        if (new SecureSession(context.Connection).IsEstablished)
         {
             context.Connection.Disconnect("Key exchange requested after handshake was established (State Violation).");
             return default;
