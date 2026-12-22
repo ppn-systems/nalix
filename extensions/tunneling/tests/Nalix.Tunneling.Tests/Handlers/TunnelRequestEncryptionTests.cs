@@ -3,6 +3,7 @@
 
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
+using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
@@ -11,6 +12,7 @@ using Nalix.Codec.Internal;
 using Nalix.Runtime.Dispatching;
 using Nalix.Tunneling.Handlers;
 using Nalix.Tunneling.Tests.TestSupport;
+using NSubstitute;
 
 namespace Nalix.Tunneling.Tests.Handlers;
 
@@ -59,6 +61,15 @@ public sealed class TunnelRequestEncryptionTests
     private static Task RunConnectAsync(ProviderRegistry providers)
     {
         ConsumerHandler handler = new(providers, new TunnelRegistry(), new TunnelSessionRegistry(), new TunnelOptions(), NullLogger.Instance);
-        return handler.HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, new FakeConnection(), new FakePacketSender())).AsTask();
+        return handler.HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, CreateSocketBackedConnection(), new FakePacketSender())).AsTask();
+    }
+
+    // Only a consumer that can hand over its raw socket gets a TUNNEL_REQUEST forwarded to the provider.
+    private static IConnection CreateSocketBackedConnection()
+    {
+        IConnection connection = Substitute.For<IConnection>();
+        IConnection.ISocketTransport transport = Substitute.For<IConnection.ISocketTransport>();
+        _ = connection.Transport.Returns(transport);
+        return connection;
     }
 }

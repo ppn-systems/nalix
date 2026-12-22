@@ -83,7 +83,7 @@ public sealed class ConsumerHandlerTests
         // The dispatcher does not wait for an async handler before the next packet of the same connection, so a
         // second TUNNEL_CONNECT can arrive while the first one still waits for the provider.
         Harness harness = new();
-        FakeConnection consumer = new();
+        IConnection consumer = CreateSocketBackedConnection();
         _ = harness.Providers.TryRegister(3, harness.Provider);
         Task first = StartConnectAsync(harness, consumer);
         await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
@@ -103,7 +103,7 @@ public sealed class ConsumerHandlerTests
     public async Task TunnelConnect_WhenEarlierConnectFailed_AllowsNewConnect()
     {
         Harness harness = new();
-        FakeConnection consumer = new();
+        IConnection consumer = CreateSocketBackedConnection();
         FakePacketSender firstSender = new();
         await CreateHandler(harness).HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, consumer, firstSender));
         _ = harness.Providers.TryRegister(3, harness.Provider);
@@ -120,7 +120,7 @@ public sealed class ConsumerHandlerTests
     {
         Harness harness = new() { Options = { MaxConcurrentTunnels = 1 } };
         _ = harness.Providers.TryRegister(3, harness.Provider);
-        Task first = StartConnectAsync(harness, new FakeConnection());
+        Task first = StartConnectAsync(harness, CreateSocketBackedConnection());
         await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
         FakePacketSender secondSender = new();
 
@@ -169,24 +169,21 @@ public sealed class ConsumerHandlerTests
     }
 
     [Fact]
-    public async Task TunnelConnect_WhenConsumerTransportIsNotSocketBacked_AcksTransportUnsupported()
+    public async Task TunnelConnect_WhenConsumerTransportIsNotSocketBacked_AcksTransportUnsupportedWithoutRequestingProvider()
     {
+        // A consumer that can't hand over its raw socket can never be tunneled, so the provider must not be asked to
+        // open a data connection for it, and the consumer must not wait for (or time out on) the provider's answer.
         Harness harness = new();
         _ = harness.Providers.TryRegister(3, harness.Provider);
-        IConnection providerData = CreateSocketBackedConnection();
         FakePacketSender consumerSender = new();
-        Task pending = CreateHandler(harness).HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, new FakeConnection(), consumerSender)).AsTask();
-        await Wait.UntilAsync(() => harness.Provider.FakeTcp.SentMessages.Count == 1, s_wait);
 
-        TunnelRequest request = DecryptTunnelRequest(harness.Provider);
-        _ = harness.Tunnels.Resolve(TunnelRegistry.ComputeTunnelId(request.Token), providerData);
-        await pending.WaitAsync(s_wait);
+        await CreateHandler(harness).HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, new FakeConnection(), consumerSender)).AsTask().WaitAsync(s_wait);
 
-        providerData.Received().Disconnect(Arg.Any<string?>());
-        Assert.Equal(0, harness.Sessions.Count);
         TunnelConnectAck ack = Assert.IsType<TunnelConnectAck>(Assert.Single(consumerSender.Sent));
         Assert.False(ack.Success);
         Assert.Equal(5, ack.Reason);
+        Assert.Empty(harness.Provider.FakeTcp.SentMessages);
+        Assert.Equal(0, harness.Tunnels.PendingCount);
     }
 
     [Fact]
@@ -218,7 +215,7 @@ public sealed class ConsumerHandlerTests
         _ = harness.Providers.TryRegister(3, provider);
         FakePacketSender consumerSender = new();
 
-        await CreateHandler(harness).HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, new FakeConnection(), consumerSender));
+        await CreateHandler(harness).HandleConnectAsync(new FakePacketContext<TunnelConnect>(new TunnelConnect { ChannelId = 3 }, CreateSocketBackedConnection(), consumerSender));
 
         Assert.Equal(0, harness.Tunnels.PendingCount);
         TunnelConnectAck ack = Assert.IsType<TunnelConnectAck>(Assert.Single(consumerSender.Sent));
