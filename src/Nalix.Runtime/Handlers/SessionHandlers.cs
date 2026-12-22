@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
@@ -15,10 +14,9 @@ using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
-using Nalix.Codec.Security.Hashing;
-using Nalix.Environment.Time;
 using Nalix.Framework.Injection;
 using Nalix.Runtime.Extensions;
+using Nalix.Runtime.Internal.Sessions;
 using Nalix.Runtime.Sessions;
 
 namespace Nalix.Runtime.Handlers;
@@ -31,12 +29,6 @@ public static partial class SessionHandlers
 {
     [Inject]
     private static ISessionService s_sessionService = null!;
-
-    /// <summary>
-    /// Domain-separation label prefixed to the message of the session resume RESPONSE proof.
-    /// Must match <c>ResumeResponseProofLabel</c> in <c>Nalix.SDK.Transport.Extensions.ResumeExtensions</c>.
-    /// </summary>
-    private static ReadOnlySpan<byte> ResumeResponseProofLabel => "nalix.resume.response"u8;
 
     /// <summary>
     /// Handles a session resume request and restores the connection state when the token is valid.
@@ -89,7 +81,7 @@ public static partial class SessionHandlers
         // Invalid proofs must not remove the entry, otherwise an observer could burn a resume token.
         using SessionScope scope = await s_sessionService.ConsumeAsync(
             packet.SessionToken,
-            session => IsResumeProofValid(session, packet.SessionToken, packet.Proof)).ConfigureAwait(false);
+            session => SessionResumeProof.IsRequestValid(session.Snapshot, packet.SessionToken, packet.Proof)).ConfigureAwait(false);
         SessionEntry? session = scope.Value;
         if (session == null)
         {
@@ -129,16 +121,7 @@ public static partial class SessionHandlers
         await SessionSaving.SaveIgnoringFailureAsync(s_sessionService, connection, "RT.SessionHandlers:Resume").ConfigureAwait(false);
 
         ulong newToken = connection.ConnectionId;
-
-        // The response proof is HMAC-Keccak256(Secret, label || NewToken || TimeWindow). The label keeps it apart from
-        // a request proof, so a client's own request proof cannot be reflected back to it as a resume response.
-        ReadOnlySpan<byte> label = ResumeResponseProofLabel;
-        Span<byte> responseMessageBytes = stackalloc byte[ResumeResponseProofLabel.Length + 16];
-        label.CopyTo(responseMessageBytes);
-        BinaryPrimitives.WriteUInt64LittleEndian(responseMessageBytes[label.Length..], newToken);
-        BinaryPrimitives.WriteInt64LittleEndian(responseMessageBytes[(label.Length + 8)..], Clock.UnixSecondsNow() / 30);
-        Span<byte> responseProofBytes = stackalloc byte[32];
-        HmacKeccak256.Compute(session.Snapshot.Secret.AsSpan(), responseMessageBytes, responseProofBytes);
+        Bytes32 responseProof = SessionResumeProof.ComputeResponse(session.Snapshot, newToken);
 
         using PacketScope<SessionResume> lease = PacketFactory<SessionResume>.Acquire();
         SessionResume ack = lease.Value;
@@ -146,7 +129,7 @@ public static partial class SessionHandlers
             stage: SessionResumeStage.RESPONSE,
             sessionToken: newToken,
             reason: ProtocolReason.NONE,
-            proof: new Bytes32(responseProofBytes),
+            proof: responseProof,
             flags: packet.Flags);
 
         // The response proof is a MAC over the new token, so it must not be readable on the wire either.
@@ -242,37 +225,6 @@ public static partial class SessionHandlers
 
     /// <summary>The application state of a still-open original connection at the moment the resume takes it over.</summary>
     private readonly record struct LiveSessionState(PermissionLevel Level, string? UserId, List<KeyValuePair<AttributeKey, object>> Attributes);
-
-    private static bool IsResumeProofValid(SessionEntry session, ulong sessionToken, Bytes32 proof)
-    {
-        // The response is encrypted under the restored session, which needs a negotiated cipher suite.
-        if (session.Snapshot.Secret.IsZero || session.Snapshot.Algorithm == CipherSuiteType.None)
-        {
-            return false;
-        }
-
-        Span<byte> messageBytes = stackalloc byte[16];
-        Span<byte> expectedProofBytes = stackalloc byte[32];
-
-        BinaryPrimitives.WriteUInt64LittleEndian(messageBytes, sessionToken);
-
-        long currentWindow = Clock.UnixSecondsNow() / 30;
-
-        // SEC-16: Validate proof-of-possession (MAC) using the stored session secret and sliding window.
-        // We compute HMAC-Keccak256(Secret, SessionToken || TimeWindow) for t-1, t, t+1.
-        for (long w = currentWindow - 1; w <= currentWindow + 1; w++)
-        {
-            BinaryPrimitives.WriteInt64LittleEndian(messageBytes[8..], w);
-            HmacKeccak256.Compute(session.Snapshot.Secret.AsSpan(), messageBytes, expectedProofBytes);
-
-            if (proof == new Bytes32(expectedProofBytes))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     /// <summary>
     /// Restores the saved session snapshot onto the live connection before acknowledging resume.
