@@ -43,6 +43,9 @@ public static class CipherExtensions
             throw new NotSupportedException("Datagram sessions always use ChaCha20-Poly1305 and do not support dynamic cipher switching.");
         }
 
+        // By design, not a bug: the suite is not checked here. The server alone decides which suites it accepts
+        // (SystemControlHandlers.HandleCipherUpdate) and disconnects a client that asks for any other, so choosing a
+        // supported suite is the caller's responsibility. Do not add a client-side guard that duplicates that rule.
         TransportSession? transport = session as TransportSession;
         ushort seq = transport is not null
             ? transport.NextSequenceId()
