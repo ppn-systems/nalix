@@ -5,16 +5,17 @@ using System;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
+using Nalix.Analyzers.Analyzers.Internal;
 using Nalix.Analyzers.Diagnostics;
 
-namespace Nalix.Analyzers.Analyzers;
+namespace Nalix.Analyzers.Analyzers.Rules;
 
-// NALIX117: byte-wise SequenceEqual on secret-bearing data.
-public sealed partial class NalixUsageAnalyzer
+/// <summary>NALIX117: byte-wise <c>SequenceEqual</c> on secret-bearing data.</summary>
+internal static class SecretComparisonRules
 {
     private const int MaxSecretOperandDepth = 8;
 
-    private static void AnalyzeSecretComparison(OperationAnalysisContext context, IInvocationOperation invocation, PolicySymbols policy)
+    internal static void AnalyzeSecretComparison(OperationAnalysisContext context, IInvocationOperation invocation, PolicySymbols policy)
     {
         IMethodSymbol target = invocation.TargetMethod;
         INamedTypeSymbol? container = target.ContainingType;
@@ -34,7 +35,7 @@ public sealed partial class NalixUsageAnalyzer
 
         if (name is not null)
         {
-            Report(context, DiagnosticDescriptors.NonConstantTimeSecretComparison, invocation.Syntax, name);
+            DiagnosticReporter.Report(context, DiagnosticDescriptors.NonConstantTimeSecretComparison, invocation.Syntax, name);
         }
     }
 

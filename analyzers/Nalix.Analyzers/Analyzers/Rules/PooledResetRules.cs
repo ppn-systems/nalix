@@ -8,22 +8,20 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Nalix.Analyzers.Analyzers.Internal;
 using Nalix.Analyzers.Diagnostics;
 
-namespace Nalix.Analyzers.Analyzers;
+namespace Nalix.Analyzers.Analyzers.Rules;
 
-public sealed partial class NalixUsageAnalyzer
+/// <summary>Rules for <c>ResetForPool()</c>: it calls the base method and resets every mutable member.</summary>
+internal static class PooledResetRules
 {
-    private static void AnalyzeMethodDeclaration(SyntaxNodeAnalysisContext context, SymbolSet symbols)
+    internal static void AnalyzeResetForPool(
+        SyntaxNodeAnalysisContext context,
+        MethodDeclarationSyntax methodDeclaration,
+        IMethodSymbol methodSymbol,
+        SymbolSet symbols)
     {
-        MethodDeclarationSyntax methodDeclaration = (MethodDeclarationSyntax)context.Node;
-        if (context.SemanticModel.GetDeclaredSymbol(methodDeclaration, context.CancellationToken) is not IMethodSymbol methodSymbol)
-        {
-            return;
-        }
-
-        AnalyzeRedundantPacketContextPacketCast(context, methodDeclaration, methodSymbol, symbols);
-
         if (methodDeclaration.Identifier.ValueText != "ResetForPool"
             || methodDeclaration.ParameterList.Parameters.Count != 0
             || methodSymbol.ContainingType is not INamedTypeSymbol containingType)
@@ -31,7 +29,7 @@ public sealed partial class NalixUsageAnalyzer
             return;
         }
 
-        if (!InheritsPacketBase(containingType, symbols))
+        if (!PacketShape.InheritsPacketBase(containingType, symbols))
         {
             // Any other pooled type: the same completeness check, under its own rule.
             if (symbols.PoolableInterface is { } poolable && ImplementsInterface(containingType, poolable))
@@ -204,6 +202,7 @@ public sealed partial class NalixUsageAnalyzer
 
         return names;
     }
+
     private static void CollectTouchedMemberNames(
         SyntaxNode root,
         INamedTypeSymbol containingType,
@@ -329,7 +328,7 @@ public sealed partial class NalixUsageAnalyzer
 
     private static bool HasSkipCleanOrInject(ISymbol member, SymbolSet symbols)
     {
-        if (HasAttribute(member, symbols.SkipCleanAttribute) || HasAttribute(member, symbols.InjectAttribute))
+        if (SymbolMatching.HasAttribute(member, symbols.SkipCleanAttribute) || SymbolMatching.HasAttribute(member, symbols.InjectAttribute))
         {
             return true;
         }
@@ -344,52 +343,5 @@ public sealed partial class NalixUsageAnalyzer
         }
 
         return false;
-    }
-
-    private static void AnalyzeRedundantPacketContextPacketCast(
-        SyntaxNodeAnalysisContext context,
-        MethodDeclarationSyntax methodDeclaration,
-        IMethodSymbol methodSymbol,
-        SymbolSet symbols)
-    {
-        if (methodSymbol.Parameters.Length == 0)
-        {
-            return;
-        }
-
-        // The canonical handler takes IPacketContext<T>, whose Packet is typed T just like PacketContext<T>.Packet.
-        if (methodSymbol.Parameters[0].Type is not INamedTypeSymbol firstParamType
-            || !IsPacketContext(firstParamType, symbols)
-            || firstParamType.TypeArguments.Length != 1)
-        {
-            return;
-        }
-
-        ITypeSymbol packetType = firstParamType.TypeArguments[0];
-        string contextParamName = methodSymbol.Parameters[0].Name;
-
-        foreach (CastExpressionSyntax cast in methodDeclaration.DescendantNodes().OfType<CastExpressionSyntax>())
-        {
-            ITypeSymbol? castType = context.SemanticModel.GetTypeInfo(cast.Type, context.CancellationToken).Type;
-            if (castType is null || !IsSymbol(castType, packetType))
-            {
-                continue;
-            }
-
-            if (cast.Expression is MemberAccessExpressionSyntax
-                {
-                    Expression: IdentifierNameSyntax { Identifier.ValueText: var identifierName },
-                    Name.Identifier.ValueText: "Packet"
-                }
-                && identifierName == contextParamName)
-            {
-                context.ReportDiagnostic(Diagnostic.Create(
-                    DiagnosticDescriptors.RedundantPacketContextPacketCast,
-                    cast.GetLocation(),
-                    methodSymbol.Name,
-                    packetType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
-                    contextParamName));
-            }
-        }
     }
 }

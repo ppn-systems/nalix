@@ -2,109 +2,21 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
-using System.Linq;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
+using Nalix.Analyzers.Analyzers.Internal;
 using Nalix.Analyzers.Diagnostics;
 
-namespace Nalix.Analyzers.Analyzers;
+namespace Nalix.Analyzers.Analyzers.Rules;
 
-public sealed partial class NalixUsageAnalyzer
+/// <summary>NALIX076: a pooled packet context or packet that escapes the handler.</summary>
+internal static class PacketContextEscapeRules
 {
-    // ─── NALIX075: PacketScope must be disposed ──────────────────────────────
-
-    private static void AnalyzeLocalDeclaration(SyntaxNodeAnalysisContext context, SymbolSet symbols)
-    {
-        if (context.Node is not LocalDeclarationStatementSyntax localDecl)
-        {
-            return;
-        }
-
-        if (localDecl.UsingKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.UsingKeyword))
-        {
-            return;
-        }
-
-        VariableDeclarationSyntax declaration = localDecl.Declaration;
-        ITypeSymbol? declaredType = context.SemanticModel.GetTypeInfo(declaration.Type, context.CancellationToken).Type;
-
-        if (declaredType is null)
-        {
-            return;
-        }
-
-        bool isPacketScope = false;
-        if (declaredType is INamedTypeSymbol namedType
-            && namedType.IsGenericType
-            && IsSymbol(namedType.OriginalDefinition, symbols.PacketScopeType))
-        {
-            isPacketScope = true;
-        }
-
-        if (!isPacketScope)
-        {
-            return;
-        }
-
-        foreach (VariableDeclaratorSyntax variable in declaration.Variables)
-        {
-            if (IsPassedToDisposeOnCompletionAsync(context, variable))
-            {
-                continue;
-            }
-
-            context.ReportDiagnostic(Diagnostic.Create(
-                DiagnosticDescriptors.PacketScopeNotDisposed,
-                variable.GetLocation(),
-                variable.Identifier.Text,
-                declaredType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
-        }
-    }
-
-    private static bool IsPassedToDisposeOnCompletionAsync(SyntaxNodeAnalysisContext context, VariableDeclaratorSyntax variable)
-    {
-        ISymbol? localSymbol = context.SemanticModel.GetDeclaredSymbol(variable, context.CancellationToken);
-        if (localSymbol is null)
-        {
-            return false;
-        }
-
-        Microsoft.CodeAnalysis.CSharp.Syntax.BlockSyntax? enclosingBlock = variable.FirstAncestorOrSelf<Microsoft.CodeAnalysis.CSharp.Syntax.BlockSyntax>();
-        if (enclosingBlock is null)
-        {
-            return false;
-        }
-
-        foreach (Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation in enclosingBlock.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>())
-        {
-            if (invocation.Expression is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax memberAccess
-                && memberAccess.Name.Identifier.Text == "DisposeOnCompletionAsync")
-            {
-                foreach (Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax arg in invocation.ArgumentList.Arguments)
-                {
-                    if (arg.Expression is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax identifier)
-                    {
-                        SymbolInfo symbolInfo = context.SemanticModel.GetSymbolInfo(identifier, context.CancellationToken);
-                        if (SymbolEqualityComparer.Default.Equals(symbolInfo.Symbol, localSymbol))
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-
-        return false;
-    }
-
-    // ─── NALIX076: Packet context escape detection ────────────────────────────
-
-    private static void AnalyzeContextEscape(OperationAnalysisContext context, SymbolSet symbols)
+    internal static void AnalyzeContextEscape(OperationAnalysisContext context, SymbolSet symbols)
     {
         string? assemblyName = context.Operation.SemanticModel?.Compilation?.Assembly.Name;
-        if (!IsNalixCoreAssembly(assemblyName))
+        if (!CoreAssemblies.IsNalixCoreAssembly(assemblyName))
         {
             return;
         }
@@ -359,7 +271,7 @@ public sealed partial class NalixUsageAnalyzer
         if (type is INamedTypeSymbol namedType && namedType.IsGenericType)
         {
             INamedTypeSymbol originalDef = namedType.OriginalDefinition;
-            if (IsSymbol(originalDef, symbols.PacketContextType) || IsSymbol(originalDef, symbols.PacketContextInterface))
+            if (SymbolMatching.IsSymbol(originalDef, symbols.PacketContextType) || SymbolMatching.IsSymbol(originalDef, symbols.PacketContextInterface))
             {
                 return true;
             }
@@ -368,7 +280,7 @@ public sealed partial class NalixUsageAnalyzer
         // Check if the type implements IPacketContext<T>
         foreach (INamedTypeSymbol iface in type.AllInterfaces)
         {
-            if (iface.IsGenericType && IsSymbol(iface.OriginalDefinition, symbols.PacketContextInterface))
+            if (iface.IsGenericType && SymbolMatching.IsSymbol(iface.OriginalDefinition, symbols.PacketContextInterface))
             {
                 return true;
             }
@@ -385,7 +297,7 @@ public sealed partial class NalixUsageAnalyzer
         }
 
         // Check if it's the packet interface
-        if (IsSymbol(type, symbols.PacketInterface))
+        if (SymbolMatching.IsSymbol(type, symbols.PacketInterface))
         {
             return true;
         }
@@ -393,7 +305,7 @@ public sealed partial class NalixUsageAnalyzer
         // Check if it implements IPacket
         foreach (INamedTypeSymbol iface in type.AllInterfaces)
         {
-            if (IsSymbol(iface, symbols.PacketInterface))
+            if (SymbolMatching.IsSymbol(iface, symbols.PacketInterface))
             {
                 return true;
             }
@@ -405,7 +317,7 @@ public sealed partial class NalixUsageAnalyzer
         {
             if (current is INamedTypeSymbol namedBase
                 && namedBase.IsGenericType
-                && IsSymbol(namedBase.OriginalDefinition, symbols.PacketBaseType))
+                && SymbolMatching.IsSymbol(namedBase.OriginalDefinition, symbols.PacketBaseType))
             {
                 return true;
             }
