@@ -23,10 +23,10 @@ Generated files emit under `build/obj/<Project>/<Configuration>/<TFM>/generated/
 - **`NALIX040–NALIX078`:** Hosting, reserved opcodes, hot-path allocations, duplicate opcodes (`NALIX068`), crypto/logging/pooling/AOT rules (`NALIX043` retired).
 - **`NALIX106`:** Duplicate opcode registration in `RegisterPacket<T>()` chains.
 - **`NALIX107`, `NALIX120`, `NALIX121`:** `ResetForPool()` completeness on `PacketBase<T>` (`107`) and all `IPoolable` types (`120`), plus post-`Return` use (`121`).
-- **`NALIX111–NALIX114` (`NalixUsageAnalyzer.HandlerPolicy.cs`):** Missing `[PacketPermission]`, invalid `[PacketRateLimit]`/`[PacketTimeout]`, or policy attribute without matching middleware.
-- **`NALIX115–NALIX116` (`NalixUsageAnalyzer.SdkUsage.cs`):** Retrying a packet without `[PacketIdempotent]`; discarding `On`/`OnExact`/`SubscribeTemp` `IDisposable`.
-- **`NALIX117` (`NalixUsageAnalyzer.SecretComparison.cs`):** Non-constant-time `SequenceEqual` on secret-named byte data.
-- **`NALIX118` (`NalixUsageAnalyzer.ConfigurationValidation.cs`):** Validation attributes mismatched to `ConfigurationLoader` property types.
+- **`NALIX111–NALIX114` (`Rules/HandlerPolicyRules.cs`):** Missing `[PacketPermission]`, invalid `[PacketRateLimit]`/`[PacketTimeout]`, or policy attribute without matching middleware.
+- **`NALIX115–NALIX116` (`Rules/RequestOptionsRules.cs`, `Rules/SubscriptionRules.cs`):** Retrying a packet without `[PacketIdempotent]`; discarding `On`/`OnExact`/`SubscribeTemp` `IDisposable`.
+- **`NALIX117` (`Rules/SecretComparisonRules.cs`):** Non-constant-time `SequenceEqual` on secret-named byte data.
+- **`NALIX118` (`Rules/ConfigurationValidationRules.cs`):** Validation attributes mismatched to `ConfigurationLoader` property types.
 
 ## `Nalix.Analyzers.Tests` Harness Gotcha
 

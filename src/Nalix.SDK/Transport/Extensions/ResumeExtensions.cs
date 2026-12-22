@@ -23,7 +23,7 @@ public static class ResumeExtensions
 {
     /// <summary>
     /// Domain-separation label prefixed to the message of the session resume RESPONSE proof.
-    /// Must match <c>ResumeResponseProofLabel</c> in <c>Nalix.Runtime.Handlers.SessionHandlers</c>.
+    /// Must match <c>ResumeResponseProofLabel</c> in <c>Nalix.Runtime.Internal.Sessions.SessionResumeProof</c>.
     /// </summary>
     private static ReadOnlySpan<byte> ResumeResponseProofLabel => "nalix.resume.response"u8;
 

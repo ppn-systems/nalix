@@ -17,7 +17,7 @@ Deep rules for multi-frame streaming (`PacketDispatchOptions.Execution.cs`, `Str
 ## Source-Generated Typed RPC (`[RpcService]`)
 
 - **Contract Definition:**
-  - Decorate shared client/server RPC interfaces with `[RpcService]` (`Nalix.Abstractions.Networking.Rpc.RpcServiceAttribute`), inspected by `RpcClientGenerator` (`analyzers/Nalix.Analyzers.Generators/RpcClientGenerator.cs`) and validated by `NalixUsageAnalyzer.RpcService.cs`.
+  - Decorate shared client/server RPC interfaces with `[RpcService]` (`Nalix.Abstractions.Networking.Rpc.RpcServiceAttribute`), inspected by `RpcClientGenerator` (`analyzers/Nalix.Analyzers.Generators/RpcClientGenerator.cs`) and validated by `analyzers/Nalix.Analyzers/Analyzers/Rules/RpcServiceRules.cs`.
   - Supported RPC method parameter roles (`RpcParameterKind`): request packet, encryption toggle, `CancellationToken`, `RequestOptions`, response predicate, and typed arguments validated by the analyzer.
 - **Client Execution (`Transport/Rpc/RpcCall.cs`, `RpcStream.cs`, `RpcExtensions.cs`):**
   - Generated RPC clients delegate straight to `RequestAsync` / `StreamAsync` with zero runtime reflection (`IsAotCompatible=true`), preserving `RequestOptions` encryption rules and caller `CancellationToken` propagation.

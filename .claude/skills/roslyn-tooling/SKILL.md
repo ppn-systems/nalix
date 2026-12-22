@@ -22,8 +22,8 @@ Covers `analyzers/Nalix.Analyzers`, `analyzers/Nalix.Analyzers.CodeFixes`, and `
 ## Non-negotiables — `Nalix.Analyzers`
 
 - **Sequential IDs (`NALIXxxx`):** Allocate the next unused sequential ID across **both** `Nalix.Analyzers/Diagnostics/DiagnosticDescriptors.cs` and `Nalix.Analyzers.Generators/Internal/GeneratorDiagnosticDescriptors.cs`. Never reuse retired IDs (`NALIX025`, `NALIX026`, `NALIX043`).
-- **`SymbolSet` Per-Compilation Cache:** Resolve `INamedTypeSymbol` handles once in `CompilationStartAction` (`NalixUsageAnalyzer.SymbolSet.cs` / `PolicySymbols`) and skip rules gracefully when optional symbols are `null`.
-- **CFG Ownership Data-Flow Engine (`LeaseFlow.cs` & `LeaseOwnership.cs`):**
+- **`SymbolSet` Per-Compilation Cache:** Resolve `INamedTypeSymbol` handles once in `CompilationStartAction` (`Analyzers/Internal/SymbolSet.cs` / `PolicySymbols.cs`) and skip rules gracefully when optional symbols are `null`.
+- **CFG Ownership Data-Flow Engine (`Analyzers/Leases/`):**
   - `NALIX108`, `NALIX109`, `NALIX110`, and `NALIX119` are **`error`s** in `.editorconfig` (build-breaking).
   - Unannotated `IBufferLease` parameters **take ownership**; `bool`-returning methods (conditional transfer), generic `T` parameters, and delegates are treated as non-owning.
   - `[Borrowed]` must be placed on the interface/base declaration (`NALIX119`), forbids disposing, storing `Memory`, or capturing in `Task`/`ThreadPool` lambdas without `Retain()` (`NALIX110`), and each `Retain()` grants one subsequent release.
