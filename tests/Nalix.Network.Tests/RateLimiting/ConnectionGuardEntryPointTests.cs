@@ -53,73 +53,74 @@ public sealed class ConnectionGuardEntryPointTests : IDisposable
         File.Delete(_blacklistPath);
     }
 
-    /// <summary>List entry, client address, and whether the entry matches through each lookup.</summary>
-    public static TheoryData<string, string, bool, bool> Lookups => new()
+    /// <summary>List entry, client address, and whether the entry matches, through either lookup.</summary>
+    public static TheoryData<string, string, bool> Lookups => new()
     {
-        { "198.51.100.7", "198.51.100.7", true, true },
-        { "198.51.100.7", "::ffff:198.51.100.7", true, true },
-        { "198.51.100.7", "198.51.100.8", false, false },
-        { "198.51.100.0/24", "198.51.100.7", true, true },
-        { "198.51.100.0/24", "::ffff:198.51.100.7", true, true },
-        { "198.51.100.0/23", "198.51.102.7", false, false },
-        { "0.0.0.0/0", "198.51.100.7", true, true },
-        { "0.0.0.0/0", "::ffff:198.51.100.7", true, true },
-        { "0.0.0.0/0", "2001:db8::1", false, false },
-        { "::ffff:198.51.100.0/120", "198.51.100.7", true, true },
-        { "::ffff:198.51.100.0/120", "::ffff:198.51.100.7", true, true },
-        { "2001:db8::1", "2001:db8::1", true, true },
-        { "2001:db8::/33", "2001:db8:7fff::1", true, true },
-        { "2001:db8::/33", "2001:db8:8000::1", false, false },
-        { "fe80::/10", "fe80::1%3", true, true },
-        { "fe80::1", "fe80::1%3", true, true },
-        { "::/0", "2001:db8::1", true, true },
-        { "::/0", "198.51.100.7", false, false },
+        { "198.51.100.7", "198.51.100.7", true },
+        { "198.51.100.7", "::ffff:198.51.100.7", true },
+        { "198.51.100.7", "198.51.100.8", false },
+        { "198.51.100.0/24", "198.51.100.7", true },
+        { "198.51.100.0/24", "::ffff:198.51.100.7", true },
+        { "198.51.100.0/23", "198.51.102.7", false },
+        { "0.0.0.0/0", "198.51.100.7", true },
+        { "0.0.0.0/0", "::ffff:198.51.100.7", true },
+        { "0.0.0.0/0", "2001:db8::1", false },
+        { "::ffff:198.51.100.0/120", "198.51.100.7", true },
+        { "::ffff:198.51.100.0/120", "::ffff:198.51.100.7", true },
+        { "2001:db8::1", "2001:db8::1", true },
+        { "2001:db8::/33", "2001:db8:7fff::1", true },
+        { "2001:db8::/33", "2001:db8:8000::1", false },
+        { "fe80::/10", "fe80::1%3", true },
+        { "fe80::1", "fe80::1%3", true },
+        { "::/0", "2001:db8::1", true },
+        { "::/0", "198.51.100.7", false },
 
-        // The one disagreement: IPNetwork.Contains matches an IPv4-mapped client against ::/0 as IPv6, while a
-        // SocketEndpoint has already unmapped it to IPv4. (Narrower ranges that still cover ::ffff:0:0/96, such as
-        // ::/64, are not listed: IPNetwork.Contains itself answers differently for them on .NET 10 and .NET 11.)
-        { "::/0", "::ffff:198.51.100.7", true, false },
+        // An IPv4-mapped client is an IPv4 client: a wide IPv6 range does not reach it, whichever way it came in.
+        { "::/0", "::ffff:198.51.100.7", false },
+        { "::/1", "::ffff:198.51.100.7", false },
+        { "::/64", "::ffff:198.51.100.7", false },
+        { "::fffe:0:0/95", "::ffff:198.51.100.7", false },
     };
 
     [Theory]
     [MemberData(nameof(Lookups))]
-    public void IsBlacklisted_WithEachAddressForm_MatchesAsDocumented(string entry, string client, bool viaAddress, bool viaEndpoint)
+    public void IsBlacklisted_WithEachAddressForm_AgreesOnTheAnswer(string entry, string client, bool expected)
     {
         File.WriteAllLines(_blacklistPath, [entry]);
         NetworkAccessList accessList = new(_proxyScope.Options);
         IPAddress address = IPAddress.Parse(client);
 
-        accessList.IsBlacklisted(address).Should().Be(viaAddress);
-        accessList.IsBlacklisted(SocketEndpoint.FromIpAddress(address)).Should().Be(viaEndpoint);
+        accessList.IsBlacklisted(address).Should().Be(expected);
+        accessList.IsBlacklisted(SocketEndpoint.FromIpAddress(address)).Should().Be(expected);
     }
 
     [Theory]
     [MemberData(nameof(Lookups))]
-    public void IsTrustedProxy_WithEachAddressForm_MatchesAsDocumented(string entry, string client, bool viaAddress, bool viaEndpoint)
+    public void IsTrustedProxy_WithEachAddressForm_AgreesOnTheAnswer(string entry, string client, bool expected)
     {
         File.WriteAllLines(_proxyPath, [entry]);
         NetworkAccessList accessList = new(_proxyScope.Options);
         IPAddress address = IPAddress.Parse(client);
 
-        accessList.IsTrustedProxy(address).Should().Be(viaAddress);
-        accessList.IsTrustedProxy(SocketEndpoint.FromIpAddress(address)).Should().Be(viaEndpoint);
+        accessList.IsTrustedProxy(address).Should().Be(expected);
+        accessList.IsTrustedProxy(SocketEndpoint.FromIpAddress(address)).Should().Be(expected);
     }
 
     [Theory]
     [MemberData(nameof(Lookups))]
-    public void TryAccept_WithBlacklistEntry_FollowsTheLookupOfItsOwnAddressForm(string entry, string client, bool viaAddress, bool viaEndpoint)
+    public void TryAccept_WithBlacklistEntry_DecidesTheSameThroughEachEntryPoint(string entry, string client, bool expected)
     {
         File.WriteAllLines(_blacklistPath, [entry]);
         using ConnectionGuard guard = new(new ConnectionQuotaOptions { MaxConnectionsPerIpAddress = 10 });
         IPAddress address = IPAddress.Parse(client);
 
-        guard.TryAccept(new IPEndPoint(address, 80)).Should().Be(!viaAddress);
-        guard.TryAccept(SocketEndpoint.FromIpAddress(address)).Should().Be(!viaEndpoint);
+        guard.TryAccept(new IPEndPoint(address, 80)).Should().Be(!expected);
+        guard.TryAccept(SocketEndpoint.FromIpAddress(address)).Should().Be(!expected);
     }
 
     [Theory]
     [MemberData(nameof(Lookups))]
-    public void TryAccept_WithTrustedProxyEntry_FollowsTheLookupOfItsOwnAddressForm(string entry, string client, bool viaAddress, bool viaEndpoint)
+    public void TryAccept_WithTrustedProxyEntry_DecidesTheSameThroughEachEntryPoint(string entry, string client, bool expected)
     {
         File.WriteAllLines(_proxyPath, [entry]);
         IPAddress address = IPAddress.Parse(client);
@@ -127,8 +128,8 @@ public sealed class ConnectionGuardEntryPointTests : IDisposable
         SocketEndpoint socketEndpoint = SocketEndpoint.FromIpAddress(address);
 
         // A trusted proxy may hold three connections, any other client one.
-        CountAccepted(guard => guard.TryAccept(endPoint)).Should().Be(viaAddress ? 3 : 1);
-        CountAccepted(guard => guard.TryAccept(socketEndpoint)).Should().Be(viaEndpoint ? 3 : 1);
+        CountAccepted(guard => guard.TryAccept(endPoint)).Should().Be(expected ? 3 : 1);
+        CountAccepted(guard => guard.TryAccept(socketEndpoint)).Should().Be(expected ? 3 : 1);
 
         static int CountAccepted(Func<ConnectionGuard, bool> accept)
         {

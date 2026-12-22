@@ -421,9 +421,8 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
     /// </summary>
     /// <param name="key">The client, in the form the maps are keyed by.</param>
     /// <param name="source">
-    /// The endpoint as the socket reported it, or <see langword="null"/> when the caller only has <paramref name="key"/>.
-    /// When present, the access list is asked about its address instead of <paramref name="key"/>: an IPv4-mapped
-    /// client (::ffff:a.b.c.d) matches a list entry of ::/0 in that form, but not once unmapped to IPv4.
+    /// The endpoint as the socket reported it, for the logs only, or <see langword="null"/> when the caller only has
+    /// <paramref name="key"/>.
     /// </param>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private bool TRY_ACCEPT(SocketEndpoint key, IPEndPoint? source)
@@ -431,7 +430,6 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
         _ = Interlocked.Increment(ref _totalConnectionAttempts);
 
         DateTime now = Clock.NowUtc();
-        IPAddress? address = source?.Address;
 
         // 1. Invalid endpoint -> Reject. Empty, 0.0.0.0 and :: are not a client address, and every connection
         //    claiming one would otherwise share a single quota bucket. Checked on the normalized key, so 0.0.0.0 in
@@ -443,7 +441,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
         }
 
         // 2. Blacklist -> Reject
-        if (address is null ? _accessList.IsBlacklisted(key) : _accessList.IsBlacklisted(address))
+        if (_accessList.IsBlacklisted(key))
         {
             _ = Interlocked.Increment(ref _totalRejections);
             return false;
@@ -461,7 +459,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
             _rateMeter.Update(ref _totalConnectionAttempts);
         }
 
-        ConnectionAllowResult result = this.TRY_ACQUIRE_CONNECTION_SLOT(key, now, address);
+        ConnectionAllowResult result = this.TRY_ACQUIRE_CONNECTION_SLOT(key, now);
 
         if (result.Allowed && !this.IS_SUBNET_QUOTA_EXEMPT(key))
         {

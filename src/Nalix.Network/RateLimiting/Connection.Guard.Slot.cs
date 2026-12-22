@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Net;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions.Diagnostics;
@@ -234,11 +233,7 @@ public sealed partial class ConnectionGuard
     /// </summary>
     /// <param name="key">The client, in the form the map is keyed by.</param>
     /// <param name="now">The time of the attempt.</param>
-    /// <param name="address">
-    /// The address as the socket reported it, or <see langword="null"/> when the caller only has <paramref name="key"/>.
-    /// The trusted proxy check uses it when present, see <see cref="TRY_ACCEPT"/>.
-    /// </param>
-    private ConnectionAllowResult TRY_ACQUIRE_CONNECTION_SLOT(SocketEndpoint key, DateTime now, IPAddress? address)
+    private ConnectionAllowResult TRY_ACQUIRE_CONNECTION_SLOT(SocketEndpoint key, DateTime now)
     {
         if (this.IS_EXEMPT_LOOPBACK(key))
         {
@@ -246,7 +241,7 @@ public sealed partial class ConnectionGuard
         }
 
         // 3. Trusted proxy check
-        bool isTrustedProxy = address is null ? _accessList.IsTrustedProxy(key) : _accessList.IsTrustedProxy(address);
+        bool isTrustedProxy = _accessList.IsTrustedProxy(key);
 
         int maxConnections = this.GET_EFFECTIVE_MAX_PER_ENDPOINT(isTrustedProxy);
         int maxAttempts = isTrustedProxy ? _proxyConfig.MaxAttemptsPerTrustedProxyWindow : _config.MaxConnectionsPerWindow;
