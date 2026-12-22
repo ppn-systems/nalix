@@ -176,6 +176,8 @@ public class WebSocketSession : TransportSession
 
     private async Task ConnectCoreAsync(string effectiveHost, ushort effectivePort, bool raiseConnected, CancellationToken ct)
     {
+        this.RememberConnectEndpoint(effectiveHost, effectivePort);
+
         await _connectionLock.WaitAsync(ct).ConfigureAwait(false);
         if (Volatile.Read(ref _disposed) == 1)
         {
