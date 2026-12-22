@@ -607,7 +607,7 @@ public sealed partial class Connection :
             try { backing.Socket?.Dispose(); }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex)) { LOG_ERROR(ex, "socket"); }
 
-            Interlocked.Exchange(ref _sendTimeoutCts, null)?.Dispose();
+            _sendGate.DisposeTimeout();
 
             // DO NOT call backing.ArgsPool.Destroy() or backing.ContextPool.Destroy()
             // in order to safely pool the local pool for reuse.
