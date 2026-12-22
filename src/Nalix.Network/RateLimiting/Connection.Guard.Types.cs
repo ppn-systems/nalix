@@ -15,11 +15,6 @@ public sealed partial class ConnectionGuard
         public int CurrentConnections { get; init; }
     }
 
-    internal readonly struct SubnetAllowResult
-    {
-        public bool Allowed { get; init; }
-    }
-
     /// <summary>
     /// Immutable snapshot of connection tracking data for an endpoint.
     /// Used as the value type for CAS-style updates within a locked <see cref="ConnectionLimitEntry"/>.
@@ -124,15 +119,6 @@ public sealed partial class ConnectionGuard
         /// <summary>
         /// Sliding-window timestamps for rate limiting.
         /// </summary>
-        public readonly System.Collections.Generic.Queue<long> RecentConnectionTimestamps = new();
-    }
-
-    internal sealed class SubnetLimitEntry
-    {
-        public bool IsRemoved;
-        public long LastSeenAtTicks;
-        public int CurrentConnections;
-        public SpinLock SpinLock = new(false);
         public readonly System.Collections.Generic.Queue<long> RecentConnectionTimestamps = new();
     }
 }

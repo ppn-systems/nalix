@@ -7,7 +7,6 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions.Diagnostics;
-using Nalix.Environment.Time;
 using Nalix.Network.Internal.Security;
 using Nalix.Network.Internal.Transport;
 
@@ -70,36 +69,6 @@ public sealed partial class ConnectionGuard
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void UPDATE_EWMA_SHARED()
-    {
-        long nowTicks = Clock.NowUtc().Ticks;
-        bool lockTaken = false;
-        try
-        {
-            _ewmaLock.Enter(ref lockTaken);
-
-            double elapsed = (nowTicks - _ewmaLastUpdateTicks) / (double)TimeSpan.TicksPerSecond;
-            if (elapsed > 0)
-            {
-                long currentTotal = Interlocked.Read(ref _totalConnectionAttempts);
-                long windowAttempts = currentTotal - _ewmaLastConnectionAttempts;
-                double currentRate = windowAttempts / elapsed;
-
-                _ewmaConnectionRate = (EwmaAlpha * currentRate) + ((1 - EwmaAlpha) * _ewmaConnectionRate);
-                _ewmaLastUpdateTicks = nowTicks;
-                _ewmaLastConnectionAttempts = currentTotal;
-            }
-        }
-        finally
-        {
-            if (lockTaken)
-            {
-                _ewmaLock.Exit();
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int GET_EFFECTIVE_MAX_PER_ENDPOINT(bool isTrustedProxy)
     {
         int baseMax = isTrustedProxy ? _proxyConfig.MaxConnectionsPerTrustedProxy : _maxPerEndpoint;
@@ -116,232 +85,6 @@ public sealed partial class ConnectionGuard
         }
 
         return baseMax;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static SocketEndpoint CONVERT_TO_NETWORK_ENDPOINT(IPEndPoint endPoint) => SocketEndpoint.FromIpAddress(endPoint.Address);
-
-    // ── Zero-alloc SocketEndpoint overload of TRY_ACQUIRE_CONNECTION_SLOT ────
-    // Same logic as the IPAddress overload, but uses SocketEndpoint-based
-    // trusted-proxy check to avoid the ToIPAddress() allocation entirely.
-
-    private ConnectionAllowResult TRY_ACQUIRE_CONNECTION_SLOT(SocketEndpoint key, DateTime now)
-    {
-        if (this.IS_EXEMPT_LOOPBACK(key))
-        {
-            return this.ACQUIRE_LOOPBACK_SLOT(key, now);
-        }
-
-        // Zero-alloc trusted proxy check via raw-byte CIDR matching.
-        bool isTrustedProxy = _accessList.IsTrustedProxy(key);
-
-        int maxConnections = this.GET_EFFECTIVE_MAX_PER_ENDPOINT(isTrustedProxy);
-        int maxAttempts = isTrustedProxy ? _proxyConfig.MaxAttemptsPerTrustedProxyWindow : _config.MaxConnectionsPerWindow;
-        long nowTicks = now.Ticks;
-
-        while (true)
-        {
-            if (!_map.TryGetValue(key, out ConnectionLimitEntry? entry) || entry is null)
-            {
-                if (_maxTrackedEndpoints > 0 && _map.Count >= _maxTrackedEndpoints)
-                {
-                    _ = this.TRY_RANDOM_SAMPLE_EVICT(nowTicks);
-                }
-
-                entry = _map.GetOrAdd(key, static _ => new ConnectionLimitEntry());
-            }
-
-            _ = Interlocked.Exchange(ref entry.LastSeenAtTicks, nowTicks);
-
-            long bannedUntil = Interlocked.Read(ref entry.BannedUntilTicks);
-
-            bool trimLockTaken = false;
-            try
-            {
-                entry.SpinLock.Enter(ref trimLockTaken);
-                this.TRIM_OLD_TIMESTAMPS(entry.RecentConnectionTimestamps, nowTicks, maxAttempts);
-
-                long decayWindowTicks = _banCountDecayWindowTicks;
-                if (entry.BanCount > 0 && entry.LastBanTimeTicks > 0)
-                {
-                    long elapsed = nowTicks - entry.LastBanTimeTicks;
-                    if (elapsed > decayWindowTicks)
-                    {
-                        int decayTiers = (int)(elapsed / decayWindowTicks);
-                        entry.BanCount = Math.Max(0, entry.BanCount - decayTiers);
-                        // Advance the decay clock by the tiers consumed so the same window is never subtracted again.
-                        entry.LastBanTimeTicks += decayTiers * decayWindowTicks;
-                        if (entry.BanCount == 0)
-                        {
-                            entry.LastBanTimeTicks = 0;
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                if (trimLockTaken)
-                {
-                    entry.SpinLock.Exit();
-                }
-            }
-
-            if (!isTrustedProxy && bannedUntil > nowTicks)
-            {
-                int currentConns;
-                bool lockTaken = false;
-                try
-                {
-                    entry.SpinLock.Enter(ref lockTaken);
-
-                    entry.RecentConnectionTimestamps.Enqueue(nowTicks);
-                    this.TRIM_OLD_TIMESTAMPS(entry.RecentConnectionTimestamps, nowTicks, maxAttempts);
-
-                    long lastAccept = entry.LastAcceptTimeTicks;
-                    long gap = (nowTicks - lastAccept) / TimeSpan.TicksPerMillisecond;
-                    bool isBurst = lastAccept > 0
-                        && gap < _config.MinConnectionIntervalMs
-                        && entry.RecentConnectionTimestamps.Count >= _config.BurstThreshold;
-
-                    int effectiveMaxAttempts = isBurst
-                        ? Math.Max(1, maxAttempts / _config.BurstPenaltyDivisor)
-                        : maxAttempts;
-
-                    if (entry.RecentConnectionTimestamps.Count > effectiveMaxAttempts)
-                    {
-                        if (nowTicks - entry.LastBanTimeTicks > _windowTicks)
-                        {
-                            entry.BanCount++;
-                            entry.LastBanTimeTicks = nowTicks;
-
-                            TimeSpan banDuration = this.CALCULATE_PROGRESSIVE_BAN_DURATION(entry.BanCount);
-
-                            // Escalation only ever extends the ban: a longer ban already in force (manual or persisted) is kept.
-                            long newBanUntilTicks = Math.Max(Interlocked.Read(ref entry.BannedUntilTicks), nowTicks + banDuration.Ticks);
-                            _ = Interlocked.Exchange(ref entry.BannedUntilTicks, newBanUntilTicks);
-                            bannedUntil = newBanUntilTicks;
-                            _banRepository.MarkDirty();
-                        }
-                    }
-
-                    currentConns = entry.Info.CurrentConnections;
-                }
-                finally
-                {
-                    if (lockTaken)
-                    {
-                        entry.SpinLock.Exit();
-                    }
-                }
-
-                if (ThrottledEventGate.TryAcquire(
-                        ref entry.LastRejectLogTicks,
-                        ref entry.SuppressedRejectCount,
-                        nowTicks, _logSuppressWindowTicks,
-                        out long suppressed))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Security.Banned))
-                    {
-                        DiagnosticsEvents.Write(
-                            DiagnosticsEvents.Security.Banned,
-                            new DiagnosticLog(
-                                "NW.ConnectionGuard:Internal",
-                                $" address={FormatEndpointForLog(key)} banned-until={new DateTime(bannedUntil, DateTimeKind.Utc)} suppressed-count={suppressed}"));
-                    }
-                }
-
-                return new ConnectionAllowResult { Allowed = false, CurrentConnections = currentConns };
-            }
-
-            ConnectionAllowResult result;
-
-            bool spinLockTaken = false;
-            try
-            {
-                entry.SpinLock.Enter(ref spinLockTaken);
-
-                if (entry.IsRemoved)
-                {
-                    continue;
-                }
-
-                entry.RecentConnectionTimestamps.Enqueue(nowTicks);
-
-                long lastAccept = entry.LastAcceptTimeTicks;
-                long gap = (nowTicks - lastAccept) / TimeSpan.TicksPerMillisecond;
-                bool isBurst = lastAccept > 0
-                    && gap < _config.MinConnectionIntervalMs
-                    && entry.RecentConnectionTimestamps.Count >= _config.BurstThreshold;
-
-                int effectiveMaxAttempts = isBurst
-                    ? Math.Max(1, maxAttempts / _config.BurstPenaltyDivisor)
-                    : maxAttempts;
-
-                if (entry.RecentConnectionTimestamps.Count > effectiveMaxAttempts)
-                {
-                    if (!isTrustedProxy)
-                    {
-                        entry.BanCount++;
-                        entry.LastBanTimeTicks = nowTicks;
-
-                        TimeSpan banDuration = this.CALCULATE_PROGRESSIVE_BAN_DURATION(entry.BanCount);
-                        long banUntilTicks = nowTicks + banDuration.Ticks;
-                        _ = Interlocked.Exchange(ref entry.BannedUntilTicks, banUntilTicks);
-                        _banRepository.MarkDirty();
-
-                        if (ThrottledEventGate.TryAcquire(
-                                ref entry.LastDDoSLogTicks,
-                                ref entry.SuppressedDDoSCount,
-                                nowTicks, _logSuppressWindowTicks,
-                                out long suppressed))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Security.DdosDetected))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Security.DdosDetected, new DiagnosticLog("NW.ConnectionGuard:Internal", $" address={FormatEndpointForLog(key)} ban-count={entry.BanCount} banned-until={new DateTime(banUntilTicks, DateTimeKind.Utc)} suppressed-count={suppressed}"));
-                            }
-                        }
-                    }
-
-                    result = new ConnectionAllowResult
-                    {
-                        Allowed = false,
-                        CurrentConnections = entry.Info.CurrentConnections
-                    };
-                }
-                else if (entry.Info.CurrentConnections >= maxConnections)
-                {
-                    result = new ConnectionAllowResult
-                    {
-                        Allowed = false,
-                        CurrentConnections = entry.Info.CurrentConnections
-                    };
-                }
-                else
-                {
-                    int newTotalToday = CALCULATE_TOTAL_CONNECTIONS_TODAY(entry.Info, now, _config.DailyResetTimeOffset);
-
-                    entry.Info = entry.Info with
-                    {
-                        CurrentConnections = entry.Info.CurrentConnections + 1,
-                        TotalConnectionsToday = newTotalToday,
-                        LastConnectionTime = now
-                    };
-
-                    entry.LastAcceptTimeTicks = nowTicks;
-
-                    result = new ConnectionAllowResult { Allowed = true, CurrentConnections = entry.Info.CurrentConnections };
-                }
-            }
-            finally
-            {
-                if (spinLockTaken)
-                {
-                    entry.SpinLock.Exit();
-                }
-            }
-
-            return result;
-        }
     }
 
     // ── Redis-style Random Sampling Eviction (O(1)) ──────────────────────────
@@ -489,10 +232,13 @@ public sealed partial class ConnectionGuard
     /// Uses GetOrAdd to safely retrieve-or-create the entry, then locks the entry
     /// for the counter mutation. The rate-window queue is trimmed before the check.
     /// </summary>
-    /// <param name="key"></param>
-    /// <param name="now"></param>
-    /// <param name="address"></param>
-    private ConnectionAllowResult TRY_ACQUIRE_CONNECTION_SLOT(SocketEndpoint key, DateTime now, IPAddress address)
+    /// <param name="key">The client, in the form the map is keyed by.</param>
+    /// <param name="now">The time of the attempt.</param>
+    /// <param name="address">
+    /// The address as the socket reported it, or <see langword="null"/> when the caller only has <paramref name="key"/>.
+    /// The trusted proxy check uses it when present, see <see cref="TRY_ACCEPT"/>.
+    /// </param>
+    private ConnectionAllowResult TRY_ACQUIRE_CONNECTION_SLOT(SocketEndpoint key, DateTime now, IPAddress? address)
     {
         if (this.IS_EXEMPT_LOOPBACK(key))
         {
@@ -500,7 +246,7 @@ public sealed partial class ConnectionGuard
         }
 
         // 3. Trusted proxy check
-        bool isTrustedProxy = _accessList.IsTrustedProxy(address);
+        bool isTrustedProxy = address is null ? _accessList.IsTrustedProxy(key) : _accessList.IsTrustedProxy(address);
 
         int maxConnections = this.GET_EFFECTIVE_MAX_PER_ENDPOINT(isTrustedProxy);
         int maxAttempts = isTrustedProxy ? _proxyConfig.MaxAttemptsPerTrustedProxyWindow : _config.MaxConnectionsPerWindow;
@@ -530,7 +276,7 @@ public sealed partial class ConnectionGuard
             try
             {
                 entry.SpinLock.Enter(ref trimLockTaken);
-                this.TRIM_OLD_TIMESTAMPS(entry.RecentConnectionTimestamps, nowTicks, maxAttempts);
+                AttemptWindow.Trim(entry.RecentConnectionTimestamps, nowTicks, _windowTicks, maxAttempts);
 
                 long decayWindowTicks = _banCountDecayWindowTicks;
                 if (entry.BanCount > 0 && entry.LastBanTimeTicks > 0)
@@ -568,7 +314,7 @@ public sealed partial class ConnectionGuard
 
                     // Track connection attempts during ban to evaluate sustained spamming
                     entry.RecentConnectionTimestamps.Enqueue(nowTicks);
-                    this.TRIM_OLD_TIMESTAMPS(entry.RecentConnectionTimestamps, nowTicks, maxAttempts);
+                    AttemptWindow.Trim(entry.RecentConnectionTimestamps, nowTicks, _windowTicks, maxAttempts);
 
                     long lastAccept = entry.LastAcceptTimeTicks;
                     long gap = (nowTicks - lastAccept) / TimeSpan.TicksPerMillisecond;
@@ -673,11 +419,7 @@ public sealed partial class ConnectionGuard
                         {
                             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Security.DdosDetected))
                             {
-                                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Security.DdosDetected))
-                                {
-                                    DiagnosticsEvents.Write(DiagnosticsEvents.Security.DdosDetected, new DiagnosticLog("NW.ConnectionGuard:Internal", $" address={FormatEndpointForLog(key)} ban-count={entry.BanCount} banned-until={new DateTime(banUntilTicks, DateTimeKind.Utc)} suppressed-count={suppressed}"));
-                                }
-                                ;
+                                DiagnosticsEvents.Write(DiagnosticsEvents.Security.DdosDetected, new DiagnosticLog("NW.ConnectionGuard:Internal", $" address={FormatEndpointForLog(key)} ban-count={entry.BanCount} banned-until={new DateTime(banUntilTicks, DateTimeKind.Utc)} suppressed-count={suppressed}"));
                             }
                         }
                     }
@@ -722,27 +464,6 @@ public sealed partial class ConnectionGuard
             }
 
             return result;
-        }
-    }
-
-    /// <summary>Removes timestamps outside the rate-window.</summary>
-    /// <param name="timestamps"></param>
-    /// <param name="nowTicks"></param>
-    /// <param name="limit">The attempt limit the queue is compared against; the queue is capped at four times this value.</param>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void TRIM_OLD_TIMESTAMPS(System.Collections.Generic.Queue<long> timestamps, long nowTicks, int limit)
-    {
-        long cutoff = nowTicks - _windowTicks;
-
-        while (timestamps.TryPeek(out long oldest) && oldest < cutoff)
-        {
-            _ = timestamps.Dequeue();
-        }
-
-        int hardCap = (int)Math.Min((long)limit * 4, int.MaxValue);
-        while (timestamps.Count > hardCap)
-        {
-            _ = timestamps.Dequeue();
         }
     }
 
@@ -798,6 +519,24 @@ public sealed partial class ConnectionGuard
     /// <param name="now"></param>
     private bool TRY_RELEASE_CONNECTION_SLOT(SocketEndpoint key, DateTime now)
         => this.TRY_RELEASE_CONNECTION_SLOT(key, now, releaseSubnetSlot: false, out _);
+
+    /// <summary>
+    /// Frees the connection slot of a closed connection of <paramref name="key"/>, together with the subnet slot it held.
+    /// </summary>
+    /// <returns>False when the endpoint is not tracked (any more).</returns>
+    private bool RELEASE_CONNECTION(SocketEndpoint key, DateTime now)
+    {
+        bool released = this.TRY_RELEASE_CONNECTION_SLOT(key, now, releaseSubnetSlot: true, out bool heldSubnetSlot);
+
+        // Give back a subnet slot only if this connection took one when accepted: the trusted proxy list may
+        // have been reloaded since, so the live exemption check would leak or steal a neighbour's slot.
+        if (released ? heldSubnetSlot : !this.IS_SUBNET_QUOTA_EXEMPT(key))
+        {
+            _subnetQuota.Release(key, now);
+        }
+
+        return released;
+    }
 
     /// <summary>
     /// Records that a connection of <paramref name="key"/> took a subnet slot, so that closing it gives the slot
@@ -883,7 +622,7 @@ public sealed partial class ConnectionGuard
                 }
             }
 
-            this.TRIM_OLD_TIMESTAMPS(entry.RecentConnectionTimestamps, now.Ticks, Math.Max(_config.MaxConnectionsPerWindow, _proxyConfig.MaxAttemptsPerTrustedProxyWindow));
+            AttemptWindow.Trim(entry.RecentConnectionTimestamps, now.Ticks, _windowTicks, Math.Max(_config.MaxConnectionsPerWindow, _proxyConfig.MaxAttemptsPerTrustedProxyWindow));
         }
         finally
         {

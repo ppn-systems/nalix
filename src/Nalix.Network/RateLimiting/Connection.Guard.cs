@@ -17,6 +17,7 @@ using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Security;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Time;
+using Nalix.Framework.Tasks;
 using Nalix.Network.Internal.Security;
 using Nalix.Network.Internal.Transport;
 using Nalix.Network.Options;
@@ -39,7 +40,6 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 {
     #region Constants
 
-    private const double EwmaAlpha = 0.3;
     private const int MinReportCapacity = 128;
     private const int MaxReportCapacity = 4096;
 
@@ -61,15 +61,15 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
     private readonly TimeSpan _inactivityThreshold;
     private readonly NetworkAccessList _accessList;
     private readonly NetworkBanRepository _banRepository;
+    private readonly SubnetQuotaTracker _subnetQuota;
+    private readonly AccessListReloader _accessListReloader;
+    private readonly ConnectionRateMeter _rateMeter = new();
     private readonly ConcurrentDictionary<SocketEndpoint, ConnectionLimitEntry> _map;
 
     private int _disposed;
-    private int _reloadPending;
     private IRecurringHandle? _saveJob;
     private IRecurringHandle? _cleanupJob;
     private IRecurringHandle? _ewmaJob;
-    private IRecurringHandle? _hotReloadJob;
-    private System.IO.FileSystemWatcher? _configWatcher;
 
     /// <summary>
     /// Metrics for monitoring
@@ -84,11 +84,6 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 
     private int _peakGlobalConnections;
     private int _peakTrackedEndpoints;
-
-    private double _ewmaConnectionRate;
-    private long _ewmaLastUpdateTicks;
-    private long _ewmaLastConnectionAttempts;
-    private SpinLock _ewmaLock = new(false);
 
     private readonly long _banCountDecayWindowTicks;
 
@@ -107,7 +102,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
             }
 
             // Rate-based scale (0..1)
-            double rate = Volatile.Read(ref _ewmaConnectionRate);
+            double rate = _rateMeter.Rate;
             double rateScale;
             if (rate <= _config.AdaptivePowStartRate)
             {
@@ -183,6 +178,8 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 
         _banRepository = new NetworkBanRepository();
         _accessList = new NetworkAccessList(_proxyConfig);
+        _subnetQuota = new SubnetQuotaTracker(_config);
+        _accessListReloader = new AccessListReloader(_accessList, TaskNaming.Recurring.CleanupJobId(RecurringName + ".reload", this.GetHashCode()));
         _map = new System.Collections.Concurrent.ConcurrentDictionary<SocketEndpoint, ConnectionLimitEntry>();
 
         _banCountDecayWindowTicks = ConfigurationManager.Instance.Get<ConnectionBanStoreOptions>().BanCountDecayWindow.Ticks;
@@ -191,7 +188,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
 
         this.INITIALIZE_METRICS();
         this.SCHEDULE_CLEANUP_JOB();
-        this.INITIALIZE_HOT_RELOAD();
+        _accessListReloader.Start();
 
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
         {
@@ -221,35 +218,8 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
             return;
         }
 
-        if (_maxGlobalConnections > -1)
-        {
-            _ = Interlocked.Decrement(ref _globalConnections);
-        }
-
-        DateTime now = Clock.NowUtc();
-        SocketEndpoint key = CONVERT_TO_NETWORK_ENDPOINT(endPoint);
-        bool released = this.TRY_RELEASE_CONNECTION_SLOT(key, now, releaseSubnetSlot: true, out bool heldSubnetSlot);
-
-        // Zero-alloc subnet release: extract subnet key from raw bytes.
-        // Give back a subnet slot only if this connection took one when accepted: the trusted proxy list may
-        // have been reloaded since, so the live exemption check would leak or steal a neighbour's slot.
-        if ((released ? heldSubnetSlot : !this.IS_SUBNET_QUOTA_EXEMPT(key)) && key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
-        {
-            if (isV6)
-            {
-                if (_subnetMapV6.TryGetValue(ipv6Key, out SubnetLimitEntry? entry6) && entry6 is not null)
-                {
-                    this.RELEASE_SUBNET_ENTRY(entry6, now);
-                }
-            }
-            else
-            {
-                if (_subnetMapV4.TryGetValue(ipv4Key, out SubnetLimitEntry? entry4) && entry4 is not null)
-                {
-                    this.RELEASE_SUBNET_ENTRY(entry4, now);
-                }
-            }
-        }
+        this.RELEASE_GLOBAL_SLOT();
+        _ = this.RELEASE_CONNECTION(SocketEndpoint.FromIpAddress(endPoint.Address), Clock.NowUtc());
     }
 
     /// <summary>
@@ -317,120 +287,14 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, nameof(ConnectionGuard));
         ArgumentNullException.ThrowIfNull(endPoint);
 
-        _ = Interlocked.Increment(ref _totalConnectionAttempts);
-
-        DateTime now = Clock.NowUtc();
-
-        // 1. Invalid endpoint -> Reject. Checked on the normalized key, so 0.0.0.0 in its IPv4-mapped form
-        //    (::ffff:0.0.0.0) is refused too instead of sharing the 0.0.0.0 quota bucket.
-        if (endPoint.Address is null || CONVERT_TO_NETWORK_ENDPOINT(endPoint).IsUnspecified)
+        if (endPoint.Address is null)
         {
+            _ = Interlocked.Increment(ref _totalConnectionAttempts);
             _ = Interlocked.Increment(ref _totalRejections);
             return false;
         }
 
-        // 2. Blacklist -> Reject
-        if (_accessList.IsBlacklisted(endPoint.Address))
-        {
-            _ = Interlocked.Increment(ref _totalRejections);
-            return false;
-        }
-
-        ref int counter = ref _globalConnections;
-
-        if (_maxGlobalConnections > -1)
-        {
-            while (true)
-            {
-                int current = Volatile.Read(ref counter);
-                if (current >= _maxGlobalConnections)
-                {
-                    _ = Interlocked.Increment(ref _totalRejections);
-                    return false;
-                }
-                if (Interlocked.CompareExchange(ref counter, current + 1, current) == current)
-                {
-                    int newTotal = current + 1;
-                    if (newTotal > Volatile.Read(ref _peakGlobalConnections))
-                    {
-                        int currentPeak;
-                        while (newTotal > (currentPeak = Volatile.Read(ref _peakGlobalConnections)))
-                        {
-                            if (Interlocked.CompareExchange(ref _peakGlobalConnections, newTotal, currentPeak) == currentPeak)
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-
-        SocketEndpoint key = CONVERT_TO_NETWORK_ENDPOINT(endPoint);
-
-        long attempts = Interlocked.Read(ref _totalConnectionAttempts);
-        if (attempts % 100 == 0)
-        {
-            this.UPDATE_EWMA_SHARED();
-        }
-
-        ConnectionAllowResult result = this.TRY_ACQUIRE_CONNECTION_SLOT(key, now, endPoint.Address);
-
-        if (result.Allowed && !this.IS_SUBNET_QUOTA_EXEMPT(key))
-        {
-            SubnetAllowResult subnetResult = this.TRY_ACQUIRE_SUBNET_SLOT(endPoint.Address, now.Ticks);
-            if (!subnetResult.Allowed)
-            {
-                _ = this.TRY_RELEASE_CONNECTION_SLOT(key, now);
-                if (_maxGlobalConnections > -1)
-                {
-                    _ = Interlocked.Decrement(ref counter);
-                }
-                _ = Interlocked.Increment(ref _totalRejections);
-                return false;
-            }
-
-            this.MARK_SUBNET_SLOT_HELD(key);
-        }
-
-        if (!result.Allowed)
-        {
-            if (_maxGlobalConnections > -1)
-            {
-                _ = Interlocked.Decrement(ref counter);
-            }
-
-            _ = Interlocked.Increment(ref _totalRejections);
-
-            // Throttled reject log — chỉ log 1 lần mỗi suppress window per IP
-            if (_map.TryGetValue(key, out ConnectionLimitEntry? entry) && entry is not null)
-            {
-                long nowTicks = now.Ticks;
-                long windowTicks = _logSuppressWindowTicks;
-
-                if (ThrottledEventGate.TryAcquire(
-                        ref entry.LastRejectLogTicks,
-                        ref entry.SuppressedRejectCount,
-                        nowTicks, windowTicks,
-                        out long suppressed))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Connections.Rejected))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Connections.Rejected, new DiagnosticLog("NW.ConnectionGuard:TryAccept", $" endpoint={endPoint} current={result.CurrentConnections} limit={_maxPerEndpoint} suppressed-count={suppressed}"));
-                    }
-                }
-            }
-        }
-        else
-        {
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Trace))
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Trace, new DiagnosticLog("NW.ConnectionGuard:TryAccept", $"allow endpoint endpoint={endPoint} current={result.CurrentConnections} limit={_maxPerEndpoint}"));
-            }
-        }
-
-        return result.Allowed;
+        return this.TRY_ACCEPT(SocketEndpoint.FromIpAddress(endPoint.Address), endPoint);
     }
 
     /// <summary>
@@ -443,117 +307,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, nameof(ConnectionGuard));
 
-        _ = Interlocked.Increment(ref _totalConnectionAttempts);
-
-        // Same rule as TryAccept(IPEndPoint): Empty, 0.0.0.0 and :: are not a client address, and every
-        // connection claiming one would otherwise share a single quota bucket.
-        if (endpoint.IsUnspecified)
-        {
-            _ = Interlocked.Increment(ref _totalRejections);
-            return false;
-        }
-
-        DateTime now = Clock.NowUtc();
-
-        // Zero-alloc blacklist check: uses HashSet<SocketEndpoint> + raw-byte CIDR matching.
-        if (_accessList.IsBlacklisted(endpoint))
-        {
-            _ = Interlocked.Increment(ref _totalRejections);
-            return false;
-        }
-
-        if (_maxGlobalConnections > -1)
-        {
-            while (true)
-            {
-                int current = Volatile.Read(ref _globalConnections);
-                if (current >= _maxGlobalConnections)
-                {
-                    _ = Interlocked.Increment(ref _totalRejections);
-                    return false;
-                }
-                if (Interlocked.CompareExchange(ref _globalConnections, current + 1, current) == current)
-                {
-                    int newTotal = current + 1;
-                    if (newTotal > Volatile.Read(ref _peakGlobalConnections))
-                    {
-                        int currentPeak;
-                        while (newTotal > (currentPeak = Volatile.Read(ref _peakGlobalConnections)))
-                        {
-                            if (Interlocked.CompareExchange(ref _peakGlobalConnections, newTotal, currentPeak) == currentPeak)
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-
-        long attempts = Interlocked.Read(ref _totalConnectionAttempts);
-        if (attempts % 100 == 0)
-        {
-            this.UPDATE_EWMA_SHARED();
-        }
-
-        // Zero-alloc connection slot: trusted-proxy check uses SocketEndpoint directly.
-        ConnectionAllowResult result = this.TRY_ACQUIRE_CONNECTION_SLOT(endpoint, now);
-
-        if (result.Allowed && !this.IS_SUBNET_QUOTA_EXEMPT(endpoint))
-        {
-            // Zero-alloc subnet slot: extract subnet key from raw bytes via TryGetSubnetKey.
-            SubnetAllowResult subnetResult = this.TRY_ACQUIRE_SUBNET_SLOT(endpoint, now.Ticks);
-            if (!subnetResult.Allowed)
-            {
-                _ = this.TRY_RELEASE_CONNECTION_SLOT(endpoint, now);
-                if (_maxGlobalConnections > -1)
-                {
-                    _ = Interlocked.Decrement(ref _globalConnections);
-                }
-                _ = Interlocked.Increment(ref _totalRejections);
-                return false;
-            }
-
-            this.MARK_SUBNET_SLOT_HELD(endpoint);
-        }
-
-        if (!result.Allowed)
-        {
-            if (_maxGlobalConnections > -1)
-            {
-                _ = Interlocked.Decrement(ref _globalConnections);
-            }
-
-            _ = Interlocked.Increment(ref _totalRejections);
-
-            if (_map.TryGetValue(endpoint, out ConnectionLimitEntry? entry) && entry is not null)
-            {
-                long nowTicks = now.Ticks;
-                long windowTicks = _logSuppressWindowTicks;
-
-                if (ThrottledEventGate.TryAcquire(
-                        ref entry.LastRejectLogTicks,
-                        ref entry.SuppressedRejectCount,
-                        nowTicks, windowTicks,
-                        out long suppressed))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Connections.Rejected))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Connections.Rejected, new DiagnosticLog("NW.ConnectionGuard:TryAccept", $" endpoint={FormatEndpointForLog(endpoint)} current={result.CurrentConnections} limit={_maxPerEndpoint} suppressed-count={suppressed}"));
-                    }
-                }
-            }
-        }
-        else
-        {
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Trace))
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Trace, new DiagnosticLog("NW.ConnectionGuard:TryAccept", $"allow endpoint endpoint={FormatEndpointForLog(endpoint)} current={result.CurrentConnections} limit={_maxPerEndpoint}"));
-            }
-        }
-
-        return result.Allowed;
+        return this.TRY_ACCEPT(endpoint, source: null);
     }
 
     /// <summary>
@@ -590,35 +344,10 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
             return;
         }
 
-        if (_maxGlobalConnections > -1)
-        {
-            _ = Interlocked.Decrement(ref _globalConnections);
-        }
+        this.RELEASE_GLOBAL_SLOT();
 
         DateTime now = Clock.NowUtc();
-        bool released = this.TRY_RELEASE_CONNECTION_SLOT(key, now, releaseSubnetSlot: true, out bool heldSubnetSlot);
-
-        // Zero-alloc subnet release: extract subnet key from raw bytes instead of
-        // materializing key.Address -> string -> IPAddress.TryParse -> IPAddress.
-        // Give back a subnet slot only if this connection took one when accepted: the trusted proxy list may
-        // have been reloaded since, so the live exemption check would leak or steal a neighbour's slot.
-        if ((released ? heldSubnetSlot : !this.IS_SUBNET_QUOTA_EXEMPT(key)) && key.TryGetSubnetKey(out uint ipv4Key, out long ipv6Key, out bool isV6))
-        {
-            if (isV6)
-            {
-                if (_subnetMapV6.TryGetValue(ipv6Key, out SubnetLimitEntry? entry6) && entry6 is not null)
-                {
-                    this.RELEASE_SUBNET_ENTRY(entry6, now);
-                }
-            }
-            else
-            {
-                if (_subnetMapV4.TryGetValue(ipv4Key, out SubnetLimitEntry? entry4) && entry4 is not null)
-                {
-                    this.RELEASE_SUBNET_ENTRY(entry4, now);
-                }
-            }
-        }
+        bool released = this.RELEASE_CONNECTION(key, now);
 
         if (released && _map.TryGetValue(key, out ConnectionLimitEntry? closedEntry) && closedEntry is not null)
         {
@@ -687,6 +416,139 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
             && Interlocked.Read(ref entry.BannedUntilTicks) > Clock.NowUtc().Ticks;
     }
 
+    /// <summary>
+    /// Decides on one connection attempt. Allocates nothing on the reject path of a tracked endpoint.
+    /// </summary>
+    /// <param name="key">The client, in the form the maps are keyed by.</param>
+    /// <param name="source">
+    /// The endpoint as the socket reported it, or <see langword="null"/> when the caller only has <paramref name="key"/>.
+    /// When present, the access list is asked about its address instead of <paramref name="key"/>: an IPv4-mapped
+    /// client (::ffff:a.b.c.d) matches a list entry of ::/0 in that form, but not once unmapped to IPv4.
+    /// </param>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private bool TRY_ACCEPT(SocketEndpoint key, IPEndPoint? source)
+    {
+        _ = Interlocked.Increment(ref _totalConnectionAttempts);
+
+        DateTime now = Clock.NowUtc();
+        IPAddress? address = source?.Address;
+
+        // 1. Invalid endpoint -> Reject. Empty, 0.0.0.0 and :: are not a client address, and every connection
+        //    claiming one would otherwise share a single quota bucket. Checked on the normalized key, so 0.0.0.0 in
+        //    its IPv4-mapped form (::ffff:0.0.0.0) is refused too instead of sharing the 0.0.0.0 bucket.
+        if (key.IsUnspecified)
+        {
+            _ = Interlocked.Increment(ref _totalRejections);
+            return false;
+        }
+
+        // 2. Blacklist -> Reject
+        if (address is null ? _accessList.IsBlacklisted(key) : _accessList.IsBlacklisted(address))
+        {
+            _ = Interlocked.Increment(ref _totalRejections);
+            return false;
+        }
+
+        if (!this.TRY_ACQUIRE_GLOBAL_SLOT())
+        {
+            _ = Interlocked.Increment(ref _totalRejections);
+            return false;
+        }
+
+        long attempts = Interlocked.Read(ref _totalConnectionAttempts);
+        if (attempts % 100 == 0)
+        {
+            _rateMeter.Update(ref _totalConnectionAttempts);
+        }
+
+        ConnectionAllowResult result = this.TRY_ACQUIRE_CONNECTION_SLOT(key, now, address);
+
+        if (result.Allowed && !this.IS_SUBNET_QUOTA_EXEMPT(key))
+        {
+            if (!_subnetQuota.TryAcquire(key, now.Ticks))
+            {
+                _ = this.TRY_RELEASE_CONNECTION_SLOT(key, now);
+                this.RELEASE_GLOBAL_SLOT();
+                _ = Interlocked.Increment(ref _totalRejections);
+                return false;
+            }
+
+            this.MARK_SUBNET_SLOT_HELD(key);
+        }
+
+        if (!result.Allowed)
+        {
+            this.RELEASE_GLOBAL_SLOT();
+            _ = Interlocked.Increment(ref _totalRejections);
+
+            // Throttled reject log: at most one per suppress window and IP
+            if (_map.TryGetValue(key, out ConnectionLimitEntry? entry) && entry is not null)
+            {
+                if (ThrottledEventGate.TryAcquire(
+                        ref entry.LastRejectLogTicks,
+                        ref entry.SuppressedRejectCount,
+                        now.Ticks, _logSuppressWindowTicks,
+                        out long suppressed))
+                {
+                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Connections.Rejected))
+                    {
+                        DiagnosticsEvents.Write(DiagnosticsEvents.Connections.Rejected, new DiagnosticLog("NW.ConnectionGuard:TryAccept", $" endpoint={source?.ToString() ?? FormatEndpointForLog(key)} current={result.CurrentConnections} limit={_maxPerEndpoint} suppressed-count={suppressed}"));
+                    }
+                }
+            }
+        }
+        else
+        {
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Trace))
+            {
+                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Trace, new DiagnosticLog("NW.ConnectionGuard:TryAccept", $"allow endpoint endpoint={source?.ToString() ?? FormatEndpointForLog(key)} current={result.CurrentConnections} limit={_maxPerEndpoint}"));
+            }
+        }
+
+        return result.Allowed;
+    }
+
+    /// <summary>Counts one more connection against <see cref="ConnectionGuardOptions.MaxConnections"/>, when that limit is on.</summary>
+    private bool TRY_ACQUIRE_GLOBAL_SLOT()
+    {
+        if (_maxGlobalConnections <= -1)
+        {
+            return true;
+        }
+
+        while (true)
+        {
+            int current = Volatile.Read(ref _globalConnections);
+            if (current >= _maxGlobalConnections)
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref _globalConnections, current + 1, current) == current)
+            {
+                int newTotal = current + 1;
+                int currentPeak;
+                while (newTotal > (currentPeak = Volatile.Read(ref _peakGlobalConnections)))
+                {
+                    if (Interlocked.CompareExchange(ref _peakGlobalConnections, newTotal, currentPeak) == currentPeak)
+                    {
+                        break;
+                    }
+                }
+
+                return true;
+            }
+        }
+    }
+
+    private void RELEASE_GLOBAL_SLOT()
+    {
+        if (_maxGlobalConnections > -1)
+        {
+            _ = Interlocked.Decrement(ref _globalConnections);
+        }
+    }
+
     #region IDisposable & IAsyncDisposable
 
     /// <inheritdoc />
@@ -702,13 +564,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
             _cleanupJob?.Dispose();
             _saveJob?.Dispose();
             _ewmaJob?.Dispose();
-            _hotReloadJob?.Dispose();
-
-            if (_configWatcher != null)
-            {
-                _configWatcher.EnableRaisingEvents = false;
-                _configWatcher.Dispose();
-            }
+            _accessListReloader.Dispose();
 
             if (_banRepository.IsEnabled)
             {
@@ -716,8 +572,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
             }
 
             _map.Clear();
-            _subnetMapV4.Clear();
-            _subnetMapV6.Clear();
+            _subnetQuota.Clear();
 
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
             {
