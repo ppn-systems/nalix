@@ -304,6 +304,35 @@ public sealed class PacketDispatchOptionsGeneratedHandlerTests : IDisposable
             "first await), which the dispatch pipeline swallows, silently sending nothing");
     }
 
+    /// <summary>
+    /// A handler that awaits before it returns its stream (<c>ValueTask&lt;IAsyncEnumerable&lt;T&gt;&gt;</c> or <c>Task&lt;...&gt;</c>) hands
+    /// back a stream that has not run yet. The bridge context must stay rented until that stream is consumed, as
+    /// for a handler that returns the stream directly, or the stream reads a context that went back to the pool.
+    /// </summary>
+    [Theory]
+    [InlineData(EchoController.AwaitedStreamOpCode)]
+    [InlineData(EchoController.AwaitedTaskStreamOpCode)]
+    public async Task ExecuteResolvedHandlerAsync_WithAwaitedStreamHandlerAndBridgeContext_KeepsContextValidForTheStream(ushort opCode)
+    {
+        EchoController controller = new();
+        PacketDispatchOptions<EchoPacket> options = BuildDispatcher(controller);
+        FakeConnection connection = new();
+        EchoController.AwaitedStreamSeenSequenceId = 0;
+
+        const ushort requestSeq = 4343;
+        _ = options.TryResolveHandler(opCode, out PacketHandler<EchoPacket> descriptor);
+        await options.ExecuteResolvedHandlerAsync(
+            descriptor,
+            new EchoPacket { Header = new PacketHeader { OpCode = opCode, SequenceId = requestSeq } },
+            connection,
+            encryptedOnWire: false);
+
+        // With the context already back in the pool, context.Packet is null when the stream runs: it throws before
+        // it records anything, and the dispatcher answers with a FAIL reply instead.
+        EchoController.AwaitedStreamSeenSequenceId.Should().Be(
+            requestSeq, "the stream runs after the handler's ValueTask completed and must still read its own request");
+    }
+
     [Fact]
     public async Task ExecuteResolvedHandlerAsync_WithFromScopeParameter_ResolvesServiceAndExecutes()
     {

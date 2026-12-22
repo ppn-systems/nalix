@@ -14,6 +14,8 @@ namespace Nalix.Analyzers.Generators;
 
 public sealed partial class PacketHandlerGenerator
 {
+    private const string AsyncEnumerableTypePrefix = "global::System.Collections.Generic.IAsyncEnumerable<";
+
     private static void EMIT_COMPILER(StringBuilder sb, ControllerModel controller, string compilerName)
     {
         _ = sb.AppendLine($"    internal sealed class {compilerName} : global::Nalix.Runtime.Dispatching.IPacketHandlerCompiler");
@@ -59,6 +61,12 @@ public sealed partial class PacketHandlerGenerator
             string contextCast;
 
             bool isBridged = method.IsGenericContext && method.PacketTypeStr != null;
+
+            // ValueTask<IAsyncEnumerable<T>> or Task<IAsyncEnumerable<T>>: the stream comes back from the awaited result.
+            int typeArgStart = method.ReturnTypeStr.IndexOf('<');
+            bool awaitsStream = method.ReturnKind is HandlerReturnKind.GenericValueTask or HandlerReturnKind.GenericTask
+                && typeArgStart > 0
+                && string.CompareOrdinal(method.ReturnTypeStr, typeArgStart + 1, AsyncEnumerableTypePrefix, 0, AsyncEnumerableTypePrefix.Length) == 0;
 
             if (isBridged)
             {
@@ -233,35 +241,84 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                    global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
                         _ = sb.AppendLine($"                    return global::System.Threading.Tasks.ValueTask.FromException<object?>(ex);");
                         _ = sb.AppendLine($"                }}");
-                        _ = sb.AppendLine($"                if (__vt.IsCompletedSuccessfully)");
-                        _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    try");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        return new global::System.Threading.Tasks.ValueTask<object?>(__vt.Result);");
-                        _ = sb.AppendLine($"                    }}");
-                        _ = sb.AppendLine($"                    catch (global::System.Exception ex)");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        return global::System.Threading.Tasks.ValueTask.FromException<object?>(ex);");
-                        _ = sb.AppendLine($"                    }}");
-                        _ = sb.AppendLine($"                    finally");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
-                        _ = sb.AppendLine($"                    }}");
-                        _ = sb.AppendLine($"                }}");
+                        if (awaitsStream)
+                        {
+                            // The awaited stream runs lazily, after this call: it keeps the bridge context rented until
+                            // it is consumed (see the AsyncEnumerable case), so the context is returned here only on
+                            // failure or when no stream came back.
+                            _ = sb.AppendLine($"                if (__vt.IsCompletedSuccessfully)");
+                            _ = sb.AppendLine($"                {{");
+                            _ = sb.AppendLine($"                    try");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        var __res = __vt.Result;");
+                            _ = sb.AppendLine($"                        if (__res is null)");
+                            _ = sb.AppendLine($"                        {{");
+                            _ = sb.AppendLine($"                            global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
+                            _ = sb.AppendLine($"                            return new global::System.Threading.Tasks.ValueTask<object?>((object?)null);");
+                            _ = sb.AppendLine($"                        }}");
+                            _ = sb.AppendLine($"                        return new global::System.Threading.Tasks.ValueTask<object?>(global::Nalix.Runtime.Dispatching.PacketContextBridge.WrapStream(__res, concreteContext));");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    catch (global::System.Exception ex)");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
+                            _ = sb.AppendLine($"                        return global::System.Threading.Tasks.ValueTask.FromException<object?>(ex);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                }}");
+                        }
+                        else
+                        {
+                            _ = sb.AppendLine($"                if (__vt.IsCompletedSuccessfully)");
+                            _ = sb.AppendLine($"                {{");
+                            _ = sb.AppendLine($"                    try");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        return new global::System.Threading.Tasks.ValueTask<object?>(__vt.Result);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    catch (global::System.Exception ex)");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        return global::System.Threading.Tasks.ValueTask.FromException<object?>(ex);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    finally");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                }}");
+                        }
+
                         _ = sb.AppendLine($"                return __AwaitAsync(__vt, concreteContext);");
                         _ = sb.AppendLine();
                         _ = sb.AppendLine($"                static async global::System.Threading.Tasks.ValueTask<object?> __AwaitAsync(");
                         _ = sb.AppendLine($"                    {method.ReturnTypeStr} vt,");
                         _ = sb.AppendLine($"                    global::Nalix.Runtime.Dispatching.PacketContext<{method.PacketTypeStr}> ctx)");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    try");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        return await vt;");
-                        _ = sb.AppendLine($"                    }}");
-                        _ = sb.AppendLine($"                    finally");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(ctx);");
-                        _ = sb.AppendLine($"                    }}");
+                        if (awaitsStream)
+                        {
+                            _ = sb.AppendLine($"                    try");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        var __res = await vt;");
+                            _ = sb.AppendLine($"                        if (__res is null)");
+                            _ = sb.AppendLine($"                        {{");
+                            _ = sb.AppendLine($"                            global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(ctx);");
+                            _ = sb.AppendLine($"                            return null;");
+                            _ = sb.AppendLine($"                        }}");
+                            _ = sb.AppendLine($"                        return global::Nalix.Runtime.Dispatching.PacketContextBridge.WrapStream(__res, ctx);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    catch");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(ctx);");
+                            _ = sb.AppendLine($"                        throw;");
+                            _ = sb.AppendLine($"                    }}");
+                        }
+                        else
+                        {
+                            _ = sb.AppendLine($"                    try");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        return await vt;");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    finally");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(ctx);");
+                            _ = sb.AppendLine($"                    }}");
+                        }
                         _ = sb.AppendLine($"                }}");
                     }
                     else
@@ -368,35 +425,84 @@ public sealed partial class PacketHandlerGenerator
                         _ = sb.AppendLine($"                    global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
                         _ = sb.AppendLine($"                    return global::System.Threading.Tasks.ValueTask.FromException<object?>(ex);");
                         _ = sb.AppendLine($"                }}");
-                        _ = sb.AppendLine($"                if (__task.IsCompletedSuccessfully)");
-                        _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    try");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        return new global::System.Threading.Tasks.ValueTask<object?>(__task.Result);");
-                        _ = sb.AppendLine($"                    }}");
-                        _ = sb.AppendLine($"                    catch (global::System.Exception ex)");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        return global::System.Threading.Tasks.ValueTask.FromException<object?>(ex);");
-                        _ = sb.AppendLine($"                    }}");
-                        _ = sb.AppendLine($"                    finally");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
-                        _ = sb.AppendLine($"                    }}");
-                        _ = sb.AppendLine($"                }}");
+                        if (awaitsStream)
+                        {
+                            // The awaited stream runs lazily, after this call: it keeps the bridge context rented until
+                            // it is consumed (see the AsyncEnumerable case), so the context is returned here only on
+                            // failure or when no stream came back.
+                            _ = sb.AppendLine($"                if (__task.IsCompletedSuccessfully)");
+                            _ = sb.AppendLine($"                {{");
+                            _ = sb.AppendLine($"                    try");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        var __res = __task.Result;");
+                            _ = sb.AppendLine($"                        if (__res is null)");
+                            _ = sb.AppendLine($"                        {{");
+                            _ = sb.AppendLine($"                            global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
+                            _ = sb.AppendLine($"                            return new global::System.Threading.Tasks.ValueTask<object?>((object?)null);");
+                            _ = sb.AppendLine($"                        }}");
+                            _ = sb.AppendLine($"                        return new global::System.Threading.Tasks.ValueTask<object?>(global::Nalix.Runtime.Dispatching.PacketContextBridge.WrapStream(__res, concreteContext));");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    catch (global::System.Exception ex)");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
+                            _ = sb.AppendLine($"                        return global::System.Threading.Tasks.ValueTask.FromException<object?>(ex);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                }}");
+                        }
+                        else
+                        {
+                            _ = sb.AppendLine($"                if (__task.IsCompletedSuccessfully)");
+                            _ = sb.AppendLine($"                {{");
+                            _ = sb.AppendLine($"                    try");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        return new global::System.Threading.Tasks.ValueTask<object?>(__task.Result);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    catch (global::System.Exception ex)");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        return global::System.Threading.Tasks.ValueTask.FromException<object?>(ex);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    finally");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(concreteContext);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                }}");
+                        }
+
                         _ = sb.AppendLine($"                return __AwaitAsync(__task, concreteContext);");
                         _ = sb.AppendLine();
                         _ = sb.AppendLine($"                static async global::System.Threading.Tasks.ValueTask<object?> __AwaitAsync(");
                         _ = sb.AppendLine($"                    {method.ReturnTypeStr} task,");
                         _ = sb.AppendLine($"                    global::Nalix.Runtime.Dispatching.PacketContext<{method.PacketTypeStr}> ctx)");
                         _ = sb.AppendLine($"                {{");
-                        _ = sb.AppendLine($"                    try");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        return await task;");
-                        _ = sb.AppendLine($"                    }}");
-                        _ = sb.AppendLine($"                    finally");
-                        _ = sb.AppendLine($"                    {{");
-                        _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(ctx);");
-                        _ = sb.AppendLine($"                    }}");
+                        if (awaitsStream)
+                        {
+                            _ = sb.AppendLine($"                    try");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        var __res = await task;");
+                            _ = sb.AppendLine($"                        if (__res is null)");
+                            _ = sb.AppendLine($"                        {{");
+                            _ = sb.AppendLine($"                            global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(ctx);");
+                            _ = sb.AppendLine($"                            return null;");
+                            _ = sb.AppendLine($"                        }}");
+                            _ = sb.AppendLine($"                        return global::Nalix.Runtime.Dispatching.PacketContextBridge.WrapStream(__res, ctx);");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    catch");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(ctx);");
+                            _ = sb.AppendLine($"                        throw;");
+                            _ = sb.AppendLine($"                    }}");
+                        }
+                        else
+                        {
+                            _ = sb.AppendLine($"                    try");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        return await task;");
+                            _ = sb.AppendLine($"                    }}");
+                            _ = sb.AppendLine($"                    finally");
+                            _ = sb.AppendLine($"                    {{");
+                            _ = sb.AppendLine($"                        global::Nalix.Runtime.Dispatching.PacketContextBridge.Return(ctx);");
+                            _ = sb.AppendLine($"                    }}");
+                        }
                         _ = sb.AppendLine($"                }}");
                     }
                     else

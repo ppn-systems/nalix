@@ -34,6 +34,8 @@ public sealed class EchoController
     public const ushort SyncTaskOfTOpCode = 0x210D;
     public const ushort SyncDirectValueOpCode = 0x210E;
     public const ushort SyncThrowingOpCode = 0x210F;
+    public const ushort AwaitedStreamOpCode = 0x2110;
+    public const ushort AwaitedTaskStreamOpCode = 0x2111;
 
     public bool VoidInvoked { get; private set; }
     public bool ValueTaskInvoked { get; private set; }
@@ -112,6 +114,35 @@ public sealed class EchoController
         ushort requestSeq = context.Packet.Header.SequenceId;
         await Task.Yield();
         yield return new EchoPacket { Header = new PacketHeader { OpCode = StreamOpCode, SequenceId = requestSeq } };
+    }
+
+    // A handler may await before it hands back its stream (ValueTask<IAsyncEnumerable<T>> or Task<...>). The stream still runs
+    // lazily after the awaited result is returned, so it reads the bridge context only once it is enumerated.
+    [PacketPermission(PermissionLevel.NONE)]
+    [PacketOpcode(AwaitedStreamOpCode)]
+    public static async ValueTask<IAsyncEnumerable<EchoPacket>> HandleAwaitedStream(IPacketContext<EchoPacket> context)
+    {
+        await Task.Yield();
+        return HandleStreamAfterAwait(context);
+    }
+
+    [PacketPermission(PermissionLevel.NONE)]
+    [PacketOpcode(AwaitedTaskStreamOpCode)]
+    public static async Task<IAsyncEnumerable<EchoPacket>> HandleAwaitedTaskStream(IPacketContext<EchoPacket> context)
+    {
+        await Task.Yield();
+        return HandleStreamAfterAwait(context);
+    }
+
+    /// <summary>The request SequenceId the awaited stream read from its context when it ran; 0 until then.</summary>
+    public static ushort AwaitedStreamSeenSequenceId { get; set; }
+
+    private static async IAsyncEnumerable<EchoPacket> HandleStreamAfterAwait(IPacketContext<EchoPacket> context)
+    {
+        await Task.Yield();
+        ushort requestSeq = context.Packet.Header.SequenceId;
+        AwaitedStreamSeenSequenceId = requestSeq;
+        yield return new EchoPacket { Header = new PacketHeader { OpCode = context.Packet.Header.OpCode, SequenceId = requestSeq } };
     }
 
     [PacketPermission(PermissionLevel.NONE)]
