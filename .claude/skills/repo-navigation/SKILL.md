@@ -26,8 +26,8 @@ description: >-
 | :--- | :--- | :--- |
 | `src/Nalix.*` | 8 core NuGet libraries (`net10.0;net11.0`, `IsPackable=true`, `IsAotCompatible=true`) | `src/Nalix.sln` (`nuget.yml`) |
 | `analyzers/Nalix.Analyzers*` | Roslyn diagnostic analyzer, MEF code fixes, and 7 incremental source generators (`netstandard2.0`) | `analyzers/Nalix.Analyzers.sln` (packed inside `Nalix.Abstractions`) |
-| `extensions/traversal/` (`src/`, `tests/`) | NAT hole-punch signaling (`Nalix.Traversal`), shared contracts (`Nalix.Traversal.Contracts`), client SDK traversal (`Nalix.SDK.Traversal`), and both test suites (`IsPackable=true` on `src/*` — tracks `PublicAPI.*.txt`) | `extensions/traversal/Nalix.Traversal.sln` |
-| `extensions/observability/`, `extensions/tunneling/` (`src/`, `tests/`) | Runtime observability and reverse TCP raw-socket tunneling + contracts & tests (`IsPackable` unset — shipped as release zip assets) | `extensions/observability/Nalix.Observability.sln`, `extensions/tunneling/Nalix.Tunneling.sln` |
+| `extensions/traversal/` (`src/`, `tests/`) | NAT hole-punch signaling (`Nalix.Traversal`), shared contracts (`Nalix.Traversal.Contracts`), client SDK traversal (`Nalix.SDK.Traversal`), and both test suites (`IsPackable=false`) | `extensions/traversal/Nalix.Traversal.sln` |
+| `extensions/observability/`, `extensions/tunneling/` (`src/`, `tests/`) | Runtime observability and reverse TCP raw-socket tunneling + contracts & tests (`IsPackable=false` — shipped as release zip assets) | `extensions/observability/Nalix.Observability.sln`, `extensions/tunneling/Nalix.Tunneling.sln` |
 | `tests/Nalix.*.Tests`, `tests/Shared` | 1 test project per core area (mirroring source folder trees), `Nalix.Analyzers.Tests`, and cross-project `Nalix.Integration.Tests` | `tests/Nalix.Tests.sln` |
 | `benchmarks/` | Micro- and end-to-end network comparison benchmarks | `benchmarks/benchmarks.slnx` |
 | `samples/` | Runnable reference apps (`HelloWorld`, `ChatRoom`, `UdpDatagram`, `SecureMultiTransportHelloWorld`, `BlazorWasm`, `Backend`) | Per-sample `.sln` |

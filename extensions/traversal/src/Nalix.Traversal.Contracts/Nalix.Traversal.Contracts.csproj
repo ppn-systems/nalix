@@ -5,22 +5,12 @@
 		<IsAotCompatible>true</IsAotCompatible>
 
 		<Nullable>enable</Nullable>
-		<IsPackable>true</IsPackable>
 		<IsTrimmable>false</IsTrimmable>
 		<OutputType>Library</OutputType>
 		<Deterministic>true</Deterministic>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<DisableImplicitMicrosoftCSharpReference>true</DisableImplicitMicrosoftCSharpReference>
-
-		<Description><![CDATA[
-Nalix.Traversal.Contracts provides the shared packets, protocols, and client-side utilities (like NatPuncher) for NAT hole punching. 
-This lightweight package is intended to be referenced by game clients without pulling in server dependencies.
-		]]></Description>
-
 	</PropertyGroup>
-
-	<Import Project="..\..\..\..\src\Nalix.Build.props" />
-	<Import Project="..\..\..\..\src\Package.Build.props" />
 
 	<ItemGroup>
 		<ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
