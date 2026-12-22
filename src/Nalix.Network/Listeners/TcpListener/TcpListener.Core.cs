@@ -15,6 +15,8 @@ using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Network.Internal.Initialization;
+using Nalix.Network.Internal.Protocol;
+using Nalix.Network.Internal.Tcp;
 using Nalix.Network.Internal.Time;
 using Nalix.Network.Options;
 
@@ -44,7 +46,6 @@ public abstract partial class TcpListenerBase : IListener
     private int _state;
     private int _isDisposed;
     private int _stopInitiated;
-    private int _pendingProxyConnections;
 
     /// <summary>1 while this listener holds an activation of the shared <see cref="TimingWheel"/>.</summary>
     private int _timingActivated;
@@ -72,7 +73,7 @@ public abstract partial class TcpListenerBase : IListener
     /// <summary>
     /// Gets the current number of connections queued in the accept processing channel.
     /// </summary>
-    public int ProcessChannelCount => _processChannel?.Reader.CanCount == true ? _processChannel.Reader.Count : 0;
+    public int ProcessChannelCount => _processQueue.Count;
 
     #endregion Properties
 
@@ -129,6 +130,9 @@ public abstract partial class TcpListenerBase : IListener
         _proxyConfig.Validate();
 
         _lock = new SemaphoreSlim(1, 1);
+
+        _processQueue = new ConnectionProcessQueue(port, _config, this.Metrics, this.ProcessConnection);
+        _proxyReader = new ProxyHeaderReader(port, _proxyConfig, _pool, this.Metrics, this.AcceptProxiedSocket, _processQueue.Enqueue);
 
         _ = nameof(NetworkPoolInitializer);
     }
@@ -321,9 +325,7 @@ public abstract partial class TcpListenerBase : IListener
             }
 
             this.STOP_PROCESS_CHANNEL();
-            _processWorker?.Dispose();
-            _processWorker = null;
-            _processChannel = null;
+            _processQueue.Close();
 
             _lock.Dispose();
         }

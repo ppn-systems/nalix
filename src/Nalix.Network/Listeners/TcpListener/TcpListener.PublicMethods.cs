@@ -186,7 +186,7 @@ public abstract partial class TcpListenerBase
                             break;
                         }
                     }
-                    if (anyRunning && (_processWorker?.IsRunning ?? true))
+                    if (anyRunning && _processQueue.IsWorkerReady)
                     {
                         break;
                     }
@@ -521,7 +521,7 @@ public abstract partial class TcpListenerBase
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"  - Limiter/Guard   : {this.Metrics.TotalLimiterRejections}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Errors        : {this.Metrics.TotalErrors}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Proxy Protocol Errs : {this.Metrics.TotalProxyProtocolErrors}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Pending Proxies     : {Volatile.Read(ref _pendingProxyConnections)}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Pending Proxies     : {_proxyReader.PendingCount}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Accept Queue Depth  : {this.ProcessChannelCount}");
         _ = sb.AppendLine();
 
@@ -578,7 +578,7 @@ public abstract partial class TcpListenerBase
         writer.WriteNumber("LimiterRejections", this.Metrics.TotalLimiterRejections);
         writer.WriteNumber("TotalErrors", this.Metrics.TotalErrors);
         writer.WriteNumber("ProxyProtocolErrors", this.Metrics.TotalProxyProtocolErrors);
-        writer.WriteNumber("PendingProxyConnections", Volatile.Read(ref _pendingProxyConnections));
+        writer.WriteNumber("PendingProxyConnections", _proxyReader.PendingCount);
         writer.WriteNumber("AcceptQueueDepth", this.ProcessChannelCount);
         writer.WriteEndObject();
 

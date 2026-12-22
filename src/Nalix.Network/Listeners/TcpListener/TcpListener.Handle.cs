@@ -616,7 +616,7 @@ public abstract partial class TcpListenerBase
                 return new AcceptResult(AcceptConnectionResult.Failed, null);
             }
 
-            if (this.IsProcessChannelFull())
+            if (_processQueue.IsFull)
             {
                 this.Metrics.RECORD_QUEUE_FULL_REJECTION();
                 SafeCloseSocket(socket);
@@ -641,9 +641,8 @@ public abstract partial class TcpListenerBase
                     return new AcceptResult(AcceptConnectionResult.RejectedByLimiter, null);
                 }
 
-                if (Interlocked.Increment(ref _pendingProxyConnections) > _proxyConfig.MaxPendingProxyConnections)
+                if (!_proxyReader.TryReservePending())
                 {
-                    _ = Interlocked.Decrement(ref _pendingProxyConnections);
                     this.Metrics.RECORD_LIMITER_REJECTION();
                     SafeCloseSocket(socket);
                     return new AcceptResult(AcceptConnectionResult.RejectedByLimiter, null);
@@ -653,7 +652,7 @@ public abstract partial class TcpListenerBase
                 _pool.Return(context);
                 contextOwned = false; // So finally block doesn't double-return
 
-                this.BeginProxyHeaderRead(socket);
+                _proxyReader.BeginRead(socket);
                 return new AcceptResult(AcceptConnectionResult.Accepted, null);
             }
 
