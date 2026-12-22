@@ -189,7 +189,7 @@ public sealed class InlinePacketDispatcher
             }
 
             // Slow-path: async completion (AwaitDispatchAsync handles Return/Dispose)
-            return AwaitPacketHandlerCompletionAsync(connection, lease, pending, ct);
+            return AwaitPacketHandlerCompletionAsync(connection, lease, pending, opcode, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -203,7 +203,8 @@ public sealed class InlinePacketDispatcher
                 DiagnosticsEvents.Internal.Error,
                 s_keyExecute,
                 "RT.InlinePacketDispatcher:ExecutePacketAsync",
-                $"handler-error ep={connection.NetworkEndpoint}");
+                $"handler-error opcode={opcode} ep={connection.NetworkEndpoint}",
+                ex);
         }
 
         // 5. Cleanup for synchronous errors/cancellation (the packet was already released by its context)
@@ -213,7 +214,7 @@ public sealed class InlinePacketDispatcher
 
     private static async ValueTask AwaitPacketHandlerCompletionAsync(
         IConnection connection,
-        IBufferLease lease, ValueTask pending, CancellationToken ct)
+        IBufferLease lease, ValueTask pending, ushort opcode, CancellationToken ct)
     {
         try
         {
@@ -230,7 +231,8 @@ public sealed class InlinePacketDispatcher
                 DiagnosticsEvents.Internal.Error,
                 s_keyExecute,
                 "RT.InlinePacketDispatcher:ExecutePacketAsync",
-                $"handler-error ep={connection.NetworkEndpoint}");
+                $"handler-error opcode={opcode} ep={connection.NetworkEndpoint}",
+                ex);
         }
         finally
         {

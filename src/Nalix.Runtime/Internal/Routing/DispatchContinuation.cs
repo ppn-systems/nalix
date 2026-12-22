@@ -26,6 +26,7 @@ internal sealed class DispatchContinuation : IThreadPoolWorkItem, IPoolable, IDi
     private IConnection? _connection;
     private IBufferLease? _lease;
     private Task? _pendingTask;
+    private ushort _opcode;
     private CancellationToken _ct;
 
     static DispatchContinuation()
@@ -40,11 +41,12 @@ internal sealed class DispatchContinuation : IThreadPoolWorkItem, IPoolable, IDi
     public void Initialize(
         IConnection connection,
         IBufferLease lease,
-        Task pendingTask, CancellationToken ct)
+        Task pendingTask, ushort opcode, CancellationToken ct)
     {
         _connection = connection;
         _lease = lease;
         _pendingTask = pendingTask;
+        _opcode = opcode;
         _ct = ct;
 
         pendingTask.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(_onCompleted);
@@ -57,6 +59,7 @@ internal sealed class DispatchContinuation : IThreadPoolWorkItem, IPoolable, IDi
         IConnection? connection = _connection;
         IBufferLease? lease = _lease;
         Task? pending = _pendingTask;
+        ushort opcode = _opcode;
         CancellationToken ct = _ct;
 
         if (connection is null || lease is null || pending is null)
@@ -86,7 +89,8 @@ internal sealed class DispatchContinuation : IThreadPoolWorkItem, IPoolable, IDi
                         DiagnosticsEvents.Internal.Error,
                         s_keyExecute,
                         "RT.AsyncPacketContinuation:ExecuteAsync",
-                        $"handler-error ep={connection.NetworkEndpoint}");
+                        $"handler-error opcode={opcode} ep={connection.NetworkEndpoint}",
+                        ex);
                 }
             }
             catch (ObjectDisposedException)
@@ -113,6 +117,7 @@ internal sealed class DispatchContinuation : IThreadPoolWorkItem, IPoolable, IDi
         _lease = null;
         _connection = null;
         _pendingTask = null;
+        _opcode = 0;
     }
 
     public void Dispose() => this.Return();

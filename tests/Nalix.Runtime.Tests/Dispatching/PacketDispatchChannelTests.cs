@@ -89,7 +89,7 @@ public sealed class PacketDispatchChannelTests
         FakeBufferLease faultLease = CreateRawPacketLease(opcode: 0x0101, sequence: 3, priority: PacketPriority.NONE);
 
         object workItem = getContinuation.Invoke(ObjectPoolManager.Shared, null)!;
-        initContinuation.Invoke(workItem, [connection, faultLease, faultedGate.Task, CancellationToken.None]);
+        initContinuation.Invoke(workItem, [connection, faultLease, faultedGate.Task, (ushort)0x0101, CancellationToken.None]);
 
         faultedGate.SetException(new InvalidOperationException("simulated async failure"));
 
