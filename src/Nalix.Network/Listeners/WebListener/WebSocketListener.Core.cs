@@ -86,7 +86,7 @@ public abstract partial class WebSocketListenerBase : TcpListenerBase
     protected WebSocketListenerBase(ushort port, string path, IProtocol protocol, IConnectionHub hub, IConnectionGuard guard)
         : base(port, protocol, hub, guard)
     {
-        _path = string.IsNullOrEmpty(path) ? "/ws/" : path;
+        _path = NormalizeUpgradePath(path);
         _wsconfig = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         _forwardedConfig = ConfigurationManager.Instance.Get<ForwardedHeadersOptions>();
         _wsconfig.Validate();
@@ -110,7 +110,7 @@ public abstract partial class WebSocketListenerBase : TcpListenerBase
     {
         _wsconfig = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         _forwardedConfig = ConfigurationManager.Instance.Get<ForwardedHeadersOptions>();
-        _path = string.IsNullOrEmpty(_wsconfig.Path) ? "/ws/" : _wsconfig.Path;
+        _path = NormalizeUpgradePath(_wsconfig.Path);
         _wsconfig.Validate();
         _versionResponseBytes = this.BUILD_VERSION_RESPONSE_BYTES();
         _handshakeTimeoutTicks = (long)(_wsconfig.HandshakeTimeoutMs / 1000.0 * Stopwatch.Frequency);
