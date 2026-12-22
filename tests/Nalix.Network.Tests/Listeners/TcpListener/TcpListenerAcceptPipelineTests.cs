@@ -37,6 +37,12 @@ public sealed class TcpListenerAcceptPipelineTests : IDisposable
     {
         public int Port => _port;
 
+        public void BeginProxyHeaderRead(Socket socket)
+        {
+            _ = _proxyReader.TryReservePending();
+            _proxyReader.BeginRead(socket);
+        }
+
         public int PendingProxies
         {
             get
@@ -99,6 +105,27 @@ public sealed class TcpListenerAcceptPipelineTests : IDisposable
         listener.Activate();
         using Socket next = await ConnectAsync(listener);
         SpinWait.SpinUntil(() => listener.PendingProxies == 1, 5_000).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task BeginRead_AfterDeactivateClosedTheWaitingSockets_ClosesTheSocket()
+    {
+        this.EnableProxyProtocol(headerTimeoutMs: 30_000);
+        using StubTcpListener listener = new(_protocol, _guard);
+        listener.Activate();
+        listener.Deactivate();
+
+        // An accept worker can finish its accept just before Deactivate and start the header read just after it.
+        using Socket acceptor = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        acceptor.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        acceptor.Listen(1);
+        using Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await client.ConnectAsync(acceptor.LocalEndPoint!);
+        using Socket server = await acceptor.AcceptAsync();
+        listener.BeginProxyHeaderRead(server);
+
+        await AssertClosedByPeerAsync(client);
+        listener.PendingProxies.Should().Be(0);
     }
 
     [Fact]

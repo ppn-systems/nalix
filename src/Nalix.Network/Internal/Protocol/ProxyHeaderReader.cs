@@ -92,6 +92,11 @@ internal sealed class ProxyHeaderReader
     private readonly ProxiedSocketHandler _acceptProxied;
 
     /// <summary>
+    /// Set by <see cref="StopSweep"/> until the next <see cref="StartSweep"/>; guarded by <see cref="_lock"/>.
+    /// </summary>
+    private bool _stopped;
+
+    /// <summary>
     /// Sockets counted by <see cref="TryReservePending"/> whose handshake is still in the list.
     /// </summary>
     private int _pending;
@@ -167,6 +172,11 @@ internal sealed class ProxyHeaderReader
     /// </remarks>
     public void StartSweep(CancellationToken ct)
     {
+        lock (_lock)
+        {
+            _stopped = false;
+        }
+
         _sweepHandle = InstanceManager.Instance.GetOrCreateInstance<TaskManager>().ScheduleRecurring(
             name: $"{TaskNaming.Tags.Tcp}.{TaskNaming.Tags.Proxy}.Sweep.{_port}",
             interval: TimeSpan.FromMilliseconds(500),
@@ -204,6 +214,7 @@ internal sealed class ProxyHeaderReader
             }
             _head = null;
             _tail = null;
+            _stopped = true;
         }
     }
 
@@ -397,9 +408,25 @@ internal sealed class ProxyHeaderReader
         args.UserToken = state;
         args.SetBuffer(state.Buffer, 0, InitialReadBytes);
 
+        bool stopped;
         lock (_lock)
         {
             this.Enqueue(state);
+
+            // An accept worker may get here after StopSweep went over the list. Nothing would time this socket out or
+            // close it any more, so close it now, as StopSweep closed the others.
+            stopped = _stopped;
+            if (stopped)
+            {
+                this.Detach(state);
+            }
+        }
+
+        if (stopped)
+        {
+            _metrics.RECORD_PROXY_ERROR();
+            this.Release(state, args, success: false);
+            return;
         }
 
         bool pending = false;
