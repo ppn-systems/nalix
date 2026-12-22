@@ -2,11 +2,14 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
@@ -16,6 +19,7 @@ using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Handlers;
 using Nalix.Runtime.Tests.TestSupport;
+using NSubstitute;
 using Xunit;
 
 namespace Nalix.Runtime.Tests.Handlers;
@@ -82,6 +86,32 @@ public sealed class HandshakeHandlersTests
 
         connection.Level.Should().Be(PermissionLevel.ESTABLISHED);
         connection.IdleTimeoutMs.Should().Be(90_000);
+    }
+
+    [Fact]
+    public async Task HandleSessionProofAsync_WhenSessionStoreFails_StillSendsSessionEstablished()
+    {
+        FieldInfo field = typeof(HandshakeHandlers).GetField("s_sessionService", BindingFlags.NonPublic | BindingFlags.Static)!;
+        object? previous = field.GetValue(null);
+        ISessionService failing = Substitute.For<ISessionService>();
+        _ = failing.SaveSessionAsync(Arg.Any<IConnection>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ValueTask.FromException(new IOException("store down")));
+        field.SetValue(null, failing);
+        try
+        {
+            using FakeConnection connection = new();
+
+            // The handshake is committed before the save; a store failure used to escape and withhold the reply,
+            // leaving the client with a failed handshake the server already considered done.
+            await CompleteHandshakeAsync(connection);
+
+            connection.Level.Should().Be(PermissionLevel.ESTABLISHED);
+            connection.FakeTcp.SentMessages.Should().HaveCount(1, "SESSION_ESTABLISHED is still sent");
+        }
+        finally
+        {
+            field.SetValue(null, previous);
+        }
     }
 
     private static async Task CompleteHandshakeAsync(FakeConnection connection)

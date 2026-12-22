@@ -27,6 +27,7 @@ using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Internal;
 using Nalix.Runtime.Internal.Pipelines;
 using Nalix.Runtime.Internal.RateLimiting;
+using Nalix.Runtime.Sessions;
 
 namespace Nalix.Runtime.Handlers;
 
@@ -262,7 +263,7 @@ public static partial class SystemControlHandlers
 #pragma warning disable CA1849 // The acknowledgement already completed; this only observes it.
             ack.GetAwaiter().GetResult();
 #pragma warning restore CA1849
-            return sessionService.SaveSessionAsync(connection);
+            return SessionSaving.SaveIgnoringFailureAsync(sessionService, connection, "RT.SystemControlHandlers:SaveSession");
         }
 
         return AWAIT_ACK_AND_SAVE_ASYNC(ack, sessionService, connection);
@@ -271,7 +272,7 @@ public static partial class SystemControlHandlers
         static async ValueTask AWAIT_ACK_AND_SAVE_ASYNC(ValueTask ack, ISessionService sessionService, IConnection connection)
         {
             await ack.ConfigureAwait(false);
-            await sessionService.SaveSessionAsync(connection).ConfigureAwait(false);
+            await SessionSaving.SaveIgnoringFailureAsync(sessionService, connection, "RT.SystemControlHandlers:SaveSession").ConfigureAwait(false);
         }
     }
 
