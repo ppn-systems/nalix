@@ -103,6 +103,48 @@ public sealed class PacketHandlerGeneratorTests
     }
 
     [Fact]
+    public void Generate_InjectedMemberWithInitializer_KeepsItWhenNothingIsRegistered()
+    {
+        string source = """
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Injection;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+            namespace GenHarness.Handlers;
+
+            public sealed class InjectedService
+            {
+                public static readonly InjectedService Default = new();
+            }
+
+            [Packet]
+            public sealed partial class InjectPacket : PacketBase<InjectPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x00FD;
+            }
+
+            [PacketHandler("Harness")]
+            public static partial class InjectedHandlers
+            {
+                [Inject]
+                private static InjectedService s_withDefault = InjectedService.Default;
+
+                [Inject]
+                private static InjectedService? s_plain;
+
+                [PacketOpcode(0x00FE)]
+                public static ValueTask<InjectPacket> HandleAsync(IPacketContext<InjectPacket> context) => default;
+            }
+            """;
+
+        string text = GeneratedInjectPartial(source);
+
+        // The initializer stays in place when no instance is registered; a member without one is assigned as before.
+        Assert.Contains("s_withDefault = global::Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<global::GenHarness.Handlers.InjectedService>() ?? s_withDefault;", text);
+        Assert.Contains("s_plain = global::Nalix.Framework.Injection.InstanceManager.Instance.GetExistingInstance<global::GenHarness.Handlers.InjectedService>()!;", text);
+    }
+
+    [Fact]
     public void Generate_InjectedControllerInGlobalNamespace_OmitsNamespaceDeclaration()
     {
         string text = GeneratedInjectPartial(InjectedController("", "", ""));
@@ -463,5 +505,42 @@ public sealed class PacketHandlerGeneratorTests
         Assert.True(requiredIndex < optionalIndex, "the services are resolved in parameter order");
         Assert.InRange(returnIndex, optionalIndex, callIndex);
         Assert.DoesNotContain("var __scoped_", text);
+    }
+
+    [Fact]
+    public void Generate_GenericHandlerMethods_AreSkippedSoTheOutputCompiles()
+    {
+        const string source = """
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Handlers;
+
+            [Packet]
+            public sealed partial class GenericPacket : PacketBase<GenericPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x00FB;
+            }
+
+            [PacketHandler("Harness")]
+            public sealed class GenericHandlers
+            {
+                [PacketOpcode(0x00FE)]
+                public static ValueTask<T> Echo<T>(IPacketContext<T> context) where T : IPacket => default;
+
+                [PacketOpcode(0x00FD)]
+                public static ValueTask Ignore<T>(IPacketContext<GenericPacket> context) => default;
+
+                [PacketOpcode(0x00FC)]
+                public ValueTask HandleAsync(IPacketContext<GenericPacket> context) => default;
+            }
+            """;
+
+        // GeneratedHandler fails on any compile error; the generic methods used to produce CS0411 and CS0246.
+        string text = GeneratedHandler(source);
+        Assert.Contains("methodName: \"HandleAsync\",", text);
+        Assert.DoesNotContain("methodName: \"Echo\",", text);
+        Assert.DoesNotContain("methodName: \"Ignore\",", text);
     }
 }

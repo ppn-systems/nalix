@@ -183,18 +183,21 @@ public sealed partial class SerializeFormatterGenerator
 
     private static string GetFormatterName(ITypeSymbol type)
     {
+        // Nesting levels and namespace parts are joined with '_', so an '_' already in a name is doubled first: without
+        // that, Outer.Inner and a type named Outer_Inner in the same namespace got the same formatter (and hint) name,
+        // AddSource threw on the second one, and the generator dropped all of its output.
         Stack<string> names = new();
         ITypeSymbol? current = type;
         while (current is not null)
         {
-            names.Push(current.MetadataName.Replace('`', '_').Replace('.', '_').Replace('+', '_'));
+            names.Push(current.MetadataName.Replace("_", "__").Replace('`', '_').Replace('.', '_').Replace('+', '_'));
             current = current.ContainingType;
         }
 
         // A namespace part named with a keyword is displayed with its verbatim '@' prefix, which can appear neither in
         // the middle of the formatter's name nor in its hint name.
         string nsPrefix = type.ContainingNamespace is { IsGlobalNamespace: false } ns
-            ? ns.ToDisplayString().Replace("@", string.Empty).Replace('.', '_') + "_"
+            ? ns.ToDisplayString().Replace("@", string.Empty).Replace("_", "__").Replace('.', '_') + "_"
             : string.Empty;
         return $"{nsPrefix}{string.Join("_", names)}";
     }

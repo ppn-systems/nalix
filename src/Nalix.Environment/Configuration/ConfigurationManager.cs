@@ -592,11 +592,10 @@ public sealed class ConfigurationManager : IDisposable
         try { snapshot = _currentContext.IniFile; }
         finally { _configLock.ExitReadLock(); }
 
-        if (snapshot.IsValueCreated)
-        {
-            string section = ConfigurationLoader.GetSectionName(typeof(TClass));
-            snapshot.Value.WriteValue(section, key, value);
-        }
+        // The file is loaded on first use. Before any Get (or right after SetConfigFilePath) it has not been yet, and
+        // the update used to be dropped without a word; load it now so the value is kept and later flushed.
+        string section = ConfigurationLoader.GetSectionName(typeof(TClass));
+        snapshot.Value.WriteValue(section, key, value);
     }
 
     /// <summary>

@@ -115,7 +115,8 @@ public sealed class PacketOpcodeCodeFixProvider : CodeFixProvider
                                             SyntaxKind.NumericLiteralExpression,
                                             SyntaxFactory.Literal(opcodeText, suggestedOpcode))))))));
 
-            editor.ReplaceNode(method, method.AddAttributeLists(attributeList));
+            // AddAttribute keeps the method's leading trivia (its doc comment) above the new attribute.
+            editor.AddAttribute(method, attributeList);
             changed = true;
         }
 

@@ -337,4 +337,107 @@ public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
         // Only the missing-permission warnings remain: no duplicate opcode (NALIX001) or cross-controller clash (NALIX036).
         await Verifier<PacketOpcodeCodeFixProvider>.VerifyAnalyzerAsync(fixedSource, "NALIX111", "NALIX111");
     }
+
+    [Fact]
+    public async Task Fix_DocumentedHandlerWithoutPacketOpcode_KeepsDocCommentAboveAttribute()
+    {
+        const string source = """
+namespace Demo;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Networking.Packets;
+
+[PacketHandler]
+public sealed class ExampleController
+{
+    private int _count;
+
+    /// <summary>Handles a login.</summary>
+    public Task Handle(Nalix.Runtime.Dispatching.PacketContext<LoginPacket> context)
+    {
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
+{
+    public static new LoginPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<LoginPacket>.Deserialize(buffer);
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Networking.Packets;
+
+[PacketHandler]
+public sealed class ExampleController
+{
+    private int _count;
+
+    /// <summary>Handles a login.</summary>
+    [PacketOpcode(0x0100)]
+    public Task Handle(Nalix.Runtime.Dispatching.PacketContext<LoginPacket> context)
+    {
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
+{
+    public static new LoginPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<LoginPacket>.Deserialize(buffer);
+}
+""";
+
+        await Verifier<PacketOpcodeCodeFixProvider>.VerifyCodeFixAsync(source, fixedSource, "NALIX002");
+    }
+
+    [Fact]
+    public async Task FixAll_DocumentedHandlersWithoutPacketOpcode_KeepDocCommentsAboveAttributes()
+    {
+        const string source = """
+namespace Demo;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Networking.Packets;
+
+[PacketHandler]
+public sealed class ExampleController
+{
+    /// <summary>Handles a login.</summary>
+    public Task Login(Nalix.Runtime.Dispatching.PacketContext<LoginPacket> context) => Task.CompletedTask;
+
+    /// <summary>Handles a logout.</summary>
+    public Task Logout(Nalix.Runtime.Dispatching.PacketContext<LoginPacket> context) => Task.CompletedTask;
+}
+
+public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
+{
+    public static new LoginPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<LoginPacket>.Deserialize(buffer);
+}
+""";
+
+        const string fixedSource = """
+namespace Demo;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Networking.Packets;
+
+[PacketHandler]
+public sealed class ExampleController
+{
+    /// <summary>Handles a login.</summary>
+    [PacketOpcode(0x0100)]
+    public Task Login(Nalix.Runtime.Dispatching.PacketContext<LoginPacket> context) => Task.CompletedTask;
+
+    /// <summary>Handles a logout.</summary>
+    [PacketOpcode(0x0101)]
+    public Task Logout(Nalix.Runtime.Dispatching.PacketContext<LoginPacket> context) => Task.CompletedTask;
+}
+
+public sealed class LoginPacket : Nalix.Codec.DataFrames.PacketBase<LoginPacket>
+{
+    public static new LoginPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<LoginPacket>.Deserialize(buffer);
+}
+""";
+
+        await Verifier<PacketOpcodeCodeFixProvider>.VerifyFixAllAsync(source, fixedSource, "NALIX002", actionIndex: 0);
+    }
 }

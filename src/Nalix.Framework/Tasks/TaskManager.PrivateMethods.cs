@@ -464,6 +464,12 @@ public partial class TaskManager
                 }
             }
         }
+        else if (_groupGates.TryGetValue(group, out Gate? runtimeGate) && runtimeGate.SetAtRuntime)
+        {
+            // A limit set with SetGroupConcurrencyLimit applies to every worker of the group, including workers
+            // whose options declare no limit of their own.
+            gate = runtimeGate;
+        }
 
         if (options.OSPriority is ThreadPriority osPriority)
         {
@@ -481,7 +487,7 @@ public partial class TaskManager
                         SET_THREAD_AFFINITY(coreIndex, name);
                     }
 
-                    Task execution = this.EXECUTE_WORKER_ASYNC(st, gate, cts);
+                    Task execution = this.EXECUTE_WORKER_ASYNC(st, gate, cts, leaveStartingThread: false);
                     if (execution.IsCompletedSuccessfully)
                     {
                         _ = tcs.TrySetResult();
@@ -533,7 +539,7 @@ public partial class TaskManager
         }
         else
         {
-            st.Task = this.EXECUTE_WORKER_ASYNC(st, gate, cts);
+            st.Task = this.EXECUTE_WORKER_ASYNC(st, gate, cts, leaveStartingThread: true);
             bool isDebugEnabled = DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Started);
             if (isDebugEnabled)
             {
@@ -546,15 +552,24 @@ public partial class TaskManager
         }
     }
 
-    private async Task EXECUTE_WORKER_ASYNC(WorkerState st, Gate? gate, CancellationTokenSource cts)
+    private async Task EXECUTE_WORKER_ASYNC(WorkerState st, Gate? gate, CancellationTokenSource cts, bool leaveStartingThread)
     {
+        if (leaveStartingThread)
+        {
+            // Leave the thread that started the worker first: that is the ScheduleWorker caller on the fast path and
+            // the dispatch loop for a queued worker, and a work delegate with a synchronous prefix would otherwise
+            // block the caller or stop the dispatcher from starting other queued workers into free slots.
+            // A dedicated-thread worker stays on the thread created for it.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+
         string name = st.Name;
         string group = st.Group;
         ISnowflake id = st.Id;
         IWorkerOptions options = st.Options;
-        WorkerOptions? concreteOptions = options as WorkerOptions;
 
         bool acquired = false;
+        bool globalPermitReturned = false;
         bool startedExecution = false;
         CancellationToken ct = cts.Token;
         bool completedSuccessfully = false;
@@ -598,11 +613,31 @@ public partial class TaskManager
                         return;
                     }
                 }
+                else if (gate.SemaphoreSlim.Wait(0))
+                {
+                    acquired = true;
+                }
                 else
                 {
+                    // Waiting for the group's slot must not hold a global slot too: a queued group worker would
+                    // otherwise keep a MaxWorkers permit while it runs nothing and starve the workers of other groups.
+                    // Hand the permit back while waiting and take one again before running.
+                    if (!st.BypassesGlobalGate)
+                    {
+                        globalPermitReturned = true;
+                        this.RELEASE_GLOBAL_GATE();
+                    }
+
                     await gate.SemaphoreSlim.WaitAsync(ct)
                                             .ConfigureAwait(false);
                     acquired = true;
+
+                    if (globalPermitReturned)
+                    {
+                        await _globalConcurrencyGate.WaitAsync(ct)
+                                                    .ConfigureAwait(false);
+                        globalPermitReturned = false;
+                    }
                 }
             }
 
@@ -685,12 +720,12 @@ public partial class TaskManager
                     // A worker that never started (rejected, or cancelled before it ran) did not complete.
                     if (!rejected && startedExecution)
                     {
-                        concreteOptions?.OnCompleted?.Invoke(st);
+                        options.OnCompleted?.Invoke(st);
                     }
                 }
                 else
                 {
-                    concreteOptions?.OnFailed?.Invoke(st, failure);
+                    options.OnFailed?.Invoke(st, failure);
                 }
             }
             catch (Exception cbex) when (ExceptionClassifier.IsNonFatal(cbex))
@@ -751,7 +786,7 @@ public partial class TaskManager
 
             this.RETAIN_OR_REMOVE(st);
 
-            if (!st.BypassesGlobalGate)
+            if (!st.BypassesGlobalGate && !globalPermitReturned)
             {
                 this.RELEASE_GLOBAL_GATE();
             }

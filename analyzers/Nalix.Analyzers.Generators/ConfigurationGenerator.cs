@@ -84,8 +84,12 @@ public class ConfigurationGenerator : IIncrementalGenerator
         public ImmutableArray<string> NestingOpeners { get; }
         public ImmutableArray<ConfigPropertyModel> Properties { get; }
 
-        public ConfigClassModel(string hintName, string @namespace, string name, string? sectionComment, ImmutableArray<string> nestingOpeners, ImmutableArray<ConfigPropertyModel> properties)
+        /// <summary>The type to construct for declared defaults, or null when it cannot be constructed here.</summary>
+        public string? DefaultsType { get; }
+
+        public ConfigClassModel(string hintName, string @namespace, string name, string? sectionComment, ImmutableArray<string> nestingOpeners, ImmutableArray<ConfigPropertyModel> properties, string? defaultsType = null)
         {
+            this.DefaultsType = defaultsType;
             this.HintName = hintName;
             this.Namespace = @namespace;
             this.Name = name;
@@ -96,7 +100,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
 
         public bool Equals(ConfigClassModel other)
         {
-            if (this.HintName != other.HintName || this.Namespace != other.Namespace || this.Name != other.Name || this.SectionComment != other.SectionComment)
+            if (this.HintName != other.HintName || this.Namespace != other.Namespace || this.Name != other.Name || this.SectionComment != other.SectionComment || this.DefaultsType != other.DefaultsType)
             {
                 return false;
             }
@@ -114,6 +118,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
                 hash = (hash * 23) + (this.Namespace?.GetHashCode() ?? 0);
                 hash = (hash * 23) + (this.Name?.GetHashCode() ?? 0);
                 hash = (hash * 23) + (this.SectionComment?.GetHashCode() ?? 0);
+                hash = (hash * 23) + (this.DefaultsType?.GetHashCode() ?? 0);
                 if (!this.NestingOpeners.IsDefaultOrEmpty)
                 {
                     foreach (string s in this.NestingOpeners)
@@ -201,9 +206,15 @@ public class ConfigurationGenerator : IIncrementalGenerator
         string name = symbol.ToDisplayString(s_declarationNameFormat);
         string hintName = symbol.ToDisplayString().Replace(".", "_").Replace("<", "_").Replace(">", "_");
 
+        // A type with no typed reader falls back to GetString, whose value is assigned to the property. When a string
+        // cannot be assigned to it (int?, Uri, string[] ...), that emitted CS0029 in the generated file and broke the
+        // build, although NALIX023 only warns and says such a property is not bound; leave it out instead.
+        INamedTypeSymbol stringType = context.SemanticModel.Compilation.GetSpecialType(SpecialType.System_String);
         List<IPropertySymbol> props = [.. symbol.GetMembers()
             .OfType<IPropertySymbol>()
-            .Where(IsBindableProperty)];
+            .Where(IsBindableProperty)
+            .Where(p => GetIniMethod(p.Type) != "GetString"
+                || context.SemanticModel.Compilation.ClassifyCommonConversion(stringType, p.Type).IsImplicit)];
 
         // Section comment from [IniComment] on the class
         AttributeData? sectionCommentAttr = symbol.GetAttributes()
@@ -392,7 +403,14 @@ public class ConfigurationGenerator : IIncrementalGenerator
             propModels.Add(new ConfigPropertyModel(propName, method, comment, isString, isEnum, validationSnippets.ToImmutable()));
         }
 
-        return new ConfigClassModel(hintName, ns, name, sectionComment, nestingOpeners.ToImmutable(), propModels.ToImmutable());
+        // A reload binds into the live instance, so a key removed from the file must go back to the declared default,
+        // not keep (and write back) the value it had. The default is read from a fresh instance when one can be built.
+        bool constructible = !symbol.IsAbstract
+            && !symbol.IsGenericType
+            && symbol.InstanceConstructors.Any(static c => c.Parameters.Length == 0);
+        string? defaultsType = constructible ? symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : null;
+
+        return new ConfigClassModel(hintName, ns, name, sectionComment, nestingOpeners.ToImmutable(), propModels.ToImmutable(), defaultsType);
     }
 
     private static bool IsBindableProperty(IPropertySymbol p)
@@ -473,6 +491,13 @@ public class ConfigurationGenerator : IIncrementalGenerator
         _ = sb.AppendLine($"{i}protected override void BindProperties(global::{KnownNames.ConfigurationBindingNamespace}.IniConfig configFile, string section)");
         _ = sb.AppendLine($"{i}{{");
         _ = sb.AppendLine($"{i}    base.BindProperties(configFile, section);");
+        if (model.DefaultsType is not null && model.Properties.Length > 0)
+        {
+            // A derived class may set other defaults in its own constructor, so only an instance of exactly this type
+            // takes them from a fresh one; any other keeps its current value, as before.
+            _ = sb.AppendLine($"{i}    bool __resetToDefault = this.GetType() == typeof({model.DefaultsType});");
+            _ = sb.AppendLine($"{i}    {model.DefaultsType}? __defaults = null;");
+        }
 
         if (!string.IsNullOrEmpty(model.SectionComment))
         {
@@ -496,7 +521,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
                 _ = sb.AppendLine($"{i}            this.{member} = {varName};");
                 _ = sb.AppendLine($"{i}        else");
                 _ = sb.AppendLine($"{i}        {{");
-                EmitWriteDefault(sb, p, i + "            ");
+                EmitWriteDefault(sb, p, i + "            ", model.DefaultsType);
                 _ = sb.AppendLine($"{i}        }}");
             }
             else if (method.StartsWith("GetEnum"))
@@ -506,7 +531,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
                 _ = sb.AppendLine($"{i}            this.{member} = {varName}.Value;");
                 _ = sb.AppendLine($"{i}        else");
                 _ = sb.AppendLine($"{i}        {{");
-                EmitWriteDefault(sb, p, i + "            ");
+                EmitWriteDefault(sb, p, i + "            ", model.DefaultsType);
                 _ = sb.AppendLine($"{i}        }}");
             }
             else
@@ -516,7 +541,7 @@ public class ConfigurationGenerator : IIncrementalGenerator
                 _ = sb.AppendLine($"{i}            this.{member} = {varName}.Value;");
                 _ = sb.AppendLine($"{i}        else");
                 _ = sb.AppendLine($"{i}        {{");
-                EmitWriteDefault(sb, p, i + "            ");
+                EmitWriteDefault(sb, p, i + "            ", model.DefaultsType);
                 _ = sb.AppendLine($"{i}        }}");
             }
 
@@ -557,10 +582,16 @@ public class ConfigurationGenerator : IIncrementalGenerator
         context.AddSource($"{model.HintName}.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
 
-    private static void EmitWriteDefault(StringBuilder sb, ConfigPropertyModel p, string ind)
+    private static void EmitWriteDefault(StringBuilder sb, ConfigPropertyModel p, string ind, string? defaultsType)
     {
         string propName = p.Name;
         string member = SerializationMember.AccessName(propName);
+        if (defaultsType is not null)
+        {
+            _ = sb.AppendLine($"{ind}if (__resetToDefault)");
+            _ = sb.AppendLine($"{ind}    this.{member} = (__defaults ??= new {defaultsType}()).{member};");
+        }
+
         if (p.Comment != null)
         {
             _ = sb.AppendLine($"{ind}configFile.WriteComment(section, \"{propName}\", \"{Escape(p.Comment)}\");");

@@ -29,7 +29,7 @@ public static class PacketFactory<[DynamicallyAccessedMembers(DynamicallyAccesse
     public static PacketScope<TPacket> Acquire() => new(PacketBase<TPacket>.Create());
 
     /// <summary>
-    /// Rents a batch of packets and returns a zero-allocation lease holding all instances. 
+    /// Rents a batch of packets and returns a lease holding all instances; the array comes from the ArrayPool. 
     /// The packets will be returned to the pool when the batch lease is disposed.
     /// </summary>
     /// <param name="count">The number of packets to rent.</param>

@@ -111,7 +111,11 @@ public sealed class TimeoutMiddleware : IPacketMiddleware<IPacket>
                 controlFlags: ControlFlags.IS_TRANSIENT,
                 arg0: (uint)(timeout / 100));
 
-            await context.Sender.SendAsync(directive, CancellationToken.None).ConfigureAwait(false);
+            // Encrypted like the handler's responses, except on a connection that has not finished its handshake: it
+            // has no session key, so an encrypted send is refused and the client would get no reply at all.
+            bool encrypt = context.Attributes.Encryption is { IsEncrypted: true } && !context.Connection.Secret.IsZero;
+
+            await context.Sender.SendAsync(directive, encrypt, CancellationToken.None).ConfigureAwait(false);
         }
     }
 

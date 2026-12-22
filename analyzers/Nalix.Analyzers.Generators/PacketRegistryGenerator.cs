@@ -144,6 +144,13 @@ public sealed class PacketRegistryGenerator : IIncrementalGenerator
             return default;
         }
 
+        // A private, protected or private protected nested type (or one nested in it) cannot be named from the generated
+        // top-level code (CS0122), as InstanceGenerator already handles: generate nothing for it.
+        if (!context.SemanticModel.Compilation.IsSymbolAccessibleWithin(symbol, context.SemanticModel.Compilation.Assembly))
+        {
+            return default;
+        }
+
         ushort? staticOpCode = TRY_GET_STATIC_OPCODE(symbol, context.SemanticModel, out Location? location);
 
         return new PacketRegistryModel(

@@ -31,18 +31,41 @@ internal static class HistoryQuery
     private const int BytesPerTime = 15;
     private const int BytesPerValue = 16;
 
+    // JSON bytes around each metric's name in a series response: quotes, colon, {"avg":[],"max":[]} and a comma (23), rounded up.
+    private const int BytesPerMetricFrame = 32;
+
     /// <summary>
     /// Lowers <paramref name="points"/> so a series response for <paramref name="metricCount"/> metrics stays within
-    /// <paramref name="budget"/> bytes even in the worst case (every bucket filled with long numbers).
+    /// <paramref name="budget"/> bytes even in the worst case (every bucket filled with long numbers), assuming each
+    /// name takes at most 64 bytes once encoded. Use the overload taking the names when they may be longer.
     /// </summary>
     public static int FitPoints(int points, int metricCount, int budget)
+        => FIT_POINTS(points, metricCount, budget, (long)metricCount * 96);
+
+    /// <summary>
+    /// Lowers <paramref name="points"/> so a series response for <paramref name="metrics"/> stays within
+    /// <paramref name="budget"/> bytes even in the worst case (every bucket filled with long numbers). Each name is
+    /// counted as the writer emits it: a character such as '+' or a non-ASCII letter is escaped to up to six bytes.
+    /// </summary>
+    public static int FitPoints(int points, IReadOnlyList<string> metrics, int budget)
     {
-        int perBucket = BytesPerTime + (Math.Max(1, metricCount) * 2 * BytesPerValue);
-        int fit = Math.Max(2, (budget - 1024 - (metricCount * 96)) / perBucket);
-        return Math.Clamp(points, 2, Math.Min(fit, MaxPoints));
+        long names = 0;
+        foreach (string metric in metrics)
+        {
+            names += JsonEncodedText.Encode(metric).EncodedUtf8Bytes.Length + BytesPerMetricFrame;
+        }
+
+        return FIT_POINTS(points, metrics.Count, budget, names);
     }
 
-    /// <summary>Parses a query; returns <see langword="false"/> for malformed JSON, an empty or inverted range, or bounds outside [0, <see cref="MaxUnixMilliseconds"/>].</summary>
+    private static int FIT_POINTS(int points, int metricCount, int budget, long nameBytes)
+    {
+        int perBucket = BytesPerTime + (Math.Max(1, metricCount) * 2 * BytesPerValue);
+        long fit = Math.Max(2, (budget - 1024 - nameBytes) / perBucket);
+        return (int)Math.Clamp(points, 2, Math.Min(fit, MaxPoints));
+    }
+
+    /// <summary>Parses a query; returns <see langword="false"/> for malformed JSON, an empty or inverted range, bounds outside [0, <see cref="MaxUnixMilliseconds"/>], or a metric name longer than <see cref="HistoryFormat.MaxNameBytes"/> UTF-8 bytes.</summary>
     public static bool TryParse(ReadOnlySpan<byte> json, out long from, out long to, out int points, out List<string> metrics)
     {
         from = 0;
@@ -84,7 +107,15 @@ internal static class HistoryQuery
                         {
                             if (metrics.Count < MaxMetrics)
                             {
-                                metrics.Add(reader.GetString()!);
+                                // A name longer than any the recorder keeps can never match, and echoing it back as a
+                                // series key could push the response past the budget: reject the query.
+                                string metric = reader.GetString()!;
+                                if (System.Text.Encoding.UTF8.GetByteCount(metric) > HistoryFormat.MaxNameBytes)
+                                {
+                                    return false;
+                                }
+
+                                metrics.Add(metric);
                             }
                         }
                     }
@@ -113,9 +144,14 @@ internal static class HistoryQuery
         return from >= 0 && to > from && to <= MaxUnixMilliseconds;
     }
 
+    // Worst-case JSON bytes of one catalog day entry: a 10-character date, two 15-digit times, an int sample count and
+    // a long file size, with their property names, braces and the separating comma (115 bytes), rounded up.
+    private const int MaxDayBytes = 128;
+
     /// <summary>
-    /// Writes the catalog: recorded days overlapping the range and the metrics recorded in them. Metric names are
-    /// listed until <paramref name="budget"/> would be exceeded; the response then carries <c>"truncated": true</c>.
+    /// Writes the catalog: recorded days overlapping the range and the metrics recorded in them. When the days would
+    /// not fit in <paramref name="budget"/>, only the most recent that fit are listed; metric names are then listed
+    /// until the budget would be exceeded. Either cut adds <c>"truncated": true</c> to the response.
     /// </summary>
     public static BufferLease Catalog(HistoryRecorder recorder, long from, long to, int budget = int.MaxValue)
     {
@@ -126,7 +162,20 @@ internal static class HistoryQuery
         writer.WriteStartObject();
         writer.WriteNumber(RuntimeObservationHistory.Interval, (long)recorder.Interval.TotalMilliseconds);
         writer.WriteStartArray(RuntimeObservationHistory.Days);
-        foreach ((DateOnly day, string path) in DAYS(recorder.Directory, from, to))
+
+        // Every overlapping day used to be listed and only the names were cut, so a long retention made the catalog
+        // outgrow the budget (and, past about 1,300 days, the frame). Keep the most recent days that fit, leaving room
+        // for the header, the closing tokens and the flag.
+        List<(DateOnly Day, string Path)> days = DAYS(recorder.Directory, from, to);
+        long dayRoom = Math.Max(0, ((long)budget - 256) / MaxDayBytes);
+        bool truncated = false;
+        if (days.Count > dayRoom)
+        {
+            days.RemoveRange(0, days.Count - (int)dayRoom);
+            truncated = true;
+        }
+
+        foreach ((DateOnly day, string path) in days)
         {
             long first = 0;
             long last = 0;
@@ -164,7 +213,6 @@ internal static class HistoryQuery
         // close. Count the escaped form the writer emits: a character such as '+' or a non-ASCII letter takes up to
         // six bytes, so counting UTF-16 characters let the catalog run past the budget.
         long used = writer.BytesCommitted + 64;
-        bool truncated = false;
         writer.WriteStartArray(RuntimeObservationHistory.Metrics);
         foreach (string metric in metrics)
         {

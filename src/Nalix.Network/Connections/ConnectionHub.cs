@@ -634,11 +634,17 @@ public sealed partial class ConnectionHub : IConnectionHub
         IConnection[] connections = new IConnection[snapshot.Count];
         snapshot.Span.CopyTo(connections);
 
+        // Unregister each connection the way a normal close does, so ConnectionUnregistered is raised and its
+        // observers (group membership, session persistence, dispatch cleanup) let go of it; disposing it directly
+        // left the disposed connections in their groups. TryUnregisterCore also disposes the connection.
         _ = Parallel.ForEach(connections, parallelOptions, connection =>
         {
             try
             {
-                connection.Dispose();
+                if (!this.TryUnregisterCore(connection))
+                {
+                    connection.Dispose();
+                }
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {

@@ -10,6 +10,17 @@ namespace Nalix.Environment.Tests.Configuration;
 public sealed partial class ConfigurationManagerTests
 {
     /// <summary>
+    /// Represents a configuration whose property declares a default other than the type's zero value.
+    /// </summary>
+    public sealed partial class DefaultedSampleConfig : ConfigurationLoader
+    {
+        /// <summary>
+        /// Gets or sets a value whose declared default is 25.
+        /// </summary>
+        public int Limit { get; set; } = 25;
+    }
+
+    /// <summary>
     /// Represents a sample configuration used to validate scalar value binding.
     /// </summary>
     /// <remarks>

@@ -199,6 +199,12 @@ public static partial class ConnectionExtensions
         if (compressedPayloadSize > payloadSize - (payloadSize >> MinGainShift))
         {
             // Incompressible payload: send it raw. The receiver skips decompression too.
+            // [SECURITY] The discarded frame still holds the (mostly literal) plaintext: scrub it like the frame it replaces.
+            if (compressed is BufferLease discarded)
+            {
+                discarded.ZeroOnDispose = enableEncrypt;
+            }
+
             compressed.Dispose();
             return;
         }
