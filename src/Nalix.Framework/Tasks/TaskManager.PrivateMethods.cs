@@ -484,7 +484,7 @@ public partial class TaskManager
 
                     if (options.ProcessorAffinity is int coreIndex)
                     {
-                        SET_THREAD_AFFINITY(coreIndex, name);
+                        ThreadAffinity.PinCurrentThread(coreIndex, name);
                     }
 
                     Task execution = this.EXECUTE_WORKER_ASYNC(st, gate, cts, leaveStartingThread: false);

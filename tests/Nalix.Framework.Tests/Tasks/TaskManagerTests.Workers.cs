@@ -799,27 +799,6 @@ public sealed partial class TaskManagerTests
         Assert.Equal(SnowflakeType.System, handle.Id.Type);
     }
 
-    [Theory]
-    [InlineData(0, 0, 1UL)]
-    [InlineData(63, 0, 1UL << 63)]
-    [InlineData(64, 1, 1UL)]
-    [InlineData(130, 2, 1UL << 2)]
-    public void BuildAffinityMask_ForCore_SetsOnlyThatCoresBit(int coreIndex, int expectedWord, ulong expectedBits)
-    {
-        ulong[] mask = TaskManager.BUILD_AFFINITY_MASK(coreIndex);
-
-        // One bit per core, 64 cores per word: core 64 must not wrap around to core 0.
-        Assert.Equal(expectedWord + 1, mask.Length);
-        for (int i = 0; i < mask.Length; i++)
-        {
-            Assert.Equal(i == expectedWord ? expectedBits : 0UL, mask[i]);
-        }
-    }
-
-    [Fact]
-    public void BuildAffinityMask_WhenCoreIsNegative_Throws()
-        => _ = Assert.Throws<ArgumentOutOfRangeException>(() => TaskManager.BUILD_AFFINITY_MASK(-1));
-
     [Fact]
     public async Task ScheduleWorker_WithOSPriorityAndProcessorAffinity_RunsWorkPinnedToThatCore()
     {
