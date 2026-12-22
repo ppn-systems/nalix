@@ -103,6 +103,31 @@ public sealed class ObjectPoolManagerDiagnosticsTests
         Assert.Equal(0L, (long)manager.GetTypeInfo<TestPoolable>()["TotalCreated"]);
     }
 
+    [Fact]
+    public void ResetStatistics_AfterCreatingAndClearingObjects_ZeroesTheReportTotals()
+    {
+        ObjectPoolOptions config = new() { EnableObjectTrimming = false, DefaultPreallocate = 0 };
+        using ObjectPoolManager manager = new(config);
+
+        TestPoolable first = manager.Get<TestPoolable>();
+        TestPoolable second = manager.Get<TestPoolable>();
+        manager.Return(first);
+        manager.Return(second);
+        Assert.Equal(2, manager.ClearPool<TestPoolable>());
+        Assert.Equal((2L, 2L), ReadReportTotals(manager));
+
+        manager.ResetStatistics();
+
+        // The manager-wide totals start again with the uptime the creation rate divides them by.
+        Assert.Equal((0L, 0L), ReadReportTotals(manager));
+
+        // They count again from there; the per-type count keeps the whole run.
+        TestPoolable third = manager.Get<TestPoolable>();
+        manager.Return(third);
+        Assert.Equal((1L, 0L), ReadReportTotals(manager));
+        Assert.Equal(3L, (long)manager.GetTypeInfo<TestPoolable>()["TotalCreated"]);
+    }
+
     private static (long Created, long Disposed) ReadReportTotals(ObjectPoolManager manager)
     {
         using System.IO.MemoryStream ms = new();
