@@ -279,6 +279,38 @@ public sealed class ConfigurationGeneratorTests
         Assert.DoesNotContain(memberName, generated.Text);
     }
 
+    [Theory]
+    [InlineData("public string Region { get; private set; } = \"eu\";", "Region")]
+    [InlineData("public string Region { get; internal set; } = \"eu\";", "Region")]
+    [InlineData("public string Region { get; protected set; } = \"eu\";", "Region")]
+    [InlineData("internal string Region { get; set; } = \"eu\";", "Region")]
+    [InlineData("private string Region { get; set; } = \"eu\";", "Region")]
+    public void Generate_PropertyWithoutPublicSetter_IsNotBound(string memberDeclaration, string memberName)
+    {
+        string source = $$"""
+            using Nalix.Environment.Configuration.Binding;
+
+            namespace GenHarness.Config.NonPublic;
+
+            public partial class EdgeConfig : ConfigurationLoader
+            {
+                {{memberDeclaration}}
+
+                public int Port { get; set; } = 8080;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new ConfigurationGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        // NALIX024 tells the user such a property is not bound, so it must not be read from or written to the file.
+        (string HintName, string Text) generated = result.GeneratedSources.Single();
+        Assert.Contains("t.Port = this.Port;", generated.Text);
+        Assert.DoesNotContain(memberName, generated.Text);
+    }
+
     [Fact]
     public void Generate_KeywordNamedProperties_EscapesIdentifiers()
     {
