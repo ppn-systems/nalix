@@ -525,6 +525,10 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         Array.Clear(_statBaselines);
         _ = Interlocked.Exchange(ref _totalCreated, 0);
         _ = Interlocked.Exchange(ref _totalDisposed, 0);
+
+        // The throughput and creation rate divide those totals by the uptime: restart it with them, or the next run's
+        // rates are spread over the time before the reset too.
+        _startTime = DateTime.UtcNow;
     }
 
     /// <summary>Gets information about a specific type's pool.</summary>
