@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
-using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions.Diagnostics;
@@ -86,97 +85,31 @@ public sealed partial class ConnectionGuard
         return baseMax;
     }
 
-    // ── Redis-style Random Sampling Eviction (O(1)) ──────────────────────────
+    // ── Redis-style Sampling Eviction (O(1)) ─────────────────────────────────
     //
     // When _map reaches _maxTrackedEndpoints, we need to make room for new IPs.
-    // Instead of scanning the entire dictionary (O(n)), we randomly sample a small
-    // number of entries (EvictionSampleSize), pick the one with the oldest
-    // LastSeenAtTicks that has zero active connections, and evict it.
-    //
-    // This is the same algorithm Redis uses for allkeys-lru approximate eviction.
-    // The probability of finding a stale entry in 5 random samples from a DDoS
-    // scenario (where most entries are idle attackers) is extremely high.
-    //
-    // Cost: O(1) — fixed at EvictionSampleSize iterations regardless of map size.
-
-    private const int EvictionSampleSize = 5;
+    // Instead of scanning the entire dictionary (O(n)), we sample a small number of
+    // entries, pick the one with the oldest LastSeenAtTicks that has zero active
+    // connections, and evict it. EvictionSampler bounds the entries looked at per call.
 
     /// <summary>
-    /// Attempts to evict the stalest zero-connection entry found among
-    /// <see cref="EvictionSampleSize"/> random samples from the map.
+    /// Whether an entry has no active connections and holds no ban state that eviction would lose.
+    /// </summary>
+    private static bool CAN_EVICT(ConnectionLimitEntry entry, long nowTicks)
+        => entry.Info.CurrentConnections <= 0
+        && !entry.IsRemoved
+        && Interlocked.Read(ref entry.BannedUntilTicks) <= nowTicks
+        && Volatile.Read(ref entry.BanCount) <= 0;
+
+    /// <summary>
+    /// Attempts to evict the stalest zero-connection entry of a small sample of the map.
     /// </summary>
     /// <returns>True if an entry was evicted and the caller may retry GetOrAdd.</returns>
     private bool TRY_RANDOM_SAMPLE_EVICT(long nowTicks)
     {
-        // Collect a small fixed number of random samples from the map.
-        // We iterate with a random skip to avoid always hitting the same entries.
-        int mapCount = _map.Count;
-        if (mapCount == 0)
+        if (!_evictionSampler.TryPick(nowTicks, out SocketEndpoint bestKey))
         {
             return false;
-        }
-
-        SocketEndpoint bestKey = default;
-        long bestLastSeen = long.MaxValue;
-        bool foundCandidate = false;
-
-        SocketEndpoint fallbackKey = default;
-        bool hasFallback = false;
-
-        int sampled = 0;
-        int maxSkip = Math.Max(1, mapCount / EvictionSampleSize);
-        int skip = mapCount > EvictionSampleSize ? Random.Shared.Next(0, maxSkip) : 0;
-
-        foreach (KeyValuePair<SocketEndpoint, ConnectionLimitEntry> kvp in _map)
-        {
-            if (sampled >= EvictionSampleSize)
-            {
-                break;
-            }
-
-            ConnectionLimitEntry entry = kvp.Value;
-            int conns = entry.Info.CurrentConnections;
-
-            // Only consider entries with zero active connections that are not currently banned.
-            if (conns > 0 || Interlocked.Read(ref entry.BannedUntilTicks) > nowTicks || Volatile.Read(ref entry.BanCount) > 0)
-            {
-                continue;
-            }
-
-            long lastSeen = Interlocked.Read(ref entry.LastSeenAtTicks);
-            if (!hasFallback)
-            {
-                fallbackKey = kvp.Key;
-                hasFallback = true;
-            }
-
-            // Random skip: with a full map, this distributes samples across the space.
-            if (skip > 0)
-            {
-                skip--;
-                continue;
-            }
-
-            sampled++;
-            skip = mapCount > EvictionSampleSize ? Random.Shared.Next(0, maxSkip) : 0;
-
-            // Prefer the one that has been idle the longest.
-            if (lastSeen < bestLastSeen)
-            {
-                bestKey = kvp.Key;
-                bestLastSeen = lastSeen;
-                foundCandidate = true;
-            }
-        }
-
-        if (!foundCandidate)
-        {
-            if (!hasFallback)
-            {
-                return false;
-            }
-
-            bestKey = fallbackKey;
         }
 
         // Double-check under lock before evicting.
@@ -186,10 +119,7 @@ public sealed partial class ConnectionGuard
             try
             {
                 victim.SpinLock.Enter(ref lockTaken);
-                if (victim.Info.CurrentConnections <= 0 &&
-                    !victim.IsRemoved &&
-                    Interlocked.Read(ref victim.BannedUntilTicks) <= nowTicks &&
-                    victim.BanCount <= 0)
+                if (CAN_EVICT(victim, nowTicks))
                 {
                     victim.IsRemoved = true;
                     if (_map.TryRemove(bestKey, out ConnectionLimitEntry? removed))
@@ -252,7 +182,7 @@ public sealed partial class ConnectionGuard
             if (!_map.TryGetValue(key, out ConnectionLimitEntry? entry) || entry is null)
             {
                 // Redis-style O(1) eviction: when the map is at capacity,
-                // random-sample 5 entries and evict the stalest zero-connection one.
+                // sample 5 entries and evict the stalest zero-connection one.
                 // This prevents memory exhaustion under spoofed-IP DDoS floods.
                 if (_maxTrackedEndpoints > 0 && _map.Count >= _maxTrackedEndpoints)
                 {
@@ -402,7 +332,9 @@ public sealed partial class ConnectionGuard
                         entry.LastBanTimeTicks = nowTicks;
 
                         TimeSpan banDuration = this.CALCULATE_PROGRESSIVE_BAN_DURATION(entry.BanCount);
-                        long banUntilTicks = nowTicks + banDuration.Ticks;
+
+                        // A longer ban set since the check above (for example a manual one) is kept.
+                        long banUntilTicks = Math.Max(Interlocked.Read(ref entry.BannedUntilTicks), nowTicks + banDuration.Ticks);
                         _ = Interlocked.Exchange(ref entry.BannedUntilTicks, banUntilTicks);
                         _banRepository.MarkDirty();
 

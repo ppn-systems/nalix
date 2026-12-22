@@ -448,4 +448,44 @@ public sealed class NetworkAccessListTests
             if (File.Exists(proxyPath)) File.Delete(proxyPath);
         }
     }
+
+    [Fact]
+    public void CheckFileChanges_WhenFileCannotBeRead_LoadsItOnNextCheck()
+    {
+        using ConfigurationOptionsScope<ConnectionBlacklistStoreOptions> blacklistScope = new();
+        blacklistScope.Options.Enabled = true;
+        blacklistScope.Options.StoreFileName = $"blacklist_locked_test_{Guid.NewGuid():N}.txt";
+        blacklistScope.Options.MaxBlacklistedIps = 10;
+
+        using ConfigurationOptionsScope<TrustedProxyOptions> proxyScope = new();
+        proxyScope.Options.StoreFileName = $"trusted_proxies_locked_test_{Guid.NewGuid():N}.txt";
+
+        string blacklistPath = Path.Combine(Directories.ConfigurationDirectory, blacklistScope.Options.StoreFileName);
+        string proxyPath = Path.Combine(Directories.ConfigurationDirectory, proxyScope.Options.StoreFileName);
+        IPAddress address = IPAddress.Parse("203.0.113.9");
+
+        try
+        {
+            NetworkAccessList accessList = new(proxyScope.Options);
+            using AccessListReloader reloader = new(accessList, "test.reload");
+            reloader.CheckFileChanges();
+
+            File.WriteAllLines(blacklistPath, new[] { "203.0.113.9" });
+            using (FileStream locked = new(blacklistPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                reloader.CheckFileChanges();
+                accessList.IsBlacklisted(address).Should().BeFalse();
+            }
+
+            // The file was not written again, but its content has still not been loaded.
+            reloader.CheckFileChanges();
+
+            accessList.IsBlacklisted(address).Should().BeTrue();
+        }
+        finally
+        {
+            if (File.Exists(blacklistPath)) File.Delete(blacklistPath);
+            if (File.Exists(proxyPath)) File.Delete(proxyPath);
+        }
+    }
 }

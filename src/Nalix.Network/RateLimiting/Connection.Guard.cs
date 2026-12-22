@@ -65,6 +65,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
     private readonly AccessListReloader _accessListReloader;
     private readonly ConnectionRateMeter _rateMeter = new();
     private readonly ConcurrentDictionary<SocketEndpoint, ConnectionLimitEntry> _map;
+    private readonly EvictionSampler<SocketEndpoint, ConnectionLimitEntry> _evictionSampler;
 
     private int _disposed;
     private IRecurringHandle? _saveJob;
@@ -181,6 +182,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
         _subnetQuota = new SubnetQuotaTracker(_config);
         _accessListReloader = new AccessListReloader(_accessList, TaskNaming.Recurring.CleanupJobId(RecurringName + ".reload", this.GetHashCode()));
         _map = new System.Collections.Concurrent.ConcurrentDictionary<SocketEndpoint, ConnectionLimitEntry>();
+        _evictionSampler = new(_map, CAN_EVICT, static entry => Interlocked.Read(ref entry.LastSeenAtTicks));
 
         _banCountDecayWindowTicks = ConfigurationManager.Instance.Get<ConnectionBanStoreOptions>().BanCountDecayWindow.Ticks;
 
@@ -246,22 +248,31 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
             ? DateTime.MaxValue.Ticks
             : nowTicks + duration.Ticks;
 
-        // Get the entry or create a new one if the IP address has never connected.
-        ConnectionLimitEntry entry = _map.GetOrAdd(key, static _ => new ConnectionLimitEntry());
+        while (true)
+        {
+            // Get the entry or create a new one if the IP address has never connected.
+            ConnectionLimitEntry entry = _map.GetOrAdd(key, static _ => new ConnectionLimitEntry());
 
-        // Update ban duration under lock to ensure BannedUntilTicks and LastBanTimeTicks are written atomically
-        bool lockTaken = false;
-        try
-        {
-            entry.SpinLock.Enter(ref lockTaken);
-            entry.BannedUntilTicks = banUntilTicks;
-            entry.LastBanTimeTicks = nowTicks;
-        }
-        finally
-        {
-            if (lockTaken)
+            // Update ban duration under lock to ensure BannedUntilTicks and LastBanTimeTicks are written atomically
+            bool lockTaken = false;
+            try
             {
-                entry.SpinLock.Exit();
+                entry.SpinLock.Enter(ref lockTaken);
+                if (entry.IsRemoved)
+                {
+                    continue; // Evicted meanwhile: a ban written here would be lost, so retry with a fresh entry
+                }
+
+                entry.BannedUntilTicks = banUntilTicks;
+                entry.LastBanTimeTicks = nowTicks;
+                break;
+            }
+            finally
+            {
+                if (lockTaken)
+                {
+                    entry.SpinLock.Exit();
+                }
             }
         }
 
