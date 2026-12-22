@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.SDK.Transport.Internal;
 
 namespace Nalix.SDK.Transport.Extensions;
 
@@ -277,12 +278,7 @@ public static class HeaderStreamExtensions
         // Same reasoning as StreamExtensions.StreamAsync: stamp before latching the id we correlate
         // replies on, so a caller who leaves SequenceId at 0 does not silently wait forever for
         // replies that went out stamped with a different id by SendAsync.
-        if (client is TransportSession session)
-        {
-            _ = session.StampSequenceIdForOperation(request);
-        }
-
-        return request.Header.SequenceId;
+        return client.PrepareSequenceId(request);
     }
 
     private static void DisposeHeader<THeader>(TaskCompletionSource<THeader> tcs)

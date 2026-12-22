@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.SDK.Options;
+using Nalix.SDK.Transport.Internal;
 
 namespace Nalix.SDK.Transport.Extensions;
 
@@ -85,12 +86,7 @@ public static class StreamExtensions
         // would then stamp the wire packet with a fresh non-zero id, and every reply — including the
         // terminator — would be silently dropped by the SequenceId check below: no exception, the
         // `await foreach` simply never completes.
-        if (client is TransportSession session)
-        {
-            _ = session.StampSequenceIdForOperation(request);
-        }
-
-        ushort expectedSeqId = request.Header.SequenceId;
+        ushort expectedSeqId = client.PrepareSequenceId(request);
 
         // Use Unbounded channel to prevent blocking the network reader thread.
         // If the consumer is too slow, memory will grow, which is the standard behavior for downloading streams.

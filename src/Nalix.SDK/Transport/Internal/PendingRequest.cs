@@ -119,7 +119,7 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         pending._deadline = 0;
         Volatile.Write(ref pending._status, OpenStatus(pending.CurrentUse + 1));
         pending._session = session;
-        pending._directTable = session is TransportSession { HasDirectPendingDispatch: true } direct ? direct.PendingRequests : null;
+        pending._directTable = session.GetDirectPendingRequests();
         pending._predicate = predicate;
         pending._opcode = TPkt.StaticOpCode;
         pending._expectedSequenceId = expectedSequenceId;
