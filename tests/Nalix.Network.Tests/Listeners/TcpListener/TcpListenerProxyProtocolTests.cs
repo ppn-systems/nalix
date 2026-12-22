@@ -5,7 +5,6 @@ using System;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
-using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -29,15 +28,9 @@ public sealed class TcpListenerProxyProtocolTests
         {
         }
 
-        public void BeginProxyHeaderRead(Socket socket) =>
-            typeof(TcpListenerBase)
-                .GetMethod("BeginProxyHeaderRead", BindingFlags.NonPublic | BindingFlags.Instance)!
-                .Invoke(this, [socket]);
+        public void BeginProxyHeaderRead(Socket socket) => _proxyReader.BeginRead(socket);
 
-        public void OnProxyReadCompleted(SocketAsyncEventArgs args) =>
-            typeof(TcpListenerBase)
-                .GetMethod("OnProxyReadCompleted", BindingFlags.NonPublic | BindingFlags.Instance)!
-                .Invoke(this, [null, args]);
+        public void OnProxyReadCompleted(SocketAsyncEventArgs args) => _proxyReader.OnReadCompleted(null, args);
 
         internal override AcceptResult ProcessProxyAcceptedSocket(Socket socket, EndPoint? realEndPoint, int headerBytesConsumed, byte[]? receiveBuffer, int bytesReceived)
             => throw new InvalidOperationException("simulated initialization failure");
@@ -53,10 +46,7 @@ public sealed class TcpListenerProxyProtocolTests
         public TaskCompletionSource<(EndPoint? RealEndPoint, int Consumed, int BytesReceived)> Accepted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public void BeginProxyHeaderRead(Socket socket) =>
-            typeof(TcpListenerBase)
-                .GetMethod("BeginProxyHeaderRead", BindingFlags.NonPublic | BindingFlags.Instance)!
-                .Invoke(this, [socket]);
+        public void BeginProxyHeaderRead(Socket socket) => _proxyReader.BeginRead(socket);
 
         internal override AcceptResult ProcessProxyAcceptedSocket(Socket socket, EndPoint? realEndPoint, int headerBytesConsumed, byte[]? receiveBuffer, int bytesReceived)
         {

@@ -127,7 +127,7 @@ public abstract partial class TcpListenerBase
                     return;
                 }
 
-                if (this.IsProcessChannelFull())
+                if (_processQueue.IsFull)
                 {
                     if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
                     {
@@ -163,7 +163,7 @@ public abstract partial class TcpListenerBase
 
                     // Return context to pool since proxy header read doesn't need it.
                     _pool.Return(context);
-                    this.BeginProxyHeaderRead(socket);
+                    _proxyReader.BeginRead(socket);
                 }
                 else
                 {
