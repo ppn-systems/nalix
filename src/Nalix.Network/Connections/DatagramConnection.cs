@@ -7,7 +7,6 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions;
-using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Identity;
 using Nalix.Abstractions.Networking;
@@ -100,14 +99,7 @@ public sealed partial class DatagramConnection :
     /// <summary>
     /// Gets a value indicating whether close signaling has begun or the connection backing has already been released.
     /// </summary>
-    internal bool IsCloseSignaled
-    {
-        get
-        {
-            ConnectionBacking? backing = Volatile.Read(ref _backing);
-            return backing is null || Volatile.Read(ref backing.CloseSignaled) != 0;
-        }
-    }
+    internal bool IsCloseSignaled => ConnectionBacking.IsCloseSignaled(Volatile.Read(ref _backing));
 
     bool ICloseSignaledConnection.IsCloseSignaled => this.IsCloseSignaled;
 
@@ -229,36 +221,15 @@ public sealed partial class DatagramConnection :
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void IncrementBytesSent(int bytes)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Add(ref backing.BytesSent, bytes);
-        }
-    }
+    public void IncrementBytesSent(int bytes) => Volatile.Read(ref _backing)?.AddBytesSent(bytes);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void IncrementBytesReceived(int bytes)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Add(ref backing.BytesReceived, bytes);
-        }
-    }
+    public void IncrementBytesReceived(int bytes) => Volatile.Read(ref _backing)?.AddBytesReceived(bytes);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void IncrementPacketsDropped()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Increment(ref backing.PacketsDropped);
-        }
-    }
+    public void IncrementPacketsDropped() => Volatile.Read(ref _backing)?.AddDroppedPacket();
 
     #endregion Metrics
 
@@ -285,9 +256,7 @@ public sealed partial class DatagramConnection :
             return;
         }
 
-        long windowTicks = (long)(s_limitOptions.ErrorWindow.TotalSeconds * Clock.TicksPerSecond);
-        int count = backing.RecordError(Clock.MonoTicksNow(), windowTicks);
-        if (s_limitOptions.MaxErrorThreshold > 0 && count >= s_limitOptions.MaxErrorThreshold)
+        if (backing.RecordErrorAndCheckLimit(Clock.MonoTicksNow(), s_limitOptions))
         {
             this.Disconnect("Exceeded maximum error threshold.");
         }
@@ -316,26 +285,13 @@ public sealed partial class DatagramConnection :
 
         try
         {
-            if (Interlocked.Exchange(ref backing.CloseSignaled, 1) == 0 && backing.ConnectionClosed != null)
+            if (Interlocked.Exchange(ref backing.CloseSignaled, 1) == 0 && backing.ConnectionClosed is { } closed)
             {
                 ConnectionEventArgs args = this.AcquireEventArgs();
                 args.Initialize(this);
                 try
                 {
-                    foreach (Delegate handler in backing.ConnectionClosed.GetInvocationList())
-                    {
-                        try
-                        {
-                            ((EventHandler<IConnectionEventArgs>)handler)(this, args);
-                        }
-                        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Error))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Error, new DiagnosticLog("NW.DatagramConnection:Dispose", "Close event error", ex));
-                            }
-                        }
-                    }
+                    ConnectionEventDispatch.RaiseConnectionClosed(closed, this, args, "NW.DatagramConnection:Dispose", "Close event error");
                 }
                 finally
                 {
@@ -382,23 +338,11 @@ public sealed partial class DatagramConnection :
             return;
         }
 
-        int pending = Interlocked.Increment(ref backing.PendingProcessCallbacks);
-        if (pending > s_callbackOptions.MaxPerConnectionPendingPackets)
+        if (!backing.TryReservePendingPacket(s_callbackOptions.MaxPerConnectionPendingPackets))
         {
-            _ = Interlocked.Decrement(ref backing.PendingProcessCallbacks);
             this.IncrementPacketsDropped();
 
-            if (s_callbackOptions.OverflowPolicy == NetworkOverflowPolicy.Disconnect)
-            {
-                this.Disconnect("Exceeded MaxPerConnectionPendingPackets threshold.");
-            }
-            else
-            {
-                // As the stream connections do: let the protocol answer the dropped request instead of the
-                // client waiting for a reply that never comes (the engine has already acknowledged the datagram).
-                Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
-            }
-
+            ConnectionEventDispatch.RejectOverflow(backing, this, lease, s_callbackOptions.OverflowPolicy);
             lease.Dispose();
             return;
         }
@@ -420,130 +364,35 @@ public sealed partial class DatagramConnection :
     }
 
     private static void MessageProcessingBridge(object? sender, IConnectionEventArgs e)
-    {
-        if (sender is not DatagramConnection self)
-        {
-            e?.Dispose();
-            return;
-        }
-
-        try
-        {
-            Volatile.Read(ref self._backing)?.MessageProcessing?.Invoke(self, e);
-        }
-        finally
-        {
-            e.Dispose();
-        }
-    }
+        => ConnectionEventDispatch.RaiseMessageProcessing(sender is DatagramConnection self ? Volatile.Read(ref self._backing) : null, sender, e);
 
     /// <summary>Raises <see cref="MessageProcessed"/> after a send, like the other connection types.</summary>
     private void TriggerPostProcessEvent()
     {
         EventHandler<IConnectionEventArgs>? processed = Volatile.Read(ref _backing)?.MessageProcessed;
-        if (processed is null)
+        if (processed is not null)
         {
-            return;
-        }
-
-        ConnectionEventArgs args = this.AcquireEventArgs();
-        args.Initialize(this);
-        // A protocol whose post-processing only counts the message runs it here: a thread-pool hop per sent message
-        // cost a work item and a thread wake-up for that.
-        if (Internal.Transport.AsyncCallback.CanPostProcessInline(processed))
-        {
-            Internal.Transport.AsyncCallback.InvokeInline(MessageProcessedBridge, this, args);
-            return;
-        }
-
-        if (!Internal.Transport.AsyncCallback.Invoke(MessageProcessedBridge, this, args, Internal.Transport.CallbackLane.Post))
-        {
-            args.Dispose();
+            ConnectionEventDispatch.DispatchMessageProcessed(processed, MessageProcessedBridge, this, this.AcquireEventArgs());
         }
     }
 
     private static void MessageProcessedBridge(object? sender, IConnectionEventArgs e)
-    {
-        try
-        {
-            if (sender is DatagramConnection self)
-            {
-                Volatile.Read(ref self._backing)?.MessageProcessed?.Invoke(self, e);
-            }
-        }
-        finally
-        {
-            e?.Dispose();
-        }
-    }
+        => ConnectionEventDispatch.RaiseMessageProcessed(sender is DatagramConnection self ? Volatile.Read(ref self._backing) : null, sender, e);
 
     #endregion Event Dispatch
 
     #region Pooling
 
-    internal ConnectionEventArgs AcquireEventArgs()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        ConnectionEventArgs? local = backing?.ArgsPool.Acquire(this, static (arg, self) => arg.Initialize(self));
-        if (local != null)
-        {
-            return local;
-        }
+    internal ConnectionEventArgs AcquireEventArgs() => ConnectionBacking.AcquireEventArgs(Volatile.Read(ref _backing), this);
 
-        ConnectionEventArgs args = s_pool.Get<ConnectionEventArgs>();
-        args.Initialize(this);
-        return args;
-    }
+    void IPooledEventArgsOwner.ReturnEventArgs(ConnectionEventArgs args) => ConnectionBacking.ReturnEventArgs(Volatile.Read(ref _backing), args);
 
-    void IPooledEventArgsOwner.ReturnEventArgs(ConnectionEventArgs args)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            backing.ArgsPool.Return(args);
-        }
-        else
-        {
-            s_pool.Return(args);
-        }
-    }
+    PooledConnectEventContext IPooledConnectContextPool.AcquireContext() => ConnectionBacking.AcquireContext(Volatile.Read(ref _backing), this);
 
-    PooledConnectEventContext IPooledConnectContextPool.AcquireContext()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        PooledConnectEventContext? local = backing?.ContextPool.Acquire(this, static (ctx, self) => ctx.LocalOwner = self);
-        if (local != null)
-        {
-            local.LocalOwner = this;
-            return local;
-        }
-
-        PooledConnectEventContext global = s_pool.Get<PooledConnectEventContext>();
-        global.LocalOwner = this;
-        return global;
-    }
-
-    void IPooledConnectContextPool.ReleasePendingPacket()
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            _ = Interlocked.Decrement(ref backing.PendingProcessCallbacks);
-        }
-    }
+    void IPooledConnectContextPool.ReleasePendingPacket() => Volatile.Read(ref _backing)?.ReleasePendingPacket();
 
     void IPooledConnectContextPool.ReturnContext(PooledConnectEventContext context)
-    {
-        ConnectionBacking? backing = Volatile.Read(ref _backing);
-        if (backing != null)
-        {
-            backing.ContextPool.Return(context);
-        }
-        else
-        {
-            s_pool.Return(context);
-        }
-    }
+        => ConnectionBacking.ReturnContext(Volatile.Read(ref _backing), context);
 
     #endregion Pooling
 }
