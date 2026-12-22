@@ -149,6 +149,23 @@ public sealed class ObjectPoolManagerTests
     }
 
     [Fact]
+    public void ResetMetrics_AfterALongRun_RestartsTheUptimeTheRatesUse()
+    {
+        using ObjectPoolManager manager = new(new ObjectPoolOptions { EnableObjectTrimming = false, DefaultPreallocate = 0 });
+        manager._startTime = DateTime.UtcNow.AddHours(-1);
+        for (int i = 0; i < 10; i++)
+        {
+            manager.Return(manager.Get<TestPoolable>());
+        }
+
+        manager.ResetMetrics();
+
+        // The totals are zero again; the throughput of the next run must not be spread over the hour before the reset.
+        Assert.Equal(0, manager.TotalGetOperations);
+        Assert.True(manager.Uptime < TimeSpan.FromMinutes(1), $"Uptime after reset: {manager.Uptime}");
+    }
+
+    [Fact]
     public void ResetStatistics_WithActivePools_ResetsTotalsAndKeepsPerTypeCounts()
     {
         using ObjectPoolManager manager = new(new ObjectPoolOptions { EnableObjectTrimming = false, DefaultPreallocate = 0 });
