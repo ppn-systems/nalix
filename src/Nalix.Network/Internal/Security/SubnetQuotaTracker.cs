@@ -22,14 +22,13 @@ namespace Nalix.Network.Internal.Security;
 /// </remarks>
 internal sealed class SubnetQuotaTracker
 {
-    /// <summary>Entries looked at per eviction; see <c>ConnectionGuard</c>'s random sampling eviction.</summary>
-    private const int EvictionSampleSize = 5;
-
     private readonly ConnectionQuotaOptions _config;
     private readonly long _windowTicks;
     private readonly int _maxTrackedEndpoints;
     private readonly ConcurrentDictionary<uint, SubnetLimitEntry> _mapV4 = new();
     private readonly ConcurrentDictionary<long, SubnetLimitEntry> _mapV6 = new();
+    private readonly EvictionSampler<uint, SubnetLimitEntry> _samplerV4;
+    private readonly EvictionSampler<long, SubnetLimitEntry> _samplerV6;
 
     private long _evictedEntries;
 
@@ -38,6 +37,8 @@ internal sealed class SubnetQuotaTracker
         _config = config;
         _windowTicks = config.ConnectionRateWindow.Ticks;
         _maxTrackedEndpoints = config.MaxTrackedEndpoints;
+        _samplerV4 = new(_mapV4, CAN_EVICT, static entry => Interlocked.Read(ref entry.LastSeenAtTicks));
+        _samplerV6 = new(_mapV6, CAN_EVICT, static entry => Interlocked.Read(ref entry.LastSeenAtTicks));
     }
 
     /// <summary>Gets the number of IPv4 /24 subnets tracked.</summary>
@@ -72,7 +73,7 @@ internal sealed class SubnetQuotaTracker
                 {
                     if (_maxTrackedEndpoints > 0 && _mapV4.Count >= _maxTrackedEndpoints)
                     {
-                        _ = this.TRY_RANDOM_SAMPLE_EVICT(_mapV4);
+                        _ = this.TRY_RANDOM_SAMPLE_EVICT(_mapV4, _samplerV4, nowTicks);
                     }
 
                     entry = _mapV4.GetOrAdd(ipv4Key, static _ => new SubnetLimitEntry());
@@ -84,7 +85,7 @@ internal sealed class SubnetQuotaTracker
                 {
                     if (_maxTrackedEndpoints > 0 && _mapV6.Count >= _maxTrackedEndpoints)
                     {
-                        _ = this.TRY_RANDOM_SAMPLE_EVICT(_mapV6);
+                        _ = this.TRY_RANDOM_SAMPLE_EVICT(_mapV6, _samplerV6, nowTicks);
                     }
 
                     entry = _mapV6.GetOrAdd(ipv6Key, static _ => new SubnetLimitEntry());
@@ -215,10 +216,11 @@ internal sealed class SubnetQuotaTracker
                 try
                 {
                     kvp.Value.SpinLock.Enter(ref lockTaken);
-                    if (SHOULD_REMOVE_ENTRY(kvp.Value, cutoffTicks))
+                    // An entry already evicted may have been replaced under the same key by one in use, which must stay.
+                    if (!kvp.Value.IsRemoved && SHOULD_REMOVE_ENTRY(kvp.Value, cutoffTicks))
                     {
                         kvp.Value.IsRemoved = true;
-                        _ = subnetMap.TryRemove(kvp.Key, out _);
+                        _ = subnetMap.TryRemove(kvp);
                         removed++;
                     }
                 }
@@ -239,71 +241,16 @@ internal sealed class SubnetQuotaTracker
     private static bool SHOULD_REMOVE_ENTRY(SubnetLimitEntry entry, long cutoffTicks)
         => entry.CurrentConnections <= 0 && Volatile.Read(ref entry.LastSeenAtTicks) < cutoffTicks;
 
-    private bool TRY_RANDOM_SAMPLE_EVICT<TKey>(ConcurrentDictionary<TKey, SubnetLimitEntry> subnetMap)
+    private static bool CAN_EVICT(SubnetLimitEntry entry, long nowTicks)
+        => Volatile.Read(ref entry.CurrentConnections) <= 0 && !entry.IsRemoved;
+
+    private bool TRY_RANDOM_SAMPLE_EVICT<TKey>(
+        ConcurrentDictionary<TKey, SubnetLimitEntry> subnetMap, EvictionSampler<TKey, SubnetLimitEntry> sampler, long nowTicks)
         where TKey : notnull
     {
-        int mapCount = subnetMap.Count;
-        if (mapCount == 0)
+        if (!sampler.TryPick(nowTicks, out TKey bestKey))
         {
             return false;
-        }
-
-        TKey bestKey = default!;
-        long bestLastSeen = long.MaxValue;
-        bool foundCandidate = false;
-
-        TKey fallbackKey = default!;
-        bool hasFallback = false;
-
-        int sampled = 0;
-        int maxSkip = Math.Max(1, mapCount / EvictionSampleSize);
-        int skip = mapCount > EvictionSampleSize ? Random.Shared.Next(0, maxSkip) : 0;
-
-        foreach (KeyValuePair<TKey, SubnetLimitEntry> kvp in subnetMap)
-        {
-            if (sampled >= EvictionSampleSize)
-            {
-                break;
-            }
-
-            SubnetLimitEntry entry = kvp.Value;
-            if (Volatile.Read(ref entry.CurrentConnections) > 0)
-            {
-                continue;
-            }
-
-            long lastSeen = Interlocked.Read(ref entry.LastSeenAtTicks);
-            if (!hasFallback)
-            {
-                fallbackKey = kvp.Key;
-                hasFallback = true;
-            }
-
-            if (skip > 0)
-            {
-                skip--;
-                continue;
-            }
-
-            sampled++;
-            skip = mapCount > EvictionSampleSize ? Random.Shared.Next(0, maxSkip) : 0;
-
-            if (lastSeen < bestLastSeen)
-            {
-                bestKey = kvp.Key;
-                bestLastSeen = lastSeen;
-                foundCandidate = true;
-            }
-        }
-
-        if (!foundCandidate)
-        {
-            if (!hasFallback)
-            {
-                return false;
-            }
-
-            bestKey = fallbackKey;
         }
 
         if (subnetMap.TryGetValue(bestKey, out SubnetLimitEntry? victim) && victim is not null)
@@ -312,7 +259,7 @@ internal sealed class SubnetQuotaTracker
             try
             {
                 victim.SpinLock.Enter(ref lockTaken);
-                if (victim.CurrentConnections <= 0 && !victim.IsRemoved)
+                if (CAN_EVICT(victim, nowTicks))
                 {
                     victim.IsRemoved = true;
                     if (subnetMap.TryRemove(bestKey, out SubnetLimitEntry? removed) && removed is not null)

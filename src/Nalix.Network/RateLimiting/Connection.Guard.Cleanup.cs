@@ -156,8 +156,9 @@ public sealed partial class ConnectionGuard
                     try
                     {
                         entry.SpinLock.Enter(ref lockTaken);
-                        // Double check under lock to prevent TOCTOU
-                        if (SHOULD_REMOVE_ENTRY(entry, cutoff, _banCountDecayWindowTicks))
+                        // Double check under lock to prevent TOCTOU. An entry already evicted may have been
+                        // replaced under the same key by one with live connections, which must stay.
+                        if (!entry.IsRemoved && SHOULD_REMOVE_ENTRY(entry, cutoff, _banCountDecayWindowTicks))
                         {
                             entry.IsRemoved = true;
                             canRemove = true;
@@ -173,10 +174,10 @@ public sealed partial class ConnectionGuard
 
                     if (canRemove)
                     {
-                        if (_map.TryRemove(key, out ConnectionLimitEntry? removedEntry) && removedEntry is not null)
+                        if (_map.TryRemove(new KeyValuePair<SocketEndpoint, ConnectionLimitEntry>(key, entry)))
                         {
                             // Clear queue without lock since no one else can acquire it
-                            removedEntry.RecentConnectionTimestamps.Clear();
+                            entry.RecentConnectionTimestamps.Clear();
                             removed++;
                         }
                     }

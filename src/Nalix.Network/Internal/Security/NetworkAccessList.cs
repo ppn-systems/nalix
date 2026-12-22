@@ -220,10 +220,15 @@ internal sealed class NetworkAccessList
 
     #region Loading Methods
 
-    public void Reload()
+    /// <summary>
+    /// Reads both lists again. A list that cannot be read keeps its current entries.
+    /// </summary>
+    /// <returns><see langword="true"/> when both lists were read; <see langword="false"/> when a reload is still due.</returns>
+    public bool Reload()
     {
         try
         {
+            bool complete = true;
             AccessListState currentState = _state;
             List<IPNetwork>? proxies;
             HashSet<IPAddress>? ips;
@@ -236,6 +241,7 @@ internal sealed class NetworkAccessList
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
                 proxies = currentState.TrustedProxies; // Retain old state on failure
+                complete = false;
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
                 {
                     DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.AccessListState:Reload", "reload-trusted-proxies-failed retaining-old-state=true", ex));
@@ -253,6 +259,7 @@ internal sealed class NetworkAccessList
                 ips = currentState.BlacklistedIps; // Retain old state on failure
                 endpoints = currentState.BlacklistedEndpoints;
                 networks = currentState.BlacklistedNetworks;
+                complete = false;
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
                 {
                     DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.AccessListState:Reload", "reload-blacklists-failed retaining-old-state=true", ex));
@@ -260,6 +267,7 @@ internal sealed class NetworkAccessList
             }
 
             _state = new AccessListState(proxies, ips, endpoints, networks);
+            return complete;
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
@@ -267,6 +275,8 @@ internal sealed class NetworkAccessList
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Error, new DiagnosticLog("NW.AccessListState:Reload", "reload-failed", ex));
             }
+
+            return false;
         }
     }
 

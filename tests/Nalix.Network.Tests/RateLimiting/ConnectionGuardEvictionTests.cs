@@ -179,4 +179,84 @@ public sealed class ConnectionGuardEvictionTests : IDisposable
         long afterCleaned = (long)cleanedField.GetValue(guard)!;
         afterCleaned.Should().BeGreaterThan(beforeCleaned, "TRY_RANDOM_SAMPLE_EVICT must skip active entries and evict an idle entry beyond the first 5 elements");
     }
+
+    [Fact]
+    public async Task BanEndpoint_WhenEntryWasEvicted_BansFreshEntry()
+    {
+        using ConnectionGuard guard = CreateIsolatedGuard(new ConnectionQuotaOptions { ExemptLoopback = false });
+        ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = MapOf(guard);
+        IPAddress address = new([198, 51, 100, 7]);
+        SocketEndpoint key = SocketEndpoint.FromIpAddress(address);
+
+        // An evictor marked the entry as removed and is about to take it out of the map.
+        map[key] = new ConnectionGuard.ConnectionLimitEntry { IsRemoved = true };
+        Task ban = Task.Run(() => guard.BanEndpoint(address, TimeSpan.FromHours(1)));
+
+        // A ban that does not retry finishes here, on the entry that is about to disappear.
+        _ = await Task.WhenAny(ban, Task.Delay(TimeSpan.FromMilliseconds(100)));
+        _ = map.TryRemove(key, out _);
+        await ban.WaitAsync(TimeSpan.FromSeconds(10));
+
+        guard.TryAccept(new IPEndPoint(address, 1234)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task TryAccept_WhenLongerBanIsSetDuringViolation_KeepsLongerBan()
+    {
+        using ConnectionGuard guard = CreateIsolatedGuard(new ConnectionQuotaOptions
+        {
+            MaxConnectionsPerIpAddress = 5,
+            MaxConnectionsPerWindow = 1,
+            ExemptLoopback = false
+        });
+        IPEndPoint endpoint = new(new IPAddress([198, 51, 100, 8]), 1234);
+        guard.TryAccept(endpoint).Should().BeTrue();
+        ConnectionGuard.ConnectionLimitEntry entry = MapOf(guard)[SocketEndpoint.FromIpAddress(endpoint.Address)];
+        long manualBan = DateTime.UtcNow.AddDays(30).Ticks;
+
+        Task<bool> attempt;
+        bool lockTaken = false;
+        try
+        {
+            // The attempt marks the entry as seen, reads its ban state and then waits for this lock.
+            entry.SpinLock.Enter(ref lockTaken);
+            Interlocked.Exchange(ref entry.LastSeenAtTicks, 0);
+            attempt = Task.Run(() => guard.TryAccept(endpoint));
+            SpinWait.SpinUntil(() => Interlocked.Read(ref entry.LastSeenAtTicks) != 0, TimeSpan.FromSeconds(10)).Should().BeTrue();
+            _ = SpinWait.SpinUntil(() => attempt.IsCompleted, TimeSpan.FromMilliseconds(50));
+            Interlocked.Exchange(ref entry.BannedUntilTicks, manualBan);
+        }
+        finally
+        {
+            if (lockTaken)
+            {
+                entry.SpinLock.Exit();
+            }
+        }
+
+        (await attempt.WaitAsync(TimeSpan.FromSeconds(10))).Should().BeFalse();
+        Interlocked.Read(ref entry.BannedUntilTicks).Should().Be(manualBan);
+    }
+
+    [Fact]
+    public void RunCleanup_WhenEntryIsAlreadyEvicted_LeavesKeyToTheEvictor()
+    {
+        using ConnectionGuard guard = CreateIsolatedGuard(new ConnectionQuotaOptions());
+        ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> map = MapOf(guard);
+        SocketEndpoint evicted = SocketEndpoint.FromIpAddress(new IPAddress([198, 51, 100, 9]));
+        SocketEndpoint idle = SocketEndpoint.FromIpAddress(new IPAddress([198, 51, 100, 10]));
+
+        // Removing the key of an evicted entry could take out the live entry that replaced it.
+        map[evicted] = new ConnectionGuard.ConnectionLimitEntry { IsRemoved = true };
+        map[idle] = new ConnectionGuard.ConnectionLimitEntry();
+
+        _ = typeof(ConnectionGuard).GetMethod("RUN_CLEANUP_ONCE", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(guard, null);
+
+        map.ContainsKey(idle).Should().BeFalse();
+        map.ContainsKey(evicted).Should().BeTrue();
+    }
+
+    private static ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> MapOf(ConnectionGuard guard)
+        => (ConcurrentDictionary<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry>)typeof(ConnectionGuard)
+            .GetField("_map", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(guard)!;
 }

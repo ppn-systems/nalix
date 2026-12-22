@@ -141,7 +141,11 @@ internal sealed class AccessListReloader : IDisposable
             // it with a file whose write time is older, must take effect too.
             if (STAMP_OF(blacklistPath) != _blacklistStamp || STAMP_OF(proxiesPath) != _proxiesStamp)
             {
-                _accessList.Reload();
+                // A file that could not be read keeps its old stamp, so the next poll tries again.
+                if (!_accessList.Reload())
+                {
+                    return;
+                }
 
                 // Read after the reload, which recreates a missing file, so that recreation is not seen as a change.
                 _blacklistStamp = STAMP_OF(blacklistPath);
