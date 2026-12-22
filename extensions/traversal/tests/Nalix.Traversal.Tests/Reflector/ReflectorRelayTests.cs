@@ -72,6 +72,52 @@ public sealed class ReflectorRelayTests
     }
 
     [Fact]
+    public void TryRelay_WhenDatagramIsOnlyTheToken_LearnsSenderWithoutForwarding()
+    {
+        ReflectorManager manager = new();
+        ulong token = manager.CreateSession(1UL, 2UL, Substitute.For<IConnection>());
+        using ReflectorRelay relay = new(manager, port: 0);
+
+        SocketAddress a = new IPEndPoint(IPAddress.Loopback, 1001).Serialize();
+        SocketAddress b = new IPEndPoint(IPAddress.Loopback, 1002).Serialize();
+
+        Assert.False(relay.TryRelay(Registration(token), a, out _));
+        Assert.False(relay.TryRelay(Registration(token), b, out _));
+
+        Assert.True(manager.TryGetSession(token, out ReflectorSession? session));
+        Assert.Equal(1001, session.PeerAEndPoint!.Port);
+        Assert.Equal(1002, session.PeerBEndPoint!.Port);
+        Assert.True(relay.TryRelay(Datagram(token, 1), a, out SocketAddress? toB));
+        Assert.Equal(b, toB);
+    }
+
+    [Fact]
+    public async Task Relay_WhenBothPeersRegisterBeforeSending_DeliversTheFirstPayloadDatagram()
+    {
+        ReflectorManager manager = new();
+        ulong token = manager.CreateSession(1UL, 2UL, Substitute.For<IConnection>());
+
+        using ReflectorRelay relay = new(manager, port: 0);
+        relay.Activate();
+        IPEndPoint relayEndPoint = new(IPAddress.Loopback, ((IPEndPoint)relay.LocalEndPoint!).Port);
+
+        using UdpClient peerA = new(new IPEndPoint(IPAddress.Loopback, 0));
+        using UdpClient peerB = new(new IPEndPoint(IPAddress.Loopback, 0));
+
+        // Each peer registers with a token-only datagram, as TraversalClient does when it connects to the relay.
+        _ = await peerA.SendAsync(Registration(token), relayEndPoint);
+        await WaitUntilAsync(() => manager.TryGetSession(token, out ReflectorSession? s) && s.PeerAEndPoint is not null);
+        _ = await peerB.SendAsync(Registration(token), relayEndPoint);
+        await WaitUntilAsync(() => manager.TryGetSession(token, out ReflectorSession? s) && s.PeerBEndPoint is not null);
+
+        // Peer A only receives: the first datagram it gets is B's payload, not B's registration.
+        byte[] fromB = Datagram(token, 0xB1);
+        _ = await peerB.SendAsync(fromB, relayEndPoint);
+        UdpReceiveResult atA = await peerA.ReceiveAsync().WaitAsync(s_timeout);
+        Assert.Equal(fromB, atA.Buffer);
+    }
+
+    [Fact]
     public void TryRelay_WhenTokenIsUnknownOrDatagramTooShort_Drops()
     {
         ReflectorManager manager = new();
@@ -168,6 +214,13 @@ public sealed class ReflectorRelayTests
         byte[] datagram = new byte[16];
         BinaryPrimitives.WriteUInt64LittleEndian(datagram, token);
         datagram[8] = marker;
+        return datagram;
+    }
+
+    private static byte[] Registration(ulong token)
+    {
+        byte[] datagram = new byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64LittleEndian(datagram, token);
         return datagram;
     }
 

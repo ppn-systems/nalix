@@ -214,6 +214,13 @@ public sealed class TraversalClient
             }
             refClient.Connect(reflectorEndpoint);
 
+            // The relay learns each peer's address only from a datagram that peer sends, and drops what the other peer
+            // sends until then. Register now with a datagram that is only the token, so this socket receives even if
+            // it never sends first (and a NAT in front of it opens a mapping for the relay).
+            byte[] registration = new byte[sizeof(ulong)];
+            BinaryPrimitives.WriteUInt64LittleEndian(registration, reflectorToken);
+            _ = refClient.Client.Send(registration);
+
             UdpClient result = refClient;
             refClient = null; // Transfer ownership
             return new TraversalSocket(result, true, reflectorToken);

@@ -252,6 +252,14 @@ internal sealed class ReflectorRelay : IListener
             return false;
         }
 
+        // A datagram that is only the token registers its sender (TraversalClient sends one when it connects to the
+        // relay); it has no payload for the other peer.
+        if (datagram.Length == sizeof(ulong))
+        {
+            target = null;
+            return false;
+        }
+
         // Byte-level bandwidth limit for the session.
         return session.Bucket.TryConsume(datagram.Length);
     }
