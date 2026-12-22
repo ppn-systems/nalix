@@ -746,6 +746,11 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         this.ResetStats(StatField.Returns);
         this.ResetStats(StatField.Hits);
         this.ResetStats(StatField.Misses);
+
+        // The created and disposed totals are manager-wide totals too, and the creation rate divides the created
+        // total by the uptime restarted here: kept, they mixed the objects of the whole run into the new period.
+        _ = Interlocked.Exchange(ref _totalCreated, 0);
+        _ = Interlocked.Exchange(ref _totalDisposed, 0);
         _startTime = DateTime.UtcNow;
 
         // Also reset statistics for all pools
