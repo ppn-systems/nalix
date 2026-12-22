@@ -189,7 +189,9 @@ internal sealed class ReconnectSupervisor
                     _session.EnterDeferReady();
                     try
                     {
-                        reason = await _session.ConnectWithResumeDetailedAsync(ct: loopCt).ConfigureAwait(false);
+                        // Dial the endpoint the session was connected to: ConnectAsync(host, port) overrides the options.
+                        reason = await _session.ConnectWithResumeDetailedAsync(
+                            _session.LastConnectHost, _session.LastConnectPort, loopCt).ConfigureAwait(false);
 
                         if (reason == ProtocolReason.NONE)
                         {

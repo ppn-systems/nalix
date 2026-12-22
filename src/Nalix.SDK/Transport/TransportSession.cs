@@ -92,6 +92,28 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
 
     internal virtual bool SupportsAutoReconnect => true;
 
+    private ConnectEndpoint? _lastConnectEndpoint;
+
+    /// <summary>
+    /// Gets the host the session last connected to, so auto-reconnect dials it again; <see langword="null"/>
+    /// before the first connect, which leaves the configured endpoint in force.
+    /// </summary>
+    internal string? LastConnectHost => Volatile.Read(ref _lastConnectEndpoint)?.Host;
+
+    /// <summary>
+    /// Gets the port the session last connected to; see <see cref="LastConnectHost"/>.
+    /// </summary>
+    internal ushort? LastConnectPort => Volatile.Read(ref _lastConnectEndpoint)?.Port;
+
+    /// <summary>
+    /// Records the endpoint of a connect attempt. A session connected with an explicit host and port must
+    /// reconnect to that endpoint, not to the one in its options.
+    /// </summary>
+    internal void RememberConnectEndpoint(string host, ushort port)
+        => Volatile.Write(ref _lastConnectEndpoint, new ConnectEndpoint(host, port));
+
+    private sealed record ConnectEndpoint(string Host, ushort Port);
+
     /// <summary>
     /// Gets the reconnect supervisor for this session. Always created in the constructor so
     /// <see cref="OnDisconnected"/> is subscribed from the start and <see cref="WaitUntilReadyAsync"/>
