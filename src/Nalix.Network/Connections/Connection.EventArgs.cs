@@ -6,7 +6,9 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
+using Nalix.Framework.Memory.Objects;
 using Nalix.Network.Internal;
+using Nalix.Network.Internal.Pooling;
 
 namespace Nalix.Network.Connections;
 
@@ -112,23 +114,20 @@ public sealed class ConnectionEventArgs : EventArgs, IConnectionEventArgs, IPool
             return;
         }
 
+        IConnection? connection = _connection;
+
         // Local pool priority
-        if (_connection is Connection owner)
+        if (connection is IPooledEventArgsOwner owner)
         {
             owner.ReturnEventArgs(this);
             return;
         }
 
-        if (_connection is WebSocketConnection webSocketOwner)
+        // Rented for a connection that keeps no pool of its own. Arguments without a connection were never handed
+        // out by a pool (or are already back in one), so there is nothing to return.
+        if (connection is not null)
         {
-            webSocketOwner.ReturnEventArgs(this);
-            return;
-        }
-
-        if (_connection is DatagramConnection datagramOwner)
-        {
-            datagramOwner.ReturnEventArgs(this);
-            return;
+            ObjectPoolManager.Shared.Return(this);
         }
     }
 

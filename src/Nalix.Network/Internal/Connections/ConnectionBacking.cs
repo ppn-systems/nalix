@@ -8,10 +8,12 @@ using System.Threading;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Environment.Sequencing;
+using Nalix.Environment.Time;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Network.Connections;
 using Nalix.Network.Internal.Pooling;
 using Nalix.Network.Internal.Transport;
+using Nalix.Network.Options;
 
 namespace Nalix.Network.Internal.Connections;
 
@@ -86,6 +88,123 @@ internal sealed class ConnectionBacking : IPoolStateTracked
 
         return Interlocked.Increment(ref ErrorCount);
     }
+
+    /// <summary>
+    /// Records one error at <paramref name="nowTicks"/> and tells whether the connection has reached the error limit
+    /// of <paramref name="options"/> and must be closed.
+    /// </summary>
+    public bool RecordErrorAndCheckLimit(long nowTicks, ConnectionGuardOptions options)
+    {
+        long windowTicks = (long)(options.ErrorWindow.TotalSeconds * Clock.TicksPerSecond);
+        int count = this.RecordError(nowTicks, windowTicks);
+
+        return options.MaxErrorThreshold > 0 && count >= options.MaxErrorThreshold;
+    }
+
+    #region Traffic Counters
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void AddBytesSent(long count) => _ = Interlocked.Add(ref BytesSent, count);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void AddBytesReceived(long count) => _ = Interlocked.Add(ref BytesReceived, count);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void AddDroppedPacket() => _ = Interlocked.Increment(ref PacketsDropped);
+
+    #endregion Traffic Counters
+
+    #region Pending Packets
+
+    /// <summary>
+    /// Reserves the slot of one packet queued for processing. Reserves nothing when <paramref name="maxPending"/>
+    /// packets are already pending.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryReservePendingPacket(int maxPending)
+    {
+        if (Interlocked.Increment(ref PendingProcessCallbacks) > maxPending)
+        {
+            this.ReleasePendingPacket();
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Gives back a slot reserved for a packet.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ReleasePendingPacket() => _ = Interlocked.Decrement(ref PendingProcessCallbacks);
+
+    #endregion Pending Packets
+
+    #region Local Pools
+
+    // Static, because a closed connection has no backing: its late callbacks then use the shared pool.
+
+    /// <summary>
+    /// Rents event arguments from the local pool of <paramref name="backing"/>, or from the shared pool when the local
+    /// one is exhausted or the connection has closed. The caller initializes them before use.
+    /// </summary>
+    public static ConnectionEventArgs AcquireEventArgs(ConnectionBacking? backing, IConnection owner)
+    {
+        ConnectionEventArgs? local = backing?.ArgsPool.Acquire(owner, static (arg, self) => arg.Initialize(self));
+        if (local != null)
+        {
+            return local;
+        }
+
+        ConnectionEventArgs shared = s_pool.Get<ConnectionEventArgs>();
+        shared.Initialize(owner);
+        return shared;
+    }
+
+    /// <summary>Returns event arguments rented by <see cref="AcquireEventArgs"/>.</summary>
+    public static void ReturnEventArgs(ConnectionBacking? backing, ConnectionEventArgs args)
+    {
+        if (backing != null)
+        {
+            backing.ArgsPool.Return(args);
+        }
+        else
+        {
+            s_pool.Return(args);
+        }
+    }
+
+    /// <summary>
+    /// Rents a callback context from the local pool of <paramref name="backing"/>, or from the shared pool when the
+    /// local one is exhausted or the connection has closed. Used to queue packet callbacks without global pooling.
+    /// </summary>
+    public static PooledConnectEventContext AcquireContext(ConnectionBacking? backing, IPooledConnectContextPool owner)
+    {
+        PooledConnectEventContext context =
+            backing?.ContextPool.Acquire(owner, static (ctx, self) => ctx.LocalOwner = self) ?? s_pool.Get<PooledConnectEventContext>();
+        context.LocalOwner = owner;
+        return context;
+    }
+
+    /// <summary>Returns a callback context rented by <see cref="AcquireContext"/>.</summary>
+    public static void ReturnContext(ConnectionBacking? backing, PooledConnectEventContext context)
+    {
+        if (backing != null)
+        {
+            backing.ContextPool.Return(context);
+        }
+        else
+        {
+            s_pool.Return(context);
+        }
+    }
+
+    #endregion Local Pools
+
+    /// <summary>
+    /// Whether the close of the connection that owns <paramref name="backing"/> has been signaled. A connection without
+    /// a backing has been closed.
+    /// </summary>
+    public static bool IsCloseSignaled(ConnectionBacking? backing)
+        => backing is null || Volatile.Read(ref backing.CloseSignaled) != 0;
 
     public void ResetForPool()
     {
