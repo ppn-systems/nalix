@@ -263,14 +263,39 @@ jobs:
             --skip-duplicate \
             --no-symbols
 
+      # Published releases are immutable, so the files must be attached while the release is still a draft: run this
+      # workflow by hand with the draft's version, then publish the draft. The run that publishing starts finds the
+      # files in place and leaves them alone.
       - name: Attach packages, SBOM, checksums, and Sigstore bundle to GitHub Release
-        if: github.event_name == 'release'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}   # no checkout in this job, so gh cannot read it from git
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: v${{ needs.pack.outputs.version }}
         run: |
           set -euo pipefail
+          releases="$(gh api "repos/$GH_REPO/releases?per_page=100")"
+          release="$(jq -c --arg tag "$RELEASE_TAG" 'map(select(.tag_name == $tag)) | first // empty' <<< "$releases")"
+
+          if [ -z "$release" ]; then
+            echo "::warning::No release or draft for $RELEASE_TAG; nothing was attached."
+            exit 0
+          fi
+          if jq -e '.draft | not' <<< "$release" > /dev/null; then
+            if jq -e 'any(.assets[]; .name == "SHA256SUMS.txt")' <<< "$release" > /dev/null; then
+              echo "The files are already attached to $RELEASE_TAG."
+              exit 0
+            fi
+            message="$RELEASE_TAG was published without its files and can no longer take them. Next time, run this workflow by hand with the version before publishing the draft."
+            if [ "$EVENT_NAME" = "release" ]; then
+              echo "::error::$message"
+              exit 1
+            fi
+            echo "::warning::$message"
+            exit 0
+          fi
+
           gh release upload "$RELEASE_TAG" \
             ./out/*.nupkg \
             ./out/*.snupkg \
