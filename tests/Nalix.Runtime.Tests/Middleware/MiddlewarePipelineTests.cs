@@ -323,6 +323,28 @@ public sealed class MiddlewarePipelineTests
 
     // --- Test middleware types ---
 
+    [Fact]
+    public async Task Use_AfterMiddlewareHasRun_KeepsItsRecordedMetrics()
+    {
+        MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
+        PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
+        List<string> log = [];
+        pipeline.Use(new OrderA_Middleware(log));
+
+        await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
+        await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
+        pipeline.MiddlewareMetrics[0].TotalExecutions.Should().Be(2);
+
+        // Both calls rebuild the pipeline snapshot, which used to start every middleware's metrics from zero.
+        pipeline.ConfigureErrorHandling(continueOnError: true);
+        pipeline.Use(new OrderB_Middleware(log));
+
+        pipeline.MiddlewareMetrics.Length.Should().Be(2);
+        pipeline.MiddlewareMetrics[0].TotalExecutions.Should().Be(2, "reconfiguring the pipeline must not erase the counts already recorded for a middleware");
+        pipeline.MiddlewareMetrics[0].MiddlewareType.Should().Be<OrderA_Middleware>();
+        pipeline.MiddlewareMetrics[1].TotalExecutions.Should().Be(0);
+    }
+
     [MiddlewareOrder(10)]
     [MiddlewareStage(MiddlewareStage.Inbound)]
     private sealed class NarrowingTokenMiddleware(CancellationToken token) : IPacketMiddleware<IPacket>

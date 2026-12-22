@@ -402,10 +402,23 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             outboundAlways[i] = _outboundAlways[i];
         }
 
+        // Carry the counts already recorded over to the new snapshot: Use and ConfigureErrorHandling rebuild it,
+        // and a fresh array would reset every registered middleware's metrics to zero.
+        PerMiddlewareMetrics[] previous = Volatile.Read(ref _snapshot).Metrics;
         PerMiddlewareMetrics[] metrics = new PerMiddlewareMetrics[_registeredMiddlewares.Count];
         foreach (KeyValuePair<IPacketMiddleware<TPacket>, int> kvp in _registeredMiddlewares)
         {
-            metrics[kvp.Value] = new PerMiddlewareMetrics { _middlewareType = kvp.Key.GetType() };
+            int index = kvp.Value;
+            metrics[index] = index < previous.Length
+                ? new PerMiddlewareMetrics
+                {
+                    _middlewareType = kvp.Key.GetType(),
+                    _totalErrors = previous[index].TotalErrors,
+                    _totalExecutions = previous[index].TotalExecutions,
+                    _totalExecutionTicks = previous[index].TotalExecutionTicks,
+                    _maxExecutionTicks = previous[index].MaxExecutionTicks,
+                }
+                : new PerMiddlewareMetrics { _middlewareType = kvp.Key.GetType() };
         }
 
         PipelineSnapshot snapshot = new(inbound, outbound, outboundAlways, _continueOnError, _errorHandler, metrics);
