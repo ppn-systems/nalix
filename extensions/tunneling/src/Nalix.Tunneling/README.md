@@ -68,9 +68,7 @@ This package is intended for **server hosts**. For client-side packets and proto
 
 ## Installation
 
-```bash
-dotnet add package Nalix.Tunneling
-```
+Not published to NuGet. Download `Nalix.Tunneling.zip` from the [GitHub releases](https://github.com/ppn-systems/nalix/releases), or reference the project from source.
 
 ## Quick Start
 

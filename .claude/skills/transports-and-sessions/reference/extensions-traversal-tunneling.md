@@ -2,12 +2,10 @@
 
 Invariants for the three extension modules under `extensions/` (`observability/`, `traversal/`, `tunneling/`, each containing `src/`, `tests/`, and `Nalix.<Module>.sln`).
 
-## Packaging Split
+## Packaging
 
-- **NuGet-packaged (`IsPackable=true`, tracked by `PublicAPI.Shipped.txt` / `PublicAPI.Unshipped.txt`):**
-  `Nalix.Traversal`, `Nalix.Traversal.Contracts`, `Nalix.SDK.Traversal`.
-- **Release zip assets (`IsPackable` unset, packaged by `.github/workflows/release-extensions.yml`):**
-  `Nalix.Tunneling`, `Nalix.Tunneling.Contracts`, `Nalix.Observability`, `Nalix.Observability.Contracts`.
+- **No extension is a NuGet package.** `extensions/Directory.Build.props` sets `IsPackable=false`, so they have no `PublicAPI.*.txt` files.
+- `.github/workflows/release-extensions.yml` ships release zip assets for `Nalix.Traversal`, `Nalix.Tunneling`, `Nalix.Observability`, and their `*.Contracts`. `Nalix.SDK.Traversal` is not in any zip.
 - Every `*.Contracts` project depends only on `Nalix.Abstractions` + `Nalix.Codec` (+ `Nalix.Analyzers.Generators` as analyzer) so clients never pull server hosting assemblies.
 
 ## `Nalix.Traversal` & `Nalix.SDK.Traversal` (NAT Hole Punching + UDP Reflector)
