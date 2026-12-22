@@ -292,6 +292,88 @@ public sealed partial class TaskManagerTests
     }
 
     [Fact]
+    public async Task ScheduleWorker_WhenWorkBlocksSynchronously_ReturnsToCaller()
+    {
+        using TaskManager manager = new(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(5),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 4
+        });
+        using ManualResetEventSlim release = new(false);
+
+        Task schedule = Task.Run(() => manager.ScheduleWorker("worker.sync-body", "group-sync", (context, ct) =>
+        {
+            _ = release.Wait(TimeSpan.FromSeconds(10), CancellationToken.None);
+            return ValueTask.CompletedTask;
+        }));
+
+        try
+        {
+            Task winner = await Task.WhenAny(schedule, Task.Delay(TimeSpan.FromSeconds(3)));
+            Assert.True(winner == schedule, "ScheduleWorker blocked its caller while the worker body ran synchronously.");
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
+    [Fact]
+    public async Task ScheduleWorker_WhenQueuedWorkBlocksSynchronously_DispatcherStartsNextQueuedWorker()
+    {
+        using TaskManager manager = new(new TaskManagerOptions
+        {
+            CleanupInterval = TimeSpan.FromSeconds(5),
+            DynamicAdjustmentEnabled = false,
+            MaxWorkers = 2
+        });
+        using ManualResetEventSlim releaseSync = new(false);
+        TaskCompletionSource releaseFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource syncStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource quickRan = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            // Two running workers fill both slots, so the next two are queued for the dispatcher.
+            _ = manager.ScheduleWorker("worker.a", "group-dispatch", async (context, ct) =>
+            {
+                _ = firstStarted.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct).ConfigureAwait(false);
+            });
+            _ = manager.ScheduleWorker("worker.b", "group-dispatch", async (context, ct) => await releaseFirst.Task.WaitAsync(ct).ConfigureAwait(false));
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            _ = Task.Run(() => manager.ScheduleWorker("worker.sync", "group-dispatch", (context, ct) =>
+            {
+                _ = syncStarted.TrySetResult();
+                _ = releaseSync.Wait(TimeSpan.FromSeconds(10), CancellationToken.None);
+                return ValueTask.CompletedTask;
+            }));
+            await Task.Delay(200);
+            _ = manager.ScheduleWorker("worker.quick", "group-dispatch", (context, ct) =>
+            {
+                _ = quickRan.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+            await Task.Delay(200);
+
+            // Both slots free up; worker.sync takes one and blocks, worker.quick should take the other.
+            _ = releaseFirst.TrySetResult();
+            await syncStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Task winner = await Task.WhenAny(quickRan.Task, Task.Delay(TimeSpan.FromSeconds(3)));
+            Assert.True(winner == quickRan.Task, "A queued worker did not start while another queued worker's body ran synchronously (a slot was free).");
+        }
+        finally
+        {
+            _ = releaseFirst.TrySetResult();
+            releaseSync.Set();
+        }
+    }
+
+    [Fact]
     public async Task ScheduleWorker_WhenWorkerWaitsOnGroupLimit_DoesNotHoldGlobalSlot()
     {
         using TaskManager manager = new(new TaskManagerOptions
