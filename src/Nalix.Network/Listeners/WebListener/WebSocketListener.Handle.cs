@@ -181,12 +181,7 @@ public abstract partial class WebSocketListenerBase
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            if (!this.TryDetachOwnedWsUpgradeContext(state, args))
-            {
-                return true;
-            }
-            this.Metrics.RECORD_ERROR();
-            this.ReleaseWsUpgradeContext(state, args, success: false);
+            this.AbortPendingUpgrade(state, args);
             return true;
         }
 
@@ -204,12 +199,7 @@ public abstract partial class WebSocketListenerBase
 
         if (args.SocketError != SocketError.Success || args.BytesTransferred == 0)
         {
-            if (!this.TryDetachOwnedWsUpgradeContext(state, args))
-            {
-                return;
-            }
-            this.Metrics.RECORD_ERROR();
-            this.ReleaseWsUpgradeContext(state, args, success: false);
+            this.AbortPendingUpgrade(state, args);
             return;
         }
 
@@ -223,12 +213,7 @@ public abstract partial class WebSocketListenerBase
 
         if (result.IsMalformed)
         {
-            if (!this.TryDetachOwnedWsUpgradeContext(state, args))
-            {
-                return;
-            }
-            this.Metrics.RECORD_ERROR();
-            this.SEND_STATIC_RESPONSE(state, args, BadRequestResponse);
+            this.RejectPendingUpgrade(state, args, BadRequestResponse);
             return;
         }
 
@@ -237,85 +222,24 @@ public abstract partial class WebSocketListenerBase
 
         if (result.IsHeaderComplete && (result.ContentLength < 0 || totalRequiredBytes > maxAllowedBytes))
         {
-            if (!this.TryDetachOwnedWsUpgradeContext(state, args))
-            {
-                return;
-            }
-            this.Metrics.RECORD_ERROR();
-            this.SEND_STATIC_RESPONSE(state, args, PayloadTooLargeResponse);
+            this.RejectPendingUpgrade(state, args, PayloadTooLargeResponse);
             return;
         }
 
         if (!result.IsHeaderComplete || state.BytesReceived < totalRequiredBytes)
         {
-            // If incomplete, check if we've exceeded the max request size
-            if (state.BytesReceived >= maxAllowedBytes)
-            {
-                if (!this.TryDetachOwnedWsUpgradeContext(state, args))
-                {
-                    return;
-                }
-                this.Metrics.RECORD_ERROR();
-                this.ReleaseWsUpgradeContext(state, args, success: false);
-                return;
-            }
-
-            // Incomplete, read more into the same buffer
-            args.SetBuffer(state.BytesReceived, state.Buffer.Length - state.BytesReceived);
-            try
-            {
-                if (!state.Socket!.ReceiveAsync(args))
-                {
-                    this.OnWebSocketReadCompleted(sender, args);
-                }
-            }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-            {
-                if (!this.TryDetachOwnedWsUpgradeContext(state, args))
-                {
-                    return;
-                }
-                this.Metrics.RECORD_ERROR();
-                this.ReleaseWsUpgradeContext(state, args, success: false);
-            }
+            this.ReadMoreOfUpgradeRequest(sender, state, args, maxAllowedBytes);
             return;
         }
 
-        if (_httpRoutes.TryMatch(
-            result.HttpMethod,
-            result.Path,
-            out HttpRouteEntry matchedRoute,
-            out bool isOptionsPreflight,
-            out bool methodNotAllowed))
+        if (this.TryAnswerHttpRoute(state, args, in result))
         {
-            if (!this.TryDetachOwnedWsUpgradeContext(state, args))
-            {
-                return;
-            }
-
-            if (isOptionsPreflight)
-            {
-                this.SEND_STATIC_RESPONSE(state, args, CorsPreflightResponse);
-            }
-            else if (methodNotAllowed)
-            {
-                this.SEND_STATIC_RESPONSE(state, args, MethodNotAllowedResponse);
-            }
-            else
-            {
-                this.DISPATCH_HTTP_ROUTE(state, args, in result, in matchedRoute);
-            }
             return;
         }
 
         if (!result.IsValid)
         {
-            if (!this.TryDetachOwnedWsUpgradeContext(state, args))
-            {
-                return;
-            }
-            this.Metrics.RECORD_ERROR();
-            this.SEND_STATIC_RESPONSE(state, args, result.HasUnsupportedVersion ? UpgradeRequiredResponse : NotFoundResponse);
+            this.RejectPendingUpgrade(state, args, result.HasUnsupportedVersion ? UpgradeRequiredResponse : NotFoundResponse);
             return;
         }
 
@@ -325,6 +249,115 @@ public abstract partial class WebSocketListenerBase
             return;
         }
 
+        if (this.TryAdmitUpgrade(state, args, in result))
+        {
+            this.CompleteUpgrade(state, args, in result);
+        }
+    }
+
+    /// <summary>
+    /// Takes the context off the pending list and answers it with an HTTP error, unless the sweep or shutdown owns it.
+    /// </summary>
+    private void RejectPendingUpgrade(WebSocketUpgradeContext state, SocketAsyncEventArgs args, ReadOnlySpan<byte> response)
+    {
+        if (!this.TryDetachOwnedWsUpgradeContext(state, args))
+        {
+            return;
+        }
+        this.Metrics.RECORD_ERROR();
+        this.SEND_STATIC_RESPONSE(state, args, response);
+    }
+
+    /// <summary>
+    /// Takes the context off the pending list and closes it without a response, unless the sweep or shutdown owns it.
+    /// </summary>
+    private void AbortPendingUpgrade(WebSocketUpgradeContext state, SocketAsyncEventArgs args)
+    {
+        if (!this.TryDetachOwnedWsUpgradeContext(state, args))
+        {
+            return;
+        }
+        this.FailUpgrade(state, args);
+    }
+
+    /// <summary>
+    /// Records an error and closes a context the caller already owns, without a response.
+    /// </summary>
+    private void FailUpgrade(WebSocketUpgradeContext state, SocketAsyncEventArgs args)
+    {
+        this.Metrics.RECORD_ERROR();
+        this.ReleaseWsUpgradeContext(state, args, success: false);
+    }
+
+    /// <summary>
+    /// Posts the next receive for an incomplete request, or drops it once it fills <paramref name="maxAllowedBytes"/>.
+    /// </summary>
+    private void ReadMoreOfUpgradeRequest(object? sender, WebSocketUpgradeContext state, SocketAsyncEventArgs args, int maxAllowedBytes)
+    {
+        // If incomplete, check if we've exceeded the max request size
+        if (state.BytesReceived >= maxAllowedBytes)
+        {
+            this.AbortPendingUpgrade(state, args);
+            return;
+        }
+
+        // Incomplete, read more into the same buffer
+        args.SetBuffer(state.BytesReceived, state.Buffer.Length - state.BytesReceived);
+        try
+        {
+            if (!state.Socket!.ReceiveAsync(args))
+            {
+                this.OnWebSocketReadCompleted(sender, args);
+            }
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            this.AbortPendingUpgrade(state, args);
+        }
+    }
+
+    /// <summary>
+    /// Answers a request whose path is a registered HTTP route. Returns <see langword="false"/> when it is not one.
+    /// </summary>
+    private bool TryAnswerHttpRoute(WebSocketUpgradeContext state, SocketAsyncEventArgs args, in WebSocketUpgradeResult result)
+    {
+        if (!_httpRoutes.TryMatch(
+            result.HttpMethod,
+            result.Path,
+            out HttpRouteEntry matchedRoute,
+            out bool isOptionsPreflight,
+            out bool methodNotAllowed))
+        {
+            return false;
+        }
+
+        if (!this.TryDetachOwnedWsUpgradeContext(state, args))
+        {
+            return true;
+        }
+
+        if (isOptionsPreflight)
+        {
+            this.SEND_STATIC_RESPONSE(state, args, CorsPreflightResponse);
+        }
+        else if (methodNotAllowed)
+        {
+            this.SEND_STATIC_RESPONSE(state, args, MethodNotAllowedResponse);
+        }
+        else
+        {
+            this.DISPATCH_HTTP_ROUTE(state, args, in result, in matchedRoute);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Checks the path, then the origin, of a valid upgrade request. When one is refused the request is answered and
+    /// its context released here.
+    /// </summary>
+    private bool TryAdmitUpgrade(WebSocketUpgradeContext state, SocketAsyncEventArgs args, in WebSocketUpgradeResult result)
+    {
         // Validate path
         string requestPath = Encoding.UTF8.GetString(result.Path);
         if (!IsPathMatch(requestPath, _path))
@@ -332,7 +365,7 @@ public abstract partial class WebSocketListenerBase
             // RFC 6455 section 4.2.2: a resource the server does not serve is answered with an HTTP error.
             this.Metrics.RECORD_ERROR();
             this.SEND_STATIC_RESPONSE(state, args, NotFoundResponse);
-            return;
+            return false;
         }
 
         string? origin = result.Origin.IsEmpty ? null : Encoding.UTF8.GetString(result.Origin);
@@ -347,165 +380,53 @@ public abstract partial class WebSocketListenerBase
             }
 
             this.SEND_STATIC_RESPONSE(state, args, ForbiddenOriginResponse);
-            return;
+            return false;
         }
 
+        return true;
+    }
+
+    /// <summary>
+    /// Answers an admitted upgrade request with 101 Switching Protocols and hands its socket to a new connection.
+    /// Releases the context on every path.
+    /// </summary>
+    private void CompleteUpgrade(WebSocketUpgradeContext state, SocketAsyncEventArgs args, in WebSocketUpgradeResult result)
+    {
         // Compute Sec-WebSocket-Accept
         Span<byte> acceptKey = stackalloc byte[28]; // Base64(SHA1) = 28 bytes
         int acceptKeyLen = WebSocketUpgradeParser.ComputeAcceptKey(result.SecWebSocketKey, acceptKey);
 
         if (acceptKeyLen == 0)
         {
-            this.Metrics.RECORD_ERROR();
-            this.ReleaseWsUpgradeContext(state, args, success: false);
+            this.FailUpgrade(state, args);
             return;
         }
 
         // Send 101 Switching Protocols response
         try
         {
-            string configuredSubProtocol = _wsconfig.SubProtocol;
-            bool hasConfiguredSubProtocol = !string.IsNullOrWhiteSpace(configuredSubProtocol);
-            bool hasSubProtocol = hasConfiguredSubProtocol && ContainsRequestedSubProtocol(result.SubProtocol, configuredSubProtocol);
-
-            if (hasConfiguredSubProtocol && !result.SubProtocol.IsEmpty && !hasSubProtocol)
+            if (!this.TryNegotiateSubProtocol(result.SubProtocol, out string? subProtocol))
             {
-                this.Metrics.RECORD_ERROR();
-                this.ReleaseWsUpgradeContext(state, args, success: false);
+                this.FailUpgrade(state, args);
                 return;
             }
 
             // Capture socket and resolve forwarded endpoint BEFORE sending 101 Switching Protocols
             Socket socket = state.Socket!;
-            EndPoint realEndPoint = state.RealEndPoint ?? socket.RemoteEndPoint!;
-
-            if (state.RealEndPoint is null && this.TryResolveForwardedEndpoint(socket, result, out IPEndPoint? forwardedEndpoint, out bool rejectForwarded))
+            if (!this.TryAdmitClientEndpoint(state, socket, in result, out EndPoint realEndPoint))
             {
-                if (rejectForwarded)
-                {
-                    this.Metrics.RECORD_LIMITER_REJECTION();
-                    this.ReleaseWsUpgradeContext(state, args, success: false);
-                    return;
-                }
-
-                if (forwardedEndpoint is not null && socket.RemoteEndPoint is IPEndPoint)
-                {
-                    if (!_limiter.TryAccept(forwardedEndpoint))
-                    {
-                        this.Metrics.RECORD_LIMITER_REJECTION();
-                        this.ReleaseWsUpgradeContext(state, args, success: false);
-                        return;
-                    }
-
-                    this.RELEASE_PHYSICAL_SLOT(socket);
-                    state.RealEndPoint = forwardedEndpoint;
-                    realEndPoint = forwardedEndpoint;
-                }
-            }
-
-            // A long configured subprotocol does not fit the stack buffer, so size the response first.
-            int responseLength = HandshakeResponsePrefix.Length + acceptKeyLen + HandshakeResponseSuffix.Length;
-            if (hasSubProtocol)
-            {
-                responseLength += HandshakeSubProtocolPrefix.Length + Encoding.UTF8.GetByteCount(configuredSubProtocol);
-            }
-
-            byte[]? rentedResponse = null;
-            bool sent;
-            try
-            {
-                Span<byte> responseBuffer = responseLength <= 256
-                    ? stackalloc byte[256]
-                    : (rentedResponse = BufferLease.ByteArrayPool.Rent(responseLength));
-                int offset = 0;
-
-                HandshakeResponsePrefix.CopyTo(responseBuffer[offset..]);
-                offset += HandshakeResponsePrefix.Length;
-
-                acceptKey.CopyTo(responseBuffer[offset..]);
-                offset += acceptKeyLen;
-
-                if (hasSubProtocol)
-                {
-                    HandshakeSubProtocolPrefix.CopyTo(responseBuffer[offset..]);
-                    offset += HandshakeSubProtocolPrefix.Length;
-
-                    int bytesWritten = Encoding.UTF8.GetBytes(configuredSubProtocol, responseBuffer[offset..]);
-                    offset += bytesWritten;
-                }
-
-                HandshakeResponseSuffix.CopyTo(responseBuffer[offset..]);
-                offset += HandshakeResponseSuffix.Length;
-
-                // ponytail: fixed 1s timeout guards against a slow/stalled peer blocking this
-                // IOCP completion thread indefinitely; make configurable if load demands it.
-                socket.SendTimeout = 1000;
-                sent = SendAll(socket, responseBuffer[..offset]);
-            }
-            finally
-            {
-                if (rentedResponse is not null)
-                {
-                    BufferLease.ByteArrayPool.Return(rentedResponse);
-                }
-            }
-
-            if (!sent)
-            {
-                this.Metrics.RECORD_ERROR();
+                this.Metrics.RECORD_LIMITER_REJECTION();
                 this.ReleaseWsUpgradeContext(state, args, success: false);
                 return;
             }
 
-            // Create a NetworkStream and wrap it in a WebSocket (ownsSocket: true so closing WS closes TCP socket immediately)
-            // The coalescing layer lets a batch of messages leave in one socket write (see WebSocketTransport).
-#pragma warning disable CA2000 // Owned by the coalescing stream, which the WebSocket disposes
-            NetworkStream networkStream = new(socket, ownsSocket: true);
-#pragma warning restore CA2000
-            Internal.Transport.CoalescingWriteStream stream = new(networkStream);
-
-            WebSocket webSocket = WebSocket.CreateFromStream(stream, new WebSocketCreationOptions
+            if (!SendSwitchingProtocols(socket, acceptKey[..acceptKeyLen], subProtocol))
             {
-                IsServer = true,
-                SubProtocol = hasSubProtocol ? configuredSubProtocol : null,
-                KeepAliveInterval = TimeSpan.FromSeconds(_wsconfig.KeepAliveIntervalSeconds)
-            });
-
-            WebSocketConnection? connection = new(webSocket, _protocol.OpCodeExtractor, realEndPoint, _timing, stream);
-            try
-            {
-                connection.ConnectionClosed += this.HandleConnectionClose;
-                connection.ConnectionClosed += _limiter.OnConnectionClosed;
-                bool tracked = this.TrackLiveConnection(connection);
-                _ = System.Threading.Interlocked.Exchange(ref state.LimiterSlotReleased, 1);
-                if (!tracked)
-                {
-                    // The listener is shutting down: the connection is already closing (1001) and owns the socket.
-                    connection = null;
-                    this.ReleaseWsUpgradeContext(state, args, success: true);
-                    return;
-                }
-
-                connection.MessageProcessed += _protocol.PostProcessMessage;
-                connection.MessageProcessing += _protocol.FrameProcessor.ProcessFrame;
-
-                if (_config.EnableTimeout)
-                {
-                    _timing.Register(connection);
-                }
-
-                // Dispatch
-                this.DISPATCH_CONNECTION(connection);
-                connection = null;
-
-                // Successfully dispatched, release context (keeps socket open)
-                this.ReleaseWsUpgradeContext(state, args, success: true);
-            }
-            finally
-            {
-                connection?.Dispose();
+                this.FailUpgrade(state, args);
+                return;
             }
 
+            this.HandOverUpgradedSocket(state, args, socket, realEndPoint, subProtocol);
             return;
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
@@ -518,6 +439,169 @@ public abstract partial class WebSocketListenerBase
         }
 
         this.ReleaseWsUpgradeContext(state, args, success: false);
+    }
+
+    /// <summary>
+    /// Picks the configured sub-protocol when the client requests it (<see langword="null"/>: none). Returns
+    /// <see langword="false"/> when the client requests only others.
+    /// </summary>
+    private bool TryNegotiateSubProtocol(ReadOnlySpan<byte> requested, out string? subProtocol)
+    {
+        string configuredSubProtocol = _wsconfig.SubProtocol;
+        subProtocol = null;
+
+        if (string.IsNullOrWhiteSpace(configuredSubProtocol) || requested.IsEmpty)
+        {
+            return true;
+        }
+
+        if (!ContainsRequestedSubProtocol(requested, configuredSubProtocol))
+        {
+            return false;
+        }
+
+        subProtocol = configuredSubProtocol;
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves the endpoint the connection is known by. A client named by a trusted forwarded header must pass the
+    /// connection guard, and then holds the guard slot in place of the physical peer. Returns <see langword="false"/>
+    /// when the client is refused.
+    /// </summary>
+    private bool TryAdmitClientEndpoint(WebSocketUpgradeContext state, Socket socket, in WebSocketUpgradeResult result, out EndPoint realEndPoint)
+    {
+        realEndPoint = state.RealEndPoint ?? socket.RemoteEndPoint!;
+
+        if (state.RealEndPoint is null && this.TryResolveForwardedEndpoint(socket, result, out IPEndPoint? forwardedEndpoint, out bool rejectForwarded))
+        {
+            if (rejectForwarded)
+            {
+                return false;
+            }
+
+            if (forwardedEndpoint is not null && socket.RemoteEndPoint is IPEndPoint)
+            {
+                if (!_limiter.TryAccept(forwardedEndpoint))
+                {
+                    return false;
+                }
+
+                this.RELEASE_PHYSICAL_SLOT(socket);
+                state.RealEndPoint = forwardedEndpoint;
+                realEndPoint = forwardedEndpoint;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Sends the 101 response. Returns <see langword="false"/> when the peer stopped taking it.
+    /// </summary>
+    private static bool SendSwitchingProtocols(Socket socket, ReadOnlySpan<byte> acceptKey, string? subProtocol)
+    {
+        // A long configured subprotocol does not fit the stack buffer, so size the response first.
+        int responseLength = HandshakeResponsePrefix.Length + acceptKey.Length + HandshakeResponseSuffix.Length;
+        if (subProtocol is not null)
+        {
+            responseLength += HandshakeSubProtocolPrefix.Length + Encoding.UTF8.GetByteCount(subProtocol);
+        }
+
+        byte[]? rentedResponse = null;
+        try
+        {
+            Span<byte> responseBuffer = responseLength <= 256
+                ? stackalloc byte[256]
+                : (rentedResponse = BufferLease.ByteArrayPool.Rent(responseLength));
+            int offset = 0;
+
+            HandshakeResponsePrefix.CopyTo(responseBuffer[offset..]);
+            offset += HandshakeResponsePrefix.Length;
+
+            acceptKey.CopyTo(responseBuffer[offset..]);
+            offset += acceptKey.Length;
+
+            if (subProtocol is not null)
+            {
+                HandshakeSubProtocolPrefix.CopyTo(responseBuffer[offset..]);
+                offset += HandshakeSubProtocolPrefix.Length;
+
+                int bytesWritten = Encoding.UTF8.GetBytes(subProtocol, responseBuffer[offset..]);
+                offset += bytesWritten;
+            }
+
+            HandshakeResponseSuffix.CopyTo(responseBuffer[offset..]);
+            offset += HandshakeResponseSuffix.Length;
+
+            // ponytail: fixed 1s timeout guards against a slow/stalled peer blocking this
+            // IOCP completion thread indefinitely; make configurable if load demands it.
+            socket.SendTimeout = 1000;
+            return SendAll(socket, responseBuffer[..offset]);
+        }
+        finally
+        {
+            if (rentedResponse is not null)
+            {
+                BufferLease.ByteArrayPool.Return(rentedResponse);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Wraps the upgraded socket in a <see cref="WebSocketConnection"/>, which owns it from then on, and dispatches it.
+    /// </summary>
+    private void HandOverUpgradedSocket(
+        WebSocketUpgradeContext state, SocketAsyncEventArgs args, Socket socket, EndPoint realEndPoint, string? subProtocol)
+    {
+        // Create a NetworkStream and wrap it in a WebSocket (ownsSocket: true so closing WS closes TCP socket immediately)
+        // The coalescing layer lets a batch of messages leave in one socket write (see WebSocketTransport).
+#pragma warning disable CA2000 // Owned by the coalescing stream, which the WebSocket disposes
+        NetworkStream networkStream = new(socket, ownsSocket: true);
+#pragma warning restore CA2000
+        Internal.Transport.CoalescingWriteStream stream = new(networkStream);
+
+        WebSocket webSocket = WebSocket.CreateFromStream(stream, new WebSocketCreationOptions
+        {
+            IsServer = true,
+            SubProtocol = subProtocol,
+            KeepAliveInterval = TimeSpan.FromSeconds(_wsconfig.KeepAliveIntervalSeconds)
+        });
+
+        WebSocketConnection? connection = new(webSocket, _protocol.OpCodeExtractor, realEndPoint, _timing, stream);
+        try
+        {
+            connection.ConnectionClosed += this.HandleConnectionClose;
+            connection.ConnectionClosed += _limiter.OnConnectionClosed;
+            bool tracked = this.TrackLiveConnection(connection);
+            _ = System.Threading.Interlocked.Exchange(ref state.LimiterSlotReleased, 1);
+            if (!tracked)
+            {
+                // The listener is shutting down: the connection is already closing (1001) and owns the socket.
+                connection = null;
+                this.ReleaseWsUpgradeContext(state, args, success: true);
+                return;
+            }
+
+            connection.MessageProcessed += _protocol.PostProcessMessage;
+            connection.MessageProcessing += _protocol.FrameProcessor.ProcessFrame;
+
+            if (_config.EnableTimeout)
+            {
+                _timing.Register(connection);
+            }
+
+            // Dispatch
+            this.DISPATCH_CONNECTION(connection);
+            connection = null;
+
+            // Successfully dispatched, release context (keeps socket open)
+            this.ReleaseWsUpgradeContext(state, args, success: true);
+        }
+        finally
+        {
+            connection?.Dispose();
+        }
     }
 
     /// <summary>
