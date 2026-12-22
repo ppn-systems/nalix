@@ -742,4 +742,58 @@ public sealed class RpcClientGeneratorTests
         Assert.Contains("return new ValueTask(_session.SendAsync(request, encrypt: options?.Encrypt, ct: default));", generated.Text);
         Assert.Contains("return _session.SendAsync(request, encrypt: encrypt ?? options?.Encrypt, ct: default);", generated.Text);
     }
+
+    [Fact]
+    public void Generate_GenericRpcMethods_ImplementInterfaceAndCompile()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Threading.Tasks;
+            using Nalix.Abstractions.Networking.Rpc;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.SDK.Options;
+            using Nalix.SDK.Transport.Rpc;
+
+            namespace GenHarness.Rpc.GenericMethods;
+
+            public sealed class GenReq : Nalix.Codec.DataFrames.PacketBase<GenReq>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 0x0561;
+                public override int Length => PacketConstants.HeaderSize;
+            }
+
+            public interface IBaseService
+            {
+                ValueTask<TResponse> FindAsync<TResponse>(GenReq request, Func<TResponse, bool>? match = null)
+                    where TResponse : class, IPacket, IPacketStaticOpcode;
+            }
+
+            [RpcService]
+            public interface IGenericMethodService : IBaseService
+            {
+                ValueTask SendAsync<TRequest>(TRequest request, bool? encrypt = null) where TRequest : IPacket;
+
+                RpcCall<TResponse> AskAsync<TResponse>(GenReq request, RequestOptions? options = null)
+                    where TResponse : class, IPacket, IPacketStaticOpcode;
+
+                Task<TResponse> GetAsync<TRequest, TResponse>(TRequest request)
+                    where TRequest : IPacket
+                    where TResponse : class, IPacket, IPacketStaticOpcode;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new RpcClientGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        (string HintName, string Text) generated = Assert.Single(result.GeneratedSources);
+        Assert.Contains(
+            "global::System.Threading.Tasks.ValueTask global::GenHarness.Rpc.GenericMethods.IGenericMethodService.SendAsync<TRequest>(TRequest request, bool? encrypt) where TRequest : default",
+            generated.Text);
+        Assert.Contains("global::GenHarness.Rpc.GenericMethods.IBaseService.FindAsync<TResponse>(", generated.Text);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        Microsoft.CodeAnalysis.Diagnostic[] warnings = [.. result.OutputCompilation.GetDiagnostics()
+            .Where(static d => d.Severity >= Microsoft.CodeAnalysis.DiagnosticSeverity.Warning)];
+        Assert.True(warnings.Length == 0, string.Join(System.Environment.NewLine, warnings.Select(static d => d.ToString())));
+    }
 }
