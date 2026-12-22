@@ -90,64 +90,7 @@ public sealed partial class TaskManager
             }
         }
 
-        foreach (KeyValuePair<string, RecurringState> kv in _recurring)
-        {
-            RecurringState st = kv.Value;
-            st.Cancel();
-
-            Task? t = st.Task;
-            if (t is not null)
-            {
-                _ = t.ContinueWith(_ =>
-                    {
-                        try { st.CancellationTokenSource.Dispose(); }
-                        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-cts-dispose-error name={st.Name}", ex));
-                            }
-                        }
-                        try { st.Gate.Dispose(); }
-                        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-gate-dispose-error name={st.Name}", ex));
-                            }
-                        }
-                    },
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default
-                );
-            }
-            else
-            {
-                try
-                {
-                    st.CancellationTokenSource.Dispose();
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-cts-dispose-error-sync name={st.Name}", ex));
-                    }
-                }
-                try
-                {
-                    st.Gate.Dispose();
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-gate-dispose-error-sync name={st.Name}", ex));
-                    }
-                }
-            }
-        }
+        _recurring.CancelAll();
 
         foreach (KeyValuePair<ISnowflake, WorkerState> kv in _workers)
         {
@@ -214,7 +157,7 @@ public sealed partial class TaskManager
 
         lock (_groupGatesLock)
         {
-            foreach (KeyValuePair<string, Gate> g in _groupGates)
+            foreach (KeyValuePair<string, WorkerGroupGate> g in _groupGates)
             {
                 try
                 {
