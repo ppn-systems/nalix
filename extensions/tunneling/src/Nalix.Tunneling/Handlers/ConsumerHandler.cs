@@ -87,6 +87,19 @@ public sealed class ConsumerHandler
             return;
         }
 
+        // The session pipes the consumer's raw socket, so a connection that can't hand one over (one from the WebSocket
+        // listener, for example) can never be tunneled. Refuse it before the provider is asked to open a data connection.
+        if (consumerConnection.Transport is not IConnection.ISocketTransport)
+        {
+            if (_logger != null && _logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("[Tunneling.ConsumerHandler] consumer={ConsumerId} channel={ChannelId} error=transport-not-socket-backed", consumerConnection.ConnectionId, channelId);
+            }
+
+            await SendAsync(context, false, 5).ConfigureAwait(false); // 5 = TransportUnsupported
+            return;
+        }
+
         // 2. Register a pending tunnel to get a token
         (Task<IConnection>? providerTask, Abstractions.Primitives.Bytes32 token) = _tunnelRegistry.Register();
 
@@ -147,10 +160,9 @@ public sealed class ConsumerHandler
             return;
         }
 
-        // 5. The session pipes the two raw sockets, so both connections must be socket-backed. Check before the
-        //    success ACK: once the consumer has it, it treats the tunnel as open.
-        if (consumerConnection.Transport is not IConnection.ISocketTransport
-            || providerDataConnection.Transport is not IConnection.ISocketTransport)
+        // 5. The session pipes the provider's raw socket too, so its data connection must be socket-backed. Check before
+        //    the success ACK: once the consumer has it, it treats the tunnel as open.
+        if (providerDataConnection.Transport is not IConnection.ISocketTransport)
         {
             if (_logger != null && _logger.IsEnabled(LogLevel.Debug))
             {
