@@ -11,6 +11,7 @@ using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Security;
 using Nalix.Runtime.Extensions;
+using Nalix.Runtime.Internal.Sessions;
 
 namespace Nalix.Runtime.Handlers;
 
@@ -37,7 +38,8 @@ public static class ProofOfWorkHandlers
             return;
         }
 
-        if (context.Connection.Level >= PermissionLevel.POW_VERIFIED)
+        SecureSession session = new(context.Connection);
+        if (session.IsProofOfWorkVerified)
         {
             // Already verified, ignore silently without re-running PoW or disconnecting.
             return;
@@ -78,10 +80,6 @@ public static class ProofOfWorkHandlers
             return;
         }
 
-        if (context.Connection.Level < PermissionLevel.POW_VERIFIED)
-        {
-            // Already verified, ignore silently.
-            context.Connection.Level = PermissionLevel.POW_VERIFIED;
-        }
+        session.GrantProofOfWork();
     }
 }

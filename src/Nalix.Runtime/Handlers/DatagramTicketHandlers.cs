@@ -13,6 +13,7 @@ using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Framework.Injection;
 using Nalix.Runtime.Extensions;
+using Nalix.Runtime.Internal.Sessions;
 
 namespace Nalix.Runtime.Handlers;
 
@@ -46,7 +47,7 @@ public static partial class DatagramTicketHandlers
         ProtocolReason refusal = ProtocolReason.NONE;
         DatagramTicketInfo ticket = default;
 
-        if (!context.EncryptedOnWire || !connection.GetRuntimeState().HandshakeEstablished || connection.Secret.IsZero)
+        if (!context.EncryptedOnWire || !new SecureSession(connection).IsEstablished || connection.Secret.IsZero)
         {
             refusal = ProtocolReason.UNAUTHENTICATED;
         }
@@ -63,7 +64,7 @@ public static partial class DatagramTicketHandlers
             try
             {
                 // The datagram connection inherits the completed handshake of the stream connection.
-                ticket = issuer.IssueTicket(connection, static datagram => datagram.GetRuntimeState().HandshakeEstablished = true);
+                ticket = issuer.IssueTicket(connection, static datagram => new SecureSession(datagram).InheritHandshake());
             }
             catch (InvalidOperationException)
             {
