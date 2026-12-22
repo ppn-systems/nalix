@@ -1,4 +1,4 @@
-// Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
 using System;
@@ -9,14 +9,17 @@ using Nalix.Abstractions.Exceptions;
 
 namespace Nalix.Framework.Tasks;
 
-public partial class TaskManager
+/// <summary>
+/// Pins threads to CPU cores on Windows and Linux.
+/// </summary>
+internal static partial class ThreadAffinity
 {
     /// <summary>
     /// Pins the current thread to the specified CPU core.
     /// Falls back gracefully if the core index is invalid or the OS is unsupported.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void SET_THREAD_AFFINITY(int coreIndex, string workerName)
+    internal static void PinCurrentThread(int coreIndex, string workerName)
     {
         // SetThreadAffinityMask takes one pointer-sized mask (the thread's processor group): a shift past its width
         // would wrap around and pin the thread to a low core, so a core it cannot name is skipped.
@@ -59,7 +62,7 @@ public partial class TaskManager
             {
                 // sched_setaffinity takes a CPU set of any length in bytes; a single 64-bit word would wrap
                 // core 64 and above around to a low core.
-                ulong[] mask = BUILD_AFFINITY_MASK(coreIndex);
+                ulong[] mask = BuildMask(coreIndex);
                 int result = sched_setaffinity(0, (nuint)(mask.Length * sizeof(ulong)), mask);
 
                 if (result != 0)
@@ -101,7 +104,7 @@ public partial class TaskManager
     /// </summary>
     /// <param name="coreIndex">The zero-based core index; must not be negative.</param>
     /// <returns>The CPU set words, just long enough to hold the core's bit.</returns>
-    internal static ulong[] BUILD_AFFINITY_MASK(int coreIndex)
+    internal static ulong[] BuildMask(int coreIndex)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(coreIndex);
 

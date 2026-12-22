@@ -11,122 +11,12 @@ using Nalix.Abstractions.Concurrency;
 using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Identity;
-using Nalix.Environment.Random;
-using Nalix.Environment.Time;
 using Nalix.Framework.Options;
 
 namespace Nalix.Framework.Tasks;
 
 public partial class TaskManager
 {
-    #region Types
-
-    private sealed class Gate
-    {
-        public SemaphoreSlim SemaphoreSlim { get; }
-        public int Capacity { get; private set; }
-
-        /// <summary>
-        /// Gets or sets a value indicating whether <see cref="SetGroupConcurrencyLimit"/> set the capacity. That
-        /// runtime limit then applies to the group's workers whatever limit their options declare.
-        /// </summary>
-        public bool SetAtRuntime { get; set; }
-
-        private int _deficiency;
-
-        public Gate(int capacity)
-        {
-            this.Capacity = Math.Max(1, capacity);
-            this.SemaphoreSlim = new SemaphoreSlim(this.Capacity, int.MaxValue);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        internal void Adjust(int newCapacity)
-        {
-            newCapacity = Math.Max(1, newCapacity);
-            int previous = this.Capacity;
-            if (previous == newCapacity)
-            {
-                return;
-            }
-
-            this.Capacity = newCapacity;
-            int delta = newCapacity - previous;
-
-            if (delta > 0)
-            {
-                int toRelease = delta;
-                int def = Volatile.Read(ref _deficiency);
-                while (def > 0 && toRelease > 0)
-                {
-                    int consumed = Math.Min(def, toRelease);
-                    if (Interlocked.CompareExchange(ref _deficiency, def - consumed, def) == def)
-                    {
-                        toRelease -= consumed;
-                    }
-
-                    def = Volatile.Read(ref _deficiency);
-                }
-                if (toRelease > 0)
-                {
-                    _ = this.SemaphoreSlim.Release(toRelease);
-                }
-            }
-            else if (delta < 0)
-            {
-                int toSteal = -delta;
-                for (int i = 0; i < toSteal; i++)
-                {
-                    if (!this.SemaphoreSlim.Wait(0))
-                    {
-                        _ = Interlocked.Increment(ref _deficiency);
-                    }
-                }
-            }
-        }
-
-        internal void Release()
-        {
-            int def = Volatile.Read(ref _deficiency);
-            while (def > 0)
-            {
-                if (Interlocked.CompareExchange(ref _deficiency, def - 1, def) == def)
-                {
-                    return;
-                }
-
-                def = Volatile.Read(ref _deficiency);
-            }
-
-            _ = this.SemaphoreSlim.Release();
-        }
-    }
-
-    /// <summary>
-    /// Snapshot of CPU metrics for safe concurrent access.
-    /// </summary>
-    private sealed class CpuMetricsSnapshot
-    {
-        public double CurrentUsagePercent { get; set; }
-        public long LastUpdateUtc { get; set; }
-        public double ProcessorCount { get; set; }
-    }
-
-    #endregion Types
-
-    #region Fields (CPU Monitoring)
-
-    private long _lastCpuWallClockMs;
-    private long _lastCpuProcessorTime;
-    private readonly Stopwatch _cpuMeasureStopwatch = Stopwatch.StartNew();
-
-    private int _lowCpuStreak;
-    private int _highCpuStreak;
-
-    private volatile bool _cpuWarmupDone;
-
-    #endregion Fields (CPU Monitoring)
-
     #region Internal Cleanup
 
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
@@ -195,21 +85,13 @@ public partial class TaskManager
     {
         try
         {
-            _ = Interlocked.Increment(ref _runningWorkerCount);
-            int currentRunning = Volatile.Read(ref _runningWorkerCount);
-            int peak = Volatile.Read(ref _peakRunningWorkerCount);
-
-            while (currentRunning > peak)
-            {
-                _ = Interlocked.CompareExchange(ref _peakRunningWorkerCount, currentRunning, peak);
-                peak = Volatile.Read(ref _peakRunningWorkerCount);
-            }
+            _metrics.WorkerStarted();
 
             w!(s!);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            _ = Interlocked.Increment(ref _workerErrorCount);
+            _metrics.WorkerFailed();
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"worker-failed name={n ?? "-"}", ex));
@@ -217,49 +99,8 @@ public partial class TaskManager
         }
         finally
         {
-            _ = Interlocked.Decrement(ref _runningWorkerCount);
+            _metrics.WorkerStopped();
         }
-    }
-
-    /// <summary>
-    /// Calculates an approximate percentile for worker execution time based on histogram buckets.
-    /// </summary>
-    /// <param name="percentile">The percentile to calculate (e.g., 0.95 for P95).</param>
-    /// <returns>The approximate latency in milliseconds.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private double GET_WORKER_UPTIME_PERCENTILE(double percentile)
-    {
-        long[] snapshot = new long[_workerUptimeBuckets.Length];
-        long total = 0;
-
-        for (int i = 0; i < snapshot.Length; i++)
-        {
-            snapshot[i] = Volatile.Read(ref _workerUptimeBuckets[i]);
-            total += snapshot[i];
-        }
-
-        if (total == 0)
-        {
-            return 0;
-        }
-
-        // Rank of the sample that sits at the percentile (1-based). Rounding down could
-        // give 0, which an empty first bucket already satisfies.
-        long target = Math.Max(1, (long)Math.Ceiling(total * percentile));
-        long accumulated = 0;
-
-        double[] thresholds = [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0];
-
-        for (int i = 0; i < snapshot.Length; i++)
-        {
-            accumulated += snapshot[i];
-            if (accumulated >= target)
-            {
-                return thresholds[i];
-            }
-        }
-
-        return thresholds[^1];
     }
 
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
@@ -390,7 +231,7 @@ public partial class TaskManager
                     if (worker is not null)
                     {
                         worker.MarkError(ex);
-                        _ = Interlocked.Increment(ref _workerErrorCount);
+                        _metrics.WorkerFailed();
                         this.RETAIN_OR_REMOVE(worker);
                         worker.MarkNeverStarted();
                     }
@@ -425,14 +266,14 @@ public partial class TaskManager
 
         lock (_groupGatesLock)
         {
-            if (_groupGates.TryGetValue(group, out Gate? gate))
+            if (_groupGates.TryGetValue(group, out WorkerGroupGate? gate))
             {
                 gate.Adjust(newLimit);
                 gate.SetAtRuntime = true;
             }
             else
             {
-                _ = _groupGates.TryAdd(group, new Gate(newLimit) { SetAtRuntime = true });
+                _ = _groupGates.TryAdd(group, new WorkerGroupGate(newLimit) { SetAtRuntime = true });
             }
         }
 
@@ -451,12 +292,12 @@ public partial class TaskManager
         IWorkerOptions options = st.Options;
         CancellationTokenSource cts = st.Cts;
 
-        Gate? gate = null;
+        WorkerGroupGate? gate = null;
         if (options.GroupConcurrencyLimit is int cap && cap > 0)
         {
             lock (_groupGatesLock)
             {
-                gate = _groupGates.GetOrAdd(group, static (_, capacity) => new Gate(capacity), cap);
+                gate = _groupGates.GetOrAdd(group, static (_, capacity) => new WorkerGroupGate(capacity), cap);
                 if (gate.Capacity != cap && !gate.SetAtRuntime)
                 {
                     throw new InvalidOperationException(
@@ -464,7 +305,7 @@ public partial class TaskManager
                 }
             }
         }
-        else if (_groupGates.TryGetValue(group, out Gate? runtimeGate) && runtimeGate.SetAtRuntime)
+        else if (_groupGates.TryGetValue(group, out WorkerGroupGate? runtimeGate) && runtimeGate.SetAtRuntime)
         {
             // A limit set with SetGroupConcurrencyLimit applies to every worker of the group, including workers
             // whose options declare no limit of their own.
@@ -484,7 +325,7 @@ public partial class TaskManager
 
                     if (options.ProcessorAffinity is int coreIndex)
                     {
-                        SET_THREAD_AFFINITY(coreIndex, name);
+                        ThreadAffinity.PinCurrentThread(coreIndex, name);
                     }
 
                     Task execution = this.EXECUTE_WORKER_ASYNC(st, gate, cts, leaveStartingThread: false);
@@ -534,7 +375,7 @@ public partial class TaskManager
             }
             else if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
             {
-                this.LOG_WORKER_START_AGGREGATED(group, options.Priority, options.Tag ?? "-");
+                _startLog.Record(group, options.Priority, options.Tag ?? "-");
             }
         }
         else
@@ -547,12 +388,12 @@ public partial class TaskManager
             }
             else if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
             {
-                this.LOG_WORKER_START_AGGREGATED(group, options.Priority, options.Tag ?? "-");
+                _startLog.Record(group, options.Priority, options.Tag ?? "-");
             }
         }
     }
 
-    private async Task EXECUTE_WORKER_ASYNC(WorkerState st, Gate? gate, CancellationTokenSource cts, bool leaveStartingThread)
+    private async Task EXECUTE_WORKER_ASYNC(WorkerState st, WorkerGroupGate? gate, CancellationTokenSource cts, bool leaveStartingThread)
     {
         if (leaveStartingThread)
         {
@@ -647,21 +488,12 @@ public partial class TaskManager
             st.MarkStart();
             startedExecution = true;
 
-            int currentRunning = Interlocked.Increment(ref _runningWorkerCount);
-            int peak = Volatile.Read(ref _peakRunningWorkerCount);
-            while (currentRunning > peak)
-            {
-                _ = Interlocked.CompareExchange(ref _peakRunningWorkerCount, currentRunning, peak);
-                peak = Volatile.Read(ref _peakRunningWorkerCount);
-            }
+            _metrics.WorkerStarted();
 
             if (_options.IsEnableLatency)
             {
                 long waitTicks = DateTimeOffset.UtcNow.UtcDateTime.Ticks - st.ScheduledUtc.UtcTicks;
-                if (waitTicks > 0)
-                {
-                    _ = Interlocked.Add(ref _workerWaitTicks, waitTicks);
-                }
+                _metrics.RecordWorkerWait(waitTicks);
             }
 
             executionStartTicks = _options.IsEnableLatency ? Stopwatch.GetTimestamp() : 0;
@@ -669,15 +501,15 @@ public partial class TaskManager
             // A timeout past the timer range (about 49.7 days) cannot be armed by CancelAfter; it is treated as none.
             // The context reports cancellation from the same token the work gets, so a worker that polls
             // IWorkerContext.IsCancellationRequested also stops when its execution timeout elapses.
-            if (options.ExecutionTimeout is { } to && to > TimeSpan.Zero && to <= s_maxTimerDuration)
+            if (options.ExecutionTimeout is { } to && to > TimeSpan.Zero && to <= TimerLimits.MaxDuration)
             {
                 using CancellationTokenSource wcts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 wcts.CancelAfter(to);
-                await st.Work(new WorkerContext(st, this, wcts.Token), wcts.Token).ConfigureAwait(false);
+                await st.Work(new WorkerContext(st, wcts.Token), wcts.Token).ConfigureAwait(false);
             }
             else
             {
-                await st.Work(new WorkerContext(st, this, ct), ct).ConfigureAwait(false);
+                await st.Work(new WorkerContext(st, ct), ct).ConfigureAwait(false);
             }
 
             completedSuccessfully = true;
@@ -689,7 +521,7 @@ public partial class TaskManager
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
             failure = ex;
-            _ = Interlocked.Increment(ref _workerErrorCount);
+            _metrics.WorkerFailed();
 
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
             {
@@ -730,7 +562,7 @@ public partial class TaskManager
             }
             catch (Exception cbex) when (ExceptionClassifier.IsNonFatal(cbex))
             {
-                _ = Interlocked.Increment(ref _workerErrorCount);
+                _metrics.WorkerFailed();
 
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
                 {
@@ -746,7 +578,7 @@ public partial class TaskManager
                 }
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                 {
-                    _ = Interlocked.Increment(ref _workerErrorCount);
+                    _metrics.WorkerFailed();
 
                     if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
                     {
@@ -757,30 +589,12 @@ public partial class TaskManager
 
             if (startedExecution)
             {
-                _ = Interlocked.Decrement(ref _runningWorkerCount);
+                _metrics.WorkerStopped();
 
                 if (_options.IsEnableLatency && executionStartTicks != 0)
                 {
                     long elapsedTicks = Stopwatch.GetTimestamp() - executionStartTicks;
-                    _ = Interlocked.Increment(ref _workerCompletionCount);
-                    _ = Interlocked.Add(ref _workerUptimeTicks, elapsedTicks);
-
-                    double ms = (double)elapsedTicks / Stopwatch.Frequency * 1000.0;
-                    int bucketIndex = ms switch
-                    {
-                        < 1.0 => 0,
-                        < 5.0 => 1,
-                        < 10.0 => 2,
-                        < 25.0 => 3,
-                        < 50.0 => 4,
-                        < 100.0 => 5,
-                        < 250.0 => 6,
-                        < 500.0 => 7,
-                        < 1000.0 => 8,
-                        < 2500.0 => 9,
-                        _ => 10
-                    };
-                    _ = Interlocked.Increment(ref _workerUptimeBuckets[bucketIndex]);
+                    _metrics.RecordWorkerRun(elapsedTicks);
                 }
             }
 
@@ -789,244 +603,6 @@ public partial class TaskManager
             if (!st.BypassesGlobalGate && !globalPermitReturned)
             {
                 this.RELEASE_GLOBAL_GATE();
-            }
-        }
-    }
-
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private async Task RECURRING_LOOP_ASYNC(
-        RecurringState s, Func<CancellationToken, ValueTask> work)
-    {
-        // Leave the caller's thread first: the loop can otherwise run synchronously inside
-        // ScheduleRecurring (busy-wait, sub-millisecond delay, or a job behind schedule).
-        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-
-        CancellationToken ct = s.CancellationTokenSource.Token;
-
-        // Initial jitter spreads recurring jobs out so they do not all wake up together.
-        if (s.Options.Jitter is { } j && j > TimeSpan.Zero)
-        {
-            try
-            {
-                int maxMs = (int)j.TotalMilliseconds;
-                if (maxMs > 0)
-                {
-                    TimeSpan jitter = TimeSpan.FromMilliseconds(Csprng.GetInt32(0, maxMs));
-                    await Task.Delay(jitter, ct).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) { return; }
-        }
-
-        // Work entirely in stopwatch ticks to avoid drift from repeated TimeSpan conversions.
-        long step = s.IntervalTicks;
-        long freq = Stopwatch.Frequency;
-        long next = Stopwatch.GetTimestamp() + step;
-
-        // Busy-wait is only used for tiny gaps where a full Task.Delay would overshoot too much.
-        static void BusyWait(long untilTicks, CancellationToken ct)
-        {
-            SpinWait sw = new();
-            while (Stopwatch.GetTimestamp() < untilTicks)
-            {
-                if (ct.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                sw.SpinOnce(sleep1Threshold: -1);
-            }
-        }
-
-        // Above this threshold, a normal delay is cheaper and less CPU intensive than spinning.
-        double busyWaitMaxSeconds = _options.BusyWaitThreshold.TotalSeconds;
-
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                long now = Clock.MonoTicksNow();
-                long delayTicks = next - now;
-
-                if (delayTicks > 0)
-                {
-                    double delaySeconds = (double)delayTicks / freq;
-
-                    if (delaySeconds <= busyWaitMaxSeconds)
-                    {
-                        BusyWait(next, ct);
-                    }
-                    else if (delaySeconds > s_maxTimerDuration.TotalSeconds)
-                    {
-                        // Task.Delay rejects delays past its timer range: wait in slices and re-check the deadline.
-                        await Task.Delay(s_maxTimerDuration, ct).ConfigureAwait(false);
-                        continue;
-                    }
-                    else
-                    {
-                        TimeSpan ts = TimeSpan.FromSeconds(delaySeconds);
-                        await Task.Delay(ts, ct)
-                                                         .ConfigureAwait(false);
-                    }
-                }
-                else
-                {
-                    // If the job fell behind, advance past any skipped slots; finally adds the final step.
-                    long missed = (-delayTicks) / step;
-                    next += missed * step;
-
-                    // Yield so a job that keeps overrunning its interval cannot hold a thread forever.
-                    await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-                }
-
-                if (s.Options.NonReentrant)
-                {
-                    // A zero-timeout acquire keeps the scheduler from overlapping the same recurring job.
-                    if (!await s.Gate.WaitAsync(0, ct).ConfigureAwait(false))
-                    {
-                        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
-                        {
-                            DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Dispatcher, new DiagnosticLog("FW.TaskManager:Internal", $"gate-acquire-fail name={s.Name}"));
-                        }
-                        next += step;
-                        continue;
-                    }
-                }
-
-                long executionStartTicks = 0;
-                try
-                {
-                    if (s.IsPaused)
-                    {
-                        continue;
-                    }
-
-                    s.MarkStart();
-                    executionStartTicks = _options.IsEnableLatency ? Stopwatch.GetTimestamp() : 0;
-
-                    // A timeout past the timer range cannot be armed by CancelAfter; it is treated as none.
-                    if (s.Options.ExecutionTimeout is { } to && to > TimeSpan.Zero && to <= s_maxTimerDuration)
-                    {
-                        using CancellationTokenSource rcts =
-                            CancellationTokenSource.CreateLinkedTokenSource(ct);
-
-                        rcts.CancelAfter(to);
-                        await work(rcts.Token).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await work(ct).ConfigureAwait(false);
-                    }
-
-                    s.MarkSuccess();
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    // The run was cut short by cancellation; clear the running flag so a retained handle
-                    // does not report the job as still running forever.
-                    s.MarkCancelled();
-                    break;
-                }
-                catch (OperationCanceledException oce)
-                {
-                    _ = Interlocked.Increment(ref _recurringErrorCount);
-                    s.MarkFailure();
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-timeout name={s.Name}", oce));
-                    }
-
-                    await this.RECURRING_BACKOFF_ASYNC(s, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    _ = Interlocked.Increment(ref _recurringErrorCount);
-                    s.MarkFailure();
-                    if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-error name={s.Name}", ex));
-                    }
-
-                    await this.RECURRING_BACKOFF_ASYNC(s, ct).ConfigureAwait(false);
-                }
-                finally
-                {
-                    if (_options.IsEnableLatency && executionStartTicks != 0)
-                    {
-                        long elapsedTicks = Stopwatch.GetTimestamp() - executionStartTicks;
-                        _ = Interlocked.Increment(ref _recurringExecutionCount);
-                        _ = Interlocked.Add(ref _recurringExecutionTicks, elapsedTicks);
-                    }
-
-                    if (s.Options.NonReentrant)
-                    {
-                        try
-                        {
-                            _ = s.Gate.Release();
-                        }
-                        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                        {
-                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                            {
-                                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-gate-release-error name={s.Name}", ex));
-                            }
-                        }
-                    }
-                    next += step;
-                }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-            {
-                _ = Interlocked.Increment(ref _recurringErrorCount);
-                s.MarkFailure();
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-loop-error name={s.Name}", ex));
-                }
-
-                await this.RECURRING_BACKOFF_ASYNC(s, ct).ConfigureAwait(false);
-            }
-        }
-    }
-
-    [StackTraceHidden]
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private async ValueTask RECURRING_BACKOFF_ASYNC(
-        RecurringState s,
-        CancellationToken ct)
-    {
-        // Backoff only starts after a configurable number of consecutive failures.
-        int n = Math.Max(1, s.Options.FailuresBeforeBackoff);
-        if (s.ConsecutiveFailures < n)
-        {
-            return;
-        }
-
-        // Cap the exponential growth so a broken recurring job does not disappear forever.
-        int pow = Math.Min(_options.BackoffMaxPower, s.ConsecutiveFailures - n);
-        long baseMs = (long)_options.BackoffBaseInterval.TotalMilliseconds << pow;
-        int cap = (int)Math.Clamp(s.Options.BackoffCap.TotalMilliseconds, 1, int.MaxValue - 1);
-        int maxDelay = (int)Math.Min(baseMs, cap);
-
-        // Full jitter avoids synchronized retries when many jobs fail at the same time.
-        // Each retry gets a random delay inside the capped exponential window instead
-        // of all workers retrying at the exact same moment.
-        int delayMs = Csprng.GetInt32(0, maxDelay + 1);
-
-        try
-        {
-            await Task.Delay(delayMs, ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-        }
-        catch (OperationCanceledException ex)
-        {
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", "backoff-cancelled", ex));
             }
         }
     }
@@ -1054,7 +630,6 @@ public partial class TaskManager
         }
         catch (ObjectDisposedException) when (_disposed) { }
     }
-
 
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private void RETAIN_OR_REMOVE(WorkerState st)
@@ -1087,7 +662,7 @@ public partial class TaskManager
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private void TRY_DISPOSE_GROUP_GATE_IF_UNUSED(string group)
     {
-        Gate? removedGate;
+        WorkerGroupGate? removedGate;
         lock (_groupGatesLock)
         {
             foreach (WorkerState other in _workers.Values)
@@ -1100,7 +675,7 @@ public partial class TaskManager
 
             // A limit set through SetGroupConcurrencyLimit outlives the group's workers: dropping the gate here
             // would let the next worker recreate it with the limit its own options declare.
-            if (_groupGates.TryGetValue(group, out Gate? idleGate) && idleGate.SetAtRuntime)
+            if (_groupGates.TryGetValue(group, out WorkerGroupGate? idleGate) && idleGate.SetAtRuntime)
             {
                 return;
             }
@@ -1139,19 +714,18 @@ public partial class TaskManager
         TaskManagerOptions options = _options;
 
         // ThresholdHighCpu and ThresholdLowCpu are already expressed on the normalized [0, 100]% host scale.
-        int streakRequired = options.AdjustmentStreakRequired;
+        ConcurrencyAdjustmentPolicy policy = new(options.ThresholdHighCpu, options.ThresholdLowCpu, options.AdjustmentStreakRequired);
         double threshHigh = options.ThresholdHighCpu;
-        double threshLow = options.ThresholdLowCpu;
 
         // Khởi tạo baseline CPU trước khi vòng lặp bắt đầu
-        this.INITIALIZE_CPU_MEASUREMENT();
+        _cpuUsage.Initialize();
 
         while (!ct.IsCancellationRequested && options.DynamicAdjustmentEnabled)
         {
             try
             {
                 Func<double>? sampler = this.CpuUsageSampler;
-                double cpuUsage = sampler is null ? this.MEASURE_CPU_USAGE_PERCENT() : sampler();
+                double cpuUsage = sampler is null ? _cpuUsage.MeasurePercent(options.CpuWarmupDuration) : sampler();
 
                 if (cpuUsage > threshHigh)
                 {
@@ -1163,43 +737,18 @@ public partial class TaskManager
                     }
                 }
 
-                // --- Hysteresis: tích streak, chỉ hành động khi đủ N lần liên tiếp ---
-                if (cpuUsage > threshHigh && _currentConcurrencyLimit > 1)
+                int currentLimit = _currentConcurrencyLimit;
+                int newLimit = policy.NextLimit(cpuUsage, currentLimit, options.MaxWorkers);
+                if (newLimit != currentLimit)
                 {
-                    _lowCpuStreak = 0;
-                    _highCpuStreak++;
-
-                    if (_highCpuStreak >= streakRequired)
-                    {
-                        _highCpuStreak = 0; // reset sau khi hành động
-                        int newLimit = Math.Max(1, _currentConcurrencyLimit - 1);
-                        this.ADJUST_CONCURRENCY(newLimit);
-                    }
-                }
-                else if (cpuUsage < threshLow && _currentConcurrencyLimit < options.MaxWorkers)
-                {
-                    _highCpuStreak = 0;
-                    _lowCpuStreak++;
-
-                    if (_lowCpuStreak >= streakRequired)
-                    {
-                        _lowCpuStreak = 0; // reset sau khi hành động
-                        int newLimit = Math.Min(options.MaxWorkers, _currentConcurrencyLimit + 1);
-                        this.ADJUST_CONCURRENCY(newLimit);
-                    }
-                }
-                else
-                {
-                    // CPU trong vùng ổn định -> reset cả hai streak
-                    _highCpuStreak = 0;
-                    _lowCpuStreak = 0;
+                    this.ADJUST_CONCURRENCY(newLimit);
                 }
 
                 ctx.Beat();
                 ctx.Advance(1);
 
                 // Task.Delay rejects delays past its timer range: a longer interval samples at the longest delay it accepts.
-                TimeSpan observingDelay = options.ObservingInterval > s_maxTimerDuration ? s_maxTimerDuration : options.ObservingInterval;
+                TimeSpan observingDelay = options.ObservingInterval > TimerLimits.MaxDuration ? TimerLimits.MaxDuration : options.ObservingInterval;
                 await Task.Delay(observingDelay, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -1211,68 +760,6 @@ public partial class TaskManager
                 }
             }
         }
-    }
-
-    [StackTraceHidden]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void INITIALIZE_CPU_MEASUREMENT()
-    {
-        using Process proc = Process.GetCurrentProcess();
-        Volatile.Write(ref _lastCpuProcessorTime, (long)proc.TotalProcessorTime.TotalMilliseconds);
-        Volatile.Write(ref _lastCpuWallClockMs, _cpuMeasureStopwatch.ElapsedMilliseconds);
-        _cpuWarmupDone = false;
-    }
-
-    [StackTraceHidden]
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-    private double MEASURE_CPU_USAGE_PERCENT()
-    {
-        long currentWallMs = _cpuMeasureStopwatch.ElapsedMilliseconds;
-
-        // Warmup: trong 60 giây đầu, bỏ qua và KHÔNG cập nhật baseline
-        // Điều này để lần đo sau warmup tính delta đúng kể từ lúc baseline được init
-        if (!_cpuWarmupDone)
-        {
-            if (currentWallMs < _options.CpuWarmupDuration.TotalMilliseconds)
-            {
-                return 0.0;
-            }
-
-            // Đánh dấu đã xong warmup, cập nhật baseline một lần ngay lúc này
-            using Process proc0 = Process.GetCurrentProcess();
-            proc0.Refresh();
-            Volatile.Write(ref _lastCpuProcessorTime, (long)proc0.TotalProcessorTime.TotalMilliseconds);
-            Volatile.Write(ref _lastCpuWallClockMs, currentWallMs);
-            _cpuWarmupDone = true;
-            return 0.0;
-        }
-
-        using Process proc = Process.GetCurrentProcess();
-        proc.Refresh();
-        long currentCpuMs = (long)proc.TotalProcessorTime.TotalMilliseconds;
-
-        long prevWallMs = Volatile.Read(ref _lastCpuWallClockMs);
-        long prevCpuMs = Volatile.Read(ref _lastCpuProcessorTime);
-
-        long wallDelta = currentWallMs - prevWallMs;
-        long cpuDelta = currentCpuMs - prevCpuMs;
-
-        // Cập nhật baseline cho lần đo tiếp theo
-        Volatile.Write(ref _lastCpuWallClockMs, currentWallMs);
-        Volatile.Write(ref _lastCpuProcessorTime, currentCpuMs);
-
-        // Tránh chia cho 0 hoặc delta âm (clock skew, process refresh lag)
-        if (wallDelta <= 0 || cpuDelta < 0)
-        {
-            return 0.0;
-        }
-
-        double processorCount = System.Environment.ProcessorCount;
-
-        // cpuDelta / wallDelta / processorCount produces a normalized [0, 100]% value across all cores.
-        double cpuUsagePercent = cpuDelta / (double)wallDelta / processorCount * 100.0;
-
-        return Math.Min(cpuUsagePercent, 100.0);
     }
 
     [StackTraceHidden]
@@ -1347,32 +834,6 @@ public partial class TaskManager
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"failed-adjust-concurrency from={previousLimit} to={newLimit}", ex));
             }
-        }
-    }
-
-    private void LOG_WORKER_START_AGGREGATED(string group, WorkerPriority priority, string tag)
-    {
-        (string Group, WorkerPriority Priority, string Tag) key = (group, priority, tag);
-        WorkerStartBatch batch = _startBatches.GetOrAdd(key, static k => new WorkerStartBatch(k.Group, k.Priority, k.Tag));
-
-        lock (batch.Lock)
-        {
-            batch.Count++;
-            batch.FlushTask ??= Task.Run(async () =>
-            {
-                await Task.Delay(100).ConfigureAwait(false);
-                int count;
-                lock (batch.Lock)
-                {
-                    count = batch.Count;
-                    batch.Count = 0;
-                    batch.FlushTask = null;
-                }
-                if (count > 0 && DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
-                {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Dispatcher, new DiagnosticLog("FW.TaskManager", $"workers-started group={batch.Group} count={count} priority={batch.Priority.ToString().ToLowerInvariant()} tag={batch.Tag}"));
-                }
-            });
         }
     }
 }
