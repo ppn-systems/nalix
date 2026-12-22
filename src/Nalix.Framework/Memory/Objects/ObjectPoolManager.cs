@@ -605,6 +605,16 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         return info;
     }
 
+    // Trims one type's pool for its TypedObjectPool and counts the objects removed as the trim job does, or
+    // GetTypeInfo's TrimCount and the report's trimmed column missed a trim made through the typed pool.
+    internal int TrimPool<T>(int percentage) where T : IPoolable
+    {
+        this.InitializePoolAndMetricsFast<T>(PoolType<T>.Id, out ObjectPool pool, out PoolMetrics metrics);
+        int removed = pool.TrimType<T>(percentage);
+        _ = Interlocked.Add(ref metrics.TrimCount, removed);
+        return removed;
+    }
+
     /// <summary>Clears all objects from a specific type's pool.</summary>
     /// <typeparam name="T">The poolable type.</typeparam>
     public int ClearPool<T>() where T : IPoolable

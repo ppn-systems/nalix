@@ -77,6 +77,25 @@ public sealed class TypedObjectPoolTests
     }
 
     [Fact]
+    public void Trim_WithManager_CountsTheRemovedObjectsInTrimCount()
+    {
+        using ObjectPoolManager manager = new(new Nalix.Framework.Options.ObjectPoolOptions
+        {
+            EnableObjectTrimming = false,
+            DefaultPreallocate = 0,
+        });
+        TypedObjectPool<TestPoolable> adapter = manager.GetTypedPool<TestPoolable>();
+        adapter.SetMaxCapacity(4);
+        List<TestPoolable> rented = adapter.GetMultiple(4);
+        Assert.Equal(4, adapter.ReturnMultiple(rented));
+
+        int removed = adapter.Trim(50);
+
+        Assert.Equal(2, removed);
+        Assert.Equal(2L, (long)manager.GetTypeInfo<TestPoolable>()["TrimCount"]);
+    }
+
+    [Fact]
     public void Trim_WhenOwnTypeHasNoPooledObjects_RemovesNothing()
     {
         ObjectPool pool = new(defaultMaxItemsPerType: 10);

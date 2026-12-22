@@ -158,7 +158,7 @@ public sealed class TypedObjectPool<T> where T : IPoolable, new()
     /// <param name="percentage">The percentage of the maximum capacity to keep (0-100).</param>
     /// <returns>The number of objects removed.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Trim(int percentage = 50) => _parentPool.TrimType<T>(percentage);
+    public int Trim(int percentage = 50) => _manager?.TrimPool<T>(percentage) ?? _parentPool.TrimType<T>(percentage);
 
     #endregion Public Methods
 
