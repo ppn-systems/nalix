@@ -727,7 +727,7 @@ public sealed class PacketDispatchChannel
             // The handler returned an incomplete task (e.g. awaited I/O).
             // To prevent blocking the DispatchWorkerLoop, we attach a pooled continuation via UnsafeOnCompleted.
             DispatchContinuation workItem = ObjectPoolManager.Shared.Get<DispatchContinuation>();
-            workItem.Initialize(connection, lease, pending.AsTask(), ct);
+            workItem.Initialize(connection, lease, pending.AsTask(), opcode, ct);
 
             return ValueTask.CompletedTask;
         }
@@ -747,7 +747,8 @@ public sealed class PacketDispatchChannel
                         DiagnosticsEvents.Internal.Error,
                         s_keyExecute,
                         "RT.PacketDispatchChannel:ExecutePacketAsync",
-                        $"handler-error ep={connection.NetworkEndpoint}");
+                        $"handler-error opcode={opcode} ep={connection.NetworkEndpoint}",
+                        ex);
                 }
             }
             catch (ObjectDisposedException)
