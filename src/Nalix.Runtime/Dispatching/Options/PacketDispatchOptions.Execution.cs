@@ -14,6 +14,8 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Codec.Pooling;
+using Nalix.Codec.ProtocolFrames;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Internal.Compilation;
@@ -579,11 +581,23 @@ public sealed partial class PacketDispatchOptions<TPacket>
         {
             // Best-effort only: if the connection is already falling apart, the control message
             // is skipped and the original failure path is preserved.
-            await context.Sender.SendAsync(
-                controlType: controlType,
-                reason: reason,
-                action: action,
-                options: options).ConfigureAwait(false);
+            using PacketScope<Directive> lease = PacketFactory<Directive>.Acquire();
+            Directive directive = lease.Value;
+            directive.Initialize(
+                controlType, reason, action,
+                sequenceId: options.SequenceId,
+                controlFlags: options.Flags,
+                arg0: options.Arg0,
+                arg1: options.Arg1,
+                arg2: options.Arg2);
+
+            // The reply is encrypted like the handler's responses, except on a connection that has not finished its
+            // handshake: it has no session key, so an encrypted send is refused and the client would get no reply at
+            // all (typically the FAIL for calling an encrypted handler before the handshake). Such a client can only
+            // read plain text, and the directive holds nothing but the reason and the opcode.
+            bool encrypt = context.Attributes.Encryption is { IsEncrypted: true } && !context.Connection.Secret.IsZero;
+
+            await context.Sender.SendAsync(directive, encrypt).ConfigureAwait(false);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex) && IsConnectionTeardownException(ex))
         {

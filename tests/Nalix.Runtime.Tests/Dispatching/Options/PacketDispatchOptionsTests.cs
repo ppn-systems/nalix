@@ -9,16 +9,19 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Nalix.Abstractions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.ProtocolFrames;
+using Nalix.Codec.Transforms;
+using Nalix.Environment.Memory;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
+using Nalix.Runtime.Routing;
 using Nalix.Runtime.Tests.TestSupport;
 using Xunit;
-using Nalix.Abstractions.Primitives;
-using Nalix.Runtime.Routing;
 
 namespace Nalix.Runtime.Tests.Dispatching.Options;
 
@@ -394,6 +397,87 @@ public sealed class PacketDispatchOptionsTests
             descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
 
         observedException.Should().BeOfType<InvalidOperationException>();
+    }
+
+    /// <summary>
+    /// A connection that has not finished its handshake has no session key. When it calls a handler that requires
+    /// encryption, its FAIL reply cannot be encrypted: it must go out in plain text instead of failing the dispatch
+    /// (no reply, a CipherException reported to the error hook as if the handler had failed, and thrown back to the
+    /// dispatcher).
+    /// </summary>
+    [Theory]
+    [InlineData(PermissionLevel.USER, ProtocolReason.UNAUTHORIZED)]
+    [InlineData(PermissionLevel.NONE, ProtocolReason.FORBIDDEN)]
+    public async Task ExecuteResolvedHandlerAsync_WhenEncryptedHandlerIsCalledBeforeHandshake_SendsPlainFailReply(
+        PermissionLevel required, ProtocolReason expectedReason)
+    {
+        Exception? observedException = null;
+        PacketDispatchOptions<TestPacket> options = new PacketDispatchOptions<TestPacket>()
+            .WithErrorHandling((ex, _) => observedException = ex);
+        bool invoked = false;
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(
+            (_, _) =>
+            {
+                invoked = true;
+                return new ValueTask<object?>((object?)null);
+            },
+            requireEncryption: true,
+            permission: required);
+
+        using FakeConnection connection = new() { Level = PermissionLevel.NONE, Algorithm = CipherSuiteType.Chacha20Poly1305 };
+
+        await options.ExecuteResolvedHandlerAsync(
+            descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+        invoked.Should().BeFalse();
+        observedException.Should().BeNull("a denied request is not a handler failure");
+        connection.ErrorCount.Should().Be(1);
+        connection.FakeTcp.SentMessages.Should().ContainSingle("the client must still learn why its request was refused");
+        Directive reply = Directive.Deserialize(connection.FakeTcp.SentMessages[0]);
+        reply.Type.Should().Be(ControlType.FAIL);
+        reply.Reason.Should().Be(expectedReason);
+    }
+
+    /// <summary>
+    /// Once the handshake gave the connection a session key, the FAIL reply of a handler that requires encryption is
+    /// still encrypted, like its responses.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteResolvedHandlerAsync_WhenEncryptedHandlerDeniesAKeyedConnection_SendsEncryptedFailReply()
+    {
+        PacketDispatchOptions<TestPacket> options = new();
+        PacketHandler<TestPacket> descriptor = PacketHandlerFactory.CreateDescriptor(
+            (_, _) => new ValueTask<object?>((object?)null), requireEncryption: true);
+
+        byte[] key = new byte[32];
+        for (int i = 0; i < key.Length; i++)
+        {
+            key[i] = (byte)(i + 1);
+        }
+
+        using FakeConnection connection = new() { Secret = new Bytes32(key), Algorithm = CipherSuiteType.Chacha20Poly1305 };
+
+        await options.ExecuteResolvedHandlerAsync(
+            descriptor, new TestPacket(), connection, encryptedOnWire: false).AsTask();
+
+        IBufferLease frame = BufferLease.CopyFrom(connection.FakeTcp.SentMessages.Should().ContainSingle().Subject);
+        IBufferLease original = frame;
+        try
+        {
+            FramePipeline.TryProcessInbound(ref frame, connection.Secret.AsSpan(), connection.Algorithm, out uint? sequence)
+                         .Should().BeTrue("the FAIL reply is sealed under the session key");
+            sequence.Should().Be(1u);
+            Directive.Deserialize(frame.Span).Reason.Should().Be(ProtocolReason.FORBIDDEN);
+        }
+        finally
+        {
+            if (!ReferenceEquals(frame, original))
+            {
+                frame.Dispose();
+            }
+
+            original.Dispose();
+        }
     }
 
     /// <summary>
