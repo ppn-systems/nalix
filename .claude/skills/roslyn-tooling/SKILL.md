@@ -15,14 +15,14 @@ Covers `analyzers/Nalix.Analyzers`, `analyzers/Nalix.Analyzers.CodeFixes`, and `
 - **`netstandard2.0` & Zero Runtime References:** Reference Roslyn NuGet packages only — never add a `ProjectReference` to any `src/Nalix.*` assembly. Match Nalix types strictly by metadata name string.
 - **Zero-Allocation IDE Hot Path:** Analyzers and generator syntax transforms execute on every keystroke in Visual Studio, VS Code, and Rider. Avoid `new List<T>()` churn, LINQ, and string allocations in callbacks; check `CancellationToken` early.
 - **The 4-Project Analyzer Blind Spot (`src/Directory.Build.props:75`):**
-  - `Nalix.Analyzers` and `Nalix.Analyzers.CodeFixes` are **skipped** when building `Nalix.Abstractions`, `Nalix.Environment`, `Nalix.Framework`, and `Nalix.Network` (because analyzer rules resolve `Nalix.Codec` symbols) — and also skipped in CI `test` shards (`DisableNalixAnalyzers=true`).
+  - `Nalix.Analyzers` and `Nalix.Analyzers.CodeFixes` are **skipped** when building `Nalix.Abstractions`, `Nalix.Environment`, `Nalix.Framework`, and `Nalix.Network` (until the hits listed in issue #1099 are fixed; some are `error`s, so attaching today breaks the build) — and also skipped in CI `test` shards (`DisableNalixAnalyzers=true`).
   - By contrast, `Nalix.Analyzers.Generators` runs on **every** project except `Nalix.Abstractions` and the analyzer projects themselves.
   - Consequence: a clean `src/Nalix.sln` build **never** proves an analyzer rule passed on `Abstractions`, `Environment`, `Framework`, or `Network`!
 
 ## Non-negotiables — `Nalix.Analyzers`
 
 - **Sequential IDs (`NALIXxxx`):** Allocate the next unused sequential ID across **both** `Nalix.Analyzers/Diagnostics/DiagnosticDescriptors.cs` and `Nalix.Analyzers.Generators/Internal/GeneratorDiagnosticDescriptors.cs`. Never reuse retired IDs (`NALIX025`, `NALIX026`, `NALIX043`).
-- **`SymbolSet` Per-Compilation Cache:** Resolve `INamedTypeSymbol` handles once in `CompilationStartAction` (`Analyzers/Internal/SymbolSet.cs` / `PolicySymbols.cs`) and skip rules gracefully when optional symbols are `null`.
+- **`SymbolSet` Per-Compilation Cache:** Resolve `INamedTypeSymbol` handles once in `CompilationStartAction` (`Analyzers/Internal/SymbolSet.cs` / `PolicySymbols.cs`) and skip rules gracefully when optional symbols are `null`. Only the `Nalix.Abstractions` symbols `PacketOpcodeAttribute`, `PacketHandlerAttribute` and `IPacket` are required (`NALIX105`); everything else, `PacketBase<T>` included, is optional.
 - **CFG Ownership Data-Flow Engine (`Analyzers/Leases/`):**
   - `NALIX108`, `NALIX109`, `NALIX110`, and `NALIX119` are **`error`s** in `.editorconfig` (build-breaking).
   - Unannotated `IBufferLease` parameters **take ownership**; `bool`-returning methods (conditional transfer), generic `T` parameters, and delegates are treated as non-owning.

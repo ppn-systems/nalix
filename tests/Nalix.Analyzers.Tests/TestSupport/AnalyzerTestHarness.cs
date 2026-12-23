@@ -20,6 +20,22 @@ internal static class AnalyzerTestHarness
     public static Task AssertRealApiDiagnosticIdsAsync(string source, params string[] expectedIds)
         => Verifier<ResetForPoolCodeFixProvider>.VerifyAnalyzerAgainstRealAssembliesAsync(source, expectedIds);
 
+    /// <summary>A project that references the lower Nalix packages but not Nalix.Codec, nor what depends on it.</summary>
+    public static Task AssertDiagnosticIdsWithoutCodecAsync(string source, string assemblyName, params string[] expectedIds)
+        => Verifier<ResetForPoolCodeFixProvider>.VerifyAnalyzerWithoutAssembliesAsync(
+            source,
+            assemblyName,
+            static name => name is "Nalix.Codec" or "Nalix.Runtime" or "Nalix.SDK" or "Nalix.Hosting",
+            expectedIds);
+
+    /// <summary>A project that references no Nalix assembly at all.</summary>
+    public static Task AssertDiagnosticIdsWithoutNalixAsync(string source, params string[] expectedIds)
+        => Verifier<ResetForPoolCodeFixProvider>.VerifyAnalyzerWithoutAssembliesAsync(
+            source,
+            "TestProject",
+            static name => name.StartsWith("Nalix.", System.StringComparison.Ordinal),
+            expectedIds);
+
     public static Task AssertCodeFixAsync<TCodeFix>(
         string source,
         string expectedFixedSource,

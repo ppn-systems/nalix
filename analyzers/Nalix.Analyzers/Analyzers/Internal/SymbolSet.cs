@@ -175,6 +175,7 @@ internal sealed class SymbolSet
         INamedTypeSymbol? packetOpcodeAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.PacketOpcodeAttribute");
         INamedTypeSymbol? controllerAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.PacketHandlerAttribute");
         INamedTypeSymbol? packetInterface = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.IPacket");
+        // Optional: declared in Nalix.Codec, which not every project references. The PacketBase<T> rules stay silent without it.
         INamedTypeSymbol? packetBaseType = compilation.GetTypeByMetadataName("Nalix.Codec.DataFrames.PacketBase`1");
         INamedTypeSymbol? serializePackableAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Serialization.SerializePackableAttribute");
         INamedTypeSymbol? serializeHeaderAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Serialization.SerializeHeaderAttribute");
@@ -257,12 +258,6 @@ internal sealed class SymbolSet
         if (packetInterface is null)
         {
             missingSymbol = "Nalix.Abstractions.Networking.Packets.IPacket";
-            return null;
-        }
-
-        if (packetBaseType is null)
-        {
-            missingSymbol = "Nalix.Codec.DataFrames.PacketBase`1";
             return null;
         }
 
