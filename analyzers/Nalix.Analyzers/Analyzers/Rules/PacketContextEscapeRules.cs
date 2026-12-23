@@ -217,7 +217,7 @@ internal static class PacketContextEscapeRules
     // A field, property or element that outlives the call.
     private static void AnalyzeHandlerStore(OperationAnalysisContext context, IAssignmentOperation assignment, SymbolSet symbols)
     {
-        IOperation value = OperationValues.UnwrapConversions(assignment.Value);
+        IOperation value = UnwrapSameValue(assignment.Value);
         if (!CanBeTracked(value)
             || !IsLongLived(assignment.Target, requireMember: true)
             || !TryGetHandlerContext(context.ContainingSymbol, symbols, out IParameterSymbol? handlerContext)
@@ -239,7 +239,9 @@ internal static class PacketContextEscapeRules
             firstArgument = 1;
         }
 
+        // A bare 'this' or 'base' receiver is a call to the type's own method, not an add to a collection it holds.
         if (receiver is null
+            || OperationValues.UnwrapConversions(receiver) is IInstanceReferenceOperation
             || !IsLongLived(receiver, requireMember: false)
             || !TryGetHandlerContext(context.ContainingSymbol, symbols, out IParameterSymbol? handlerContext))
         {
@@ -343,9 +345,14 @@ internal static class PacketContextEscapeRules
 
             foreach (ISymbol member in contract.GetMembers("InvokeAsync"))
             {
-                if (SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(member), method))
+                // The implementation found may be the base method that 'method' overrides.
+                ISymbol? implementation = type.FindImplementationForInterfaceMember(member);
+                for (IMethodSymbol? current = method; current is not null; current = current.OverriddenMethod)
                 {
-                    return true;
+                    if (SymbolEqualityComparer.Default.Equals(implementation, current))
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -356,10 +363,21 @@ internal static class PacketContextEscapeRules
     private static bool CanBeTracked(IOperation value)
         => value is IParameterReferenceOperation or ILocalReferenceOperation or IPropertyReferenceOperation { Property.Name: "Packet" };
 
+    // A user-defined conversion returns a new value, so what it converts is not followed through it.
+    private static IOperation UnwrapSameValue(IOperation operation)
+    {
+        while (operation is IConversionOperation { OperatorMethod: null } conversion)
+        {
+            operation = conversion.Operand;
+        }
+
+        return operation;
+    }
+
     private static bool TryGetTracked(IOperation value, IParameterSymbol handlerContext, int depth, out string? kind)
     {
         kind = null;
-        switch (OperationValues.UnwrapConversions(value))
+        switch (UnwrapSameValue(value))
         {
             case IParameterReferenceOperation parameter when SymbolEqualityComparer.Default.Equals(parameter.Parameter, handlerContext):
                 kind = "PacketContext";
@@ -383,9 +401,11 @@ internal static class PacketContextEscapeRules
     {
         kind = null;
         ILocalSymbol local = reference.Local;
+        // An implicit conversion has no syntax of its own, so it is the parent of the operation found for the initializer.
         if (local.DeclaringSyntaxReferences.Length != 1
             || local.DeclaringSyntaxReferences[0].GetSyntax() is not VariableDeclaratorSyntax { Initializer.Value: { } initializer }
             || reference.SemanticModel?.GetOperation(initializer) is not { } initialValue
+            || initialValue.Parent is IConversionOperation { OperatorMethod: not null }
             || !TryGetTracked(initialValue, handlerContext, depth, out kind))
         {
             return false;
@@ -438,8 +458,21 @@ internal static class PacketContextEscapeRules
         foreach (IOperation descendant in lambda.Descendants())
         {
             if (CanBeTracked(descendant)
-                && descendant.Parent is not INameOfOperation
+                && !IsInNameOf(descendant, lambda)
                 && TryGetTracked(descendant, handlerContext, 0, out kind))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsInNameOf(IOperation operation, IOperation boundary)
+    {
+        for (IOperation? current = operation.Parent; current is not null && current != boundary; current = current.Parent)
+        {
+            if (current is INameOfOperation)
             {
                 return true;
             }
@@ -451,7 +484,9 @@ internal static class PacketContextEscapeRules
     // Whether the target of a store, or the receiver of a call, is reached from 'this' or from a static member.
     private static bool IsLongLived(IOperation operation, bool requireMember)
     {
-        if (requireMember && operation is not (IFieldReferenceOperation or IPropertyReferenceOperation or IArrayElementReferenceOperation))
+        if (requireMember
+            && operation is not (IFieldReferenceOperation or IPropertyReferenceOperation or IArrayElementReferenceOperation)
+            && !IsPrimaryConstructorParameter(operation))
         {
             return false;
         }
@@ -487,6 +522,9 @@ internal static class PacketContextEscapeRules
                     current = GetConditionalReceiver(placeholder);
                     break;
 
+                case IParameterReferenceOperation parameter:
+                    return IsPrimaryConstructorParameter(parameter);
+
                 case IInstanceReferenceOperation instance:
                     return instance.ReferenceKind == InstanceReferenceKind.ContainingTypeInstance;
 
@@ -497,6 +535,10 @@ internal static class PacketContextEscapeRules
 
         return false;
     }
+
+    // Only a primary constructor's parameter can be referenced from a method, which captures it into the instance.
+    private static bool IsPrimaryConstructorParameter(IOperation operation)
+        => operation is IParameterReferenceOperation { Parameter.ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } };
 
     // The 'a' that the placeholder of 'a?.b' stands for.
     private static IOperation? GetConditionalReceiver(IOperation placeholder)

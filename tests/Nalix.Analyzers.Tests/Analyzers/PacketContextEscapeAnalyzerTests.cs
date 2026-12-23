@@ -249,6 +249,13 @@ public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
         "IPacket local = context.Packet;\n        local = CreatePacket();\n        _packet = local;",
         "this.Received += packet => _packet = packet;\n        _ = Task.Run(() => Consume((IPacket packet) => Use(packet)));",
         "_saved = null;\n        _packet = null;",
+        "_ = Task.Run(() => Use(nameof(context.Packet)));",
+        "this.Changed += (sender, args) => Use(nameof(context.Packet.Id));",
+        "this.Add(context.Packet);\n        Insert(context.Packet);",
+        "_wrapper = (Wrapper)context.Packet;",
+        "_queueOfWrappers.Enqueue((Wrapper)context.Packet);",
+        "Wrapper wrapper = (Wrapper)context.Packet;\n        _wrapper = wrapper;",
+        "Copy copy = context.Packet;\n        _copy = copy;",
     };
 
     [Theory]
@@ -341,6 +348,95 @@ public sealed class MyPacket : IPacket { }
         await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(source, "MyApp", "NALIX076");
     }
 
+    [Theory]
+    [InlineData("queue.Enqueue(context.Packet);")]
+    [InlineData("map[1] = context.Packet;")]
+    [InlineData("saved = context;")]
+    public async Task Analyze_HandlerEscapesIntoPrimaryConstructorParameter_ReportsNalix076(string body)
+        => await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(PrimaryConstructorHandler(body), "MyApp", "NALIX076");
+
+    [Fact]
+    public async Task Analyze_HandlerAddsToMethodParameter_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace MyApp.Handlers;
+
+using System.Collections.Generic;
+using Nalix.Abstractions.Security;
+
+[PacketHandler]
+public sealed class AppHandler(Queue<IPacket> queue)
+{
+    [PacketOpcode(0x0101)]
+    [PacketPermission(PermissionLevel.NONE)]
+    public void Handle(IPacketContext<MyPacket> context, [Nalix.Abstractions.Injection.FromScope] Queue<IPacket> batch)
+    {
+        batch.Enqueue(context.Packet);
+        queue.Clear();
+    }
+}
+
+public sealed class MyPacket : IPacket { }
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(source, "MyApp");
+    }
+
+    [Theory]
+    [InlineData("public abstract ValueTask InvokeAsync(IPacketContext<MyPacket> context, Func<CancellationToken, ValueTask> next);")]
+    [InlineData("public virtual ValueTask InvokeAsync(IPacketContext<MyPacket> context, Func<CancellationToken, ValueTask> next) => default;")]
+    public async Task Analyze_MiddlewareOverrideStoresContext_ReportsNalix076(string declaration)
+    {
+        string source = """
+namespace MyApp.Middleware;
+
+public abstract class MiddlewareBase : IPacketMiddleware<MyPacket>
+{
+    DECLARATION
+}
+
+[MiddlewareOrder(1)]
+public sealed class BadMiddleware : MiddlewareBase
+{
+    private IPacketContext<MyPacket>? _saved;
+
+    public override ValueTask InvokeAsync(IPacketContext<MyPacket> context, Func<CancellationToken, ValueTask> next)
+    {
+        _saved = context;
+        return next(context.CancellationToken);
+    }
+}
+
+public sealed class MyPacket : IPacket { }
+""".Replace("DECLARATION", declaration, StringComparison.Ordinal);
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(source, "MyApp", "NALIX076");
+    }
+
+    private static string PrimaryConstructorHandler(string body)
+        => """
+namespace MyApp.Handlers;
+
+using System.Collections.Generic;
+using Nalix.Abstractions.Security;
+
+[PacketHandler]
+public sealed class AppHandler(Queue<IPacket> queue, Dictionary<int, IPacket> map, IPacketContext<MyPacket>? saved)
+{
+    [PacketOpcode(0x0101)]
+    [PacketPermission(PermissionLevel.NONE)]
+    public void Handle(IPacketContext<MyPacket> context)
+    {
+        BODY
+        Use(queue, map, saved);
+    }
+
+    private static void Use(object first, object second, object? third) { }
+}
+
+public sealed class MyPacket : IPacket { }
+""".Replace("BODY", body, StringComparison.Ordinal);
+
     private static string Handler(string body)
         => Application("""
     [PacketOpcode(0x0101)]
@@ -370,6 +466,9 @@ public sealed class AppHandler
     private readonly IPacket[] _slots = new IPacket[1];
     private IPacketContext<MyPacket>? _saved;
     private IPacket? _packet;
+    private Wrapper _wrapper;
+    private Copy _copy;
+    private readonly Queue<Wrapper> _queueOfWrappers = new();
     private IConnection? _connection;
     private Task? _pending;
     private int _id;
@@ -380,6 +479,8 @@ public sealed class AppHandler
 MEMBERS
 
     private static void Use(object? value) { }
+    private void Add(object value) { }
+    private void Insert(object value) { }
     private static Holder CreateHolder() => new();
     private static IPacket CreatePacket() => new MyPacket();
     private static void Consume(Action<IPacket> consumer) { }
@@ -388,6 +489,16 @@ MEMBERS
 public sealed class Holder
 {
     public IPacket? Value { get; set; }
+}
+
+public struct Wrapper
+{
+    public static explicit operator Wrapper(MyPacket packet) => default;
+}
+
+public struct Copy
+{
+    public static implicit operator Copy(MyPacket packet) => default;
 }
 
 public struct ValueHolder
