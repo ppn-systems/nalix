@@ -1,0 +1,219 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Nalix.Harness.Desktop.ViewModels"
+             xmlns:persistence="using:Nalix.Harness.Desktop.Persistence"
+             x:Class="Nalix.Harness.Desktop.Views.Shell.TopbarView"
+             x:DataType="vm:MainWindowViewModel">
+    <Border Padding="24,14,24,8" Background="{DynamicResource Harness.SurfacePage}">
+        <Grid ColumnDefinitions="*,Auto,*">
+            <!-- Left: Brand Mark + Calm 2-Line Server Summary + ServerMenu Flyout -->
+            <Button Grid.Column="0"
+                    HorizontalAlignment="Left"
+                    Padding="4,4,10,4"
+                    CornerRadius="12"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    VerticalAlignment="Center">
+                <Button.Flyout>
+                    <Flyout Placement="BottomEdgeAlignedLeft"
+                            VerticalOffset="6"
+                            FlyoutPresenterTheme="{DynamicResource Harness.FlyoutPresenter.Flush}">
+                        <Border Width="312"
+                                Margin="4"
+                                Background="{DynamicResource Harness.Surface3}"
+                                BorderBrush="{DynamicResource Harness.BorderStrong}"
+                                BorderThickness="1"
+                                CornerRadius="16"
+                                Padding="8"
+                                BoxShadow="0 16 48 0 #55000000">
+                            <StackPanel Spacing="2">
+                                <!-- Active Endpoint Header -->
+                                <StackPanel Margin="12,8,12,8" Spacing="2">
+                                    <TextBlock Text="Active Target"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource Harness.TextSecondary}" />
+                                    <TextBlock Classes="Mono"
+                                               FontSize="13"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Harness.TextPrimary}"
+                                               Text="{Binding ActiveEndpointUriPreview}" />
+                                </StackPanel>
+
+                                <Border Height="1" Background="{DynamicResource Harness.BorderSubtle}" Margin="8,2,8,6" />
+
+                                <ItemsControl ItemsSource="{Binding Profiles}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="persistence:ServerProfileItem">
+                                            <Button Classes="ui-menu-item"
+                                                    Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).QuickSwitchProfileCommand}"
+                                                    CommandParameter="{Binding}">
+                                                <Grid ColumnDefinitions="20,10,*,Auto">
+                                                    <PathIcon Grid.Column="0"
+                                                              Data="{DynamicResource Harness.Icon.Check}"
+                                                              Width="14"
+                                                              Height="14"
+                                                              IsVisible="{Binding IsActive}"
+                                                              Foreground="{DynamicResource Harness.AccentText}"
+                                                              VerticalAlignment="Center" />
+                                                    <StackPanel Grid.Column="2" Spacing="1">
+                                                        <TextBlock Text="{Binding Name}"
+                                                                   FontSize="13"
+                                                                   FontWeight="SemiBold"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Classes="Mono"
+                                                                   FontSize="11.5"
+                                                                   Foreground="{DynamicResource Harness.TextSecondary}"
+                                                                   Text="{Binding EndpointSummary}" />
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="3"
+                                                               Classes="Mono"
+                                                               FontSize="11"
+                                                               VerticalAlignment="Center"
+                                                               Margin="8,0,0,0"
+                                                               Foreground="{DynamicResource Harness.TextMuted}"
+                                                               Text="{Binding SecurityShort}" />
+                                                </Grid>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <Border Height="1" Background="{DynamicResource Harness.BorderSubtle}" Margin="8,6,8,4" />
+
+                                <Button Classes="ui-menu-item"
+                                        Command="{Binding SelectNavCommand}"
+                                        CommandParameter="3">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <PathIcon Data="{DynamicResource Harness.Icon.Sliders}" Width="14" Height="14" Foreground="{DynamicResource Harness.AccentText}" />
+                                        <TextBlock Text="Configure Target &amp; Multi-IP…" FontWeight="Medium" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </Flyout>
+                </Button.Flyout>
+
+                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <Border Width="36"
+                            Height="36"
+                            CornerRadius="10"
+                            ClipToBounds="True"
+                            Background="#080A0B"
+                            BorderBrush="#262B2E"
+                            BorderThickness="1">
+                        <Image Source="avares://Harness/Assets/harness.png"
+                               Stretch="UniformToFill"
+                               RenderOptions.BitmapInterpolationMode="HighQuality" />
+                    </Border>
+                    <StackPanel Spacing="1" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding ActiveProfileTitle}"
+                                       FontSize="14.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Harness.TextPrimary}" />
+                            <PathIcon Data="{DynamicResource Harness.Icon.ChevronDown}"
+                                      Width="13"
+                                      Height="13"
+                                      Foreground="{DynamicResource Harness.TextMuted}"
+                                      VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Classes="Mono"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource Harness.TextSecondary}"
+                                   Text="{Binding TopbarSubtitle}" />
+                    </StackPanel>
+                </StackPanel>
+            </Button>
+
+            <!-- Center: Pure Typographic AreaTabs Pill Navigation -->
+            <Border Grid.Column="1" Classes="ui-area-tabs" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                    <Button Classes="ui-area-tab"
+                            Classes.active="{Binding IsLoadTab}"
+                            Command="{Binding SelectNavCommand}"
+                            CommandParameter="0">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="Benchmark" />
+                            <Border Width="7"
+                                    Height="7"
+                                    CornerRadius="999"
+                                    IsVisible="{Binding LoadBenchmark.IsRunning}"
+                                    Background="{DynamicResource Harness.Success}"
+                                    VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="ui-area-tab"
+                            Classes.active="{Binding IsInteractiveTab}"
+                            Content="Protocol Lab"
+                            Command="{Binding SelectNavCommand}"
+                            CommandParameter="1" />
+                    <Button Classes="ui-area-tab"
+                            Classes.active="{Binding IsControlTab}"
+                            Content="Server Config"
+                            Command="{Binding SelectNavCommand}"
+                            CommandParameter="2" />
+                    <Button Classes="ui-area-tab"
+                            Classes.active="{Binding IsProfilesTab}"
+                            Content="Targets"
+                            Command="{Binding SelectNavCommand}"
+                            CommandParameter="3" />
+                </StackPanel>
+            </Border>
+
+            <!-- Right: StatusPill + Circular Tools + Connect CTA -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,6,0">
+                    <Border Width="9" Height="9" CornerRadius="999" IsVisible="{Binding IsConnected}" Background="{DynamicResource Harness.Success}" />
+                    <Border Width="9" Height="9" CornerRadius="999" IsVisible="{Binding !IsConnected}" Background="{DynamicResource Harness.TextMuted}" />
+                    <TextBlock Classes="Mono"
+                               Text="{Binding StatusPillText}"
+                               FontSize="13"
+                               FontWeight="Medium"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource Harness.TextPrimary}" />
+                </StackPanel>
+
+                <Button Classes="ui-icon-btn"
+                        Command="{Binding QuickPingCommand}"
+                        ToolTip.Tip="Measure 16B round-trip latency">
+                    <PathIcon Data="{DynamicResource Harness.Icon.Activity}" Width="16" Height="16" />
+                </Button>
+
+                <Button Classes="ui-icon-btn"
+                        Command="{Binding ToggleConsoleCommand}"
+                        ToolTip.Tip="Toggle Activity Console">
+                    <PathIcon Data="{DynamicResource Harness.Icon.Console}" Width="16" Height="16" />
+                </Button>
+
+                <Button Classes="ui-icon-btn"
+                        Command="{Binding ToggleThemeCommand}"
+                        ToolTip.Tip="Switch Dark / Light Theme">
+                    <Panel>
+                        <PathIcon Data="{DynamicResource Harness.Icon.Sun}" Width="16" Height="16" IsVisible="{Binding IsDarkTheme}" />
+                        <PathIcon Data="{DynamicResource Harness.Icon.Moon}" Width="16" Height="16" IsVisible="{Binding !IsDarkTheme}" />
+                    </Panel>
+                </Button>
+
+                <Button Classes="ui-btn-primary ui-btn-sm"
+                        IsVisible="{Binding !IsConnected}"
+                        Command="{Binding ToggleConnectCommand}"
+                        Margin="4,0,0,0">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <PathIcon Data="{DynamicResource Harness.Icon.Plug}" Width="13" Height="13" />
+                        <TextBlock Text="Connect" />
+                    </StackPanel>
+                </Button>
+
+                <Button Classes="ui-btn-secondary ui-btn-sm"
+                        IsVisible="{Binding IsConnected}"
+                        Command="{Binding ToggleConnectCommand}"
+                        Margin="4,0,0,0">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <PathIcon Data="{DynamicResource Harness.Icon.Unplug}" Width="13" Height="13" />
+                        <TextBlock Text="Disconnect" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

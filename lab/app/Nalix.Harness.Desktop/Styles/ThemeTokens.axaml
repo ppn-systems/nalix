@@ -1,0 +1,111 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ResourceDictionary.ThemeDictionaries>
+        <!-- Dark Theme (surfaces separated by lightness, not borders) -->
+        <ResourceDictionary x:Key="Dark">
+            <SolidColorBrush x:Key="Harness.SurfacePage" Color="#0B0D0E" />
+            <SolidColorBrush x:Key="Harness.Surface1" Color="#15181A" />
+            <SolidColorBrush x:Key="Harness.Surface2" Color="#23282B" />
+            <SolidColorBrush x:Key="Harness.Surface3" Color="#1E2326" />
+            <SolidColorBrush x:Key="Harness.StateHover" Color="#1C2023" />
+            <SolidColorBrush x:Key="Harness.StateSelected" Color="#1C2A3B" />
+            <SolidColorBrush x:Key="Harness.BorderSubtle" Color="#262B2E" />
+            <SolidColorBrush x:Key="Harness.BorderStrong" Color="#3C4448" />
+
+            <SolidColorBrush x:Key="Harness.ControlBg" Color="#1C2023" />
+            <SolidColorBrush x:Key="Harness.ControlBgHover" Color="#22272A" />
+            <SolidColorBrush x:Key="Harness.ControlBorder" Color="#69747A" />
+            <SolidColorBrush x:Key="Harness.ControlBorderHover" Color="#8A959B" />
+
+            <SolidColorBrush x:Key="Harness.TextPrimary" Color="#ECEFF0" />
+            <SolidColorBrush x:Key="Harness.TextSecondary" Color="#A7B1B6" />
+            <SolidColorBrush x:Key="Harness.TextMuted" Color="#8B969B" />
+
+            <SolidColorBrush x:Key="Harness.Accent" Color="#ECEFF0" />
+            <SolidColorBrush x:Key="Harness.AccentHover" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="Harness.AccentContrast" Color="#101415" />
+            <SolidColorBrush x:Key="Harness.AccentText" Color="#82B6F2" />
+
+            <SolidColorBrush x:Key="Harness.Success" Color="#4ADE80" />
+            <SolidColorBrush x:Key="Harness.SuccessSoft" Color="#14271B" />
+            <SolidColorBrush x:Key="Harness.Warning" Color="#FBBF24" />
+            <SolidColorBrush x:Key="Harness.WarningSoft" Color="#2B2210" />
+            <SolidColorBrush x:Key="Harness.WarningText" Color="#F4CE6A" />
+            <SolidColorBrush x:Key="Harness.Danger" Color="#F87171" />
+            <SolidColorBrush x:Key="Harness.DangerSoft" Color="#351B1B" />
+            <SolidColorBrush x:Key="Harness.OnDanger" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="Harness.Info" Color="#82B6F2" />
+            <SolidColorBrush x:Key="Harness.InfoSoft" Color="#14202E" />
+
+            <SolidColorBrush x:Key="Harness.Chart1" Color="#3987E5" />
+            <SolidColorBrush x:Key="Harness.Chart2" Color="#D95926" />
+            <SolidColorBrush x:Key="Harness.Chart3" Color="#199E70" />
+            <SolidColorBrush x:Key="Harness.Chart4" Color="#C98500" />
+            <SolidColorBrush x:Key="Harness.ChartTrack" Color="#262B2E" />
+            <SolidColorBrush x:Key="Harness.ChartMuted" Color="#69747A" />
+            <SolidColorBrush x:Key="Harness.BackdropScrim" Color="#99000000" />
+        </ResourceDictionary>
+
+        <!-- Light Theme -->
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="Harness.SurfacePage" Color="#EEF0F1" />
+            <SolidColorBrush x:Key="Harness.Surface1" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="Harness.Surface2" Color="#E4E7E9" />
+            <SolidColorBrush x:Key="Harness.Surface3" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="Harness.StateHover" Color="#F3F5F6" />
+            <SolidColorBrush x:Key="Harness.StateSelected" Color="#E6EBF2" />
+            <SolidColorBrush x:Key="Harness.BorderSubtle" Color="#E3E7E9" />
+            <SolidColorBrush x:Key="Harness.BorderStrong" Color="#C3CACD" />
+
+            <SolidColorBrush x:Key="Harness.ControlBg" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="Harness.ControlBgHover" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="Harness.ControlBorder" Color="#8A9498" />
+            <SolidColorBrush x:Key="Harness.ControlBorderHover" Color="#5B666B" />
+
+            <SolidColorBrush x:Key="Harness.TextPrimary" Color="#101415" />
+            <SolidColorBrush x:Key="Harness.TextSecondary" Color="#525C61" />
+            <SolidColorBrush x:Key="Harness.TextMuted" Color="#636D72" />
+
+            <SolidColorBrush x:Key="Harness.Accent" Color="#101415" />
+            <SolidColorBrush x:Key="Harness.AccentHover" Color="#30383B" />
+            <SolidColorBrush x:Key="Harness.AccentContrast" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="Harness.AccentText" Color="#1F5FAE" />
+
+            <SolidColorBrush x:Key="Harness.Success" Color="#15803D" />
+            <SolidColorBrush x:Key="Harness.SuccessSoft" Color="#E2F3E8" />
+            <SolidColorBrush x:Key="Harness.Warning" Color="#B45309" />
+            <SolidColorBrush x:Key="Harness.WarningSoft" Color="#FBEEDB" />
+            <SolidColorBrush x:Key="Harness.WarningText" Color="#7A3A09" />
+            <SolidColorBrush x:Key="Harness.Danger" Color="#C81E1E" />
+            <SolidColorBrush x:Key="Harness.DangerSoft" Color="#FBE6E6" />
+            <SolidColorBrush x:Key="Harness.OnDanger" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="Harness.Info" Color="#1F5FAE" />
+            <SolidColorBrush x:Key="Harness.InfoSoft" Color="#E3ECF7" />
+
+            <SolidColorBrush x:Key="Harness.Chart1" Color="#2A78D6" />
+            <SolidColorBrush x:Key="Harness.Chart2" Color="#EB6834" />
+            <SolidColorBrush x:Key="Harness.Chart3" Color="#1BAF7A" />
+            <SolidColorBrush x:Key="Harness.Chart4" Color="#EDA100" />
+            <SolidColorBrush x:Key="Harness.ChartTrack" Color="#E8EBED" />
+            <SolidColorBrush x:Key="Harness.ChartMuted" Color="#8A9498" />
+            <SolidColorBrush x:Key="Harness.BackdropScrim" Color="#66101415" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+
+    <!-- Flush borderless FlyoutPresenter -->
+    <ControlTheme x:Key="Harness.FlyoutPresenter.Flush" TargetType="FlyoutPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="CornerRadius" Value="16" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <ContentPresenter Content="{TemplateBinding Content}"
+                                  ContentTemplate="{TemplateBinding ContentTemplate}" />
+            </ControlTemplate>
+        </Setter>
+    </ControlTheme>
+</ResourceDictionary>

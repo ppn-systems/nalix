@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Nalix.Harness</title>
+  <defs>
+    <linearGradient id="leftStem" x1="0" y1="365" x2="0" y2="540" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7c7c7c"/>
+      <stop offset=".45" stop-color="#d6d6d6"/>
+      <stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <linearGradient id="midStem" x1="0" y1="650" x2="0" y2="470" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7c7c7c"/>
+      <stop offset=".45" stop-color="#d6d6d6"/>
+      <stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <linearGradient id="crossBar" x1="556" y1="0" x2="784" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#848484"/>
+      <stop offset=".36" stop-color="#fff"/>
+      <stop offset=".64" stop-color="#fff"/>
+      <stop offset="1" stop-color="#8c8c8c"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="188" fill="#080a0b"/>
+  <rect x="2" y="2" width="1020" height="1020" rx="186" fill="none" stroke="#ffffff" stroke-opacity=".09" stroke-width="4"/>
+  <rect x="148" y="310" width="96" height="454" fill="url(#leftStem)"/>
+  <rect x="464" y="260" width="96" height="450" fill="url(#midStem)"/>
+  <rect x="556" y="466" width="228" height="92" fill="url(#crossBar)"/>
+  <path d="M148 260H244L560 708V764H464L148 316Z" fill="#fff"/>
+  <rect x="780" y="260" width="96" height="504" fill="#fff"/>
+</svg>

@@ -1,0 +1,202 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Nalix.Harness.Desktop.ViewModels"
+             xmlns:persistence="using:Nalix.Harness.Desktop.Persistence"
+             x:Class="Nalix.Harness.Desktop.Views.Pages.TargetProfilesView"
+             x:DataType="vm:MainWindowViewModel">
+    <StackPanel Spacing="18">
+        <!-- Page Header -->
+        <StackPanel Spacing="4">
+            <TextBlock Classes="PageTitle" Text="Target Endpoint &amp; Security Profiles" />
+            <TextBlock Classes="PageSubtitle" Text="Configure transport, X25519 key pinning, multi-IP simulation, and reusable server profiles." />
+        </StackPanel>
+
+        <Grid ColumnDefinitions="1.35*,16,*">
+            <!-- Left Column: Endpoint, Security, Multi-IP -->
+            <StackPanel Grid.Column="0" Spacing="16">
+                <!-- Endpoint & Transport Card -->
+                <Border Classes="ui-card">
+                    <StackPanel Spacing="14">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Classes="CardTitle" Text="Endpoint &amp; Transport" />
+                                <TextBlock Classes="CardSubtitle" Text="Select TCP Socket or WebSocket and target ports." />
+                            </StackPanel>
+                            <Border Grid.Column="1" Classes="ui-segmented" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="2">
+                                    <Button Classes="ui-seg-btn" Classes.active="{Binding IsTcpTransport}" Content="TCP Socket" Command="{Binding SetTransportCommand}" CommandParameter="0" />
+                                    <Button Classes="ui-seg-btn" Classes.active="{Binding IsWebSocketTransport}" Content="WebSocket" Command="{Binding SetTransportCommand}" CommandParameter="1" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <Grid ColumnDefinitions="2*,12,1*,12,1*,12,1.2*">
+                            <StackPanel Grid.Column="0" Spacing="5">
+                                <TextBlock Classes="FieldLabel" Text="Host / IP" />
+                                <TextBox PlaceholderText="127.0.0.1" Text="{Binding Host}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Spacing="5">
+                                <TextBlock Classes="FieldLabel" Text="TCP Port" />
+                                <NumericUpDown Minimum="1" Maximum="65535" ShowButtonSpinner="False" Value="{Binding TcpPort}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="4" Spacing="5">
+                                <TextBlock Classes="FieldLabel" Text="WS Port" />
+                                <NumericUpDown Minimum="1" Maximum="65535" ShowButtonSpinner="False" Value="{Binding WebSocketPort}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="6" Spacing="5">
+                                <TextBlock Classes="FieldLabel" Text="WS Path" />
+                                <TextBox PlaceholderText="/ws/" Text="{Binding WebSocketPath}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Border Classes="ui-well">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <PathIcon Data="{DynamicResource Harness.Icon.Globe}" Width="14" Height="14" Foreground="{DynamicResource Harness.TextMuted}" />
+                                    <TextBlock Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.TextPrimary}" Text="{Binding ActiveEndpointUriPreview}" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Classes="ui-btn-primary ui-btn-sm" Content="{Binding ConnectButtonText}" Command="{Binding ToggleConnectCommand}" />
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <!-- Encryption & X25519 Key Pinning Card -->
+                <Border Classes="ui-card">
+                    <StackPanel Spacing="14">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Classes="CardTitle" Text="Encryption &amp; X25519 Key Pinning" />
+                                <TextBlock Classes="CardSubtitle" Text="Pin the server's Curve25519 public key or enable TOFU for local labs." />
+                            </StackPanel>
+                            <Border Grid.Column="1" Classes="ui-segmented" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="2">
+                                    <Button Classes="ui-seg-btn" Classes.active="{Binding IsPlainSecurity}" Content="Plaintext" Command="{Binding SetSecurityCommand}" CommandParameter="0" />
+                                    <Button Classes="ui-seg-btn" Classes.active="{Binding IsAeadSecurity}" Content="AEAD (X25519)" Command="{Binding SetSecurityCommand}" CommandParameter="1" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <StackPanel Spacing="5">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Column="0" Classes="FieldLabel" Text="Pinned Server Public Key (64 hex chars)" VerticalAlignment="Center" />
+                                <Border Grid.Column="1" Classes="ui-badge info" Padding="8,2">
+                                    <TextBlock Classes="Mono" FontSize="11.5" Text="{Binding KeyFingerprintDisplay}" Foreground="{DynamicResource Harness.Info}" />
+                                </Border>
+                            </Grid>
+                            <TextBox Classes="Mono" FontSize="12.5" PlaceholderText="Empty = TOFU (Trust On First Use)" Text="{Binding ServerPublicKeyHex}" />
+                        </StackPanel>
+
+                        <Grid ColumnDefinitions="*,Auto,8,Auto">
+                            <ToggleSwitch Grid.Column="0" Content="Allow TOFU (Trust On First Use)" IsChecked="{Binding AllowTofu}" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Classes="ui-btn-secondary" Command="{Binding ProbeKeyCommand}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <PathIcon Data="{DynamicResource Harness.Icon.Key}" Width="14" Height="14" />
+                                    <TextBlock Text="Probe &amp; Pin Key" />
+                                </StackPanel>
+                            </Button>
+                            <Button Grid.Column="3" Classes="ui-btn-ghost" Content="Clear Pin" Command="{Binding ClearPinnedKeyCommand}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Multi-IP Simulation Card (4-choice UiSegmented) -->
+                <Border Classes="ui-card">
+                    <StackPanel Spacing="14">
+                        <StackPanel Spacing="2">
+                            <TextBlock Classes="CardTitle" Text="Multi-IP Client Simulation" />
+                            <TextBlock Classes="CardSubtitle" Text="Simulate distributed client IPs via WebSocket X-Forwarded-For or TCP HAProxy Proxy Protocol v2." />
+                        </StackPanel>
+
+                        <Border Classes="ui-segmented" HorizontalAlignment="Left">
+                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                <Button Classes="ui-seg-btn" Classes.active="{Binding IsIpMode0}" Content="Real IP" Command="{Binding SetIpModeCommand}" CommandParameter="0" />
+                                <Button Classes="ui-seg-btn" Classes.active="{Binding IsIpMode1}" Content="Random IPv4" Command="{Binding SetIpModeCommand}" CommandParameter="1" />
+                                <Button Classes="ui-seg-btn" Classes.active="{Binding IsIpMode2}" Content="CIDR Pool" Command="{Binding SetIpModeCommand}" CommandParameter="2" />
+                                <Button Classes="ui-seg-btn" Classes.active="{Binding IsIpMode3}" Content="Fixed IP" Command="{Binding SetIpModeCommand}" CommandParameter="3" />
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Spacing="5" IsVisible="{Binding NeedsCustomIpInput}">
+                            <TextBlock Classes="FieldLabel" Text="CIDR Pool or Fixed IP" />
+                            <TextBox PlaceholderText="45.76.0.0/16" Text="{Binding CustomIpOrCidr}" />
+                        </StackPanel>
+
+                        <ToggleSwitch Content="Prepend HAProxy Proxy Protocol v2 header on TCP connections (requires Server Proxy v2 enabled)"
+                                      IsChecked="{Binding TcpProxyProtocolEnabled}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- Right Column: Saved Server Profiles -->
+            <Border Grid.Column="2" Classes="ui-card" VerticalAlignment="Top">
+                <StackPanel Spacing="14">
+                    <StackPanel Spacing="2">
+                        <TextBlock Classes="CardTitle" Text="Saved Server Profiles" />
+                        <TextBlock Classes="CardSubtitle" Text="Stored locally with pinned X25519 keys and IP settings." />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="*,10,Auto">
+                        <TextBox Grid.Column="0" PlaceholderText="Profile Name" Text="{Binding NewProfileName}" />
+                        <Button Grid.Column="2" Classes="ui-btn-primary" Command="{Binding SaveCurrentProfileCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <PathIcon Data="{DynamicResource Harness.Icon.Plus}" Width="14" Height="14" />
+                                <TextBlock Text="Save" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <Border Height="1" Background="{DynamicResource Harness.BorderSubtle}" />
+
+                    <ScrollViewer MaxHeight="440" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding Profiles}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="persistence:ServerProfileItem">
+                                    <Border Classes="ui-profile-card" Classes.active="{Binding IsActive}" Margin="0,0,0,8">
+                                        <Grid ColumnDefinitions="*,8,Auto,4,Auto">
+                                            <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <Border Classes="ui-badge success" IsVisible="{Binding IsActive}" Padding="6,1">
+                                                        <TextBlock FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource Harness.Success}" Text="Active" />
+                                                    </Border>
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <TextBlock Classes="Mono" FontSize="11.5" Foreground="{DynamicResource Harness.TextSecondary}" Text="{Binding EndpointSummary}" />
+                                                    <Border Classes="ui-badge info" Padding="6,1">
+                                                        <TextBlock Classes="Mono" FontSize="10.5" Text="{Binding Transport}" Foreground="{DynamicResource Harness.Info}" />
+                                                    </Border>
+                                                    <Border Classes="ui-badge neutral" Padding="6,1">
+                                                        <TextBlock Classes="Mono" FontSize="10.5" Text="{Binding SecurityShort}" Foreground="{DynamicResource Harness.TextSecondary}" />
+                                                    </Border>
+                                                </StackPanel>
+                                            </StackPanel>
+
+                                            <Button Grid.Column="2"
+                                                    Classes="ui-btn-secondary ui-btn-sm"
+                                                    Content="Load"
+                                                    VerticalAlignment="Center"
+                                                    Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).QuickSwitchProfileCommand}"
+                                                    CommandParameter="{Binding}" />
+
+                                            <Button Grid.Column="4"
+                                                    Classes="ui-icon-btn"
+                                                    Width="30"
+                                                    Height="30"
+                                                    VerticalAlignment="Center"
+                                                    ToolTip.Tip="Delete profile"
+                                                    Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).DeleteProfileCommand}"
+                                                    CommandParameter="{Binding}">
+                                                <PathIcon Data="{DynamicResource Harness.Icon.Trash}" Width="14" Height="14" Foreground="{DynamicResource Harness.TextMuted}" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </StackPanel>
+</UserControl>

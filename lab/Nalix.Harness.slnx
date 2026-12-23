@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/contracts/">
+    <Project Path="contracts/Nalix.Harness.Contracts/Nalix.Harness.Contracts.csproj" />
+  </Folder>
+  <Folder Name="/server/">
+    <Project Path="server/Nalix.Harness.Host/Nalix.Harness.Host.csproj" />
+  </Folder>
+  <Folder Name="/socket/">
+    <Project Path="socket/Nalix.Harness.Socket/Nalix.Harness.Socket.csproj" />
+  </Folder>
+  <Folder Name="/app/">
+    <Project Path="app/Nalix.Harness.Desktop/Nalix.Harness.Desktop.csproj" />
+  </Folder>
+</Solution>

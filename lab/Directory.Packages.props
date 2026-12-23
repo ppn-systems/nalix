@@ -1,0 +1,34 @@
+<Project>
+    <PropertyGroup>
+        <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+        <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+    </PropertyGroup>
+
+    <!-- Nalix core libraries (consumed strictly as NuGet packages) -->
+    <ItemGroup>
+        <PackageVersion Include="Nalix.Abstractions" Version="14.4.5" />
+        <PackageVersion Include="Nalix.Codec" Version="14.4.5" />
+        <PackageVersion Include="Nalix.Environment" Version="14.4.5" />
+        <PackageVersion Include="Nalix.Framework" Version="14.4.5" />
+        <PackageVersion Include="Nalix.Hosting" Version="14.4.5" />
+        <PackageVersion Include="Nalix.Network" Version="14.4.5" />
+        <PackageVersion Include="Nalix.Runtime" Version="14.4.5" />
+        <PackageVersion Include="Nalix.SDK" Version="14.4.5" />
+    </ItemGroup>
+
+    <!-- Logging -->
+    <ItemGroup>
+        <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.9" />
+        <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.9" />
+    </ItemGroup>
+
+    <!-- Avalonia 12 & MVVM -->
+    <ItemGroup>
+        <PackageVersion Include="Avalonia" Version="12.1.6" />
+        <PackageVersion Include="Avalonia.Desktop" Version="12.1.6" />
+        <PackageVersion Include="Avalonia.Fonts.Inter" Version="12.1.6" />
+        <PackageVersion Include="Avalonia.Skia" Version="12.1.6" />
+        <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.1.6" />
+        <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    </ItemGroup>
+</Project>

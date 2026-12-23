@@ -1,0 +1,4 @@
+artifacts/
+deploy/.env
+deploy/.env.*
+!deploy/.env.example

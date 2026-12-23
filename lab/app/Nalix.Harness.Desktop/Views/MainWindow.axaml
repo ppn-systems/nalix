@@ -1,0 +1,92 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Nalix.Harness.Desktop.ViewModels"
+        xmlns:shell="using:Nalix.Harness.Desktop.Views.Shell"
+        xmlns:pages="using:Nalix.Harness.Desktop.Views.Pages"
+        x:Class="Nalix.Harness.Desktop.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="Nalix.Harness — Performance &amp; Protocol Workbench"
+        Icon="avares://Harness/Assets/harness.ico"
+        Width="1400"
+        Height="880"
+        MinWidth="1040"
+        MinHeight="700"
+        WindowStartupLocation="CenterScreen">
+
+    <Grid>
+        <Grid RowDefinitions="Auto,*,Auto">
+            <!-- Top Navigation & Status Bar -->
+            <shell:TopbarView Grid.Row="0" />
+
+            <!-- Centered Page Viewport -->
+            <ScrollViewer Grid.Row="1"
+                          HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto">
+                <Panel MaxWidth="1320" Margin="24,16,24,36">
+                    <pages:LoadBenchmarkView IsVisible="{Binding IsLoadTab}" />
+                    <pages:InteractiveLabView IsVisible="{Binding IsInteractiveTab}" />
+                    <pages:ServerControlView IsVisible="{Binding IsControlTab}" />
+                    <pages:TargetProfilesView IsVisible="{Binding IsProfilesTab}" />
+                </Panel>
+            </ScrollViewer>
+
+            <!-- Collapsible Bottom Activity Console -->
+            <shell:ActivityConsoleView Grid.Row="2" />
+        </Grid>
+
+        <!-- Floating Toast Notification -->
+        <Border IsVisible="{Binding IsToastVisible}"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="0,72,24,0"
+                MaxWidth="380"
+                CornerRadius="14"
+                Background="{DynamicResource Harness.Surface3}"
+                BorderBrush="{DynamicResource Harness.BorderStrong}"
+                BorderThickness="1"
+                Padding="14,12"
+                BoxShadow="0 16 48 0 #55000000">
+            <Grid ColumnDefinitions="Auto,12,*,8,Auto">
+                <Border Grid.Column="0"
+                        Width="32"
+                        Height="32"
+                        CornerRadius="999"
+                        Background="{DynamicResource Harness.Surface2}"
+                        VerticalAlignment="Center">
+                    <Panel>
+                        <PathIcon Data="{DynamicResource Harness.Icon.Check}"
+                                  Width="15"
+                                  Height="15"
+                                  IsVisible="{Binding !IsToastError}"
+                                  Foreground="{DynamicResource Harness.Success}" />
+                        <PathIcon Data="{DynamicResource Harness.Icon.AlertTriangle}"
+                                  Width="15"
+                                  Height="15"
+                                  IsVisible="{Binding IsToastError}"
+                                  Foreground="{DynamicResource Harness.Danger}" />
+                    </Panel>
+                </Border>
+
+                <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding ToastTitle}"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource Harness.TextPrimary}" />
+                    <TextBlock Text="{Binding ToastMessage}"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource Harness.TextSecondary}" />
+                </StackPanel>
+
+                <Button Grid.Column="4"
+                        Classes="ui-icon-btn"
+                        Width="26"
+                        Height="26"
+                        VerticalAlignment="Top"
+                        Command="{Binding DismissToastCommand}">
+                    <PathIcon Data="{DynamicResource Harness.Icon.Close}" Width="12" Height="12" Foreground="{DynamicResource Harness.TextMuted}" />
+                </Button>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
