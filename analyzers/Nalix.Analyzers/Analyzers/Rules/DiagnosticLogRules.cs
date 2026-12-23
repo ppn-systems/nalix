@@ -42,49 +42,12 @@ internal static class DiagnosticLogRules
         IArgumentOperation messageArg = creation.Arguments[1];
 
         if (ContainsEagerStringFormatting(messageArg.Value)
-            && !IsInsideIsEnabledGuard(creation))
+            && !DiagnosticGuards.IsInsideIsEnabledGuard(creation))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 DiagnosticDescriptors.EagerStringFormattingInDiagnosticLog,
                 creation.Syntax.GetLocation()));
         }
-    }
-
-    private static bool IsInsideIsEnabledGuard(IOperation operation)
-    {
-        IOperation? current = operation.Parent;
-        while (current is not null)
-        {
-            // Check if we're inside an if statement whose condition calls IsEnabled
-            if (current is IConditionalOperation conditional
-                && ContainsIsEnabledInvocation(conditional.Condition))
-            {
-                return true;
-            }
-
-            current = current.Parent;
-        }
-
-        return false;
-    }
-
-    private static bool ContainsIsEnabledInvocation(IOperation operation)
-    {
-        if (operation is IInvocationOperation invocation
-            && invocation.TargetMethod.Name == "IsEnabled")
-        {
-            return true;
-        }
-
-        foreach (IOperation child in operation.ChildOperations)
-        {
-            if (ContainsIsEnabledInvocation(child))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static bool ContainsEagerStringFormatting(IOperation operation)

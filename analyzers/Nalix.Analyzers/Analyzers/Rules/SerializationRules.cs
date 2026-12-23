@@ -92,7 +92,7 @@ internal static class SerializationRules
 
 
             }
-            else if (isExplicitLayout && !hasIgnore)
+            else if (isExplicitLayout && !hasIgnore && !IsComputedProperty(member))
             {
                 DiagnosticReporter.Report(context, DiagnosticDescriptors.ExplicitSerializationMemberMissingOrder, member, member.Name);
             }
@@ -148,6 +148,27 @@ internal static class SerializationRules
                     previousOrder);
             }
         }
+    }
+
+    // No setter and no backing field: the getter has a body and the property stores nothing. A property read
+    // from metadata is left alone, because its private backing field may not be visible.
+    private static bool IsComputedProperty(ISymbol member)
+    {
+        if (member is not IPropertySymbol { SetMethod: null, IsAbstract: false } property
+            || property.DeclaringSyntaxReferences.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (ISymbol candidate in property.ContainingType.GetMembers())
+        {
+            if (candidate is IFieldSymbol field && SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsExplicitSerializeLayout(AttributeData serializePackable, INamedTypeSymbol? serializeLayoutType)

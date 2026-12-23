@@ -5,6 +5,7 @@ using Nalix.Abstractions.Serialization;
 using Nalix.Analyzers.CodeFixes;
 using Nalix.Analyzers.Tests.TestSupport;
 using Xunit;
+using System;
 using System.Threading.Tasks;
 
 namespace Nalix.Analyzers.Tests.Analyzers;
@@ -191,4 +192,47 @@ public static class LogHelper
 
         await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(source, "Nalix.Network");
     }
+
+    [Theory]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); if (enabled) { LOG }")]
+    [InlineData("bool enabled = other && DiagnosticsEvents.Source.IsEnabled(\"test\"); if (enabled) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); if (enabled && other) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); Action log = () => { if (enabled) { LOG } };")]
+    public async Task Analyze_InterpolationBehindGuardLocal_ReportsNoDiagnostic(string body)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(GuardSource(body), "Nalix.Network");
+    }
+
+    [Theory]
+    [InlineData("LOG")]
+    [InlineData("bool enabled = other; if (enabled) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); enabled = true; if (enabled) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); enabled |= other; if (enabled) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); (enabled, other) = (other, enabled); if (enabled) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); Set(out enabled); if (enabled) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); ref bool alias = ref enabled; alias = true; if (enabled) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); Action set = () => enabled = true; set(); if (enabled) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); if (!enabled) { LOG }")]
+    [InlineData("bool enabled = DiagnosticsEvents.Source.IsEnabled(\"test\"); if (enabled) { } else { LOG }")]
+    public async Task Analyze_InterpolationWithoutGuardLocal_ReportsNalix074(string body)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(GuardSource(body), "Nalix.Network", "NALIX074");
+    }
+
+    private static string GuardSource(string body) => $$"""
+namespace Nalix.Network.Internal;
+
+using System;
+using Nalix.Abstractions.Diagnostics;
+
+public static class LogHelper
+{
+    public static void Log(string endpoint, bool other)
+    {
+        {{body.Replace("LOG", "DiagnosticsEvents.Write(\"test\", new DiagnosticLog(\"tag\", $\"endpoint={endpoint}\"));", StringComparison.Ordinal)}}
+    }
+
+    private static void Set(out bool value) => value = true;
+}
+""";
 }

@@ -65,4 +65,20 @@ public sealed class Validator
 
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(Source(members));
     }
+
+    [Theory]
+    [InlineData("public bool Check(ReadOnlySpan<byte> signature) => signature.SequenceEqual(\"PROXY\"u8);")]
+    [InlineData("public bool Check(ReadOnlySpan<byte> signature) => \"PROXY\"u8.SequenceEqual(signature);")]
+    public async Task Analyze_SequenceEqualWithLiteral_ReportsNoDiagnostic(string members)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(Source(members));
+    }
+
+    [Fact]
+    public async Task Analyze_SequenceEqualOfTwoVariables_ReportsNalix117()
+    {
+        const string members = "public bool Check(ReadOnlySpan<byte> signature, ReadOnlySpan<byte> other) => signature.SequenceEqual(other);";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(Source(members), "NALIX117");
+    }
 }

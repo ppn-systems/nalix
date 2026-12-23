@@ -27,7 +27,10 @@ internal static class ExceptionFilterRules
             return;
         }
 
-        if (catchClause.Filter is not null && ContainsExceptionClassifierInvocation(catchClause.Filter, symbols))
+        if (catchClause.Filter is not null
+            && (ContainsExceptionClassifierInvocation(catchClause.Filter, symbols)
+                || (catchClause.ExceptionDeclarationOrExpression is IVariableDeclaratorOperation declarator
+                    && AdmitsOnlyNonFatalTypes(catchClause.Filter, declarator.Symbol))))
         {
             return;
         }
@@ -36,6 +39,65 @@ internal static class ExceptionFilterRules
             DiagnosticDescriptors.UnguardedCatchException,
             catchClause.Syntax.GetLocation()));
     }
+
+    // ex is A, ex is A or B, such tests joined by ||, and any of these followed by && anything.
+    private static bool AdmitsOnlyNonFatalTypes(IOperation filter, ILocalSymbol exception)
+        => filter switch
+        {
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr } binary
+                => AdmitsOnlyNonFatalTypes(binary.LeftOperand, exception) && AdmitsOnlyNonFatalTypes(binary.RightOperand, exception),
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd } binary
+                => AdmitsOnlyNonFatalTypes(binary.LeftOperand, exception),
+            IIsTypeOperation { IsNegated: false } isType
+                => IsCaughtException(isType.ValueOperand, exception) && IsNonFatalClass(isType.TypeOperand),
+            IIsPatternOperation isPattern
+                => IsCaughtException(isPattern.Value, exception) && IsNonFatalPattern(isPattern.Pattern),
+            _ => false
+        };
+
+    private static bool IsCaughtException(IOperation operation, ILocalSymbol exception)
+        => OperationValues.UnwrapConversions(operation) is ILocalReferenceOperation reference
+           && SymbolEqualityComparer.Default.Equals(reference.Local, exception);
+
+    private static bool IsNonFatalPattern(IPatternOperation pattern)
+        => pattern switch
+        {
+            ITypePatternOperation type => IsNonFatalClass(type.MatchedType),
+            // 'var x' matches anything, including null.
+            IDeclarationPatternOperation { MatchesNull: false } declaration => IsNonFatalClass(declaration.MatchedType),
+            IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.Or } binary
+                => IsNonFatalPattern(binary.LeftPattern) && IsNonFatalPattern(binary.RightPattern),
+            _ => false
+        };
+
+    // False for an interface or type parameter (either can match a fatal exception), for a base type of the types
+    // ExceptionClassifier.IsNonFatal rejects, and for those types and their subclasses.
+    private static bool IsNonFatalClass(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: not SpecialType.System_Object }
+            || IsSystemType(type, "Exception")
+            || IsSystemType(type, "SystemException"))
+        {
+            return false;
+        }
+
+        for (ITypeSymbol? current = type; current is not null; current = current.BaseType)
+        {
+            if (current.Name is "OutOfMemoryException" or "StackOverflowException" or "AccessViolationException"
+                    or "AppDomainUnloadedException" or "BadImageFormatException" or "CannotUnloadAppDomainException"
+                    or "InvalidProgramException"
+                && IsSystemType(current, current.Name))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSystemType(ITypeSymbol type, string name)
+        => type.Name == name
+           && type.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
 
     private static bool ContainsExceptionClassifierInvocation(IOperation filter, SymbolSet symbols)
     {

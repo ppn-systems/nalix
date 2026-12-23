@@ -328,4 +328,39 @@ public sealed class IndexedPacket
 
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
     }
+
+    [Theory]
+    [InlineData("public int View => A + 1;")]
+    [InlineData("public int View { get => A + 1; }")]
+    [InlineData("public int View { get { return A + 1; } }")]
+    public async Task Analyze_ExplicitComputedProperty_ReportsNoDiagnostic(string member)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(ExplicitLayoutSource(member));
+    }
+
+    [Theory]
+    [InlineData("public int Other { get; }")]
+    [InlineData("public int Other { get; } = 1;")]
+    [InlineData("public int Other { get => field; }")]
+    [InlineData("public int Other { get => A; set => A = value; }")]
+    [InlineData("public int Other { get => A; init => A = value; }")]
+    [InlineData("public int Other;")]
+    public async Task Analyze_ExplicitStoringMemberWithoutOrder_ReportsNalix013(string member)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(ExplicitLayoutSource(member), "NALIX013");
+    }
+
+    private static string ExplicitLayoutSource(string member) => $$"""
+namespace Demo;
+using Nalix.Abstractions.Serialization;
+
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed class ExplicitPacket
+{
+    [SerializeOrder(1)]
+    public int A { get; set; }
+
+    {{member}}
+}
+""";
 }

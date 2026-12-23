@@ -143,4 +143,47 @@ public static class Processor
 
         await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(source, "Nalix.Runtime", "NALIX073");
     }
+
+    [Theory]
+    [InlineData("ex is System.IO.IOException")]
+    [InlineData("ex is System.IO.IOException io")]
+    [InlineData("ex is System.IO.IOException or System.NotSupportedException")]
+    [InlineData("ex is System.IO.IOException || ex is System.NotSupportedException")]
+    [InlineData("ex is System.IO.IOException && !token.IsCancellationRequested")]
+    public async Task Analyze_NonFatalTypeTestFilter_ReportsNoDiagnostic(string filter)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(FilterSource(filter), "Nalix.Runtime");
+    }
+
+    [Theory]
+    [InlineData("ex is System.OutOfMemoryException")]
+    [InlineData("ex is System.InsufficientMemoryException")]
+    [InlineData("ex is System.SystemException")]
+    [InlineData("ex is System.Exception")]
+    [InlineData("ex is System.Runtime.Serialization.ISerializable")]
+    [InlineData("ex is System.IO.IOException or System.StackOverflowException")]
+    [InlineData("ex is System.IO.IOException || !token.IsCancellationRequested")]
+    [InlineData("ex is not System.ObjectDisposedException")]
+    [InlineData("ex.InnerException is System.IO.IOException")]
+    [InlineData("!token.IsCancellationRequested")]
+    [InlineData("IsExpected(ex)")]
+    public async Task Analyze_FilterAdmittingFatalException_ReportsNalix073(string filter)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(FilterSource(filter), "Nalix.Runtime", "NALIX073");
+    }
+
+    private static string FilterSource(string filter) => $$"""
+namespace Nalix.Runtime.Internal;
+
+public static class Processor
+{
+    public static void Process(System.Threading.CancellationToken token)
+    {
+        try { }
+        catch (System.Exception ex) when ({{filter}}) { }
+    }
+
+    private static bool IsExpected(System.Exception ex) => ex is System.IO.IOException;
+}
+""";
 }
