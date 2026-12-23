@@ -286,11 +286,11 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor AllocationInHotPath = new(
         id: "NALIX037",
         title: "Potential allocation in hot path",
-        messageFormat: "Method '{0}' is a high-frequency Nalix hot path. Allocating '{1}' via 'new' may impact performance; consider using ObjectPoolManager or recycling instances.",
+        messageFormat: "Method '{0}' is a high-frequency Nalix hot path and allocates {1}; {2}",
         category: "Performance",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix middleware and handlers are executed frequently. Avoiding allocations in these paths is critical for low-latency networking.");
+        description: "Nalix middleware and handlers are executed frequently. Objects, arrays, boxes, method group delegates and LINQ in these paths add garbage collection pressure; error and logging code is not reported.");
 
     public static readonly DiagnosticDescriptor OpCodeDocMismatch = new(
         id: "NALIX038",

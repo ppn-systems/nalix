@@ -83,7 +83,9 @@ public static partial class HandshakeHandlers
                     connection.UpdateIdleTimeout(adaptiveTimeoutMs);
                     if (!connection.Attributes.ContainsKey(ConnectionAttributes.HandshakeDeadlineExtension))
                     {
+#pragma warning disable NALIX037 // Boxed at most once per connection, and only while under proof-of-work attack.
                         connection.Attributes[ConnectionAttributes.HandshakeDeadlineExtension] = adaptiveTimeoutMs;
+#pragma warning restore NALIX037
                     }
                     return context.Sender.SendAsync(error.Value).DisposeOnCompletionAsync(error);
                 }
