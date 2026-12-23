@@ -17,7 +17,14 @@ internal sealed class RaisableFakeSession : TransportSession
     private IPacket _next = new Control();
 
     public override TransportOptions Options { get; } = new();
-    public override bool IsConnected => true;
+
+    /// <summary>Gets or sets what <see cref="IsConnected"/> reports. Defaults to <see langword="true"/>.</summary>
+    public bool Connected { get; set; } = true;
+
+    /// <summary>Runs at the start of <see cref="SendAsync(IPacket, bool?, CancellationToken)"/>, before it completes. Null by default.</summary>
+    public Action? BeforeSend { get; set; }
+
+    public override bool IsConnected => this.Connected;
 
     public override event EventHandler? OnConnected
     {
@@ -45,7 +52,10 @@ internal sealed class RaisableFakeSession : TransportSession
         => Task.CompletedTask;
 
     public override Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default)
-        => Task.CompletedTask;
+    {
+        this.BeforeSend?.Invoke();
+        return Task.CompletedTask;
+    }
 
     public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
         => Task.CompletedTask;

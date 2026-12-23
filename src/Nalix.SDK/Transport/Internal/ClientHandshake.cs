@@ -135,9 +135,29 @@ internal sealed class ClientHandshake : IDisposable
             disposeAfter: false);
 #pragma warning restore CS0618
 
-        using CompositeSubscription composite = _session.Subscribe(subChallenge, subControl);
+        // Registered before SESSION_INIT is sent: a drop from here on fails the wait at once, not at the connect timeout.
+        DisconnectWatch disconnect = new(_session, error => tcs.TrySetException(Disconnected(error)));
+        using CompositeSubscription composite = _session.Subscribe(subChallenge, subControl, disconnect);
 
-        await _session.SendAsync(clientHello, encrypt: false, ct: _ct).ConfigureAwait(false);
+        try
+        {
+            await _session.SendAsync(clientHello, encrypt: false, ct: _ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // The watch may already have failed the wait: observe that outcome so it is not left unobserved.
+            _ = tcs.Task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw;
+        }
+
+        // A drop before the watch was registered is not seen by it. TrySet keeps the first outcome, so a reply that
+        // has already arrived still wins over this.
+        if (!_session.IsConnected)
+        {
+            _ = tcs.TrySetException(Disconnected(null));
+        }
+
         IPacket response;
         try
         {
@@ -159,6 +179,10 @@ internal sealed class ClientHandshake : IDisposable
 
         return await this.RequestChallengeWithProofOfWorkAsync(clientHello, cts.Token).ConfigureAwait(false);
     }
+
+    /// <summary>The failure reported when the session drops while SESSION_CHALLENGE is awaited.</summary>
+    private static NetworkException Disconnected(Exception? error)
+        => new($"Disconnected while waiting for {nameof(SessionChallenge)}.", error ?? new InvalidOperationException("The transport session was disconnected."));
 
     /// <summary>
     /// Requests and solves the server's proof-of-work, then sends SESSION_INIT again behind the proof.
