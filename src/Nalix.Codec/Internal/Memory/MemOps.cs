@@ -84,8 +84,8 @@ internal static unsafe class MemOps
         }
 
         // Overlap matters here because some callers copy within the same backing
-        // buffer. Forward overlap must be copied byte-by-byte; non-overlap and
-        // backward overlap can use the faster block-copy path.
+        // buffer. Forward overlap must repeat the bytes it has just written;
+        // non-overlap and backward overlap can use one plain block copy.
 
         if (destination < source || destination >= (source + length))
         {
@@ -94,11 +94,17 @@ internal static unsafe class MemOps
             return;
         }
 
-        // Forward overlap: copy one byte at a time so the source bytes are not
-        // clobbered before they are read, which preserves LZ-style backref semantics.
-        for (int i = 0; i < length; i++)
+        // Forward overlap (LZ-style backref): the result repeats the bytes between source and destination.
+        // Copying no more than that distance never overlaps, and every copy extends the repeated run,
+        // so the next one can be twice as long.
+        long distance = destination - source;
+        while (length > 0)
         {
-            destination[i] = source[i];
+            int chunk = (int)Math.Min(distance, length);
+            Unsafe.CopyBlockUnaligned(destination, source, (uint)chunk);
+            destination += chunk;
+            length -= chunk;
+            distance += chunk;
         }
     }
 
