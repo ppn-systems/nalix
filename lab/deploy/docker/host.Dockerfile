@@ -4,7 +4,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0-noble-aot AS build
 WORKDIR /src
 
 # Restore layer: props + project files only (cached until dependencies change).
-COPY Directory.Build.props Directory.Build.targets Directory.Packages.props nuget.config ./
+COPY .editorconfig Directory.Build.props Directory.Build.targets Directory.Packages.props nuget.config ./
 COPY contracts/Directory.Build.props contracts/
 COPY contracts/Nalix.Harness.Contracts/Nalix.Harness.Contracts.csproj contracts/Nalix.Harness.Contracts/
 COPY server/Nalix.Harness.Host/Nalix.Harness.Host.csproj server/Nalix.Harness.Host/
