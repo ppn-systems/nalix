@@ -60,6 +60,9 @@ internal sealed class SymbolSet
         INamedTypeSymbol? skipCleanAttribute,
         INamedTypeSymbol? injectAttribute,
         INamedTypeSymbol? poolableInterface,
+        INamedTypeSymbol? taskFactoryType,
+        INamedTypeSymbol? genericTaskFactoryType,
+        INamedTypeSymbol? threadPoolType,
         int packetHeaderRegionOffset)
     {
         this.PacketOpcodeAttribute = packetOpcodeAttribute;
@@ -109,6 +112,9 @@ internal sealed class SymbolSet
         this.SkipCleanAttribute = skipCleanAttribute;
         this.InjectAttribute = injectAttribute;
         this.PoolableInterface = poolableInterface;
+        this.TaskFactoryType = taskFactoryType;
+        this.GenericTaskFactoryType = genericTaskFactoryType;
+        this.ThreadPoolType = threadPoolType;
         this.PacketHeaderRegionOffset = packetHeaderRegionOffset;
     }
 
@@ -159,6 +165,9 @@ internal sealed class SymbolSet
     public INamedTypeSymbol? SkipCleanAttribute { get; }
     public INamedTypeSymbol? InjectAttribute { get; }
     public INamedTypeSymbol? PoolableInterface { get; }
+    public INamedTypeSymbol? TaskFactoryType { get; }
+    public INamedTypeSymbol? GenericTaskFactoryType { get; }
+    public INamedTypeSymbol? ThreadPoolType { get; }
     public int PacketHeaderRegionOffset { get; }
 
     public static SymbolSet? Create(Compilation compilation, out string? missingSymbol)
@@ -217,6 +226,9 @@ internal sealed class SymbolSet
         INamedTypeSymbol? skipCleanAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.SkipCleanAttribute");
         INamedTypeSymbol? injectAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Injection.InjectAttribute");
         INamedTypeSymbol? poolableInterface = compilation.GetTypeByMetadataName("Nalix.Abstractions.IPoolable");
+        INamedTypeSymbol? taskFactoryType = compilation.GetTypeByMetadataName("System.Threading.Tasks.TaskFactory");
+        INamedTypeSymbol? genericTaskFactoryType = compilation.GetTypeByMetadataName("System.Threading.Tasks.TaskFactory`1");
+        INamedTypeSymbol? threadPoolType = compilation.GetTypeByMetadataName("System.Threading.ThreadPool");
         int packetHeaderRegionOffset = 12;
         if (packetHeaderOffsetType is not null)
         {
@@ -304,6 +316,9 @@ internal sealed class SymbolSet
                 skipCleanAttribute,
                 injectAttribute,
                 poolableInterface,
+                taskFactoryType,
+                genericTaskFactoryType,
+                threadPoolType,
                 packetHeaderRegionOffset);
     }
 }
