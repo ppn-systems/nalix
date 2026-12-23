@@ -19,6 +19,7 @@ internal static class HotPathRules
     private const string ArrayAdvice = "rent a buffer, cache the array or use stackalloc";
     private const string CollectionAdvice = "reuse or pool the collection";
     private const string BoxingAdvice = "use a generic or strongly typed API instead of object or an interface";
+    private const string ClosureAdvice = "use a static lambda and pass the state as an argument";
     private const string MethodGroupAdvice = "cache the delegate or use a static method";
     private const string LinqAdvice = "use a loop instead";
 
@@ -111,11 +112,24 @@ internal static class HotPathRules
             return;
         }
 
-        if (creation.Target is IMethodReferenceOperation reference
-            && reference.Method.MethodKind != MethodKind.LocalFunction
-            && (reference.Instance is not null || !reference.Method.IsStatic))
+        switch (creation.Target)
         {
-            Report(context, method, "a delegate for instance method '" + reference.Method.Name + "'", MethodGroupAdvice);
+            case IAnonymousFunctionOperation function when !function.Symbol.IsStatic:
+                if (FindCapture(function) is { } captured)
+                {
+                    Report(context, method, "a closure that captures '" + captured + "'", ClosureAdvice);
+                }
+
+                break;
+
+            case IMethodReferenceOperation reference
+                when reference.Method.MethodKind != MethodKind.LocalFunction
+                    && (reference.Instance is not null || !reference.Method.IsStatic):
+                Report(context, method, "a delegate for instance method '" + reference.Method.Name + "'", MethodGroupAdvice);
+                break;
+
+            default:
+                break;
         }
     }
 
@@ -227,6 +241,56 @@ internal static class HotPathRules
             => IsAllocatingCollection(collection),
         _ => false
     };
+
+    // Returns the name of the first local, parameter or 'this' that the function takes from outside itself.
+    private static string? FindCapture(IAnonymousFunctionOperation function)
+    {
+        foreach (IOperation operation in function.Body.Descendants())
+        {
+            string? name = operation switch
+            {
+                ILocalReferenceOperation { Local.IsConst: false } local
+                    when !IsDeclaredIn(local.Local, function.Symbol) => local.Local.Name,
+                IParameterReferenceOperation parameter
+                    when !IsDeclaredIn(parameter.Parameter, function.Symbol) => parameter.Parameter.Name,
+                IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } => "this",
+                _ => null
+            };
+
+            if (name is not null && !IsInsideNameOf(operation))
+            {
+                return name;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsDeclaredIn(ISymbol symbol, IMethodSymbol function)
+    {
+        for (ISymbol? current = symbol.ContainingSymbol; current is not null; current = current.ContainingSymbol)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current, function))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsInsideNameOf(IOperation operation)
+    {
+        for (IOperation? current = operation.Parent; current is not null; current = current.Parent)
+        {
+            if (current.Kind == OperationKind.NameOf)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool IsReportedLinq(IInvocationOperation invocation, INamedTypeSymbol? enumerable)
     {

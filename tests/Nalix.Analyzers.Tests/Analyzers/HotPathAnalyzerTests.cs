@@ -183,15 +183,31 @@ public sealed class Service
         "string a = number.ToString(); int b = number.GetHashCode();",
     };
 
-    public static TheoryData<string> MethodGroups => new()
+    public static TheoryData<string> Closures => new()
     {
+        "Run(() => Use(number));",
+        "Run(delegate { Use(number); });",
+        "Run(() => Use(context));",
+        "Run(() => Use(_field));",
+        "Run(() => this.Callback());",
+        "Run(() => Callback());",
+        "Action a = () => Use(number);",
         "Run(this.Callback);",
         "Run(Callback);",
         "Action<Item> a = list.Add;",
     };
 
-    public static TheoryData<string> SilentMethodGroups => new()
+    public static TheoryData<string> SilentClosures => new()
     {
+        "Run(() => Use(1));",
+        "Run(static () => Use(1));",
+        "Run(() => Use(Limit));",
+        "const int size = 2; Run(() => Use(size));",
+        "Run(() => Use(s_field));",
+        "Run(() => Use(nameof(number)));",
+        "Run(() => { int local = 1; Use(local); });",
+        "Func<int, int> a = x => x + 1;",
+        "Func<object, bool> a = x => x is int y && y > 0;",
         "Run(StaticCallback);",
         "Run(Local); static void Local() { }",
         "Run(Local); void Local() => Use(number);",
@@ -226,7 +242,7 @@ public sealed class Service
     [Theory]
     [MemberData(nameof(Arrays))]
     [MemberData(nameof(Boxing))]
-    [MemberData(nameof(MethodGroups))]
+    [MemberData(nameof(Closures))]
     [MemberData(nameof(Linq))]
     public Task Analyze_AllocatingShapeInHandler_ReportsNalix037Once(string body)
         => AnalyzerTestHarness.AssertDiagnosticIdsAsync(Handler(body), "NALIX037");
@@ -234,7 +250,7 @@ public sealed class Service
     [Theory]
     [MemberData(nameof(SilentArrays))]
     [MemberData(nameof(SilentBoxing))]
-    [MemberData(nameof(SilentMethodGroups))]
+    [MemberData(nameof(SilentClosures))]
     [MemberData(nameof(SilentLinq))]
     public Task Analyze_NonAllocatingShapeInHandler_ReportsNoDiagnostic(string body)
         => AnalyzerTestHarness.AssertDiagnosticIdsAsync(Handler(body));
@@ -242,7 +258,7 @@ public sealed class Service
     [Theory]
     [InlineData("int[] a = new int[number];")]
     [InlineData("object a = number;")]
-    [InlineData("Run(this.Callback);")]
+    [InlineData("Run(() => Use(number));")]
     [InlineData("int a = items.Sum();")]
     public Task Analyze_AllocatingShapeInMiddleware_ReportsNalix037Once(string body)
         => AnalyzerTestHarness.AssertDiagnosticIdsAsync(Middleware(body), "NALIX037");
@@ -250,7 +266,7 @@ public sealed class Service
     [Theory]
     [MemberData(nameof(Arrays))]
     [MemberData(nameof(Boxing))]
-    [MemberData(nameof(MethodGroups))]
+    [MemberData(nameof(Closures))]
     [MemberData(nameof(Linq))]
     public Task Analyze_AllocatingShapeInOrdinaryMethod_ReportsNoDiagnostic(string body)
         => AnalyzerTestHarness.AssertDiagnosticIdsAsync(Ordinary(body));
@@ -263,7 +279,7 @@ public sealed class Service
         => AnalyzerTestHarness.AssertDiagnosticIdsAsync(Handler(body), "NALIX037");
 
     [Theory]
-    [InlineData("Run(this.Callback); object a = number;")]
+    [InlineData("Run(() => Use(number)); object a = number;")]
     [InlineData("object[] a = new object[] { number };")]
     [InlineData("int[] a = items.Select(x => new[] { x }.Length).ToArray();")]
     public Task Analyze_TwoCauses_ReportsNalix037Twice(string body)
@@ -275,6 +291,7 @@ public sealed class Service
     [InlineData("Objects(number);")]
     [InlineData("List<int> a = [number];")]
     [InlineData("object a = number;")]
+    [InlineData("Run(() => Use(number));")]
     [InlineData("Run(this.Callback);")]
     [InlineData("int a = items.Sum();")]
     public async Task Analyze_ShapeOnErrorOrLoggingPath_ReportsOnlyTheCopyOutside(string statement)
@@ -319,6 +336,7 @@ public sealed class Service
     [InlineData("byte[] a = new byte[number];", "a 'byte[]' array; rent a buffer, cache the array or use stackalloc")]
     [InlineData("List<int> a = [number];", "a 'List<int>' collection; reuse or pool the collection")]
     [InlineData("object a = number;", "a box for 'int'; use a generic or strongly typed API instead of object or an interface")]
+    [InlineData("Run(() => Use(context));", "a closure that captures 'context'; use a static lambda and pass the state as an argument")]
     [InlineData("Run(this.Callback);", "a delegate for instance method 'Callback'; cache the delegate or use a static method")]
     [InlineData("IEnumerable<int> a = items.Where(x => x > 0);", "through LINQ 'Where'; use a loop instead")]
     public async Task Analyze_AllocationInHandler_DescribesWhatIsAllocated(string body, string expected)
@@ -351,11 +369,9 @@ public sealed class Controller
     {
         int[] array = new int[context.Packet.SequenceId];
         object box = context.Packet.SequenceId;
-        Action<int[]> group = this.Consume;
+        Action closure = () => Console.WriteLine(array);
         int sum = array.Sum();
     }
-
-    private void Consume(int[] values) { }
 }
 """;
 

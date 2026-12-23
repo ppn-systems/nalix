@@ -79,9 +79,11 @@ public static partial class SessionHandlers
         // SEC-33: Atomically consume the token only after SEC-16 proof validation succeeds.
         // Two parallel valid requests with the same token: only one predicate-accepted remove wins.
         // Invalid proofs must not remove the entry, otherwise an observer could burn a resume token.
+#pragma warning disable NALIX037 // One closure per session resume request, not per packet of an established session.
         using SessionScope scope = await s_sessionService.ConsumeAsync(
             packet.SessionToken,
             session => SessionResumeProof.IsRequestValid(session.Snapshot, packet.SessionToken, packet.Proof)).ConfigureAwait(false);
+#pragma warning restore NALIX037
         SessionEntry? session = scope.Value;
         if (session == null)
         {

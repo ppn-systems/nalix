@@ -290,7 +290,7 @@ internal static class DiagnosticDescriptors
         category: "Performance",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix middleware and handlers are executed frequently. Objects, arrays, boxes, method group delegates and LINQ in these paths add garbage collection pressure; error and logging code is not reported.");
+        description: "Nalix middleware and handlers are executed frequently. Objects, arrays, boxes, closures, method group delegates and LINQ in these paths add garbage collection pressure; error and logging code is not reported.");
 
     public static readonly DiagnosticDescriptor OpCodeDocMismatch = new(
         id: "NALIX038",
