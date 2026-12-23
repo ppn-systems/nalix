@@ -115,7 +115,7 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Explicit serialization layouts should assign a stable SerializeOrder to every serialized member.");
+        description: "Explicit serialization layouts should assign a stable SerializeOrder to every serialized member. A property with no setter or init accessor and no backing field is computed, stores nothing and needs none.");
 
     public static readonly DiagnosticDescriptor DuplicateSerializeOrder = new(
         id: "NALIX014",
@@ -461,7 +461,7 @@ internal static class DiagnosticDescriptors
         category: "Correctness",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix core code should use 'catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))' to avoid swallowing fatal runtime exceptions like OutOfMemoryException or StackOverflowException.");
+        description: "Nalix core code should use 'catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))' to avoid swallowing fatal runtime exceptions like OutOfMemoryException or StackOverflowException. A filter that only tests the caught exception for non-fatal class types, such as 'ex is SocketException or NotSupportedException', is also accepted.");
 
     public static readonly DiagnosticDescriptor DisallowedCryptographyUsage = new(
         id: "NALIX071",
@@ -479,7 +479,7 @@ internal static class DiagnosticDescriptors
         category: "Performance",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "IPAddress.ToString(), INetworkEndpoint.Address, and SocketEndpoint.Address allocate strings on every call. In networking hot paths, use SocketEndpoint.TryFormatAddress or Span-based formatting to avoid GC pressure.");
+        description: "IPAddress.ToString(), INetworkEndpoint.Address, and SocketEndpoint.Address allocate strings on every call. In networking hot paths, use SocketEndpoint.TryFormatAddress or Span-based formatting to avoid GC pressure. Not reported behind an IsEnabled guard, or in the Address getter and TryFormatAddress of an INetworkEndpoint implementation.");
 
     public static readonly DiagnosticDescriptor PacketScopeNotDisposed = new(
         id: "NALIX075",
@@ -506,7 +506,7 @@ internal static class DiagnosticDescriptors
         category: "Performance",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "DiagnosticLog message arguments are eagerly evaluated. Interpolated strings, string.Format, or concatenation inside new DiagnosticLog(...) allocate even when the diagnostic event is disabled. In hot paths, prefer constant strings or guard formatting behind DiagnosticsEvents.Source.IsEnabled(...).");
+        description: "DiagnosticLog message arguments are eagerly evaluated. Interpolated strings, string.Format, or concatenation inside new DiagnosticLog(...) allocate even when the diagnostic event is disabled. In hot paths, prefer constant strings or guard formatting behind DiagnosticsEvents.Source.IsEnabled(...), either directly or through a local that only its initializer writes.");
 
     public static readonly DiagnosticDescriptor PacketContextEscapesHandlerScope = new(
         id: "NALIX076",
@@ -679,7 +679,7 @@ internal static class DiagnosticDescriptors
         category: "Security",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Comparing a MAC, tag, signature, proof, challenge, token or password with SequenceEqual returns as soon as a byte differs, which lets an attacker recover the value one byte at a time from response timing. Use a fixed-time comparison. The check is name-based, so rename the variable or suppress the diagnostic when the data is not secret.");
+        description: "Comparing a MAC, tag, signature, proof, challenge, token or password with SequenceEqual returns as soon as a byte differs, which lets an attacker recover the value one byte at a time from response timing. Use a fixed-time comparison. A comparison with a literal or compile-time constant is not reported. The check is name-based, so rename the variable or suppress the diagnostic when the data is not secret.");
 
     public static readonly DiagnosticDescriptor ConfigurationValidationAttributeInvalid = new(
         id: "NALIX118",

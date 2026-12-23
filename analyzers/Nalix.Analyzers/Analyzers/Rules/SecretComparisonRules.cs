@@ -30,6 +30,12 @@ internal static class SecretComparisonRules
             return;
         }
 
+        // A literal or constant is public, so how long the comparison takes reveals nothing about a secret.
+        if (IsConstantOperand(invocation.Arguments[0].Value) || IsConstantOperand(invocation.Arguments[1].Value))
+        {
+            return;
+        }
+
         string? name = FindSecretOperandName(invocation.Arguments[0].Value)
             ?? FindSecretOperandName(invocation.Arguments[1].Value);
 
@@ -37,6 +43,12 @@ internal static class SecretComparisonRules
         {
             DiagnosticReporter.Report(context, DiagnosticDescriptors.NonConstantTimeSecretComparison, invocation.Syntax, name);
         }
+    }
+
+    private static bool IsConstantOperand(IOperation operation)
+    {
+        operation = OperationValues.UnwrapConversions(operation);
+        return operation is IUtf8StringOperation || operation.ConstantValue.HasValue;
     }
 
     /// <summary>
