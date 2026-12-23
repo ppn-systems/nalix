@@ -39,7 +39,6 @@ Covers `Nalix.Network`, `Nalix.Hosting`, and transport extensions under `extensi
   - `UseSessions()` maps `SessionHandlers` + session store/observer; `UseSystemControl()` maps `SystemControlHandlers`; `UseTimeSync()` maps `SystemTimeSyncHandlers`.
   - Keep `ConnectionGuard` creation deferred to `Build()` so `Configure<TOptions>()` works in any call order relative to `Use*()`.
 - **Lifecycle & Resources:** `ActivateAsync()` / `DeactivateAsync()` share a non-reentrant `SemaphoreSlim` (double `ActivateAsync` deadlocks). Never hand-edit `Resource.Designer.cs` (edit `Resource.resx`).
-- **Analyzer Blind Spot:** `Nalix.Analyzers` does **not** run on `Nalix.Network` during build (`src/Directory.Build.props`) — audit `BufferLease` ownership in `Nalix.Network` manually.
 
 ## Detail Reference — Load When Touching `extensions/`
 

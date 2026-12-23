@@ -185,7 +185,9 @@ internal sealed class ConnectionRegistry
             return Array.Empty<IConnection>();
         }
 
+#pragma warning disable NALIX072 // The endpoint index is keyed by the address string; a lookup by address, not per frame.
         if (!_endpointIndex.TryGetValue(networkEndpoint.Address,
+#pragma warning restore NALIX072
                 out ConcurrentDictionary<ulong, IConnection>? bucket))
         {
             return Array.Empty<IConnection>();
@@ -236,7 +238,9 @@ internal sealed class ConnectionRegistry
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void TrackEndpoint(ulong connectionKey, IConnection connection)
     {
+#pragma warning disable NALIX072 // The endpoint index is keyed by the address string; read per registration, not per frame.
         string address = connection.NetworkEndpoint.Address;
+#pragma warning restore NALIX072
         _indexedAddress[connectionKey] = address;
 
         lock (this.GetEndpointLock(address))
@@ -254,7 +258,9 @@ internal sealed class ConnectionRegistry
     {
         if (!_indexedAddress.TryRemove(connectionKey, out string? address))
         {
+#pragma warning disable NALIX072 // The endpoint index is keyed by the address string; read per registration, not per frame.
             address = connection.NetworkEndpoint.Address;
+#pragma warning restore NALIX072
         }
 
         lock (this.GetEndpointLock(address))

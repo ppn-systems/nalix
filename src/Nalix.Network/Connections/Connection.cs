@@ -289,12 +289,7 @@ public sealed partial class Connection :
     /// </summary>
     internal void InjectIncoming(Environment.Memory.BufferLease lease)
     {
-        ConnectionEventArgs? args = this.AcquireEventArgs();
-
-        if (args == null)
-        {
-            return;
-        }
+        ConnectionEventArgs args = this.AcquireEventArgs();
 
         ConnectionBacking? backing = Volatile.Read(ref _backing);
         if (backing != null)
@@ -307,9 +302,9 @@ public sealed partial class Connection :
         if (!Internal.Transport.AsyncCallback.Invoke(MessageProcessingBridge, this, args, CallbackLane.Process, releasePendingPacketOnCompletion: true))
         {
             ((IPooledConnectContextPool)this).ReleasePendingPacket();
-            _ = args.ExchangeLease(null);
+            IBufferLease? refused = args.ExchangeLease(null);
             args.Dispose();
-            lease.Dispose();
+            refused?.Dispose();
         }
     }
 
@@ -622,7 +617,8 @@ public sealed partial class Connection :
         if (!Internal.Transport.AsyncCallback.Invoke(MessageProcessingBridge, this, args, CallbackLane.Process, releasePendingPacketOnCompletion: true))
         {
             backing.ReleasePendingPacket();
-            _ = args.ExchangeLease(null);
+            // A refused frame goes back to the caller, which still owns it.
+            lease = (BufferLease)args.ExchangeLease(null)!;
             args.Dispose();
             Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
             return false;

@@ -75,7 +75,7 @@ public sealed class ConnectionEventArgs : EventArgs, IConnectionEventArgs, IPool
     }
 
     /// <inheritdoc />
-    internal void Initialize([Borrowed] IBufferLease lease, IConnection connection)
+    internal void Initialize(IBufferLease lease, IConnection connection)
     {
         if (!ReferenceEquals(_lease, lease))
         {
@@ -87,7 +87,7 @@ public sealed class ConnectionEventArgs : EventArgs, IConnectionEventArgs, IPool
     }
 
     /// <inheritdoc />
-    public IBufferLease? ExchangeLease([Borrowed] IBufferLease? newLease)
+    public IBufferLease? ExchangeLease(IBufferLease? newLease)
     {
         IBufferLease? old = _lease;
         _lease = newLease;

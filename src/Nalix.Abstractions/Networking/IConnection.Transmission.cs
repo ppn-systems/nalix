@@ -94,7 +94,7 @@ public partial interface IConnection
         /// </summary>
         /// <param name="frame">The frame to send.</param>
         /// <param name="cancellationToken">A token to cancel the sending operation.</param>
-        ValueTask SendAsyncCore(IBufferLease frame, CancellationToken cancellationToken = default)
+        ValueTask SendAsyncCore([Borrowed] IBufferLease frame, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(frame);
             return this.SendAsyncCore(frame.Memory, cancellationToken);

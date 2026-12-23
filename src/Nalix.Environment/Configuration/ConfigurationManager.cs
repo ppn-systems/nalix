@@ -889,7 +889,7 @@ public sealed class ConfigurationManager : IDisposable
                     throw new IOException(
                         $"I/O error creating configuration directory: {directory}", ex);
                 }
-                catch (Exception ex) when (ex is not InvalidOperationException)
+                catch (Exception ex) when (ex is not InvalidOperationException && ExceptionClassifier.IsNonFatal(ex))
                 {
                     throw new InvalidOperationException(
                         $"Unexpected error creating configuration directory: {directory}", ex);

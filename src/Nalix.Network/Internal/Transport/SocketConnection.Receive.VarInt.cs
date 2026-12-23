@@ -166,7 +166,7 @@ internal sealed partial class SocketConnection
                 }
             }
         }
-        catch (Exception ex) when (IS_BENIGN_DISCONNECT(ex))
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex) && IS_BENIGN_DISCONNECT(ex))
         {
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Trace))
             {

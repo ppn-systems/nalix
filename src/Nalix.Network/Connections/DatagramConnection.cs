@@ -353,13 +353,13 @@ public sealed partial class DatagramConnection :
         if (!Internal.Transport.AsyncCallback.Invoke(MessageProcessingBridge, this, args, Internal.Transport.CallbackLane.Process, releasePendingPacketOnCompletion: true))
         {
             ((IPooledConnectContextPool)this).ReleasePendingPacket();
-            _ = args.ExchangeLease(null);
+            IBufferLease refused = args.ExchangeLease(null)!;
             args.Dispose();
 
             // Dropped as on a full per-connection budget, and as the stream connections count it.
             this.IncrementPacketsDropped();
-            Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
-            lease.Dispose();
+            Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, refused.Span);
+            refused.Dispose();
         }
     }
 

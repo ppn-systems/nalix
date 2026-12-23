@@ -172,13 +172,17 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     /// PooledReceiveContext wraps a PooledSocketAsyncEventArgs from ObjectPoolManager.
     /// One context per connection; returned to the pool on Dispose.
     /// </summary>
+    [SkipClean] // Returned and nulled by DISPOSE or RELEASE_RECEIVE_AFTER_LOOP before the instance is pooled.
     private PooledSocketReceiveContext _recvCtx = null!;
 
     private int _generation;
 
     // Sends admitted for the current session that have not finished yet. An instance whose sends are still in flight
     // is not returned to the pool, so a stale sender can never write into a later session.
+    [SkipClean] // Balanced counter that a stale sender may still touch, so zeroing it would corrupt the count.
     private int _sendsInFlight;
+
+    [SkipClean] // Double-return guard: stays set while pooled, cleared in Initialize.
     private int _returnedToPool;
 
     private int _packetCount;
@@ -614,7 +618,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                 }
             }
         }
-        catch (Exception ex) when (IS_BENIGN_DISCONNECT(ex))
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex) && IS_BENIGN_DISCONNECT(ex))
         {
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Trace))
             {
