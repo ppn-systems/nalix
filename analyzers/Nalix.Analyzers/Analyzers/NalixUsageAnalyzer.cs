@@ -140,10 +140,6 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
                 SymbolKind.Method);
 
             startContext.RegisterOperationAction(
-                operationContext => HotPathRules.AnalyzeObjectCreation(operationContext, symbols),
-                OperationKind.ObjectCreation);
-
-            startContext.RegisterOperationAction(
                 operationContext => AnalyzeInvocation(operationContext, symbols),
                 OperationKind.Invocation);
 
@@ -200,6 +196,7 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
         PolicySymbols policy = PolicySymbols.Create(startContext.Compilation);
 
         HandlerPolicyRules.RegisterHandlerPolicyAnalysis(startContext, symbols, policy);
+        HotPathRules.Register(startContext, symbols, policy.Enumerable);
 
         startContext.RegisterOperationAction(
             operationContext => AnalyzePolicyInvocation(operationContext, symbols, policy),

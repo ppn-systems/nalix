@@ -147,6 +147,28 @@ internal static class Verifier<TCodeFix>
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>
+    /// Runs the analyzer over a <paramref name="source"/> that does not compile, as happens while it is being typed.
+    /// </summary>
+    public static async Task VerifyAnalyzerOnBrokenSourceAsync(string source, params string[] expectedDiagnosticIds)
+    {
+        Project project = CreateProject([source]);
+        Compilation compilation = (await project.GetCompilationAsync().ConfigureAwait(false))!;
+        Assert.Contains(compilation.GetDiagnostics(), static d => d.Severity == DiagnosticSeverity.Error);
+
+        ImmutableArray<Diagnostic> diagnostics = await compilation
+            .WithAnalyzers([new NalixUsageAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync()
+            .ConfigureAwait(false);
+
+        string[] actual = [.. diagnostics
+            .Where(static d => d.Location.SourceTree?.FilePath == "Test0.cs" || d.Id == "AD0001")
+            .Select(static d => d.Id)
+            .OrderBy(x => x, StringComparer.Ordinal)];
+
+        Assert.Equal(expectedDiagnosticIds, actual);
+    }
+
     public static async Task VerifyCodeFixAsync(string source, string fixedSource, string diagnosticId)
         => await VerifyCodeFixAsync(source, fixedSource, diagnosticId, 0).ConfigureAwait(false);
 

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -32,6 +33,61 @@ internal static class DiagnosticGuards
         return false;
     }
 
+    /// <summary>
+    /// True when the operation runs only because <c>IsEnabled</c> returned true: it is in the branch of an <c>if</c> or
+    /// conditional that the enabled level selects. Unlike <see cref="IsInsideIsEnabledGuard"/>, the condition itself,
+    /// the other branch and the body of a negated test do not count.
+    /// </summary>
+    internal static bool IsInsideEnabledBranch(IOperation operation)
+    {
+        IOperation child = operation;
+        for (IOperation? current = operation.Parent; current is not null; current = current.Parent)
+        {
+            if (current is IConditionalOperation conditional
+                && ((conditional.WhenTrue == child && IsEnabledTest(conditional.Condition))
+                    || (conditional.WhenFalse == child && IsDisabledTest(conditional.Condition))))
+            {
+                return true;
+            }
+
+            child = current;
+        }
+
+        return false;
+    }
+
+    private static bool IsEnabledTest(IOperation condition) => IsEnabledTest(condition, followLocals: true);
+
+    // True when the condition can only hold if IsEnabled returned true. A guard local's initializer is read without
+    // following further locals: in code being typed, a local can refer to itself.
+    private static bool IsEnabledTest(IOperation condition, bool followLocals)
+        => OperationValues.UnwrapConversions(condition) switch
+        {
+            IInvocationOperation invocation => invocation.TargetMethod.Name == "IsEnabled",
+
+            // x?.IsEnabled(..)
+            IConditionalAccessOperation access => IsEnabledTest(access.WhenNotNull, followLocals),
+
+            // x?.IsEnabled(..) == true
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } binary
+                => (IsTrue(binary.RightOperand) && IsEnabledTest(binary.LeftOperand, followLocals))
+                    || (IsTrue(binary.LeftOperand) && IsEnabledTest(binary.RightOperand, followLocals)),
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd } binary
+                => IsEnabledTest(binary.LeftOperand, followLocals) || IsEnabledTest(binary.RightOperand, followLocals),
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr } binary
+                => IsEnabledTest(binary.LeftOperand, followLocals) && IsEnabledTest(binary.RightOperand, followLocals),
+            ILocalReferenceOperation reference when followLocals
+                => IsGuardLocal(reference.Local, reference, static value => IsEnabledTest(value, followLocals: false)),
+            _ => false
+        };
+
+    private static bool IsDisabledTest(IOperation condition)
+        => OperationValues.UnwrapConversions(condition) is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } negation
+            && IsEnabledTest(negation.Operand);
+
+    private static bool IsTrue(IOperation operation)
+        => OperationValues.UnwrapConversions(operation).ConstantValue is { HasValue: true, Value: true };
+
     private static bool ContainsIsEnabledInvocation(IOperation operation)
     {
         if (operation is IInvocationOperation invocation
@@ -58,14 +114,14 @@ internal static class DiagnosticGuards
 
         return condition switch
         {
-            ILocalReferenceOperation reference => IsGuardLocal(reference.Local, context),
+            ILocalReferenceOperation reference => IsGuardLocal(reference.Local, context, ContainsIsEnabledInvocation),
             IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr } binary
                 => TestsGuardLocal(binary.LeftOperand, context) || TestsGuardLocal(binary.RightOperand, context),
             _ => false
         };
     }
 
-    private static bool IsGuardLocal(ILocalSymbol local, IOperation context)
+    private static bool IsGuardLocal(ILocalSymbol local, IOperation context, Func<IOperation, bool> isGuardValue)
     {
         // A ref local is an alias: what it reads can change without a write to it.
         if (local.RefKind != RefKind.None)
@@ -86,7 +142,7 @@ internal static class DiagnosticGuards
             {
                 case IVariableDeclaratorOperation declarator when SymbolEqualityComparer.Default.Equals(declarator.Symbol, local):
                     IVariableInitializerOperation? initializer = declarator.GetVariableInitializer();
-                    initializedByIsEnabled = initializer is not null && ContainsIsEnabledInvocation(initializer.Value);
+                    initializedByIsEnabled = initializer is not null && isGuardValue(initializer.Value);
                     break;
 
                 case ILocalReferenceOperation reference

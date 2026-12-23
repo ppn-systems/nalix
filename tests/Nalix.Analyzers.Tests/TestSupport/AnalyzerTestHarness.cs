@@ -20,6 +20,9 @@ internal static class AnalyzerTestHarness
     public static Task AssertDiagnosticIdsInAssemblyAsync(string source, string assemblyName, params string[] expectedIds)
         => Verifier<ResetForPoolCodeFixProvider>.VerifyAnalyzerInAssemblyAsync(source, assemblyName, expectedIds);
 
+    public static Task AssertBrokenSourceDiagnosticIdsAsync(string source, params string[] expectedIds)
+        => Verifier<ResetForPoolCodeFixProvider>.VerifyAnalyzerOnBrokenSourceAsync(source, expectedIds);
+
     public static Task AssertRealApiDiagnosticIdsAsync(string source, params string[] expectedIds)
         => Verifier<ResetForPoolCodeFixProvider>.VerifyAnalyzerAgainstRealAssembliesAsync(source, expectedIds);
 

@@ -220,56 +220,61 @@ public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
         await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(source, "Nalix.Runtime", "NALIX076");
     }
 
-    public static TheoryData<string> EscapingBodies => new()
+    private static readonly string[] s_none = [];
+    private static readonly string[] s_closure = ["NALIX037"];
+    private static readonly string[] s_escape = ["NALIX076"];
+    private static readonly string[] s_escapeAndClosure = ["NALIX037", "NALIX076"];
+
+    public static TheoryData<string, string[]> EscapingBodies => new()
     {
-        "_saved = context;",
-        "_packet = context.Packet;",
-        "IPacket local = context.Packet;\n        _packet = local;",
-        "IPacketContext<MyPacket> alias = context;\n        MyPacket local = alias.Packet;\n        _packet = local;",
-        "_saved ??= context;",
-        "s_map[1] = context.Packet;",
-        "_slots[0] = context.Packet;",
-        "_queue.Enqueue(context.Packet);",
-        "_optional?.Enqueue(context.Packet);",
-        "_map.Add(1, context.Packet);",
-        "_ = Task.Run(() => Use(context));",
-        "Task.Run(() => Use(context));",
-        "_pending = Task.Run(() => Use(context));",
-        "_ = Task.Factory.StartNew(() => Use(context));",
-        "ThreadPool.QueueUserWorkItem(_ => Use(context));",
-        "ThreadPool.UnsafeQueueUserWorkItem(static state => Use(state), context, false);",
-        "this.Changed += (sender, args) => Use(context);",
+        { "_saved = context;", s_escape },
+        { "_packet = context.Packet;", s_escape },
+        { "IPacket local = context.Packet;\n        _packet = local;", s_escape },
+        { "IPacketContext<MyPacket> alias = context;\n        MyPacket local = alias.Packet;\n        _packet = local;", s_escape },
+        { "_saved ??= context;", s_escape },
+        { "s_map[1] = context.Packet;", s_escape },
+        { "_slots[0] = context.Packet;", s_escape },
+        { "_queue.Enqueue(context.Packet);", s_escape },
+        { "_optional?.Enqueue(context.Packet);", s_escape },
+        { "_map.Add(1, context.Packet);", s_escape },
+        { "_ = Task.Run(() => Use(context));", s_escapeAndClosure },
+        { "Task.Run(() => Use(context));", s_escapeAndClosure },
+        { "_pending = Task.Run(() => Use(context));", s_escapeAndClosure },
+        { "_ = Task.Factory.StartNew(() => Use(context));", s_escapeAndClosure },
+        { "ThreadPool.QueueUserWorkItem(_ => Use(context));", s_escapeAndClosure },
+        { "ThreadPool.UnsafeQueueUserWorkItem(static state => Use(state), context, false);", s_escape },
+        { "this.Changed += (sender, args) => Use(context);", s_escapeAndClosure },
     };
 
-    public static TheoryData<string> ContainedBodies => new()
+    public static TheoryData<string, string[]> ContainedBodies => new()
     {
-        "List<IPacket> batch = [];\n        batch.Add(context.Packet);",
-        "Holder holder = CreateHolder();\n        holder.Value = context.Packet;\n        ValueHolder other = new() { Value = context.Packet };",
-        "_id = context.Packet.Id;\n        _connection = context.Connection;\n        _queueOfIds.Enqueue(context.Packet.Id);",
-        "IPacket local = context.Packet;\n        local = CreatePacket();\n        _packet = local;",
-        "this.Received += packet => _packet = packet;\n        _ = Task.Run(() => Consume((IPacket packet) => Use(packet)));",
-        "_saved = null;\n        _packet = null;",
-        "_ = Task.Run(() => Use(nameof(context.Packet)));",
-        "this.Changed += (sender, args) => Use(nameof(context.Packet.Id));",
-        "this.Add(context.Packet);\n        Insert(context.Packet);",
-        "_wrapper = (Wrapper)context.Packet;",
-        "_queueOfWrappers.Enqueue((Wrapper)context.Packet);",
-        "Wrapper wrapper = (Wrapper)context.Packet;\n        _wrapper = wrapper;",
-        "Copy copy = context.Packet;\n        _copy = copy;",
+        { "List<IPacket> batch = [];\n        batch.Add(context.Packet);", s_none },
+        { "Holder holder = CreateHolder();\n        holder.Value = context.Packet;\n        ValueHolder other = new() { Value = context.Packet };", s_none },
+        { "_id = context.Packet.Id;\n        _connection = context.Connection;\n        _queueOfIds.Enqueue(context.Packet.Id);", s_none },
+        { "IPacket local = context.Packet;\n        local = CreatePacket();\n        _packet = local;", s_none },
+        { "this.Received += packet => _packet = packet;\n        _ = Task.Run(() => Consume((IPacket packet) => Use(packet)));", s_closure },
+        { "_saved = null;\n        _packet = null;", s_none },
+        { "_ = Task.Run(() => Use(nameof(context.Packet)));", s_none },
+        { "this.Changed += (sender, args) => Use(nameof(context.Packet.Id));", s_none },
+        { "this.Add(context.Packet);\n        Insert(context.Packet);", s_none },
+        { "_wrapper = (Wrapper)context.Packet;", s_none },
+        { "_queueOfWrappers.Enqueue((Wrapper)context.Packet);", s_none },
+        { "Wrapper wrapper = (Wrapper)context.Packet;\n        _wrapper = wrapper;", s_none },
+        { "Copy copy = context.Packet;\n        _copy = copy;", s_none },
     };
 
     [Theory]
     [MemberData(nameof(EscapingBodies))]
-    public async Task Analyze_HandlerLetsPooledValueEscape_ReportsNalix076(string body)
-        => await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(Handler(body), "MyApp", "NALIX076");
+    public async Task Analyze_HandlerLetsPooledValueEscape_ReportsNalix076(string body, string[] expectedIds)
+        => await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(Handler(body), "MyApp", expectedIds);
 
     [Theory]
     [MemberData(nameof(ContainedBodies))]
-    public async Task Analyze_HandlerKeepsPooledValueContained_ReportsNoDiagnostic(string body)
-        => await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(Handler(body), "MyApp");
+    public async Task Analyze_HandlerKeepsPooledValueContained_ReportsNoNalix076(string body, string[] expectedIds)
+        => await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(Handler(body), "MyApp", expectedIds);
 
     [Fact]
-    public async Task Analyze_HandlerAwaitsOrReturnsOffload_ReportsNoDiagnostic()
+    public async Task Analyze_HandlerAwaitsOrReturnsOffload_ReportsNoNalix076()
     {
         string source = Application("""
     [PacketOpcode(0x0101)]
@@ -293,7 +298,7 @@ public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
     public Task ReturnedByExpression(IPacketContext<MyPacket> context) => Task.Run(() => Use(context));
 """);
 
-        await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(source, "MyApp");
+        await AnalyzerTestHarness.AssertDiagnosticIdsInAssemblyAsync(source, "MyApp", "NALIX037", "NALIX037", "NALIX037", "NALIX037");
     }
 
     [Fact]
