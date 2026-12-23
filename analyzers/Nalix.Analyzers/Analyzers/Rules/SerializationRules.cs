@@ -162,7 +162,10 @@ internal static class SerializationRules
 
         foreach (ISymbol candidate in property.ContainingType.GetMembers())
         {
-            if (candidate is IFieldSymbol field && SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property))
+            // For a partial property, a 'field' backing field belongs to the implementation part.
+            if (candidate is IFieldSymbol { AssociatedSymbol: IPropertySymbol owner }
+                && (SymbolEqualityComparer.Default.Equals(owner, property)
+                    || SymbolEqualityComparer.Default.Equals(owner, property.PartialImplementationPart)))
             {
                 return false;
             }

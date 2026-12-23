@@ -333,6 +333,7 @@ public sealed class IndexedPacket
     [InlineData("public int View => A + 1;")]
     [InlineData("public int View { get => A + 1; }")]
     [InlineData("public int View { get { return A + 1; } }")]
+    [InlineData("public partial int View { get; } public partial int View { get => A + 1; }")]
     public async Task Analyze_ExplicitComputedProperty_ReportsNoDiagnostic(string member)
     {
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(ExplicitLayoutSource(member));
@@ -342,6 +343,7 @@ public sealed class IndexedPacket
     [InlineData("public int Other { get; }")]
     [InlineData("public int Other { get; } = 1;")]
     [InlineData("public int Other { get => field; }")]
+    [InlineData("public partial int Other { get; } public partial int Other { get => field; }")]
     [InlineData("public int Other { get => A; set => A = value; }")]
     [InlineData("public int Other { get => A; init => A = value; }")]
     [InlineData("public int Other;")]
@@ -355,7 +357,7 @@ namespace Demo;
 using Nalix.Abstractions.Serialization;
 
 [SerializePackable(SerializeLayout.Explicit)]
-public sealed class ExplicitPacket
+public sealed partial class ExplicitPacket
 {
     [SerializeOrder(1)]
     public int A { get; set; }
