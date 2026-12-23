@@ -6,6 +6,8 @@ The severity listed for each rule is its default. This repository's `.editorconf
 
 "Nalix core assemblies" are Abstractions, Codec, Environment, Framework, Network, Runtime, SDK, Observability, Observability.Extensions and Hosting.
 
+`Nalix.Analyzers` rules that check a type as a whole skip abstract classes, so members of an abstract base class are checked only where an entry says inherited members are included.
+
 ## Diagnostics
 
 ### NALIX001
@@ -90,13 +92,13 @@ Reported when two members of a `[SerializePackable]` type, inherited members inc
 
 Title: `SerializeIgnore conflicts with SerializeOrder` · Severity: `Warning` · Category: `Serialization`
 
-Reported on a member of a `[SerializePackable]` type that has both `[SerializeIgnore]` and `[SerializeOrder]`. The two ask for opposite things, so keep one. The code fix **Remove [SerializeOrder(...)]** keeps the member ignored.
+Reported on a member of a `[SerializePackable]` type that has both `[SerializeIgnore]` and `[SerializeOrder]`. The two ask for opposite things, so keep one. The code fix **Remove [SerializeOrder(...)]** keeps the member ignored. Inherited members are included.
 
 ### NALIX016
 
 Title: `SerializeDynamicSize is unnecessary on fixed-size member` · Severity: `Info` · Category: `Serialization`
 
-Reported when `[SerializeDynamicSize]` is on a member whose type is a value type, or a built-in type other than `string` and arrays. Such a member does not need the attribute. Remove it.
+Reported when `[SerializeDynamicSize]` is on a member whose type is a value type, or a built-in type other than `string` and arrays. Such a member does not need the attribute. Remove it. Inherited members are included.
 
 ### NALIX017
 
@@ -120,7 +122,7 @@ Reported when a type derived from `PacketBase` overrides `ResetForPool()` withou
 
 Title: `SerializeOrder should not be negative` · Severity: `Warning` · Category: `Serialization`
 
-Reported when a `[SerializeHeader]` or `[SerializeOrder]` value on a member of a `[SerializePackable]` type is negative. Use zero or a positive value.
+Reported when a `[SerializeHeader]` or `[SerializeOrder]` value on a member of a `[SerializePackable]` type is negative. Use zero or a positive value. Inherited members are included.
 
 ### NALIX022
 
@@ -132,13 +134,13 @@ Reported on `[SerializeHeader(0)]` on a member declared in a `[SerializePackable
 
 Title: `Configuration property type is not supported` · Severity: `Warning` · Category: `Configuration`
 
-Reported on a public instance property with a public setter in a `ConfigurationLoader` subclass whose type the loader cannot bind. Bindable types are `char`, `string`, `bool`, the integer types, `float`, `double`, `decimal`, `DateTime`, `Guid`, `TimeSpan`, enums and nullable enums. Properties with `[ConfiguredIgnore]` are skipped. Change the type, or use the code fix **Add [ConfiguredIgnore]**.
+Reported on a public instance property with a public setter in a `ConfigurationLoader` subclass whose type the loader cannot bind. Bindable types are `char`, `string`, `bool`, the integer types, `float`, `double`, `decimal`, `DateTime`, `Guid`, `TimeSpan`, enums and nullable enums. Properties with `[ConfiguredIgnore]` are skipped. Change the type, or use the code fix **Add [ConfiguredIgnore]**. Properties declared on an abstract base class are not checked, neither there nor on a subclass.
 
 ### NALIX024
 
 Title: `Configuration property is not bindable` · Severity: `Info` · Category: `Configuration`
 
-Reported on a public property of a `ConfigurationLoader` subclass that has no setter, an `init` accessor, or a non-public setter, because the loader does not bind it. The code fixes are **Add [ConfiguredIgnore]** and, when the property has an accessor list, **Make setter public** (which turns `init` into `set`).
+Reported on a public property of a `ConfigurationLoader` subclass that has no setter, an `init` accessor, or a non-public setter, because the loader does not bind it. The code fixes are **Add [ConfiguredIgnore]** and, when the property has an accessor list, **Make setter public** (which turns `init` into `set`). Properties declared on an abstract base class are not checked, neither there nor on a subclass.
 
 ### NALIX027
 
@@ -174,7 +176,7 @@ Reported when a `WithMiddleware` call registers middleware whose order equals th
 
 Title: `SerializeHeader conflicts with SerializeOrder` · Severity: `Warning` · Category: `Serialization`
 
-Reported on a member of a `[SerializePackable]` type that has both `[SerializeHeader]` and `[SerializeOrder]`. A member is in the header or in the body, so keep one.
+Reported on a member of a `[SerializePackable]` type that has both `[SerializeHeader]` and `[SerializeOrder]`. A member is in the header or in the body, so keep one. Inherited members are included.
 
 ### NALIX035
 
@@ -210,13 +212,13 @@ Reported when a lease-typed local or owning parameter is certainly still owned w
 
 Title: `NetworkApplicationBuilder should configure BufferPoolManager` · Severity: `Info` · Category: `Performance`
 
-Reported when a `NetworkApplicationBuilder` chain or local reaches `Build()` without `UseBufferPoolManager(...)`. Configure it if the default buffer pool does not suit the application.
+Reported at `Build()` on a `NetworkApplicationBuilder` when the rule sees no `UseBufferPoolManager(...)` call. It sees calls in the fluent chain that ends in `Build()` and, when that chain starts at a local or parameter, calls whose receiver chain starts at the same variable in the same method body. It does not see calls in the local's initializer or on a builder held in a field, so a configured builder can be reported. Configure it if the default buffer pool does not suit the application.
 
 ### NALIX041
 
 Title: `NetworkApplicationBuilder should configure ConnectionHub` · Severity: `Info` · Category: `Usage`
 
-Reported when a `NetworkApplicationBuilder` chain or local reaches `Build()` without `UseConnectionHub(...)`. Configure it if the default hub does not suit the application.
+Reported at `Build()` on a `NetworkApplicationBuilder` when the rule sees no `UseConnectionHub(...)` call. It sees the same calls as [NALIX040](#nalix040), so a configured builder can be reported. Configure it if the default hub does not suit the application.
 
 ### NALIX042
 
@@ -228,19 +230,19 @@ Reported at `MapHandlers<T>()` when `T` is not a class, is abstract, or is a typ
 
 Title: `NetworkApplicationBuilder should configure a TCP binding` · Severity: `Info` · Category: `Usage`
 
-Reported when a `NetworkApplicationBuilder` reaches `Build()` without `MapTcp` or `ListenTcp`. `MapWebSocket` is not counted, so a WebSocket-only host is reported too.
+Reported at `Build()` on a `NetworkApplicationBuilder` when the rule sees no `MapTcp` or `ListenTcp` call. It sees the same calls as [NALIX040](#nalix040), so a configured builder can be reported. `MapWebSocket` is not counted, so a WebSocket-only host is reported too.
 
 ### NALIX045
 
 Title: `NetworkApplicationBuilder should configure TCP with datagram bindings` · Severity: `Info` · Category: `Usage`
 
-Reported when a builder uses `MapDatagram` without `MapTcp` or `ListenTcp`. `MapWebSocket` is not counted: a host with `MapWebSocket` and `MapDatagram` is still reported (with NALIX044), although datagram sessions can be set up over WebSocket.
+Reported at `Build()` when the rule sees a `MapDatagram` call but no `MapTcp` or `ListenTcp` call. It sees the same calls as [NALIX040](#nalix040): a TCP binding it cannot see gives a report on a configured builder, and a `MapDatagram` it cannot see gives none. `MapWebSocket` is not counted: a host with `MapWebSocket` and `MapDatagram` is still reported (with NALIX044), although datagram sessions can be set up over WebSocket.
 
 ### NALIX046
 
 Title: `SerializeOrder gap is unusually large` · Severity: `Info` · Category: `Serialization`
 
-Reported when two consecutive `[SerializeOrder]` values of a `[SerializePackable]` type differ by 128 or more. It is skipped while the type has duplicate values. A large gap is often a typing mistake; renumber the members if so.
+Reported when two consecutive `[SerializeOrder]` values of a `[SerializePackable]` type differ by 128 or more. It is skipped while the type has duplicate values. A large gap is often a typing mistake; renumber the members if so. Inherited members are included.
 
 ### NALIX047
 
@@ -276,7 +278,7 @@ Reported on a packet type that has `public static Deserialize` methods, inherite
 
 Title: `PacketHandler name is duplicated` · Severity: `Info` · Category: `Usage`
 
-Reported when two `[PacketHandler]` types of one namespace have the same explicit name, compared without case; unnamed handlers are keyed by their containing type or namespace. Give each handler its own name.
+Reported when two `[PacketHandler]` types of one namespace have the same name, compared without case. A handler without an explicit name has the name `None`, so two unnamed handlers in one namespace are reported, whatever their class names. Give each handler its own name.
 
 ### NALIX055
 
@@ -288,7 +290,7 @@ Reported on a cast `(T)context.Packet` in a method whose first parameter is a pa
 
 Title: `Middleware registration uses null` · Severity: `Warning` · Category: `Usage`
 
-Reported on `WithMiddleware(null)` written with the `null` literal. The code fix **Remove null middleware registration** removes the call.
+Reported when the argument of `WithMiddleware` is a constant null: `null`, `default` or a `const` that is null. The code fix **Remove null middleware registration** removes the call.
 
 ### NALIX057
 
@@ -324,7 +326,7 @@ Source generator. Reported on a non-abstract, non-generic, accessible `[Injectab
 
 Title: `Ambiguous constructors in injectable class` · Severity: `Error` · Category: `Nalix.Framework.Injection`
 
-Source generator. Reported on an `[Injectable]` type with two constructors that take the same number of non-`ConfigurationLoader` parameters and differ in type at no position, so none can be chosen. Remove one or make a parameter type distinct.
+Source generator. Reported on an `[Injectable]` type with two constructors that take the same number of non-`ConfigurationLoader` parameters, unless at some position their types count as disjoint. Two types count as disjoint only when neither is `object`, neither converts implicitly to the other, and they are two value types, a value type and a sealed class, or two classes of which at least one is sealed and neither derives from the other. So two unrelated interfaces, or two unrelated unsealed classes, are not enough. Remove a constructor, change a parameter count, or make one position use types that count as disjoint, such as `int` and `string`.
 
 ### NALIX065
 
@@ -413,7 +415,7 @@ Reported on a method of an `[RpcService]` interface whose return type is not `Va
 
 Title: `RpcService method has invalid parameters` · Severity: `Error` · Category: `Usage`
 
-Reported on a method of an `[RpcService]` interface whose first parameter is not an `IPacket`, or whose other parameters are not `RequestOptions`, `CancellationToken`, `bool` (also nullable) or `Func<T, bool>`. Change the signature.
+Reported on a method of an `[RpcService]` interface whose first parameter is not an `IPacket`, or whose other parameters are not `RequestOptions`, `CancellationToken`, `bool?` or `Func<T, bool>`; a plain `bool` is rejected. Change the signature.
 
 ### NALIX102
 
@@ -455,7 +457,7 @@ Reported when a packet overrides `ResetForPool()` and a mutable field or auto-pr
 
 Title: `IBufferLease released more than once` · Severity: `Warning` · Category: `Lifecycle`
 
-Reported when a lease is disposed, or passed to an owning (not `[Borrowed]`) parameter, although it was already released on at least one path to that point, or when a `using` lease is also disposed explicitly. Branches, loops, `try`/`catch`/`finally` and aliases are followed. Leases are pooled, so the second release can free another owner's buffer. Release it once.
+Reported when a lease is disposed, or passed to an owning (not `[Borrowed]`) parameter, although it was already released on at least one path to that point, or when a `using` lease is disposed explicitly or passed to an owning parameter, because it is disposed again at the end of its scope. Branches, loops, `try`/`catch`/`finally` and aliases are followed. Leases are pooled, so the second release can free another owner's buffer. Release it once.
 
 ### NALIX109
 
@@ -509,13 +511,13 @@ Reported when the `IDisposable` returned by `On`, `OnExact` or `SubscribeTemp` i
 
 Title: `Secret is compared with a non-constant-time method` · Severity: `Info` · Category: `Security`
 
-Reported on `SequenceEqual` over `byte` data when a variable name contains tag, mac, hmac, signature, proof, challenge, secret, token, password, passphrase or credential. Names containing `address` or `addr`, and comparisons with a constant or UTF-8 literal, are skipped. The comparison stops at the first difference and leaks timing. Use a constant-time comparison such as `CryptographicOperations.FixedTimeEquals`.
+Reported on `SequenceEqual` over `byte` data when the name of a compared local, field, property or parameter has one of these words: tag, mac, hmac, signature, proof, challenge, secret, token, password, passphrase or credential. The name is split into words at case changes, underscores and digits and matched word by word, so a plural such as `tags` does not match. Names with the word `address` or `addr`, and comparisons with a constant or UTF-8 literal, are skipped. The comparison stops at the first difference and leaks timing. Use a constant-time comparison such as `CryptographicOperations.FixedTimeEquals`.
 
 ### NALIX118
 
 Title: `Configuration validation attribute does not fit its property` · Severity: `Warning` · Category: `Configuration`
 
-Reported on a bindable property of a `ConfigurationLoader` subclass for: `[ValueRange]` or `[DurationRange]` with a minimum above the maximum, an unparsable `[DurationRange]` bound, `[ValueRange]` on a non-numeric property, `[DurationRange]` on a non-`TimeSpan` property, `[Length]` on a non-`string` property, `[AllowedEnum]` on a non-enum, or `[Required]` on a non-nullable value type. Some of these break the generated code and others are silently skipped. Fix or remove the attribute.
+Reported on a bindable property of a `ConfigurationLoader` subclass for: `[ValueRange]` or `[DurationRange]` with a minimum above the maximum, an unparsable `[DurationRange]` bound, `[ValueRange]` on a non-numeric property, `[DurationRange]` on a non-`TimeSpan` property, `[Length]` on a non-`string` property, `[AllowedEnum]` on a non-enum, or `[Required]` on a non-nullable value type. Some of these break the generated code and others are silently skipped. Fix or remove the attribute. Properties declared on an abstract base class are not checked, neither there nor on a subclass.
 
 ### NALIX119
 
@@ -537,7 +539,7 @@ Reported when an `IPoolable` object is used, or returned again, after `pool.Retu
 
 ## Removed diagnostics
 
-These IDs were removed and must not be used again. The types they analyzed no longer exist in Nalix.
+These IDs were removed and must not be used again.
 
 | ID | Former title | Reason |
 | :--- | :--- | :--- |
@@ -545,5 +547,7 @@ These IDs were removed and must not be used again. The types they analyzed no lo
 | NALIX019 | Buffer middleware type invalid | `INetworkBufferMiddleware` was removed. |
 | NALIX025 | Packet metadata provider clears Opcode | `IPacketMetadataProvider` and `PacketMetadataBuilder` were removed. |
 | NALIX026 | Packet metadata provider overwrites Opcode without guard | `IPacketMetadataProvider` and `PacketMetadataBuilder` were removed. |
+| NALIX029 | Encrypted RequestAsync requires TcpSession | The restriction was removed: encrypted requests no longer require a `TcpSession`. |
 | NALIX031 | Buffer middleware missing order | `INetworkBufferMiddleware` was removed. |
 | NALIX043 | NetworkApplicationBuilder metadata provider type is not constructible | `AddMetadataProvider` was removed. |
+| NALIX053 | Encrypted RequestAsync requires TcpSession (options variable path) | Removed with NALIX029, for the same reason. |

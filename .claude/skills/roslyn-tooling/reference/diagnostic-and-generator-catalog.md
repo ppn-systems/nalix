@@ -36,4 +36,4 @@ Generated files emit under `build/obj/<Project>/<Configuration>/<TFM>/generated/
 - If a test defines a local stub for a Nalix attribute/interface, the stub shadows the real type; any Nalix type **not** stubbed in that test source still resolves to the real `Nalix.Abstractions` symbol!
 - Therefore, adding a new analyzer rule keyed on a real `Nalix.Abstractions` attribute (for example `[PacketPermission]`) will also fire inside older test fixtures whose minimal handler snippets omitted that attribute — either isolate new-rule stubs (`PolicyTestSources`) or update affected fixtures deliberately.
 - Info-level diagnostics do not print to standard `dotnet build` console output; pass `-p:ErrorLog=out.sarif` when inspecting `DiagnosticSeverity.Info` rules from CLI builds.
-- **Full reference and removed IDs (007, 019, 025, 026, 031, 043):** `docs/analyzers/diagnostics.md`.
+- **Full reference and removed IDs (007, 019, 025, 026, 029, 031, 043, 053):** `docs/analyzers/diagnostics.md`.

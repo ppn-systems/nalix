@@ -25,7 +25,8 @@ public sealed class DiagnosticReferenceTests
     private const string ReferencePath = "docs/analyzers/diagnostics.md";
     private const string ReferenceUrl = "https://github.com/ppn-systems/nalix/blob/master/" + ReferencePath;
 
-    private static readonly string[] s_retiredIds = ["NALIX007", "NALIX019", "NALIX025", "NALIX026", "NALIX031", "NALIX043"];
+    private static readonly string[] s_retiredIds = 
+        ["NALIX007", "NALIX019", "NALIX025", "NALIX026", "NALIX029", "NALIX031", "NALIX043", "NALIX053"];
 
     private static readonly DiagnosticDescriptor[] s_analyzerDescriptors =
         ReadDescriptors(typeof(NalixUsageAnalyzer).Assembly, "Nalix.Analyzers.Diagnostics.DiagnosticDescriptors");
@@ -70,6 +71,29 @@ public sealed class DiagnosticReferenceTests
         AssertNone([.. ReadEntries()
             .Where(e => !live.Contains(e.Heading))
             .Select(static e => $"{e.Heading}: heading has no live descriptor.")]);
+    }
+
+    [Fact]
+    public void Reference_RemovedTable_ListsEachRetiredIdOnce()
+    {
+        string[] listed = [.. File.ReadAllLines(Path.Combine(FindRepositoryRoot(), ReferencePath))
+            .SkipWhile(static l => l != "## Removed diagnostics")
+            .Skip(1)
+            .TakeWhile(static l => !l.StartsWith("## ", StringComparison.Ordinal))
+            .Select(static l => Regex.Match(l, @"^\|\s*(NALIX\d+)\s*\|"))
+            .Where(static m => m.Success)
+            .Select(static m => m.Groups[1].Value)];
+
+        List<string> failures = [.. s_retiredIds
+            .Where(id => listed.Count(l => l == id) != 1)
+            .Select(id => $"{id}: expected one row in the removed table, found {listed.Count(l => l == id)}.")];
+
+        failures.AddRange(listed
+            .Where(static id => !s_retiredIds.Contains(id, StringComparer.Ordinal))
+            .Distinct()
+            .Select(static id => $"{id}: in the removed table but not a retired ID."));
+
+        AssertNone(failures);
     }
 
     [Fact]
