@@ -35,7 +35,7 @@ public static class HandshakeExtensions
     /// <param name="ct">A cancellation token that can be used to abort the handshake process.</param>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="session"/> is null.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the session is not connected.</exception>
-    /// <exception cref="NetworkException">Thrown if the handshake fails due to malformed packets, invalid proofs, or key agreement failures.</exception>
+    /// <exception cref="NetworkException">Thrown if the handshake fails due to malformed packets, invalid proofs, or key agreement failures, or if the connection drops during the handshake.</exception>
     /// <exception cref="TimeoutException">Thrown if a handshake step does not complete within <see cref="TransportOptions.ConnectTimeoutMillis"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown if <paramref name="ct"/> is cancelled.</exception>
     public static async ValueTask HandshakeAsync(this ITransportSession session, CancellationToken ct = default)
