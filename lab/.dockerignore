@@ -1,0 +1,8 @@
+artifacts/
+**/bin/
+**/obj/
+deploy/
+.vs/
+.vscode/
+*.md
+*.slnx

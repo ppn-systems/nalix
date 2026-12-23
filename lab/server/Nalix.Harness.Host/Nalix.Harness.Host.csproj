@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <PublishAot>true</PublishAot>
+        <EnableAotAnalyzer>true</EnableAotAnalyzer>
+        <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+        <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+        <ServerGarbageCollection>true</ServerGarbageCollection>
+        <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\contracts\Nalix.Harness.Contracts\Nalix.Harness.Contracts.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+        <PackageReference Include="Nalix.Abstractions" />
+        <PackageReference Include="Nalix.Codec" />
+        <PackageReference Include="Nalix.Environment" />
+        <PackageReference Include="Nalix.Framework" />
+        <PackageReference Include="Nalix.Hosting" />
+        <PackageReference Include="Nalix.Network" />
+        <PackageReference Include="Nalix.Runtime" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Reference Include="Nalix.Observability">
+            <HintPath>$(MSBuildThisFileDirectory)..\..\libs\Nalix.Observability.dll</HintPath>
+        </Reference>
+        <Reference Include="Nalix.Observability.Contracts">
+            <HintPath>$(MSBuildThisFileDirectory)..\..\libs\Nalix.Observability.Contracts.dll</HintPath>
+        </Reference>
+    </ItemGroup>
+
+</Project>

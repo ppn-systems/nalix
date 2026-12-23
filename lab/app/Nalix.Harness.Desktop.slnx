@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="../contracts/Nalix.Harness.Contracts/Nalix.Harness.Contracts.csproj" />
+  <Project Path="../socket/Nalix.Harness.Socket/Nalix.Harness.Socket.csproj" />
+  <Project Path="Nalix.Harness.Desktop/Nalix.Harness.Desktop.csproj" />
+</Solution>

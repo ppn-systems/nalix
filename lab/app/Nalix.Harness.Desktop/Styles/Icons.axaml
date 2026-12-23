@@ -1,0 +1,38 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Nalix geometric N mark (24x24) -->
+    <StreamGeometry x:Key="Harness.Icon.NalixMark">M5 4h3.2l7.6 10.8V4H19v16h-3.2L8.2 9.2V20H5V4z</StreamGeometry>
+
+    <!-- Navigation & Area Icons (24x24) -->
+    <StreamGeometry x:Key="Harness.Icon.Gauge">M12 4a9 9 0 0 0-8.48 12h2.17A7 7 0 1 1 18.3 16h2.18A9 9 0 0 0 12 4zm3.54 4.46-4.24 4.24a1.5 1.5 0 1 0 2.12 2.12l4.24-4.24-2.12-2.12z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Bolt">M13 2L4 14h7l-1 8 9-12h-7l1-8z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Sliders">M4 6h10v2H4V6zm14 0h2v2h-2V6zm-3-2h2v6h-2V4zM4 11h4v2H4v-2zm8 0h8v2h-8v-2zm-3-2h2v6H9V9zM4 16h12v2H4v-2zm16 0h0v2h0v-2zm-3-2h2v6h-2v-6z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Server">M3 4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4zm2 1v3h14V5H5zm2 1h2v1H7V6zm-4 9a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5zm2 1v3h14v-3H5zm2 1h2v1H7v-1z</StreamGeometry>
+
+    <!-- Security & Connection Icons -->
+    <StreamGeometry x:Key="Harness.Icon.ShieldCheck">M12 2L4 5.5v6.2c0 5.1 3.4 9.8 8 11.3 4.6-1.5 8-6.2 8-11.3V5.5L12 2zm-1.4 13.6L7 12l1.4-1.4 2.2 2.2 4.8-4.8L16.8 9.4l-6.2 6.2z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Globe">M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm7.9 9h-3.1a15.3 15.3 0 0 0-1.4-5.1A8.03 8.03 0 0 1 19.9 11zM12 4.07c.98 1.25 1.82 3.36 2.13 6.93H9.87C10.18 7.43 11.02 5.32 12 4.07zM8.6 5.9A15.3 15.3 0 0 0 7.2 11H4.1a8.03 8.03 0 0 1 4.5-5.1zM4.1 13h3.1c.19 1.84.68 3.6 1.4 5.1A8.03 8.03 0 0 1 4.1 13zM12 19.93c-.98-1.25-1.82-3.36-2.13-6.93h4.26c-.31 3.57-1.15 5.68-2.13 6.93zm3.4-1.83c.72-1.5 1.21-3.26 1.4-5.1h3.1a8.03 8.03 0 0 1-4.5 5.1z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Key">M12.65 10A5.5 5.5 0 1 0 7 17.5a5.49 5.49 0 0 0 5.32-4H16v3h3v-3h2v-3.5h-8.35zM7 14.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Lock">M18 9h-1V7a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2zM9 7a3 3 0 0 1 6 0v2H9V7zm3 10a2 2 0 1 1 0-4 2 2 0 0 1 0 4z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Plug">M16 3v4h2a1 1 0 0 1 1 1v3a7 7 0 0 1-6 6.92V21h-2v-3.08A7 7 0 0 1 5 11V8a1 1 0 0 1 1-1h2V3h2v4h4V3h2z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Unplug">M19 5l-1.4-1.4-3.8 3.8-1.4-1.4L15 3.4 13.6 2 11 4.6 9.6 3.2 8.2 4.6 9.6 6 7 8.6a4 4 0 0 0 0 5.6l.8.8-3.8 3.8L5.4 20.2l3.8-3.8.8.8a4 4 0 0 0 5.6 0l2.6-2.6 1.4 1.4 1.4-1.4-1.4-1.4L22 10.6 20.6 9.2 18 11.8l-1.4-1.4L19 8z</StreamGeometry>
+
+    <!-- Actions & Telemetry Icons -->
+    <StreamGeometry x:Key="Harness.Icon.Play">M8 5v14l11-7L8 5z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Stop">M6 6h12v12H6V6z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Activity">M3 12h4l3-7 4 14 3-7h4v2h-2.6l-4.4 10-4-14-2.4 5.6L7.3 14H3v-2z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Send">M2.01 21L23 12 2.01 3 2 10l15 2-15 2v7z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Sync">M12 4V1L8 5l4 4V6a6 6 0 1 1-5.65 8H4.26A8 8 0 1 0 12 4z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Copy">M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Check">M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Trash">M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Plus">M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Close">M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.ChevronDown">M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.ChevronUp">M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6 1.41 1.41z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Sun">M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5h2v3h-2V2zm0 17h2v3h-2v-3zM2 11h3v2H2v-2zm17 0h3v2h-3v-2zM4.93 4.93l1.41-1.41 2.12 2.12-1.41 1.41-2.12-2.12zm10.61 10.61l1.41-1.41 2.12 2.12-1.41 1.41-2.12-2.12zm2.12-10.61l1.41 1.41-2.12 2.12-1.41-1.41 2.12-2.12zM7.05 15.54l1.41 1.41-2.12 2.12-1.41-1.41 2.12-2.12z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Moon">M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Console">M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm2 4l4 4-4 4 1.4 1.4 5.4-5.4L7.4 6.6 6 8zm6 8h6v-2h-6v2z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.AlertTriangle">M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z</StreamGeometry>
+    <StreamGeometry x:Key="Harness.Icon.Users">M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z</StreamGeometry>
+</ResourceDictionary>

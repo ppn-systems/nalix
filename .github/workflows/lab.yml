@@ -1,0 +1,68 @@
+name: "Harness Lab"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+# Manual-only or dedicated lab release tags — never runs on regular PRs or master pushes.
+on:
+  push:
+    tags: ["lab-v*"]
+  workflow_dispatch:
+    inputs:
+      push_images:
+        description: "Push built image to GHCR"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    name: Build & Package Host
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build solution
+        run: dotnet build lab/Nalix.Harness.slnx -c Release --nologo
+
+      - name: Build & push Host Docker image
+        shell: bash
+        env:
+          SHOULD_PUSH: ${{ github.ref_type == 'tag' || inputs.push_images == true }}
+          OWNER: ${{ github.repository_owner }}
+          SHA_TAG: sha-${{ github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${OWNER}/nalix-harness-host"
+          docker build -f lab/deploy/docker/host.Dockerfile -t "${image}:latest" -t "${image}:${SHA_TAG}" lab
+
+          if [ "$SHOULD_PUSH" = "true" ]; then
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+            docker push "${image}:latest"
+            docker push "${image}:${SHA_TAG}"
+            if [ "$REF_TYPE" = "tag" ]; then
+              docker tag "${image}:${SHA_TAG}" "${image}:${REF_NAME}"
+              docker push "${image}:${REF_NAME}"
+            fi
+          fi

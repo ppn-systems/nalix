@@ -1,0 +1,209 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Nalix.Harness.Desktop.ViewModels"
+             x:Class="Nalix.Harness.Desktop.Views.Pages.InteractiveLabView"
+             x:DataType="vm:MainWindowViewModel">
+    <StackPanel Spacing="18">
+        <!-- Page Header -->
+        <StackPanel Spacing="4">
+            <TextBlock Classes="PageTitle" Text="Interactive Protocol Lab" />
+            <TextBlock Classes="PageSubtitle" Text="Inspect single-shot Echo, server Burst Stream, stateful Session counters, and ConnectionHub group fan-out." />
+        </StackPanel>
+
+        <!-- Disconnected Notice Banner -->
+        <Border Classes="ui-badge warning"
+                IsVisible="{Binding !IsConnected}"
+                CornerRadius="14"
+                Padding="16,12">
+            <Grid ColumnDefinitions="Auto,12,*,Auto">
+                <PathIcon Grid.Column="0" Data="{DynamicResource Harness.Icon.AlertTriangle}" Width="18" Height="18" Foreground="{DynamicResource Harness.Warning}" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="2"
+                           Text="No active session. Connect to the target endpoint to run interactive protocol probes."
+                           FontSize="13.5"
+                           FontWeight="Medium"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource Harness.WarningText}" />
+                <Button Grid.Column="3"
+                        Classes="ui-btn-primary ui-btn-sm"
+                        Command="{Binding ToggleConnectCommand}">
+                    <TextBlock Text="Connect Now" />
+                </Button>
+            </Grid>
+        </Border>
+
+        <!-- 2x2 Interactive Cards -->
+        <Grid ColumnDefinitions="*,16,*" RowDefinitions="Auto,16,Auto">
+            <!-- Echo & Ping -->
+            <Border Grid.Row="0" Grid.Column="0" Classes="ui-card">
+                <StackPanel Spacing="14">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Classes="CardTitle" Text="Echo &amp; Fixed Ping" />
+                            <TextBlock Classes="CardSubtitle" Text="Plaintext or X25519 AEAD round-trip with BufferLease variable payloads." />
+                        </StackPanel>
+                        <Border Grid.Column="1" Classes="ui-badge info" VerticalAlignment="Top" Padding="7,2">
+                            <TextBlock Classes="Mono" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Harness.Info}" Text="ECHO" />
+                        </Border>
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <NumericUpDown Width="120" Minimum="0" Maximum="65536" ShowButtonSpinner="False" Value="{Binding InteractiveLab.EchoPayloadBytes}" />
+                        <Border Classes="ui-segmented" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                <Button Classes="ui-seg-btn" Classes.active="{Binding InteractiveLab.IsEcho64}" Content="64 B" Command="{Binding InteractiveLab.SetEchoPresetCommand}" CommandParameter="64" />
+                                <Button Classes="ui-seg-btn" Classes.active="{Binding InteractiveLab.IsEcho512}" Content="512 B" Command="{Binding InteractiveLab.SetEchoPresetCommand}" CommandParameter="512" />
+                                <Button Classes="ui-seg-btn" Classes.active="{Binding InteractiveLab.IsEcho4096}" Content="4 KB" Command="{Binding InteractiveLab.SetEchoPresetCommand}" CommandParameter="4096" />
+                                <Button Classes="ui-seg-btn" Classes.active="{Binding InteractiveLab.IsEcho16384}" Content="16 KB" Command="{Binding InteractiveLab.SetEchoPresetCommand}" CommandParameter="16384" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Classes="ui-btn-primary" Command="{Binding InteractiveLab.SendPingFixedCommand}">
+                            <TextBlock Text="Ping 16 B" />
+                        </Button>
+                        <Button Classes="ui-btn-secondary" Command="{Binding InteractiveLab.SendEchoPayloadCommand}">
+                            <TextBlock Text="Echo Payload" />
+                        </Button>
+                    </StackPanel>
+
+                    <Border Classes="ui-well">
+                        <TextBlock Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.AccentText}" Text="{Binding InteractiveLab.EchoResultText}" />
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Server Burst Stream -->
+            <Border Grid.Row="0" Grid.Column="2" Classes="ui-card">
+                <StackPanel Spacing="14">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Classes="CardTitle" Text="Server Burst Stream" />
+                            <TextBlock Classes="CardSubtitle" Text="Measure sustained server-to-client frame streaming throughput." />
+                        </StackPanel>
+                        <Border Grid.Column="1" Classes="ui-badge success" VerticalAlignment="Top" Padding="7,2">
+                            <TextBlock Classes="Mono" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Harness.Success}" Text="STREAM" />
+                        </Border>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,12,*">
+                        <StackPanel Grid.Column="0" Spacing="5">
+                            <TextBlock Classes="FieldLabel" Text="Frame Count" />
+                            <NumericUpDown Minimum="0" Maximum="100000" ShowButtonSpinner="False" Value="{Binding InteractiveLab.BurstFrameCount}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Spacing="5">
+                            <TextBlock Classes="FieldLabel" Text="Payload Bytes" />
+                            <NumericUpDown Minimum="0" Maximum="65536" ShowButtonSpinner="False" Value="{Binding InteractiveLab.BurstPayloadBytes}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Button Classes="ui-btn-primary" HorizontalAlignment="Left" Command="{Binding InteractiveLab.RunBurstStreamCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <PathIcon Data="{DynamicResource Harness.Icon.Play}" Width="14" Height="14" />
+                            <TextBlock Text="Run Burst Stream" />
+                        </StackPanel>
+                    </Button>
+
+                    <Border Classes="ui-well">
+                        <TextBlock Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.Success}" Text="{Binding InteractiveLab.BurstResultText}" />
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Stateful Session & Counter Store -->
+            <Border Grid.Row="2" Grid.Column="0" Classes="ui-card">
+                <StackPanel Spacing="14">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Classes="CardTitle" Text="Stateful Session &amp; Counter Store" />
+                            <TextBlock Classes="CardSubtitle" Text="Authenticate session identity and mutate in-memory atomic counters." />
+                        </StackPanel>
+                        <Border Grid.Column="1" Classes="ui-badge warning" VerticalAlignment="Top" Padding="7,2">
+                            <TextBlock Classes="Mono" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Harness.WarningText}" Text="SESSION" />
+                        </Border>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,10,Auto">
+                        <TextBox Grid.Column="0" PlaceholderText="Client Name" Text="{Binding InteractiveLab.ClientName}" />
+                        <Button Grid.Column="2" Classes="ui-btn-primary" Content="Session Login" Command="{Binding InteractiveLab.LoginSessionCommand}" />
+                    </Grid>
+
+                    <Border Classes="ui-well">
+                        <TextBlock Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.TextSecondary}" Text="{Binding InteractiveLab.SessionStatusText}" />
+                    </Border>
+
+                    <Border Height="1" Background="{DynamicResource Harness.BorderSubtle}" />
+
+                    <Grid ColumnDefinitions="*,10,100,10,Auto,8,Auto">
+                        <TextBox Grid.Column="0" PlaceholderText="State Key" Text="{Binding InteractiveLab.StateKey}" />
+                        <NumericUpDown Grid.Column="2" Minimum="-10000" Maximum="10000" ShowButtonSpinner="False" Value="{Binding InteractiveLab.StateDelta}" />
+                        <Button Grid.Column="4" Classes="ui-btn-secondary" Content="Mutate" Command="{Binding InteractiveLab.MutateStateCommand}" />
+                        <Button Grid.Column="6" Classes="ui-btn-ghost" Content="Query" Command="{Binding InteractiveLab.QueryStateCommand}" />
+                    </Grid>
+
+                    <Border Classes="ui-well">
+                        <TextBlock Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.Warning}" Text="{Binding InteractiveLab.StateResultText}" />
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Group Pub/Sub Fan-out -->
+            <Border Grid.Row="2" Grid.Column="2" Classes="ui-card">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto,8,Auto">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Classes="CardTitle" Text="Group Pub/Sub Fan-out" />
+                            <TextBlock Classes="CardSubtitle" Text="{Binding InteractiveLab.GroupStatusText}" />
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Classes="ui-btn-ghost ui-btn-sm"
+                                IsVisible="{Binding InteractiveLab.HasGroupFeed}"
+                                Command="{Binding InteractiveLab.ClearGroupFeedCommand}">
+                            <TextBlock Text="Clear Feed" />
+                        </Button>
+                        <Border Grid.Column="3" Classes="ui-badge neutral" VerticalAlignment="Top" Padding="7,2">
+                            <TextBlock Classes="Mono" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Harness.TextSecondary}" Text="HUB" />
+                        </Border>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,10,Auto,8,Auto">
+                        <TextBox Grid.Column="0" PlaceholderText="Group Name" Text="{Binding InteractiveLab.GroupName}" />
+                        <Button Grid.Column="2" Classes="ui-btn-secondary" Content="Join" Command="{Binding InteractiveLab.JoinGroupCommand}" />
+                        <Button Grid.Column="4" Classes="ui-btn-ghost" Content="Leave" Command="{Binding InteractiveLab.LeaveGroupCommand}" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,10,Auto">
+                        <TextBox Grid.Column="0" PlaceholderText="Broadcast message payload…" Text="{Binding InteractiveLab.BroadcastMessage}" />
+                        <Button Grid.Column="2" Classes="ui-btn-primary" Command="{Binding InteractiveLab.BroadcastGroupCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <PathIcon Data="{DynamicResource Harness.Icon.Send}" Width="14" Height="14" />
+                                <TextBlock Text="Broadcast" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <Border Classes="ui-well" Height="150">
+                        <Panel>
+                            <StackPanel IsVisible="{Binding !InteractiveLab.HasGroupFeed}"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Spacing="4">
+                                <PathIcon Data="{DynamicResource Harness.Icon.Users}" Width="20" Height="20" Foreground="{DynamicResource Harness.TextMuted}" HorizontalAlignment="Center" />
+                                <TextBlock Text="Join a group to receive fan-out pushes" FontSize="12" Foreground="{DynamicResource Harness.TextMuted}" />
+                            </StackPanel>
+                            <ScrollViewer IsVisible="{Binding InteractiveLab.HasGroupFeed}" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding InteractiveLab.GroupFeed}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="x:String">
+                                            <TextBlock Classes="Mono" FontSize="12" Margin="0,2" Foreground="{DynamicResource Harness.TextPrimary}" Text="{Binding}" TextWrapping="Wrap" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Panel>
+                    </Border>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </StackPanel>
+</UserControl>

@@ -1,0 +1,48 @@
+name: nalix-harness
+
+services:
+  host:
+    image: ghcr.io/${GITHUB_OWNER:-ppn-systems}/nalix-harness-host:${HARNESS_IMAGE_TAG:-latest}
+    container_name: nalix-harness-host
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    labels:
+      com.centurylinklabs.watchtower.scope: "nalix-harness"
+    environment:
+      NALIX_BASE_PATH: /var/lib/nalix-harness/data
+      HARNESS_TCP_PORT: ${HARNESS_TCP_PORT:-57206}
+      HARNESS_WS_PORT: ${HARNESS_WS_PORT:-57207}
+      HARNESS_WS_PATH: ${HARNESS_WS_PATH:-/ws/}
+      HARNESS_MAX_CONNECTIONS: ${HARNESS_MAX_CONNECTIONS:-10000}
+      HARNESS_MAX_CONNECTIONS_PER_IP: ${HARNESS_MAX_CONNECTIONS_PER_IP:-10000}
+      HARNESS_TRUSTED_PROXIES: ${HARNESS_TRUSTED_PROXIES:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      HARNESS_TCP_PROXY_PROTOCOL: ${HARNESS_TCP_PROXY_PROTOCOL:-false}
+      HARNESS_ADMIN_KEY: ${HARNESS_ADMIN_KEY:-harness-admin}
+      HARNESS_OBS_HISTORY_ENABLED: ${HARNESS_OBS_HISTORY_ENABLED:-true}
+      HARNESS_OBS_KEY_PATH: ${HARNESS_OBS_KEY_PATH:-/var/lib/nalix-harness/identity/observability.key}
+      DOTNET_gcServer: "1"
+      DOTNET_GCConcurrent: "1"
+    volumes:
+      - harness_host_identity:/var/lib/nalix-harness/identity
+      - harness_host_data:/var/lib/nalix-harness/data
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+
+  watchtower:
+    image: containrrr/watchtower:1.7.1
+    container_name: nalix-harness-watchtower
+    profiles: ["auto-pull"]
+    restart: unless-stopped
+    command: ["--scope", "nalix-harness", "--cleanup", "--interval", "60"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+volumes:
+  harness_host_identity:
+  harness_host_data:

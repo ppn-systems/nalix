@@ -1,0 +1,97 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Nalix.Harness.Desktop.ViewModels"
+             x:Class="Nalix.Harness.Desktop.Views.Shell.ActivityConsoleView"
+             x:DataType="vm:MainWindowViewModel">
+    <Border Background="{DynamicResource Harness.Surface1}"
+            BorderBrush="{DynamicResource Harness.BorderSubtle}"
+            BorderThickness="0,1,0,0">
+        <StackPanel>
+            <!-- Compact Status Strip (Always Visible) -->
+            <Border Padding="24,6">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <PathIcon Data="{DynamicResource Harness.Icon.Console}"
+                                  Width="14"
+                                  Height="14"
+                                  Foreground="{DynamicResource Harness.TextMuted}" />
+                        <TextBlock Text="ACTIVITY"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Harness.TextSecondary}" />
+                    </StackPanel>
+
+                    <Border Grid.Column="1" Classes="ui-badge neutral" Margin="10,0,12,0" VerticalAlignment="Center" Padding="7,2">
+                        <TextBlock Classes="Mono" FontSize="11" Text="{Binding LogCount}" Foreground="{DynamicResource Harness.TextPrimary}" />
+                    </Border>
+
+                    <TextBlock Grid.Column="2"
+                               Classes="Mono"
+                               FontSize="12"
+                               Text="{Binding LatestLogPreview}"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource Harness.TextSecondary}" />
+
+                    <Button Grid.Column="3"
+                            Classes="ui-btn-ghost ui-btn-sm"
+                            IsVisible="{Binding IsConsoleOpen}"
+                            Command="{Binding ClearLogsCommand}"
+                            Margin="8,0,4,0">
+                        <TextBlock Text="Clear" />
+                    </Button>
+
+                    <Button Grid.Column="4"
+                            Classes="ui-btn-ghost ui-btn-sm"
+                            Command="{Binding ToggleConsoleCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <TextBlock Text="Console" />
+                            <PathIcon Data="{DynamicResource Harness.Icon.ChevronUp}" Width="13" Height="13" IsVisible="{Binding !IsConsoleOpen}" />
+                            <PathIcon Data="{DynamicResource Harness.Icon.ChevronDown}" Width="13" Height="13" IsVisible="{Binding IsConsoleOpen}" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- Expanded Console Log Drawer -->
+            <Border IsVisible="{Binding IsConsoleOpen}"
+                    Height="175"
+                    Background="{DynamicResource Harness.SurfacePage}"
+                    BorderBrush="{DynamicResource Harness.BorderSubtle}"
+                    BorderThickness="0,1,0,0"
+                    Padding="24,8">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding ActivityLogs}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ActivityLogEntry">
+                                <Grid ColumnDefinitions="74,56,*" Margin="0,3">
+                                    <TextBlock Grid.Column="0"
+                                               Classes="Mono"
+                                               FontSize="11.5"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource Harness.TextMuted}"
+                                               Text="{Binding Timestamp}" />
+                                    <Border Grid.Column="1"
+                                            Classes="ui-badge neutral"
+                                            Classes.danger="{Binding IsError}"
+                                            Classes.success="{Binding IsSuccess}"
+                                            HorizontalAlignment="Left"
+                                            Padding="6,1">
+                                        <TextBlock Classes="Mono" FontSize="10.5" FontWeight="SemiBold" Text="{Binding Level}" />
+                                    </Border>
+                                    <TextBlock Grid.Column="2"
+                                               Classes="Mono"
+                                               FontSize="12"
+                                               VerticalAlignment="Center"
+                                               TextWrapping="Wrap"
+                                               Foreground="{DynamicResource Harness.TextPrimary}"
+                                               Text="{Binding Message}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Border>
+        </StackPanel>
+    </Border>
+</UserControl>

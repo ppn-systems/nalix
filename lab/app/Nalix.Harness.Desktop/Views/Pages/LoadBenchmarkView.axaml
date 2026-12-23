@@ -1,0 +1,401 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Nalix.Harness.Desktop.ViewModels"
+             xmlns:controls="using:Nalix.Harness.Desktop.Controls"
+             x:Class="Nalix.Harness.Desktop.Views.Pages.LoadBenchmarkView"
+             x:DataType="vm:MainWindowViewModel">
+    <StackPanel Spacing="18">
+        <!-- n12d Unboxed HealthHeadline Section -->
+        <Grid ColumnDefinitions="Auto,16,*,24,Auto,16,Auto" Margin="0,4,0,4">
+            <!-- 52x52 Solid Semantic Verdict Circle -->
+            <Border Grid.Column="0"
+                    Width="52"
+                    Height="52"
+                    CornerRadius="999"
+                    VerticalAlignment="Center">
+                <Panel>
+                    <Border Width="52" Height="52" CornerRadius="999" IsVisible="{Binding LoadBenchmark.IsHeadlineHealthy}" Background="{DynamicResource Harness.Success}">
+                        <PathIcon Data="{DynamicResource Harness.Icon.Check}" Width="24" Height="24" Foreground="{DynamicResource Harness.SurfacePage}" />
+                    </Border>
+                    <Border Width="52" Height="52" CornerRadius="999" IsVisible="{Binding LoadBenchmark.IsHeadlineRunning}" Background="{DynamicResource Harness.Chart1}">
+                        <PathIcon Data="{DynamicResource Harness.Icon.Activity}" Width="24" Height="24" Foreground="{DynamicResource Harness.SurfacePage}" />
+                    </Border>
+                    <Border Width="52" Height="52" CornerRadius="999" IsVisible="{Binding LoadBenchmark.IsHeadlineDanger}" Background="{DynamicResource Harness.Danger}">
+                        <PathIcon Data="{DynamicResource Harness.Icon.AlertTriangle}" Width="24" Height="24" Foreground="{DynamicResource Harness.SurfacePage}" />
+                    </Border>
+                </Panel>
+            </Border>
+
+            <!-- Verdict Title & Detail -->
+            <StackPanel Grid.Column="2" Spacing="3" VerticalAlignment="Center">
+                <TextBlock Classes="HeroTitle" Text="{Binding LoadBenchmark.HeadlineTitle}" />
+                <TextBlock Classes="HeroDetail" Text="{Binding LoadBenchmark.HeadlineDetail}" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Unboxed 4-Column Key-Value Fact Strip -->
+            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="28" VerticalAlignment="Center">
+                <StackPanel Spacing="2">
+                    <TextBlock Classes="FactLabel" Text="Target" />
+                    <TextBlock Classes="FactValue" Text="{Binding ActiveEndpointDisplay}" />
+                </StackPanel>
+                <StackPanel Spacing="2">
+                    <TextBlock Classes="FactLabel" Text="Wire Mode" />
+                    <TextBlock Classes="FactValue" Text="{Binding ActiveModeSummary}" />
+                </StackPanel>
+                <StackPanel Spacing="2">
+                    <TextBlock Classes="FactLabel" Text="Client IPs" />
+                    <TextBlock Classes="FactValue" Text="{Binding ActiveIpSummary}" />
+                </StackPanel>
+                <StackPanel Spacing="2">
+                    <TextBlock Classes="FactLabel" Text="Round-trip" />
+                    <TextBlock Classes="FactValue" Text="{Binding QuickPingText}" />
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Primary CTA -->
+            <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Classes="ui-btn-primary"
+                        IsVisible="{Binding !LoadBenchmark.IsRunning}"
+                        Command="{Binding LoadBenchmark.StartLoadCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <PathIcon Data="{DynamicResource Harness.Icon.Play}" Width="14" Height="14" />
+                        <TextBlock Text="Start Benchmark" />
+                    </StackPanel>
+                </Button>
+                <Button Classes="ui-btn-danger"
+                        IsVisible="{Binding LoadBenchmark.IsRunning}"
+                        Command="{Binding LoadBenchmark.StopLoadCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <PathIcon Data="{DynamicResource Harness.Icon.Stop}" Width="13" Height="13" />
+                        <TextBlock Text="Stop" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Context-Aware Workload Configuration Card -->
+        <Border Classes="ui-card">
+            <StackPanel>
+                <Grid ColumnDefinitions="2.2*,16,Auto,16,0.9*,16,1.3*,16,0.9*">
+                    <StackPanel Grid.Column="0" Spacing="6">
+                        <TextBlock Classes="FieldLabel" Text="Workload Scenario" />
+                        <ComboBox HorizontalAlignment="Stretch"
+                                  ItemsSource="{Binding LoadBenchmark.Scenarios}"
+                                  SelectedIndex="{Binding LoadBenchmark.SelectedScenarioIndex}" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Spacing="6">
+                        <TextBlock Classes="FieldLabel" Text="Transport &amp; Wire Security" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border Classes="ui-segmented">
+                                <StackPanel Orientation="Horizontal" Spacing="2">
+                                    <Button Classes="ui-seg-btn" Classes.active="{Binding IsTcpTransport}" Content="TCP" Command="{Binding SetTransportCommand}" CommandParameter="0" />
+                                    <Button Classes="ui-seg-btn" Classes.active="{Binding IsWebSocketTransport}" Content="WS" Command="{Binding SetTransportCommand}" CommandParameter="1" />
+                                </StackPanel>
+                            </Border>
+                            <Border Classes="ui-segmented">
+                                <StackPanel Orientation="Horizontal" Spacing="2">
+                                    <Button Classes="ui-seg-btn" Classes.active="{Binding IsPlainSecurity}" Content="Plain" Command="{Binding SetSecurityCommand}" CommandParameter="0" />
+                                    <Button Classes="ui-seg-btn" Classes.active="{Binding IsAeadSecurity}" Content="AEAD" Command="{Binding SetSecurityCommand}" CommandParameter="1" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="4" Spacing="6">
+                        <TextBlock Classes="FieldLabel" Text="Clients" />
+                        <NumericUpDown Minimum="1" Maximum="256" ShowButtonSpinner="False" Value="{Binding LoadBenchmark.Concurrency}" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="6" Spacing="6">
+                        <TextBlock Classes="FieldLabel" Text="Warmup / Measure (s)" />
+                        <Grid ColumnDefinitions="*,8,*">
+                            <NumericUpDown Grid.Column="0" Minimum="0" Maximum="30" ShowButtonSpinner="False" Value="{Binding LoadBenchmark.WarmupSeconds}" />
+                            <NumericUpDown Grid.Column="2" Minimum="1" Maximum="300" ShowButtonSpinner="False" Value="{Binding LoadBenchmark.DurationSeconds}" />
+                        </Grid>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="8" Spacing="6" IsEnabled="{Binding LoadBenchmark.IsBurstScenario}">
+                        <TextBlock Classes="FieldLabel" Text="Burst Frames" />
+                        <NumericUpDown Minimum="1" Maximum="10000" ShowButtonSpinner="False" Value="{Binding LoadBenchmark.BurstFrameCount}" />
+                    </StackPanel>
+                </Grid>
+
+                <Border Height="1" Background="{DynamicResource Harness.BorderSubtle}" Margin="0,16" />
+
+                <Grid ColumnDefinitions="Auto,12,104,12,Auto,*,Auto">
+                    <TextBlock Grid.Column="0" Classes="FieldLabel" Text="Payload (B)" VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Column="2"
+                                   Minimum="0"
+                                   Maximum="65536"
+                                   ShowButtonSpinner="False"
+                                   IsEnabled="{Binding LoadBenchmark.IsVariablePayloadScenario}"
+                                   Value="{Binding LoadBenchmark.PayloadBytes}" />
+
+                    <Border Grid.Column="4" Classes="ui-segmented" VerticalAlignment="Center" IsEnabled="{Binding LoadBenchmark.IsVariablePayloadScenario}">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <Button Classes="ui-seg-btn" Classes.active="{Binding LoadBenchmark.IsPayload16}" Content="16 B" Command="{Binding LoadBenchmark.SetPayloadPresetCommand}" CommandParameter="16" />
+                            <Button Classes="ui-seg-btn" Classes.active="{Binding LoadBenchmark.IsPayload256}" Content="256 B" Command="{Binding LoadBenchmark.SetPayloadPresetCommand}" CommandParameter="256" />
+                            <Button Classes="ui-seg-btn" Classes.active="{Binding LoadBenchmark.IsPayload1024}" Content="1 KB" Command="{Binding LoadBenchmark.SetPayloadPresetCommand}" CommandParameter="1024" />
+                            <Button Classes="ui-seg-btn" Classes.active="{Binding LoadBenchmark.IsPayload4096}" Content="4 KB" Command="{Binding LoadBenchmark.SetPayloadPresetCommand}" CommandParameter="4096" />
+                            <Button Classes="ui-seg-btn" Classes.active="{Binding LoadBenchmark.IsPayload16384}" Content="16 KB" Command="{Binding LoadBenchmark.SetPayloadPresetCommand}" CommandParameter="16384" />
+                            <Button Classes="ui-seg-btn" Classes.active="{Binding LoadBenchmark.IsPayload65536}" Content="64 KB" Command="{Binding LoadBenchmark.SetPayloadPresetCommand}" CommandParameter="65536" />
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                        <ComboBox Width="170" ItemsSource="{Binding IpSimulationModes}" SelectedIndex="{Binding SelectedIpModeIndex}" />
+                        <CheckBox Content="Proxy v2" IsVisible="{Binding IsTcpTransport}" IsChecked="{Binding TcpProxyProtocolEnabled}" VerticalAlignment="Center" />
+                        <ProgressBar Width="150" Height="6" Minimum="0" Maximum="100" Value="{Binding LoadBenchmark.ProgressPercent}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- n12d UiStatGroup KPI Strip -->
+        <Border Classes="ui-stat-group">
+            <Grid ColumnDefinitions="*,*,*,*,*,*,*">
+                <Border Grid.Column="0" Classes="ui-stat">
+                    <StackPanel Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Border Width="7" Height="7" CornerRadius="999" Background="{DynamicResource Harness.Chart1}" VerticalAlignment="Center" />
+                            <TextBlock Classes="StatLabel" Text="Live RPS" />
+                        </StackPanel>
+                        <TextBlock Classes="StatValue" Text="{Binding LoadBenchmark.LiveRpsText}" />
+                        <TextBlock Classes="StatSub" Text="req/s current" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="1" Classes="ui-stat">
+                    <StackPanel Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Border Width="7" Height="7" CornerRadius="999" Background="{DynamicResource Harness.Success}" VerticalAlignment="Center" />
+                            <TextBlock Classes="StatLabel" Text="Average RPS" />
+                        </StackPanel>
+                        <TextBlock Classes="StatValue" Text="{Binding LoadBenchmark.AvgRpsText}" />
+                        <TextBlock Classes="StatSub" Text="req/s sustained" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Classes="ui-stat">
+                    <StackPanel Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Border Width="7" Height="7" CornerRadius="999" Background="{DynamicResource Harness.Chart3}" VerticalAlignment="Center" />
+                            <TextBlock Classes="StatLabel" Text="Throughput" />
+                        </StackPanel>
+                        <TextBlock Classes="StatValue" FontSize="19" Text="{Binding LoadBenchmark.MbpsText}" />
+                        <TextBlock Classes="StatSub" Text="wire payload" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="3" Classes="ui-stat">
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="StatLabel" Text="Latency p50" />
+                        <TextBlock Classes="StatValue" FontSize="19" Text="{Binding LoadBenchmark.P50Text}" />
+                        <TextBlock Classes="StatSub" Text="median RTT" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="4" Classes="ui-stat">
+                    <StackPanel Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Border Width="7" Height="7" CornerRadius="999" Background="{DynamicResource Harness.Chart2}" VerticalAlignment="Center" />
+                            <TextBlock Classes="StatLabel" Text="Latency p95" />
+                        </StackPanel>
+                        <TextBlock Classes="StatValue" FontSize="19" Text="{Binding LoadBenchmark.P95Text}" />
+                        <TextBlock Classes="StatSub" Text="95th percentile" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="5" Classes="ui-stat">
+                    <StackPanel Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Border Width="7" Height="7" CornerRadius="999" Background="{DynamicResource Harness.Danger}" VerticalAlignment="Center" />
+                            <TextBlock Classes="StatLabel" Text="Latency p99" />
+                        </StackPanel>
+                        <TextBlock Classes="StatValue" FontSize="19" Text="{Binding LoadBenchmark.P99Text}" />
+                        <TextBlock Classes="StatSub" Text="{Binding LoadBenchmark.MaxLatencyText, StringFormat='{}max {0}'}" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="6" Classes="ui-stat last">
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="StatLabel" Text="Operations" />
+                        <TextBlock Classes="StatValue" FontSize="19" Text="{Binding LoadBenchmark.TotalOpsText}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Border Classes="ui-badge success" IsVisible="{Binding !LoadBenchmark.HasLiveErrors}" Padding="6,1">
+                                <TextBlock Classes="Mono" FontSize="11" FontWeight="SemiBold" Text="0 errors" Foreground="{DynamicResource Harness.Success}" />
+                            </Border>
+                            <Border Classes="ui-badge danger" IsVisible="{Binding LoadBenchmark.HasLiveErrors}" Padding="6,1">
+                                <TextBlock Classes="Mono" FontSize="11" FontWeight="SemiBold" Text="{Binding LoadBenchmark.ErrorsText, StringFormat='{}{0} errors'}" Foreground="{DynamicResource Harness.Danger}" />
+                            </Border>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- n12d Signature Stacked Synchronized MetricLanes Card -->
+        <Border Classes="ui-card" Padding="24,18,24,14">
+            <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Border Width="8" Height="8" CornerRadius="999" IsVisible="{Binding LoadBenchmark.IsRunning}" Background="{DynamicResource Harness.Success}" />
+                        <Border Width="8" Height="8" CornerRadius="999" IsVisible="{Binding !LoadBenchmark.IsRunning}" Background="{DynamicResource Harness.TextMuted}" />
+                        <TextBlock FontSize="13" Foreground="{DynamicResource Harness.TextSecondary}" Text="{Binding LoadBenchmark.SampleCountText}" />
+                    </StackPanel>
+
+                    <Border Grid.Column="1" Classes="ui-segmented">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <Button Classes="ui-seg-btn" Classes.active="{Binding LoadBenchmark.IsWindow30s}" Content="30s" Command="{Binding LoadBenchmark.SetChartWindowCommand}" CommandParameter="120" />
+                            <Button Classes="ui-seg-btn" Classes.active="{Binding LoadBenchmark.IsWindow60s}" Content="60s" Command="{Binding LoadBenchmark.SetChartWindowCommand}" CommandParameter="240" />
+                            <Button Classes="ui-seg-btn" Classes.active="{Binding LoadBenchmark.IsWindowAll}" Content="All" Command="{Binding LoadBenchmark.SetChartWindowCommand}" CommandParameter="0" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <controls:MetricLanesControl
+                    RpsValues="{Binding LoadBenchmark.RpsHistory}"
+                    P95Values="{Binding LoadBenchmark.LatencyP95History}"
+                    P50Values="{Binding LoadBenchmark.LatencyP50History}"
+                    MbpsValues="{Binding LoadBenchmark.ThroughputMbpsHistory}"
+                    LiveRpsText="{Binding LoadBenchmark.LiveRpsText}"
+                    AvgRpsText="{Binding LoadBenchmark.AvgRpsText}"
+                    P95Text="{Binding LoadBenchmark.P95Text}"
+                    P50Text="{Binding LoadBenchmark.P50Text}"
+                    P99Text="{Binding LoadBenchmark.P99Text}"
+                    MbpsText="{Binding LoadBenchmark.MbpsText}"
+                    TotalOpsText="{Binding LoadBenchmark.TotalOpsText}"
+                    ErrorsText="{Binding LoadBenchmark.ErrorsText}"
+                    WindowStartText="{Binding LoadBenchmark.WindowStartText}"
+                    WindowEndText="{Binding LoadBenchmark.WindowEndText}"
+                    Chart1Brush="{DynamicResource Harness.Chart1}"
+                    Chart2Brush="{DynamicResource Harness.Chart2}"
+                    Chart3Brush="{DynamicResource Harness.Chart3}"
+                    HairlineBrush="{DynamicResource Harness.BorderSubtle}"
+                    AxisBorderBrush="{DynamicResource Harness.BorderStrong}"
+                    TextPrimaryBrush="{DynamicResource Harness.TextPrimary}"
+                    TextSecondaryBrush="{DynamicResource Harness.TextSecondary}"
+                    TextMutedBrush="{DynamicResource Harness.TextMuted}"
+                    EmptyWellBrush="{DynamicResource Harness.Surface2}" />
+            </StackPanel>
+        </Border>
+
+        <!-- Completed Runs Table Card (n12d UiTable) -->
+        <Border Classes="ui-card" Padding="0" ClipToBounds="True">
+            <StackPanel>
+                <Grid ColumnDefinitions="*,Auto,Auto" Margin="24,20,24,14">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <TextBlock Classes="CardTitle" Text="Completed Benchmark Runs" />
+                        <Border Classes="ui-badge neutral" Padding="8,2">
+                            <TextBlock Classes="Mono" FontSize="11.5" FontWeight="SemiBold" Text="{Binding LoadBenchmark.CompletedRunsCount}" Foreground="{DynamicResource Harness.TextPrimary}" />
+                        </Border>
+                    </StackPanel>
+
+                    <Button Grid.Column="1"
+                            Classes="ui-btn-secondary ui-btn-sm"
+                            IsEnabled="{Binding LoadBenchmark.HasCompletedRuns}"
+                            Margin="0,0,8,0"
+                            Click="OnCopyMarkdownClicked">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <PathIcon Data="{DynamicResource Harness.Icon.Copy}" Width="13" Height="13" />
+                            <TextBlock Text="Copy Markdown" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Grid.Column="2"
+                            Classes="ui-btn-ghost ui-btn-sm"
+                            IsEnabled="{Binding LoadBenchmark.HasCompletedRuns}"
+                            Command="{Binding LoadBenchmark.ClearHistoryCommand}">
+                        <TextBlock Text="Clear" />
+                    </Button>
+                </Grid>
+
+                <!-- Sticky Header Bar -->
+                <Border Background="{DynamicResource Harness.Surface2}"
+                        BorderBrush="{DynamicResource Harness.BorderSubtle}"
+                        BorderThickness="0,1,0,1"
+                        Padding="24,9">
+                    <Grid ColumnDefinitions="76,1.6*,116,118,80,100,108,88,88,88,68,36">
+                        <TextBlock Grid.Column="0" Classes="FieldLabel" FontSize="12" Text="Time" />
+                        <TextBlock Grid.Column="1" Classes="FieldLabel" FontSize="12" Text="Scenario" />
+                        <TextBlock Grid.Column="2" Classes="FieldLabel" FontSize="12" Text="Transport" />
+                        <TextBlock Grid.Column="3" Classes="FieldLabel" FontSize="12" Text="Clients / IPs" />
+                        <TextBlock Grid.Column="4" Classes="FieldLabel" FontSize="12" Text="Payload" HorizontalAlignment="Right" />
+                        <TextBlock Grid.Column="5" Classes="FieldLabel" FontSize="12" Text="Avg RPS" HorizontalAlignment="Right" />
+                        <TextBlock Grid.Column="6" Classes="FieldLabel" FontSize="12" Text="Throughput" HorizontalAlignment="Right" />
+                        <TextBlock Grid.Column="7" Classes="FieldLabel" FontSize="12" Text="p50" HorizontalAlignment="Right" />
+                        <TextBlock Grid.Column="8" Classes="FieldLabel" FontSize="12" Text="p95" HorizontalAlignment="Right" />
+                        <TextBlock Grid.Column="9" Classes="FieldLabel" FontSize="12" Text="p99" HorizontalAlignment="Right" />
+                        <TextBlock Grid.Column="10" Classes="FieldLabel" FontSize="12" Text="Errors" HorizontalAlignment="Right" />
+                        <TextBlock Grid.Column="11" Classes="FieldLabel" FontSize="12" Text="" />
+                    </Grid>
+                </Border>
+
+                <!-- Empty State -->
+                <StackPanel IsVisible="{Binding !LoadBenchmark.HasCompletedRuns}"
+                            Spacing="6"
+                            HorizontalAlignment="Center"
+                            Margin="0,30">
+                    <PathIcon Data="{DynamicResource Harness.Icon.Gauge}"
+                              Width="26"
+                              Height="26"
+                              Foreground="{DynamicResource Harness.TextMuted}"
+                              HorizontalAlignment="Center" />
+                    <TextBlock Text="No benchmark runs recorded yet"
+                               FontSize="14"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource Harness.TextPrimary}"
+                               HorizontalAlignment="Center" />
+                    <TextBlock Text="Configure a scenario above and press Start Benchmark to capture live RPS and latency percentiles."
+                               FontSize="12.5"
+                               Foreground="{DynamicResource Harness.TextSecondary}"
+                               HorizontalAlignment="Center" />
+                </StackPanel>
+
+                <!-- Rows -->
+                <ScrollViewer IsVisible="{Binding LoadBenchmark.HasCompletedRuns}" MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding LoadBenchmark.CompletedRuns}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:LoadRunSummaryItem">
+                                <Border Classes="ui-table-row">
+                                    <Grid ColumnDefinitions="76,1.6*,116,118,80,100,108,88,88,88,68,36">
+                                        <TextBlock Grid.Column="0" Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.TextMuted}" VerticalAlignment="Center" Text="{Binding Timestamp}" />
+                                        <TextBlock Grid.Column="1" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{Binding Scenario}" />
+                                        <TextBlock Grid.Column="2" Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.TextSecondary}" VerticalAlignment="Center" Text="{Binding Mode}" />
+                                        <TextBlock Grid.Column="3" Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.TextSecondary}" VerticalAlignment="Center" Text="{Binding ClientsAndIps}" />
+                                        <TextBlock Grid.Column="4" Classes="Mono" FontSize="12.5" HorizontalAlignment="Right" VerticalAlignment="Center" Text="{Binding PayloadDisplay}" />
+                                        <TextBlock Grid.Column="5" Classes="Mono" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Harness.Success}" HorizontalAlignment="Right" VerticalAlignment="Center" Text="{Binding AvgRps}" />
+                                        <TextBlock Grid.Column="6" Classes="Mono" FontSize="12.5" HorizontalAlignment="Right" VerticalAlignment="Center" Text="{Binding ThroughputMbps}" />
+                                        <TextBlock Grid.Column="7" Classes="Mono" FontSize="12.5" HorizontalAlignment="Right" VerticalAlignment="Center" Text="{Binding P50}" />
+                                        <TextBlock Grid.Column="8" Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.Chart2}" HorizontalAlignment="Right" VerticalAlignment="Center" Text="{Binding P95}" />
+                                        <TextBlock Grid.Column="9" Classes="Mono" FontSize="12.5" Foreground="{DynamicResource Harness.Danger}" HorizontalAlignment="Right" VerticalAlignment="Center" Text="{Binding P99}" />
+                                        <Panel Grid.Column="10" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Border Classes="ui-badge success" IsVisible="{Binding !HasErrors}" Padding="7,2">
+                                                <TextBlock Classes="Mono" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Harness.Success}" Text="0" />
+                                            </Border>
+                                            <Border Classes="ui-badge danger" IsVisible="{Binding HasErrors}" Padding="7,2">
+                                                <TextBlock Classes="Mono" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Harness.Danger}" Text="{Binding Errors}" />
+                                            </Border>
+                                        </Panel>
+                                        <Button Grid.Column="11"
+                                                Classes="ui-icon-btn"
+                                                Width="28"
+                                                Height="28"
+                                                HorizontalAlignment="Right"
+                                                VerticalAlignment="Center"
+                                                ToolTip.Tip="Remove run"
+                                                Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).LoadBenchmark.RemoveRunCommand}"
+                                                CommandParameter="{Binding}">
+                                            <PathIcon Data="{DynamicResource Harness.Icon.Trash}" Width="13" Height="13" Foreground="{DynamicResource Harness.TextMuted}" />
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>
