@@ -104,8 +104,11 @@ public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
 
 public static class RequestUsage
 {
-    public static void Call(IClientConnection client, DemoPacket packet, bool flag)
+    private static readonly RequestOptions s_options = RequestOptions.Default;
+
+    public static void Call(IClientConnection client, DemoPacket packet, bool flag, RequestOptions parameter)
     {
+        RequestOptions local = RequestOptions.Default;
         _ = client.{{method}}<DemoPacket>({{arguments}});
     }
 }
@@ -133,6 +136,28 @@ public static class RequestUsage
     public async Task Analyze_InfiniteTimeoutWithRejectionRetry_ReportsNoDiagnostic(string method, string options)
     {
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(RetrySource(method, "packet, " + options));
+    }
+
+    [Theory]
+    [InlineData("RequestAsync", "parameter")]
+    [InlineData("RequestAsync", "s_options")]
+    [InlineData("RequestAsync", "local")]
+    [InlineData("TryRequestAsync", "parameter")]
+    [InlineData("TryRequestAsync", "s_options")]
+    [InlineData("TryRequestAsync", "local")]
+    public async Task Analyze_InfiniteTimeoutWithRetryOnUnreadableOptions_ReportsNoDiagnostic(string method, string options)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(RetrySource(method, $"packet, {options}.WithTimeout(0).WithRetry(2)"));
+    }
+
+    [Theory]
+    [InlineData("RequestAsync", "parameter.WithRetryOnRejection(false).WithTimeout(0).WithRetry(2)")]
+    [InlineData("RequestAsync", "local.WithTimeout(0).WithRetry(2).WithRetryOnRejection(false)")]
+    [InlineData("TryRequestAsync", "s_options.WithRetryOnRejection(false).WithTimeout(0).WithRetry(2)")]
+    [InlineData("TryRequestAsync", "parameter.WithTimeout(0).WithRetry(2).WithRetryOnRejection(false)")]
+    public async Task Analyze_UnreadableOptionsWithRejectionRetryDisabled_ReportsNalix057(string method, string options)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(RetrySource(method, "packet, " + options), "NALIX057");
     }
 
     [Theory]

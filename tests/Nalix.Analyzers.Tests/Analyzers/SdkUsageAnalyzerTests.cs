@@ -107,6 +107,20 @@ public static class Usage
     }
 
     [Theory]
+    [InlineData("RequestAsync")]
+    [InlineData("TryRequestAsync")]
+    public async Task Analyze_RetryOnUnreadableOptions_ReportsNalix115(string method)
+    {
+        string body = $"""
+        RequestOptions options = RequestOptions.Default;
+        _ = await client.{method}<PingPacket>(ping, options.WithTimeout(0).WithRetry(2));
+""";
+
+        // NALIX057 stays silent: the options may already retry on rejection.
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync([Source(body), PolicyTestSources.Stubs], "NALIX115");
+    }
+
+    [Theory]
     [InlineData("_ = await client.TryRequestAsync<ReadPacket>(read, RequestOptions.Default.WithRetry(2));")]
     [InlineData("_ = await client.TryRequestAsync<PingPacket>(ping, RequestOptions.Default.WithRetry(0));")]
     [InlineData("_ = await client.TryRequestAsync<PingPacket>(ping);")]

@@ -271,7 +271,7 @@ namespace Nalix.SDK.Transport.Extensions
             RequestOptions? options = null,
             Func<TResponse, bool>? predicate = null,
             CancellationToken ct = default)
-            where TResponse : class, IPacket => default;
+            where TResponse : class, IPacket, IPacketStaticOpcode => default;
     }
 }
 

@@ -193,6 +193,9 @@ internal static class RequestOptionsRules
             {
                 timeoutMs = 5000;
                 retryCount = 0;
+
+                // An instance that cannot be read may already have RetryOnRejection set.
+                retriesOnRejection = invocation.Instance is not null;
             }
 
             if (invocation.TargetMethod.Name == "WithTimeout"
