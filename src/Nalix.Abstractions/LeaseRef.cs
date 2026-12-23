@@ -27,6 +27,7 @@ namespace Nalix.Abstractions;
 /// </remarks>
 public readonly ref struct LeaseRef
 {
+    [Borrowed]
     private readonly IBufferLease? _lease;
     private readonly int _generation;
 
@@ -35,7 +36,7 @@ public readonly ref struct LeaseRef
     /// </summary>
     /// <param name="lease">The lease to view. The caller keeps ownership.</param>
     /// <exception cref="ArgumentNullException"><paramref name="lease"/> is <see langword="null"/>.</exception>
-    public LeaseRef(IBufferLease lease)
+    public LeaseRef([Borrowed] IBufferLease lease)
     {
         ArgumentNullException.ThrowIfNull(lease);
 

@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using Nalix.Abstractions;
 using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
@@ -95,7 +96,7 @@ internal static class ConnectionEventDispatch
     /// Applies the overflow policy to a frame refused by <see cref="ConnectionBacking.TryReservePendingPacket"/>. The
     /// caller still owns <paramref name="frame"/>.
     /// </summary>
-    public static void RejectOverflow(ConnectionBacking backing, IConnection connection, BufferLease frame, NetworkOverflowPolicy policy)
+    public static void RejectOverflow(ConnectionBacking backing, IConnection connection, [Borrowed] BufferLease frame, NetworkOverflowPolicy policy)
     {
         if (policy == NetworkOverflowPolicy.Disconnect)
         {

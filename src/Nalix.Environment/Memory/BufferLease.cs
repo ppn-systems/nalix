@@ -228,6 +228,7 @@ public sealed class BufferLease : IBufferLease, IPoolable, IPoolRentable
     private int _isRented;
 
     /// <summary>Incremented on every final release; never reset, so stale holders can be detected.</summary>
+    [SkipClean] // Must survive reuse: stale holders are detected by it.
     private int _generation;
 
     #endregion Fields

@@ -14,10 +14,10 @@ Covers `analyzers/Nalix.Analyzers`, `analyzers/Nalix.Analyzers.CodeFixes`, and `
 
 - **`netstandard2.0` & Zero Runtime References:** Reference Roslyn NuGet packages only — never add a `ProjectReference` to any `src/Nalix.*` assembly. Match Nalix types strictly by metadata name string.
 - **Zero-Allocation IDE Hot Path:** Analyzers and generator syntax transforms execute on every keystroke in Visual Studio, VS Code, and Rider. Avoid `new List<T>()` churn, LINQ, and string allocations in callbacks; check `CancellationToken` early.
-- **The 4-Project Analyzer Blind Spot (`src/Directory.Build.props:75`):**
-  - `Nalix.Analyzers` and `Nalix.Analyzers.CodeFixes` are **skipped** when building `Nalix.Abstractions`, `Nalix.Environment`, `Nalix.Framework`, and `Nalix.Network` (until the hits listed in issue #1099 are fixed; some are `error`s, so attaching today breaks the build) — and also skipped in CI `test` shards (`DisableNalixAnalyzers=true`).
-  - By contrast, `Nalix.Analyzers.Generators` runs on **every** project except `Nalix.Abstractions` and the analyzer projects themselves.
-  - Consequence: a clean `src/Nalix.sln` build **never** proves an analyzer rule passed on `Abstractions`, `Environment`, `Framework`, or `Network`!
+- **Where the analyzers run (`src/Directory.Build.props`):**
+  - `Nalix.Analyzers` and `Nalix.Analyzers.CodeFixes` run on every `src/` project, `Nalix.Abstractions`, `Nalix.Environment`, `Nalix.Framework`, and `Nalix.Network` included. They are skipped in CI `test` shards (`DisableNalixAnalyzers=true`) and when `PublishAot=true`.
+  - `Nalix.Analyzers.Generators` runs on every project except `Nalix.Abstractions` and the analyzer projects themselves.
+  - Silence a hit only with a `#pragma warning disable` / `restore` around the smallest possible lines, with the reason.
 
 ## Non-negotiables — `Nalix.Analyzers`
 

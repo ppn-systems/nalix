@@ -146,7 +146,9 @@ internal static class NetworkBanStore
             List<(NetworkBanRecord Record, byte[] AddrBytes)> validRecords = new(recordCount);
             foreach (NetworkBanRecord record in records)
             {
+#pragma warning disable NALIX072 // Persisting the ban list to disk, not per frame.
                 if (IPAddress.TryParse(record.Endpoint.Address, out IPAddress? ip))
+#pragma warning restore NALIX072
                 {
                     validRecords.Add((record, ip.GetAddressBytes()));
                 }

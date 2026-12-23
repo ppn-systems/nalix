@@ -822,4 +822,40 @@ public sealed partial class ConfigurationManagerTests : IDisposable
         File.WriteAllText(filePath, content.ReplaceLineEndings(System.Environment.NewLine));
         return filePath;
     }
+
+    [Fact]
+    public void Get_WhenCreatingTheDirectoryFailsFatally_LetsTheExceptionThrough()
+    {
+        OutOfMemoryException fatal = new("simulated");
+
+        Exception? thrown = this.GetWithFailingDirectoryCreation(fatal);
+
+        Assert.Same(fatal, thrown);
+    }
+
+    [Fact]
+    public void Get_WhenCreatingTheDirectoryFailsNonFatally_WrapsInInvalidOperationException()
+    {
+        NotSupportedException failure = new("simulated");
+
+        Exception? thrown = this.GetWithFailingDirectoryCreation(failure);
+
+        InvalidOperationException wrapper = Assert.IsType<InvalidOperationException>(thrown);
+        Assert.Same(failure, wrapper.InnerException);
+    }
+
+    private Exception? GetWithFailingDirectoryCreation(Exception exception)
+    {
+        string directory = Path.Combine(_testDirectory, "missing");
+        ConfigurationManager manager = new();
+        _managers.Add(manager);
+        // The file watcher needs the directory; removing it afterwards makes the manager create it again.
+        _ = Directory.CreateDirectory(directory);
+        manager.SetConfigFilePath(Path.Combine(directory, "app.ini"), autoReload: false);
+        Directory.Delete(directory);
+
+        using IDisposable subscription = DiagnosticsEvents.Source.Subscribe(new ThrowingDirectoryObserver(directory, exception));
+
+        return Record.Exception(() => manager.Get<DefaultedSampleConfig>());
+    }
 }

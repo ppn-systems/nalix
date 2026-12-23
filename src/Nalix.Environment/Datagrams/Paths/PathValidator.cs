@@ -3,6 +3,7 @@
 
 using System.Net;
 using System;
+using System.Security.Cryptography;
 using Nalix.Environment.Datagrams.Wire;
 using Nalix.Environment.Random;
 
@@ -97,7 +98,7 @@ internal sealed class PathValidator
     /// <returns><see langword="true"/> when the response validated the candidate, which is now active.</returns>
     public bool OnResponse(ReadOnlySpan<byte> data)
     {
-        if (_candidate is null || !data.SequenceEqual(_challenge))
+        if (_candidate is null || !CryptographicOperations.FixedTimeEquals(data, _challenge))
         {
             return false;
         }

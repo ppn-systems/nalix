@@ -198,7 +198,9 @@ public sealed partial class ConnectionGuard
 
             this.CORRECT_GLOBAL_COUNTER_DRIFT();
         }
+#pragma warning disable NALIX073 // Keep the cleanup job alive: without it the guard's maps grow without bound.
         catch (Exception ex) when (ex is not ObjectDisposedException)
+#pragma warning restore NALIX073
         {
             if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
             {

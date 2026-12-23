@@ -235,6 +235,141 @@ public sealed class ConnectionBackpressureTests
         _ = processor.Rejected.Should().ContainSingle().Which.Should().Equal(3, 2, 1);
     }
 
+    [Fact]
+    public async Task OnFrameReceived_WhenTheCallbackQueueRefusesTheFrame_LeavesItToTheCaller()
+    {
+        EnsureRegistered();
+        (Socket client, Socket server, Socket listener) = await ConnectPairAsync();
+        using (listener)
+        using (client)
+        using (server)
+        using (Connection connection = new(server, s_extractor))
+        using (BlockingProcessor processor = new())
+        {
+            connection.MessageProcessing += processor.ProcessFrame;
+
+            await AssertReleasesOfRefusedFrameAsync(processor, 0, connection.OnFrameReceived);
+        }
+    }
+
+    [Fact]
+    public async Task InjectIncoming_WhenTheCallbackQueueRefusesTheFrame_ReleasesItOnce()
+    {
+        EnsureRegistered();
+        (Socket client, Socket server, Socket listener) = await ConnectPairAsync();
+        using (listener)
+        using (client)
+        using (server)
+        using (Connection connection = new(server, s_extractor))
+        using (BlockingProcessor processor = new())
+        {
+            connection.MessageProcessing += processor.ProcessFrame;
+            long dropped = TransportAsyncCallback.GetStatistics().Dropped;
+
+            await AssertReleasesOfRefusedFrameAsync(processor, 1, lease =>
+            {
+                connection.InjectIncoming(lease);
+                return TransportAsyncCallback.GetStatistics().Dropped == dropped;
+            });
+        }
+    }
+
+    [Fact]
+    public async Task OnEngineMessage_WhenTheCallbackQueueRefusesTheFrame_ReleasesItOnce()
+    {
+        EnsureRegistered();
+        using ConnectionHub hub = new();
+        using DatagramListener listener = new(0, Substitute.For<IProtocol>(), hub, Substitute.For<IDatagramProtectionFactory>());
+        using DatagramConnection connection = NewDatagramConnection(listener);
+        using BlockingProcessor processor = new();
+        connection.MessageProcessing += processor.ProcessFrame;
+
+        await AssertReleasesOfRefusedFrameAsync(processor, 1, lease =>
+        {
+            connection.OnEngineMessage(lease);
+            return connection.PacketsDropped == 0;
+        });
+    }
+
+    [Fact]
+    public async Task TriggerProcessEvent_WhenTheCallbackQueueRefusesTheFrame_ReleasesItOnce()
+    {
+        EnsureRegistered();
+        using WebSocket socket = WebSocket.CreateFromStream(Stream.Null, isServer: true, subProtocol: null, keepAliveInterval: TimeSpan.Zero);
+        using WebSocketConnection connection = new(socket, s_extractor, new IPEndPoint(IPAddress.Loopback, 0));
+        using BlockingProcessor processor = new();
+        connection.MessageProcessing += processor.ProcessFrame;
+
+        await AssertReleasesOfRefusedFrameAsync(processor, 1, lease =>
+        {
+            connection.TriggerProcessEvent(lease);
+            return connection.PacketsDropped == 0;
+        });
+    }
+
+    /// <summary>
+    /// Delivers frames until the per-address budget of the callback queue refuses one, then checks that the
+    /// connection released that frame exactly <paramref name="releases"/> times.
+    /// </summary>
+    private static async Task AssertReleasesOfRefusedFrameAsync(BlockingProcessor processor, int releases, Func<BufferLease, bool> deliver)
+    {
+        NetworkCallbackOptions options = ConfigurationManager.Instance.Get<NetworkCallbackOptions>();
+        await WaitForIdleDispatcherAsync();
+
+        int previousPerIp = options.MaxPendingPerIp;
+        int previousPerConnection = options.MaxPerConnectionPendingPackets;
+        options.MaxPendingPerIp = 1;
+        options.MaxPerConnectionPendingPackets = 1024;
+
+        try
+        {
+            BufferLease? refused = null;
+            List<BufferLease> accepted = [];
+            int generation = 0;
+            for (int i = 0; i < 1000 && refused is null; i++)
+            {
+                BufferLease lease = BufferLease.CopyFrom(BitConverter.GetBytes(i));
+                generation = lease.Generation;
+
+                // Two extra references keep the lease out of the pool, so a second release cannot go unnoticed.
+                lease.Retain();
+                lease.Retain();
+
+                if (deliver(lease))
+                {
+                    accepted.Add(lease);
+                }
+                else
+                {
+                    refused = lease;
+                }
+            }
+
+            _ = refused.Should().NotBeNull("the per-address budget must fill while callbacks are queued");
+
+            // What is left is the three references taken above minus the releases of the connection.
+            for (int left = 3 - releases; left > 0; left--)
+            {
+                _ = refused!.Generation.Should().Be(generation, "the connection released the frame too often");
+                refused.Dispose();
+            }
+
+            _ = refused!.Generation.Should().Be(generation + 1, "the connection released the frame too rarely");
+
+            // The connection releases its own reference to an accepted frame once the callback has run.
+            foreach (BufferLease lease in accepted)
+            {
+                lease.Dispose();
+                lease.Dispose();
+            }
+        }
+        finally
+        {
+            options.MaxPendingPerIp = previousPerIp;
+            options.MaxPerConnectionPendingPackets = previousPerConnection;
+        }
+    }
+
     private static DatagramConnection NewDatagramConnection(DatagramListener listener)
     {
         DatagramIdentity identity = new("u1", PermissionLevel.ESTABLISHED, CipherSuiteType.Chacha20Poly1305, Bytes32.Zero, 1UL);

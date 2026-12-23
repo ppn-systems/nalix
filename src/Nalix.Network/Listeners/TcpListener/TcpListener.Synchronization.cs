@@ -386,7 +386,9 @@ public abstract partial class TcpListenerBase
                 // Expected during shutdown
                 break;
             }
+#pragma warning disable NALIX073 // Stay in the loop: leaving on a fatal exception would stop the listener while the process lives on.
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore NALIX073
             {
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
                 {

@@ -115,7 +115,9 @@ internal static class ConnectionGuardReportFormatter
                 break;
             }
 
+#pragma warning disable NALIX072 // On-demand report text, not a hot path.
             string address = kvp.Key.Address ?? "unknown";
+#pragma warning restore NALIX072
             ConnectionGuard.ConnectionLimitInfo info = kvp.Value;
 
             string addressCol = address.Length > 27

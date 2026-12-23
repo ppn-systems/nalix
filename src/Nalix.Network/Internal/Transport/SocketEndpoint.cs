@@ -70,7 +70,9 @@ internal readonly struct SocketEndpoint : INetworkEndpoint, IEquatable<SocketEnd
             return socketEndpoint;
         }
 
+#pragma warning disable NALIX072 // Conversion of a foreign INetworkEndpoint implementation, per ban record or closed connection, not per frame.
         if (IPAddress.TryParse(endpoint.Address, out IPAddress? ip))
+#pragma warning restore NALIX072
         {
             return FromIpAddress(ip);
         }
@@ -457,7 +459,9 @@ internal readonly struct SocketEndpoint : INetworkEndpoint, IEquatable<SocketEnd
 
         return other is SocketEndpoint concrete
             ? this.Equals(concrete)
+#pragma warning disable NALIX072 // Fallback for a foreign INetworkEndpoint implementation, which only offers the address as text.
             : string.Equals(this.Address, other.Address, StringComparison.Ordinal);
+#pragma warning restore NALIX072
     }
 
     [Pure]
@@ -479,7 +483,9 @@ internal readonly struct SocketEndpoint : INetworkEndpoint, IEquatable<SocketEnd
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override string ToString()
     {
+#pragma warning disable NALIX072 // ToString() has to return a string.
         string addr = this.Address;
+#pragma warning restore NALIX072
         if (!this.HasPort)
         {
             return addr;

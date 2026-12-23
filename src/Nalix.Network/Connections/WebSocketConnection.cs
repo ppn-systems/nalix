@@ -348,11 +348,11 @@ public sealed partial class WebSocketConnection :
         if (!Internal.Transport.AsyncCallback.Invoke(MessageProcessingBridge, this, args, CallbackLane.Process, releasePendingPacketOnCompletion: true))
         {
             ((IPooledConnectContextPool)this).ReleasePendingPacket();
-            _ = args.ExchangeLease(null);
+            IBufferLease refused = args.ExchangeLease(null)!;
             args.Dispose();
             this.IncrementPacketsDropped();
-            Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, lease.Span);
-            lease.Dispose();
+            Internal.Transport.AsyncCallback.NotifyFrameRejected(backing.MessageProcessing, this, refused.Span);
+            refused.Dispose();
         }
     }
 

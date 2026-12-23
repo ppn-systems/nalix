@@ -417,7 +417,9 @@ public abstract partial class TcpListenerBase
                 }
                 break;
             }
+#pragma warning disable NALIX073 // Stay in the loop: non-fatal errors are handled inside, and leaving on a fatal one stops the listener for good.
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore NALIX073
             {
                 this.Metrics.RECORD_ERROR();
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
@@ -696,9 +698,13 @@ public abstract partial class TcpListenerBase
             // If an async accept is pending, do not return to the pool immediately.
             // The async completion handler (AsyncAcceptCompleted) will return it to the pool
             // once the OS has aborted/completed the operation.
+#pragma warning disable NALIX121 // contextOwned is tested first and is false after the early _pool.Return(context) above.
             if (contextOwned && !context.IsAsyncPending)
+#pragma warning restore NALIX121
             {
+#pragma warning disable NALIX121 // contextOwned is false after the early _pool.Return(context) above; the rule does not correlate the flag.
                 _pool.Return(context);
+#pragma warning restore NALIX121
             }
         }
     }

@@ -1,7 +1,10 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
+using System.Collections.Generic;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Environment.Configuration.Binding;
 
@@ -101,5 +104,24 @@ public sealed partial class ConfigurationManagerTests
         Basic = 0,
         Advanced = 1,
         Legacy = 2
+    }
+
+    /// <summary>
+    /// Throws from the <c>directory-created</c> event of one directory, which is raised inside the
+    /// <c>try</c> that creates it.
+    /// </summary>
+    private sealed class ThrowingDirectoryObserver(string directory, Exception exception) : IObserver<KeyValuePair<string, object?>>
+    {
+        public void OnCompleted() { }
+
+        public void OnError(Exception error) { }
+
+        public void OnNext(KeyValuePair<string, object?> value)
+        {
+            if (value.Value is DiagnosticLog log && log.Message.Contains(directory, StringComparison.Ordinal))
+            {
+                throw exception;
+            }
+        }
     }
 }
