@@ -103,6 +103,45 @@ public sealed class HandshakeExtensionsDisconnectTests
         Assert.Equal(baseline, session.DisconnectHandlerCount);
     }
 
+    [Fact]
+    public async Task HandshakeAsync_WhenSessionDropsDuringSend_ThrowsNetworkException()
+    {
+        using RaisableFakeSession session = new();
+        session.EnsureRegistry();
+        session.Options.ServerPublicKey = new string('0', 64);
+        session.Options.ConnectTimeoutMillis = 30_000;
+
+        // The session reports itself down while SESSION_INIT is being sent, without raising OnDisconnected.
+        session.BeforeSend = () => session.Connected = false;
+
+        NetworkException ex = await Assert.ThrowsAsync<NetworkException>(() => session.HandshakeAsync().AsTask())
+            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal("Disconnected while waiting for SessionChallenge.", ex.Message);
+    }
+
+    [Fact]
+    public async Task HandshakeAsync_WhenSendThrowsAfterDisconnect_ThrowsSendException()
+    {
+        using RaisableFakeSession session = new();
+        session.EnsureRegistry();
+        session.Options.ServerPublicKey = new string('0', 64);
+        session.Options.ConnectTimeoutMillis = 30_000;
+
+        // The disconnect faults the wait, then the send itself fails. The caller must see the send's exception.
+        InvalidOperationException sendFailure = new("send failed");
+        session.BeforeSend = () =>
+        {
+            session.RaiseDisconnect(new InvalidOperationException("connection reset"));
+            throw sendFailure;
+        };
+
+        InvalidOperationException thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => session.HandshakeAsync().AsTask())
+            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Same(sendFailure, thrown);
+    }
+
     /// <summary>Accepts one client, reads its SESSION_INIT, then closes the connection.</summary>
     private static async Task CloseAfterSessionInitAsync(TcpListener listener)
     {
