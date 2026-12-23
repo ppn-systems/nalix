@@ -14,6 +14,9 @@ internal static class AnalyzerTestHarness
     public static Task AssertDiagnosticIdsAsync(string[] sources, params string[] expectedIds)
         => Verifier<ResetForPoolCodeFixProvider>.VerifyAnalyzerAsync(sources, expectedIds);
 
+    public static Task<string[]> GetDiagnosticMessagesAsync(string[] sources, string diagnosticId)
+        => Verifier<ResetForPoolCodeFixProvider>.GetMessagesAsync(sources, diagnosticId);
+
     public static Task AssertDiagnosticIdsInAssemblyAsync(string source, string assemblyName, params string[] expectedIds)
         => Verifier<ResetForPoolCodeFixProvider>.VerifyAnalyzerInAssemblyAsync(source, assemblyName, expectedIds);
 

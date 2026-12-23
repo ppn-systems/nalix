@@ -443,7 +443,7 @@ internal static class DiagnosticDescriptors
         category: "SDK",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "With TimeoutMs=0 each attempt can wait indefinitely, so RetryCount usually has no practical effect.");
+        description: "With TimeoutMs=0 each attempt can wait indefinitely, so RetryCount usually has no practical effect. Not reported when RetryOnRejection may be true, because a server rejection is then retried whatever the timeout.");
 
     public static readonly DiagnosticDescriptor GenericPacketHandlerMethod = new(
         id: "NALIX058",
@@ -657,7 +657,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor RetryOnNonIdempotentPacket = new(
         id: "NALIX115",
         title: "Request is retried but its packet is not marked [PacketIdempotent]",
-        messageFormat: "RequestAsync retries {0} up to {1} time(s), but the packet type is not marked [PacketIdempotent]; a timeout does not prove the server skipped the request, so a retry can repeat its side effects",
+        messageFormat: "{0} retries {1} up to {2} time(s), but the packet type is not marked [PacketIdempotent]; a timeout does not prove the server skipped the request, so a retry can repeat its side effects",
         category: "SDK",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,

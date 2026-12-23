@@ -231,10 +231,18 @@ namespace Nalix.SDK.Options
         public static RequestOptions Default { get; } = new();
         public int TimeoutMs { get; init; }
         public int RetryCount { get; init; }
+        public int DeadlineMs { get; init; }
+        public bool RetryOnRejection { get; init; }
         public bool Encrypt { get; init; }
         public RequestOptions WithTimeout(int ms) => this with { TimeoutMs = ms };
         public RequestOptions WithRetry(int count) => this with { RetryCount = count };
+        public RequestOptions WithDeadline(int ms) => this with { DeadlineMs = ms };
+        public RequestOptions WithRetryOnRejection(bool enabled = true) => this with { RetryOnRejection = enabled };
         public RequestOptions WithEncrypt(bool encrypt = true) => this with { Encrypt = encrypt };
+    }
+
+    public readonly struct RequestOutcome<T>
+    {
     }
 }
 
@@ -256,6 +264,14 @@ namespace Nalix.SDK.Transport.Extensions
             Func<TResponse, bool>? predicate = null,
             CancellationToken ct = default)
             where TResponse : class, IPacket => Task.FromResult<TResponse>(null!);
+
+        public static ValueTask<RequestOutcome<TResponse>> TryRequestAsync<TResponse>(
+            this IClientConnection client,
+            IPacket request,
+            RequestOptions? options = null,
+            Func<TResponse, bool>? predicate = null,
+            CancellationToken ct = default)
+            where TResponse : class, IPacket => default;
     }
 }
 

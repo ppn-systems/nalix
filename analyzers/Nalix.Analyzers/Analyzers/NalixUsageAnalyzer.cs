@@ -335,6 +335,7 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
                 SubscriptionRules.AnalyzeDiscardedSubscription(context, invocation, policy);
                 break;
             case "RequestAsync":
+            case "TryRequestAsync":
                 RequestOptionsRules.AnalyzeRetryOnNonIdempotentPacket(context, invocation, symbols, policy);
                 break;
             case "SequenceEqual":

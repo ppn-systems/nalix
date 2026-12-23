@@ -84,6 +84,102 @@ public static class RequestUsage
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX057");
     }
 
+    // [PacketIdempotent] keeps NALIX115 out of the NALIX057 cases.
+    private static string RetrySource(string method, string arguments) => $$"""
+namespace Demo;
+using System;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+using Nalix.SDK.Options;
+using Nalix.SDK.Transport;
+using Nalix.SDK.Transport.Extensions;
+
+[PacketIdempotent]
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+public static class RequestUsage
+{
+    public static void Call(IClientConnection client, DemoPacket packet, bool flag)
+    {
+        _ = client.{{method}}<DemoPacket>({{arguments}});
+    }
+}
+""";
+
+    [Theory]
+    [InlineData("packet, new RequestOptions { TimeoutMs = 0, RetryCount = 2 }")]
+    [InlineData("packet, RequestOptions.Default.WithTimeout(0).WithRetry(2)")]
+    [InlineData("options: RequestOptions.Default.WithTimeout(0).WithRetry(2), request: packet")]
+    [InlineData("packet, RequestOptions.Default.WithTimeout(0).WithRetry(2).WithDeadline(1000)")]
+    public async Task Analyze_TryRequestAsyncInfiniteTimeoutWithRetry_ReportsNalix057(string arguments)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(RetrySource("TryRequestAsync", arguments), "NALIX057");
+    }
+
+    [Theory]
+    [InlineData("RequestAsync", "new RequestOptions { TimeoutMs = 0, RetryCount = 2, RetryOnRejection = true }")]
+    [InlineData("TryRequestAsync", "new RequestOptions { TimeoutMs = 0, RetryCount = 2, RetryOnRejection = flag }")]
+    [InlineData("RequestAsync", "new RequestOptions { RetryOnRejection = true }.WithTimeout(0).WithRetry(2)")]
+    [InlineData("RequestAsync", "RequestOptions.Default.WithRetryOnRejection().WithTimeout(0).WithRetry(2)")]
+    [InlineData("TryRequestAsync", "RequestOptions.Default.WithTimeout(0).WithRetry(2).WithRetryOnRejection()")]
+    [InlineData("RequestAsync", "RequestOptions.Default.WithTimeout(0).WithRetry(2).WithRetryOnRejection(true)")]
+    [InlineData("RequestAsync", "RequestOptions.Default.WithRetryOnRejection(flag).WithTimeout(0).WithRetry(2)")]
+    [InlineData("TryRequestAsync", "RequestOptions.Default.WithTimeout(0).WithRetry(2).WithRetryOnRejection(enabled: flag)")]
+    public async Task Analyze_InfiniteTimeoutWithRejectionRetry_ReportsNoDiagnostic(string method, string options)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(RetrySource(method, "packet, " + options));
+    }
+
+    [Theory]
+    [InlineData("new RequestOptions { TimeoutMs = 0, RetryCount = 2, RetryOnRejection = false }")]
+    [InlineData("RequestOptions.Default.WithRetryOnRejection(false).WithTimeout(0).WithRetry(2)")]
+    [InlineData("RequestOptions.Default.WithTimeout(0).WithRetry(2).WithRetryOnRejection(false)")]
+    [InlineData("RequestOptions.Default.WithRetryOnRejection().WithTimeout(0).WithRetry(2).WithRetryOnRejection(false)")]
+    public async Task Analyze_InfiniteTimeoutWithRejectionRetryDisabled_ReportsNalix057(string options)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(RetrySource("RequestAsync", "packet, " + options), "NALIX057");
+    }
+
+    [Theory]
+    [InlineData("RequestOptions.Default.WithTimeout(0).WithRetry(2)", "NALIX057")]
+    [InlineData("RequestOptions.Default.WithTimeout(0).WithRetry(2).WithRetryOnRejection()", null)]
+    public async Task Analyze_RealTryRequestAsyncInfiniteTimeoutWithRetry_ReportsOnlyWithoutRejectionRetry(string options, string? expectedId)
+    {
+        string source = $$"""
+namespace Demo;
+using System;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+using Nalix.SDK.Options;
+using Nalix.SDK.Transport;
+using Nalix.SDK.Transport.Extensions;
+
+[PacketIdempotent]
+public sealed class DemoPacket : PacketBase<DemoPacket>, IPacketStaticOpcode
+{
+    public override int Length => 0;
+
+    public static ushort StaticOpCode => 9999;
+
+    public static new DemoPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<DemoPacket>.Deserialize(buffer);
+}
+
+public static class RequestUsage
+{
+    public static async Task Call(ITransportSession client, DemoPacket packet)
+        => _ = await client.TryRequestAsync<DemoPacket>(packet, {{options}});
+}
+""";
+
+        await AnalyzerTestHarness.AssertRealApiDiagnosticIdsAsync(source, expectedId is null ? [] : [expectedId]);
+    }
+
     [Fact]
     public async Task Analyze_RequestAsyncEncryptOnTcpSession_ReportsNoDiagnostic()
     {

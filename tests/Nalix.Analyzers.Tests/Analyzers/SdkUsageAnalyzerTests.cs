@@ -95,6 +95,99 @@ public static class Usage
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync([Source(body), PolicyTestSources.Stubs], "NALIX115");
     }
 
+    [Theory]
+    [InlineData("_ = await client.TryRequestAsync<PingPacket>(ping, RequestOptions.Default.WithRetry(2));")]
+    [InlineData("_ = await client.TryRequestAsync<PingPacket>(ping, new RequestOptions { RetryCount = 3 });")]
+    [InlineData("_ = await client.TryRequestAsync<PingPacket>(options: RequestOptions.Default.WithRetry(2), request: ping);")]
+    [InlineData("_ = await client.TryRequestAsync<PingPacket>(ping, RequestOptions.Default.WithRetry(2).WithRetryOnRejection());")]
+    [InlineData("_ = await client.RequestAsync<PingPacket>(ping, new RequestOptions { RetryCount = 2, RetryOnRejection = true });")]
+    public async Task Analyze_TryRequestOrRejectionRetryOnNonIdempotentPacket_ReportsNalix115(string call)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync([Source(call), PolicyTestSources.Stubs], "NALIX115");
+    }
+
+    [Theory]
+    [InlineData("_ = await client.TryRequestAsync<ReadPacket>(read, RequestOptions.Default.WithRetry(2));")]
+    [InlineData("_ = await client.TryRequestAsync<PingPacket>(ping, RequestOptions.Default.WithRetry(0));")]
+    [InlineData("_ = await client.TryRequestAsync<PingPacket>(ping);")]
+    [InlineData("_ = await client.TryRequestAsync<PingPacket>(anyPacket, RequestOptions.Default.WithRetry(2));")]
+    public async Task Analyze_TryRequestWithoutRiskyRetry_ReportsNoDiagnostic(string call)
+    {
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync([Source(call), PolicyTestSources.Stubs]);
+    }
+
+    [Theory]
+    [InlineData("RequestAsync")]
+    [InlineData("TryRequestAsync")]
+    public async Task Analyze_RetryOnNonIdempotentPacket_NamesCalledMethodInMessage(string method)
+    {
+        string call = $"_ = await client.{method}<PingPacket>(ping, RequestOptions.Default.WithRetry(2));";
+
+        string[] messages = await AnalyzerTestHarness.GetDiagnosticMessagesAsync([Source(call), PolicyTestSources.Stubs], "NALIX115");
+
+        string message = Assert.Single(messages);
+        Assert.StartsWith($"{method} retries PingPacket up to 2 time(s)", message, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Analyze_TryRequestAsyncOnUnrelatedType_ReportsNoDiagnostic()
+    {
+        const string source = """
+namespace Demo;
+using System.Threading.Tasks;
+using Nalix.SDK.Options;
+
+public sealed class PingPacket
+{
+}
+
+public static class OtherExtensions
+{
+    public static Task TryRequestAsync<T>(this object client, T request, RequestOptions options) => Task.CompletedTask;
+}
+
+public static class Usage
+{
+    public static Task Run(object client, PingPacket ping)
+        => client.TryRequestAsync(ping, new RequestOptions { TimeoutMs = 0, RetryCount = 2 });
+}
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync([source, PolicyTestSources.Stubs]);
+    }
+
+    [Fact]
+    public async Task Analyze_RealTryRequestAsyncRetryOnNonIdempotentPacket_ReportsNalix115()
+    {
+        const string source = """
+namespace Demo;
+using System;
+using System.Threading.Tasks;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Codec.DataFrames;
+using Nalix.SDK.Options;
+using Nalix.SDK.Transport;
+using Nalix.SDK.Transport.Extensions;
+
+public sealed class PingPacket : PacketBase<PingPacket>, IPacketStaticOpcode
+{
+    public override int Length => 0;
+
+    public static ushort StaticOpCode => 9001;
+
+    public static new PingPacket Deserialize(ReadOnlySpan<byte> buffer) => PacketBase<PingPacket>.Deserialize(buffer);
+}
+
+public static class Usage
+{
+    public static async Task Run(ITransportSession client, PingPacket ping)
+        => _ = await client.TryRequestAsync<PingPacket>(ping, RequestOptions.Default.WithRetry(2).WithRetryOnRejection());
+}
+""";
+
+        await AnalyzerTestHarness.AssertRealApiDiagnosticIdsAsync(source, "NALIX115");
+    }
+
     // ─── NALIX116 ────────────────────────────────────────────────────────────
 
     [Theory]
