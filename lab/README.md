@@ -30,3 +30,10 @@ On a Linux server with auto-pull enabled:
 ```bash
 docker compose -f lab/deploy/docker-compose.yml --profile auto-pull up -d
 ```
+
+## CI & Release (`lab.yml`)
+
+`.github/workflows/lab.yml` is strictly manual (`workflow_dispatch` only — never runs automatically on push, tag, PR, or release):
+
+- **Host Docker (`host-image`)**: Builds a minimal chiseled Native AOT image from `lab/deploy/docker/host.Dockerfile` (`ghcr.io/<owner>/nalix-harness-host`), runs a container boot smoke test, and optionally pushes to GHCR (`push_host_image`).
+- **Desktop AOT (`desktop-aot` + `release-desktop`)**: Publishes stripped Native AOT `Nalix.Harness.Desktop` (`Harness`) archives for `win-x64`, `linux-x64`, and `osx-arm64`, and optionally uploads `Nalix.Harness.Desktop-<rid>.zip` + `SHA256SUMS.harness.txt` to the latest draft release (or `release_tag`).

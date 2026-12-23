@@ -4,17 +4,29 @@
         <OutputType>WinExe</OutputType>
         <AssemblyName>Harness</AssemblyName>
         <RootNamespace>Nalix.Harness.Desktop</RootNamespace>
-        <ApplicationIcon>Assets\harness.ico</ApplicationIcon>
+        <ApplicationIcon>Assets/harness.ico</ApplicationIcon>
         <AssemblyTitle>Nalix Harness</AssemblyTitle>
         <Product>Nalix Harness</Product>
         <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
         <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
         <InvariantGlobalization>false</InvariantGlobalization>
         <PublishAot>true</PublishAot>
+        <IlcResilient>false</IlcResilient>
         <EnableAotAnalyzer>true</EnableAotAnalyzer>
         <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
         <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
         <NoWarn>$(NoWarn);CS1591;CA2007;MVVMTK0042;CA1031</NoWarn>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+        <StripSymbols>true</StripSymbols>
+        <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+        <DebuggerSupport>false</DebuggerSupport>
+        <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+        <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+        <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+        <EnableUnsafeUTF7Encoding>false</EnableUnsafeUTF7Encoding>
+        <UseSystemResourceKeys>true</UseSystemResourceKeys>
     </PropertyGroup>
 
     <ItemGroup>

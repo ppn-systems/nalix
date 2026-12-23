@@ -2,29 +2,55 @@ name: "Harness Lab"
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  DOTNET_CLI_USE_MSBUILD_SERVER: false
   DOTNET_NOLOGO: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
-# Manual-only or dedicated lab release tags — never runs on regular PRs or master pushes.
+# Strictly manual — never runs automatically on push, tag, pull request, or release.
 on:
-  push:
-    tags: ["lab-v*"]
   workflow_dispatch:
     inputs:
-      push_images:
-        description: "Push built image to GHCR"
+      build_host_image:
+        description: "Build minimal Native AOT Host Docker image"
+        required: true
+        default: true
+        type: boolean
+      push_host_image:
+        description: "Push Host Docker image to GHCR"
         required: true
         default: false
         type: boolean
+      image_tag:
+        description: "Docker image tag when pushing (alongside sha-<short>)"
+        required: true
+        default: "latest"
+        type: string
+      build_desktop:
+        description: "Build Native AOT Nalix.Harness.Desktop binaries"
+        required: true
+        default: true
+        type: boolean
+      upload_to_release:
+        description: "Attach Desktop Native AOT archives to a GitHub Release"
+        required: true
+        default: false
+        type: boolean
+      release_tag:
+        description: "Release tag (empty = latest draft release, like release-extensions.yml)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  harness:
-    name: Build & Package Host
+  host-image:
+    name: Build & Package Host (Docker AOT)
+    if: inputs.build_host_image
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -42,27 +68,204 @@ jobs:
       - name: Build solution
         run: dotnet build lab/Nalix.Harness.slnx -c Release --nologo
 
-      - name: Build & push Host Docker image
+      - name: Build, smoke-test & push Host Docker image
         shell: bash
         env:
-          SHOULD_PUSH: ${{ github.ref_type == 'tag' || inputs.push_images == true }}
+          SHOULD_PUSH: ${{ inputs.push_host_image }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
           OWNER: ${{ github.repository_owner }}
-          SHA_TAG: sha-${{ github.sha }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          FULL_SHA: ${{ github.sha }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${OWNER}/nalix-harness-host"
-          docker build -f lab/deploy/docker/host.Dockerfile -t "${image}:latest" -t "${image}:${SHA_TAG}" lab
+          if ! [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag '$IMAGE_TAG'"
+            exit 1
+          fi
+
+          owner="${OWNER,,}"
+          short_sha="${FULL_SHA:0:12}"
+          sha_tag="sha-${short_sha}"
+          image="ghcr.io/${owner}/nalix-harness-host"
+
+          docker build \
+            -f lab/deploy/docker/host.Dockerfile \
+            --build-arg VERSION="$IMAGE_TAG" \
+            --build-arg REVISION="$FULL_SHA" \
+            -t "${image}:${IMAGE_TAG}" \
+            -t "${image}:${sha_tag}" \
+            lab
+
+          size_bytes="$(docker image inspect "${image}:${sha_tag}" --format '{{.Size}}')"
+          size_mb="$(python3 -c "print(f'{${size_bytes} / (1024 * 1024):.2f} MiB')")"
+          echo "Host Docker image size: ${size_mb} (${size_bytes} bytes)"
+          {
+            echo "### Host Native AOT Docker Image"
+            echo "- Image: \`${image}:${IMAGE_TAG}\` (\`${sha_tag}\`)"
+            echo "- Compressed/virtual inspect size: **${size_mb}** (\`${size_bytes}\` bytes)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          cid="$(docker run -d --rm "${image}:${sha_tag}")"
+          sleep 3
+          running="$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo false)"
+          docker logs "$cid" || true
+          docker stop "$cid" >/dev/null 2>&1 || true
+          if [ "$running" != "true" ]; then
+            echo "::error::Host container did not remain running during 3s smoke test."
+            exit 1
+          fi
 
           if [ "$SHOULD_PUSH" = "true" ]; then
             echo "$GHCR_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-            docker push "${image}:latest"
-            docker push "${image}:${SHA_TAG}"
-            if [ "$REF_TYPE" = "tag" ]; then
-              docker tag "${image}:${SHA_TAG}" "${image}:${REF_NAME}"
-              docker push "${image}:${REF_NAME}"
-            fi
+            docker push "${image}:${IMAGE_TAG}"
+            docker push "${image}:${sha_tag}"
           fi
+
+  desktop-aot:
+    name: Build Desktop AOT (${{ matrix.rid }})
+    if: inputs.build_desktop
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+            exe: Harness.exe
+          - rid: linux-x64
+            os: ubuntu-latest
+            exe: Harness
+          - rid: osx-arm64
+            os: macos-latest
+            exe: Harness
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux Native AOT toolchain
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Publish Desktop (Native AOT)
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          dotnet publish lab/app/Nalix.Harness.Desktop/Nalix.Harness.Desktop.csproj \
+            -c Release \
+            -r "$RID" \
+            -p:PublishAot=true \
+            -p:IlcResilient=false \
+            -o "./publish/${RID}"
+
+      - name: Strip symbols & package archive
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+          EXE_NAME: ${{ matrix.exe }}
+        run: |
+          set -euo pipefail
+          out_dir="./publish/${RID}"
+          test -f "${out_dir}/${EXE_NAME}"
+          test ! -f "${out_dir}/Harness.dll"
+
+          rm -rf "${out_dir}"/*.pdb "${out_dir}"/*.dbg "${out_dir}"/*.xml "${out_dir}"/*.dSYM
+
+          mkdir -p ./dist
+          archive="dist/Nalix.Harness.Desktop-${RID}.zip"
+          python3 - "$out_dir" "$archive" <<'PY'
+          import os, pathlib, sys, zipfile
+
+          src = pathlib.Path(sys.argv[1])
+          dst = pathlib.Path(sys.argv[2])
+          with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for path in sorted(src.rglob("*")):
+                  if path.is_file():
+                      rel = path.relative_to(src).as_posix()
+                      info = zipfile.ZipInfo(rel)
+                      st_mode = os.stat(path).st_mode
+                      info.external_attr = (st_mode & 0xFFFF) << 16
+                      info.compress_type = zipfile.ZIP_DEFLATED
+                      with path.open("rb") as f:
+                          zf.writestr(info, f.read())
+          size_mb = dst.stat().st_size / (1024 * 1024)
+          print(f"Packaged {dst.name}: {size_mb:.2f} MiB")
+          PY
+
+      - name: Upload Desktop artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harness-desktop-${{ matrix.rid }}
+          path: dist/Nalix.Harness.Desktop-${{ matrix.rid }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  release-desktop:
+    name: Upload Desktop to Release
+    needs: [desktop-aot]
+    if: inputs.build_desktop && inputs.upload_to_release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download Desktop artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: harness-desktop-*
+          merge-multiple: true
+          path: ./release_assets
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release_assets && sha256sum Nalix.Harness.Desktop-*.zip > SHA256SUMS.harness.txt)
+          cat release_assets/SHA256SUMS.harness.txt
+
+      - name: Resolve & upload to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$(gh release list --limit 20 --json tagName,isDraft,createdAt \
+              --jq 'sort_by(.createdAt) | reverse | .[] | select(.isDraft == true) | .tagName' \
+              | head -n 1)"
+          fi
+
+          if [ -z "$tag" ]; then
+            echo "::error::No release_tag provided and no draft release found."
+            exit 1
+          fi
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release_assets/Nalix.Harness.Desktop-*.zip release_assets/SHA256SUMS.harness.txt --clobber
+          else
+            gh release create "$tag" release_assets/Nalix.Harness.Desktop-*.zip release_assets/SHA256SUMS.harness.txt \
+              --draft \
+              --title "$tag" \
+              --notes "Nalix.Harness Desktop Native AOT binaries"
+          fi
+          echo "Uploaded Desktop Native AOT assets to release: $tag"
