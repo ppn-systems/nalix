@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,15 +22,16 @@ namespace Nalix.Runtime.Internal.Pipelines;
 /// a peer that stops reading delays its own packets and not those of the other receivers.
 /// </summary>
 /// <remarks>
-/// At most one drain runs per connection. It starts on the caller's thread, so an idle connection is written to before
-/// the broadcast returns, and it keeps the send lock until the queue is empty: a unicast send issued after a broadcast
-/// still reaches the peer after it.
+/// At most one drain runs per connection. It takes the send lock on the caller's thread and keeps it until the queue is
+/// empty: a unicast send issued after a broadcast still reaches the peer after it. The frame is written on that thread
+/// too, before the broadcast returns, unless broadcasts to this connection overlapped just before: then the write is
+/// left to the thread pool, so that the frames of the others join it in one socket write.
 /// </remarks>
 internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions options)
 {
     private const int MaxBatchFrames = 64;
 
-    /// <summary>Every frame of a batch is copied for its connection, so a batch is bounded in bytes too.</summary>
+    /// <summary>Every frame of a batch is copied or encrypted for its connection, so a batch is bounded in bytes too.</summary>
     private const int MaxBatchBytes = 64 * 1024;
 
     private static readonly BroadcastOptions s_options = ConfigurationManager.Instance.Get<BroadcastOptions>();
@@ -47,6 +49,7 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
 
     private TaskCompletionSource? _room;
     private long _behindSinceMs;
+    private long _overlapTimestamp;
     private bool _draining;
     private bool _closed;
 
@@ -56,6 +59,9 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static BroadcastOutbox For(IConnection connection)
         => s_outboxes.GetValue(connection, static key => new BroadcastOutbox(key, s_options));
+
+    /// <summary>Gets how long after two broadcasts overlapped the next ones are expected to overlap as well.</summary>
+    internal TimeSpan OverlapWindow { get; init; } = TimeSpan.FromMilliseconds(100);
 
     /// <summary>Gets the number of packets waiting, without the batch being written.</summary>
     internal int PendingCount
@@ -116,6 +122,7 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
     private bool TryEnqueue(Entry entry, out Task? room, out int remainingMs)
     {
         bool startDrain;
+        bool deferred = false;
         room = null;
         remainingMs = 0;
 
@@ -150,19 +157,24 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
             {
                 _draining = true;
                 _behindSinceMs = System.Environment.TickCount64;
+                deferred = _overlapTimestamp != 0 && Stopwatch.GetElapsedTime(_overlapTimestamp) < this.OverlapWindow;
+            }
+            else
+            {
+                _overlapTimestamp = Stopwatch.GetTimestamp();
             }
         }
 
         if (startDrain)
         {
             // Never faults: every failure is handled inside.
-            _ = this.DrainAsync();
+            _ = this.DrainAsync(deferred);
         }
 
         return true;
     }
 
-    private async Task DrainAsync()
+    private async Task DrainAsync(bool deferred)
     {
         IBufferLease[] frames = ArrayPool<IBufferLease>.Shared.Rent(MaxBatchFrames);
         try
@@ -172,7 +184,12 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
             try
             {
                 bool first = true;
-                bool yielded = false;
+                bool yielded = deferred;
+                if (deferred)
+                {
+                    // Before the first batch is taken, so that the frames of the other broadcasts join it.
+                    await Task.Yield();
+                }
 
                 while (this.TryTakeBatch(frames, out int count, out Entry batch))
                 {
@@ -259,12 +276,16 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
 
         try
         {
-            for (int i = 0; i < count; i++)
+            if (!batch.NeedEncrypt)
             {
-                // The transforms write into the frame, and the queued one is shared with the other receivers.
-                IBufferLease shared = frames[i];
-                frames[i] = PacketPipeline.CloneWithHeadroom(shared.Span, batch.NeedEncrypt);
-                shared.Dispose();
+                // A frame that is not encrypted may be sent as it is, and the transport writes its header in front of
+                // the payload, so each receiver needs its own copy. Encrypting only reads the shared frame.
+                for (int i = 0; i < count; i++)
+                {
+                    IBufferLease shared = frames[i];
+                    frames[i] = PacketPipeline.CloneWithHeadroom(shared.Span, zeroOnDispose: false);
+                    shared.Dispose();
+                }
             }
 
             await PacketPipeline.TransformAndSendLockedAsync(
