@@ -69,11 +69,13 @@ jobs:
       - name: Build, smoke-test & push Host Docker image
         shell: bash
         env:
+          BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
           SHOULD_PUSH: ${{ inputs.host_mode == 'build-and-push' }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
           FULL_SHA: ${{ github.sha }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
@@ -83,18 +85,25 @@ jobs:
           fi
 
           owner="${OWNER,,}"
+          repo_lower="${REPO,,}"
+          source_url="https://github.com/${repo_lower}"
           short_sha="${FULL_SHA:0:12}"
           sha_tag="sha-${short_sha}"
           image="ghcr.io/${owner}/nalix-harness-host"
 
           docker build \
             -f lab/deploy/docker/host.Dockerfile \
+            --provenance=false \
+            --sbom=false \
+            --label "org.opencontainers.image.source=${source_url}" \
             --build-arg VERSION="$IMAGE_TAG" \
             --build-arg REVISION="$FULL_SHA" \
             -t "${image}:${IMAGE_TAG}" \
             -t "${image}:${sha_tag}" \
             lab
 
+          source_label="$(docker image inspect "${image}:${sha_tag}" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')"
+          echo "Image source label: ${source_label}"
           size_bytes="$(docker image inspect "${image}:${sha_tag}" --format '{{.Size}}')"
           size_mb="$(python3 -c "print(f'{${size_bytes} / (1024 * 1024):.2f} MiB')")"
           echo "Host Docker image size: ${size_mb} (${size_bytes} bytes)"
