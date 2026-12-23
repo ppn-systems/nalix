@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text.Json;
@@ -9,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Networking;
 using Nalix.Runtime.Groups;
 using Nalix.Runtime.Tests.TestSupport;
 using Xunit;
@@ -72,6 +74,68 @@ public sealed class InMemoryGroupStoreTests
 
         store.GetGroupMembers("room").Should().BeEmpty();
         store.GenerateReport().Should().Contain("Tracked Connections: 0");
+    }
+
+    [Fact]
+    public async Task GetGroupMembers_AfterEachMembershipChange_ReturnsTheCurrentMembers()
+    {
+        InMemoryGroupStore store = new();
+        using FakeConnection first = new();
+        using FakeConnection second = new();
+
+        await store.AddToGroupAsync("room", first);
+        IReadOnlyCollection<IConnection> alone = store.GetGroupMembers("room");
+        await store.AddToGroupAsync("room", second);
+        store.GetGroupMembers("room").Should().BeEquivalentTo([first, second]);
+        await store.RemoveFromGroupAsync("room", first);
+        store.GetGroupMembers("room").Should().Equal(second);
+        await store.AddToGroupAsync("room", first);
+        await store.RemoveFromAllGroupsAsync(second);
+        store.GetGroupMembers("room").Should().Equal(first);
+
+        alone.Should().Equal([first], "a list already handed out does not change");
+    }
+
+    [Fact]
+    public async Task GetGroupMembers_WhenNothingChanged_ReturnsTheSameReadOnlyList()
+    {
+        InMemoryGroupStore store = new();
+        using FakeConnection connection = new();
+        await store.AddToGroupAsync("room", connection);
+
+        IReadOnlyCollection<IConnection> members = store.GetGroupMembers("room");
+
+        store.GetGroupMembers("room").Should().BeSameAs(members);
+        members.Should().NotBeAssignableTo<IConnection[]>("a caller must not be able to change the list the others use");
+    }
+
+    [Fact]
+    public async Task GetGroupMembers_WhileMembersJoin_NeverKeepsAStaleList()
+    {
+        using FakeConnection first = new();
+        using FakeConnection second = new();
+
+        // The race window is small, so repeat the overlap many times.
+        for (int i = 0; i < 2000; i++)
+        {
+            InMemoryGroupStore store = new();
+            await store.AddToGroupAsync("room", first);
+
+            using Barrier start = new(2);
+            Task read = Task.Run(() =>
+            {
+                start.SignalAndWait();
+                _ = store.GetGroupMembers("room");
+            });
+            Task join = Task.Run(async () =>
+            {
+                start.SignalAndWait();
+                await store.AddToGroupAsync("room", second);
+            });
+            await Task.WhenAll(read, join);
+
+            store.GetGroupMembers("room").Should().HaveCount(2);
+        }
     }
 
     [Fact]

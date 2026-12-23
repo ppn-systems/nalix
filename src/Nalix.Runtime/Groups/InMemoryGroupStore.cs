@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -19,15 +20,15 @@ namespace Nalix.Runtime.Groups;
 /// </summary>
 public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
 {
-    // groupName -> (connectionId -> connection)
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<ulong, IConnection>> _groups;
+    // groupName -> (connectionId -> connection, and the member list handed to broadcasts)
+    private readonly ConcurrentDictionary<string, Group> _groups;
 
     // connectionId -> set of groupNames
     private readonly ConcurrentDictionary<ulong, ConcurrentDictionary<string, byte>> _connectionGroups;
 
     // Serializes membership changes. Each change touches both maps and drops a map once it
     // is empty, so an add that runs alongside a remove could otherwise write into a map that
-    // was just dropped and be lost. Reads stay lock-free.
+    // was just dropped and be lost. Reads take it only to rebuild the member list after a change.
     private readonly Lock _membershipLock = new();
 
     /// <summary>
@@ -36,7 +37,7 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
     public InMemoryGroupStore()
     {
         _connectionGroups = new ConcurrentDictionary<ulong, ConcurrentDictionary<string, byte>>();
-        _groups = new ConcurrentDictionary<string, ConcurrentDictionary<ulong, IConnection>>(StringComparer.Ordinal);
+        _groups = new ConcurrentDictionary<string, Group>(StringComparer.Ordinal);
     }
 
     /// <inheritdoc />
@@ -60,11 +61,12 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
                 return Task.CompletedTask;
             }
 
-            ConcurrentDictionary<ulong, IConnection> groupConnections = _groups.GetOrAdd(
+            Group group = _groups.GetOrAdd(
                 groupName,
-                static _ => new ConcurrentDictionary<ulong, IConnection>());
+                static _ => new Group());
 
-            groupConnections[connection.ConnectionId] = connection;
+            group.Members[connection.ConnectionId] = connection;
+            group.Snapshot = null;
 
             ConcurrentDictionary<string, byte> groupsForConnection = _connectionGroups.GetOrAdd(
                 connection.ConnectionId,
@@ -89,14 +91,15 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
 
         lock (_membershipLock)
         {
-            if (_groups.TryGetValue(groupName, out ConcurrentDictionary<ulong, IConnection>? groupConnections))
+            if (_groups.TryGetValue(groupName, out Group? group))
             {
-                _ = groupConnections.TryRemove(connection.ConnectionId, out _);
+                _ = group.Members.TryRemove(connection.ConnectionId, out _);
+                group.Snapshot = null;
 
                 // Clean up empty groups if desired
-                if (groupConnections.IsEmpty)
+                if (group.Members.IsEmpty)
                 {
-                    _ = _groups.TryRemove(new KeyValuePair<string, ConcurrentDictionary<ulong, IConnection>>(groupName, groupConnections));
+                    _ = _groups.TryRemove(new KeyValuePair<string, Group>(groupName, group));
                 }
             }
 
@@ -130,13 +133,14 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
             {
                 foreach (string groupName in groupsForConnection.Keys)
                 {
-                    if (_groups.TryGetValue(groupName, out ConcurrentDictionary<ulong, IConnection>? groupConnections))
+                    if (_groups.TryGetValue(groupName, out Group? group))
                     {
-                        _ = groupConnections.TryRemove(connection.ConnectionId, out _);
+                        _ = group.Members.TryRemove(connection.ConnectionId, out _);
+                        group.Snapshot = null;
 
-                        if (groupConnections.IsEmpty)
+                        if (group.Members.IsEmpty)
                         {
-                            _ = _groups.TryRemove(new KeyValuePair<string, ConcurrentDictionary<ulong, IConnection>>(groupName, groupConnections));
+                            _ = _groups.TryRemove(new KeyValuePair<string, Group>(groupName, group));
                         }
                     }
                 }
@@ -151,22 +155,22 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
     {
         ArgumentException.ThrowIfNullOrEmpty(groupName);
 
-        if (_groups.TryGetValue(groupName, out ConcurrentDictionary<ulong, IConnection>? groupConnections))
+        if (!_groups.TryGetValue(groupName, out Group? group))
         {
-            // Snapshot of the current values
-            ICollection<IConnection> values = groupConnections.Values;
-            int count = values.Count;
-            if (count == 0)
-            {
-                return Array.Empty<IConnection>();
-            }
-
-            IConnection[] members = new IConnection[count];
-            values.CopyTo(members, 0);
-            return members;
+            return Array.Empty<IConnection>();
         }
 
-        return Array.Empty<IConnection>();
+        // A broadcast reads the members every time and they rarely change, so the list is built once per change.
+        return group.Snapshot ?? this.BuildSnapshot(group);
+    }
+
+    private ReadOnlyCollection<IConnection> BuildSnapshot(Group group)
+    {
+        // Under the lock of the membership changes: a list built next to one could miss it and then be kept.
+        lock (_membershipLock)
+        {
+            return group.Snapshot ??= new ReadOnlyCollection<IConnection>([.. group.Members.Values]);
+        }
     }
 
     /// <inheritdoc />
@@ -176,9 +180,9 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
         int trackedConnections = _connectionGroups.Count;
         int totalMemberships = 0;
 
-        foreach (ConcurrentDictionary<ulong, IConnection> group in _groups.Values)
+        foreach (Group group in _groups.Values)
         {
-            totalMemberships += group.Count;
+            totalMemberships += group.Members.Count;
         }
 
         StringBuilder sb = new(256);
@@ -198,9 +202,9 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
         int trackedConnections = _connectionGroups.Count;
         int totalMemberships = 0;
 
-        foreach (ConcurrentDictionary<ulong, IConnection> group in _groups.Values)
+        foreach (Group group in _groups.Values)
         {
-            totalMemberships += group.Count;
+            totalMemberships += group.Members.Count;
         }
 
         writer.WriteStartObject();
@@ -209,5 +213,20 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
         writer.WriteNumber("TrackedConnections", trackedConnections);
         writer.WriteNumber("TotalMemberships", totalMemberships);
         writer.WriteEndObject();
+    }
+
+    /// <summary>The members of one group. Both are changed under <see cref="_membershipLock"/>.</summary>
+    private sealed class Group
+    {
+        private volatile ReadOnlyCollection<IConnection>? _snapshot;
+
+        public ConcurrentDictionary<ulong, IConnection> Members { get; } = new();
+
+        /// <summary>The members as an immutable list, or <see langword="null"/> when they changed since it was built.</summary>
+        public ReadOnlyCollection<IConnection>? Snapshot
+        {
+            get => _snapshot;
+            set => _snapshot = value;
+        }
     }
 }

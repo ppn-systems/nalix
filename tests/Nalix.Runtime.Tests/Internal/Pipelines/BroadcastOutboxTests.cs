@@ -24,6 +24,10 @@ public sealed class BroadcastOutboxTests
 {
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>Set while this thread is inside a call to the outbox.</summary>
+    [ThreadStatic]
+    private static bool t_enqueuing;
+
     [Fact]
     public async Task EnqueueAsync_WhenTheConnectionIsIdle_SendsBeforeReturning()
     {
@@ -33,6 +37,75 @@ public sealed class BroadcastOutboxTests
         await SendAsync(outbox, 1);
 
         Assert.Equal([1], SentMarkers(connection));
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_AfterOverlappingBroadcasts_LeavesTheWriteToThePool()
+    {
+        using FakeConnection connection = new();
+        TaskCompletionSource gate = BlockWrites(connection);
+        BroadcastOutbox outbox = new(connection, new BroadcastOptions()) { OverlapWindow = TimeSpan.MaxValue };
+        await SendAsync(outbox, 1);
+        await SendAsync(outbox, 2);
+        gate.SetResult();
+        await WaitForSentAsync(connection, 2);
+        bool writtenByTheCaller = false;
+        connection.FakeTcp.BeforeSend = () =>
+        {
+            writtenByTheCaller |= t_enqueuing;
+            return Task.CompletedTask;
+        };
+
+        t_enqueuing = true;
+        ValueTask queued = SendAsync(outbox, 3);
+        t_enqueuing = false;
+        await queued;
+        using BufferLease unicast = CreateFrame(4);
+        await PacketPipeline.ProcessAndSendAsync(connection, connection.Transport, unicast, false, false, 0, CancellationToken.None);
+
+        Assert.False(writtenByTheCaller);
+        Assert.Equal([1, 2, 3, 4], SentMarkers(connection));
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_OnceTheOverlapIsOver_SendsBeforeReturningAgain()
+    {
+        using FakeConnection connection = new();
+        TaskCompletionSource gate = BlockWrites(connection);
+        BroadcastOutbox outbox = new(connection, new BroadcastOptions()) { OverlapWindow = TimeSpan.Zero };
+        await SendAsync(outbox, 1);
+        await SendAsync(outbox, 2);
+        gate.SetResult();
+        await WaitForSentAsync(connection, 2);
+
+        await SendAsync(outbox, 3);
+
+        Assert.Equal([1, 2, 3], SentMarkers(connection));
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_WithOneEncryptedFrameForManyConnections_LeavesTheSharedFrameUntouched()
+    {
+        using BufferLease shared = CreateFrame(7);
+        byte[] before = shared.Span.ToArray();
+
+        for (byte i = 1; i <= 3; i++)
+        {
+            byte[] key = new byte[32];
+            key[0] = i;
+            using FakeConnection connection = new() { Secret = new Bytes32(key), Algorithm = CipherSuiteType.Chacha20Poly1305 };
+            BroadcastOutbox outbox = new(connection, new BroadcastOptions());
+
+            await outbox.EnqueueAsync(shared, true, false, 0, CancellationToken.None);
+
+            Assert.Equal(before, shared.Span.ToArray());
+            IBufferLease sealedFrame = BufferLease.CopyFrom(Assert.Single(connection.FakeTcp.SentMessages));
+            IBufferLease opened = sealedFrame;
+            Assert.True(FramePipeline.TryProcessInbound(ref opened, connection.Secret.AsSpan(), connection.Algorithm, out _));
+            Assert.Equal(before, opened.Span.ToArray());
+            opened.Dispose();
+            sealedFrame.Dispose();
+        }
     }
 
     [Fact]
