@@ -12,7 +12,7 @@ using Nalix.Analyzers.Diagnostics;
 namespace Nalix.Analyzers.Analyzers.Rules;
 
 /// <summary>
-/// Rules for <c>RequestOptions</c> and the <c>RequestAsync</c> calls that use them, including NALIX115 (retrying a packet that is
+/// Rules for <c>RequestOptions</c> and the <c>RequestAsync</c> / <c>TryRequestAsync</c> calls that use them, including NALIX115 (retrying a packet that is
 /// not <c>[PacketIdempotent]</c>).
 /// </summary>
 internal static class RequestOptionsRules
@@ -43,7 +43,7 @@ internal static class RequestOptionsRules
         }
 
         if (!SymbolMatching.IsSymbol(targetMethod.ContainingType, symbols.RequestExtensionsType)
-            || targetMethod.Name != "RequestAsync")
+            || targetMethod.Name is not ("RequestAsync" or "TryRequestAsync"))
         {
             return;
         }
@@ -55,7 +55,8 @@ internal static class RequestOptionsRules
             return;
         }
 
-        if (TryGetTimeoutAndRetryValues(optionsArgument.Value, symbols, out int? timeoutMsValue, out int? retryCountValue)
+        if (TryGetTimeoutAndRetryValues(optionsArgument.Value, symbols, out int? timeoutMsValue, out int? retryCountValue, out bool retriesOnRejection)
+            && !retriesOnRejection
             && timeoutMsValue == 0
             && retryCountValue.HasValue
             && retryCountValue.Value > 0)
@@ -109,7 +110,7 @@ internal static class RequestOptionsRules
         if (request is null
             || options is null
             || OperationValues.IsNullLiteral(options)
-            || !TryGetTimeoutAndRetryValues(options, symbols, out _, out int? retryCount)
+            || !TryGetTimeoutAndRetryValues(options, symbols, out _, out int? retryCount, out _)
             || retryCount is not > 0)
         {
             return;
@@ -123,17 +124,20 @@ internal static class RequestOptionsRules
             return;
         }
 
-        DiagnosticReporter.Report(context, DiagnosticDescriptors.RetryOnNonIdempotentPacket, invocation.Syntax, packetType.Name, retryCount.Value);
+        DiagnosticReporter.Report(context, DiagnosticDescriptors.RetryOnNonIdempotentPacket, invocation.Syntax, target.Name, packetType.Name, retryCount.Value);
     }
 
+    // retriesOnRejection: RetryOnRejection is true or unknown, so retries work even with an infinite timeout.
     private static bool TryGetTimeoutAndRetryValues(
         IOperation operation,
         SymbolSet symbols,
         out int? timeoutMs,
-        out int? retryCount)
+        out int? retryCount,
+        out bool retriesOnRejection)
     {
         timeoutMs = null;
         retryCount = null;
+        retriesOnRejection = false;
 
         if (operation is IPropertyReferenceOperation propertyReference
             && propertyReference.Property.Name == "Default"
@@ -170,6 +174,10 @@ internal static class RequestOptionsRules
                 {
                     retryCount = retry;
                 }
+                else if (targetProperty.Property.Name == "RetryOnRejection")
+                {
+                    retriesOnRejection = !IsConstantFalse(assignment.Value);
+                }
             }
 
             return true;
@@ -179,12 +187,15 @@ internal static class RequestOptionsRules
             && SymbolMatching.IsSymbol(invocation.TargetMethod.ContainingType, symbols.RequestOptionsType))
         {
             bool hasInstanceValues = invocation.Instance is not null
-                && TryGetTimeoutAndRetryValues(invocation.Instance, symbols, out timeoutMs, out retryCount);
+                && TryGetTimeoutAndRetryValues(invocation.Instance, symbols, out timeoutMs, out retryCount, out retriesOnRejection);
 
             if (!hasInstanceValues)
             {
                 timeoutMs = 5000;
                 retryCount = 0;
+
+                // An instance that cannot be read may already have RetryOnRejection set.
+                retriesOnRejection = invocation.Instance is not null;
             }
 
             if (invocation.TargetMethod.Name == "WithTimeout"
@@ -199,10 +210,19 @@ internal static class RequestOptionsRules
             {
                 retryCount = retry;
             }
+            else if (invocation.TargetMethod.Name == "WithRetryOnRejection"
+                     && invocation.Arguments.Length == 1)
+            {
+                // An omitted argument is still listed, carrying the default (true).
+                retriesOnRejection = !IsConstantFalse(invocation.Arguments[0].Value);
+            }
 
             return true;
         }
 
         return false;
     }
+
+    private static bool IsConstantFalse(IOperation operation)
+        => operation.ConstantValue is { HasValue: true, Value: false };
 }

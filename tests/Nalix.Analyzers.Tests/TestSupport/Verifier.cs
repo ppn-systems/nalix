@@ -62,6 +62,18 @@ internal static class Verifier<TCodeFix>
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>Returns the messages of every <paramref name="diagnosticId"/> diagnostic reported in the test sources.</summary>
+    public static async Task<string[]> GetMessagesAsync(string[] sources, string diagnosticId)
+    {
+        Project project = CreateProject(sources);
+        Document document = project.Documents.First(d => d.Name != "Prelude.cs");
+        ImmutableArray<Diagnostic> diagnostics = await GetDiagnosticsAsync(document).ConfigureAwait(false);
+
+        return [.. diagnostics
+            .Where(d => d.Id == diagnosticId)
+            .Select(static d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture))];
+    }
+
     /// <summary>
     /// Runs the analyzer over <paramref name="source"/> compiled against the real Nalix assemblies only, without the
     /// stub prelude, so the analyzer has to resolve the shipped type names.
