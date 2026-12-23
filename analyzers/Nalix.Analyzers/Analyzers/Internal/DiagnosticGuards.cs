@@ -56,24 +56,28 @@ internal static class DiagnosticGuards
         return false;
     }
 
-    // True when the condition can only hold if IsEnabled returned true.
-    private static bool IsEnabledTest(IOperation condition)
+    private static bool IsEnabledTest(IOperation condition) => IsEnabledTest(condition, followLocals: true);
+
+    // True when the condition can only hold if IsEnabled returned true. A guard local's initializer is read without
+    // following further locals: in code being typed, a local can refer to itself.
+    private static bool IsEnabledTest(IOperation condition, bool followLocals)
         => OperationValues.UnwrapConversions(condition) switch
         {
             IInvocationOperation invocation => invocation.TargetMethod.Name == "IsEnabled",
 
             // x?.IsEnabled(..)
-            IConditionalAccessOperation access => IsEnabledTest(access.WhenNotNull),
+            IConditionalAccessOperation access => IsEnabledTest(access.WhenNotNull, followLocals),
 
             // x?.IsEnabled(..) == true
             IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } binary
-                => (IsTrue(binary.RightOperand) && IsEnabledTest(binary.LeftOperand))
-                    || (IsTrue(binary.LeftOperand) && IsEnabledTest(binary.RightOperand)),
+                => (IsTrue(binary.RightOperand) && IsEnabledTest(binary.LeftOperand, followLocals))
+                    || (IsTrue(binary.LeftOperand) && IsEnabledTest(binary.RightOperand, followLocals)),
             IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd } binary
-                => IsEnabledTest(binary.LeftOperand) || IsEnabledTest(binary.RightOperand),
+                => IsEnabledTest(binary.LeftOperand, followLocals) || IsEnabledTest(binary.RightOperand, followLocals),
             IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr } binary
-                => IsEnabledTest(binary.LeftOperand) && IsEnabledTest(binary.RightOperand),
-            ILocalReferenceOperation reference => IsGuardLocal(reference.Local, reference, IsEnabledTest),
+                => IsEnabledTest(binary.LeftOperand, followLocals) && IsEnabledTest(binary.RightOperand, followLocals),
+            ILocalReferenceOperation reference when followLocals
+                => IsGuardLocal(reference.Local, reference, static value => IsEnabledTest(value, followLocals: false)),
             _ => false
         };
 

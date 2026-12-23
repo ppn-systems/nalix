@@ -379,6 +379,13 @@ public sealed class Service
     public Task Analyze_AllocationWhenLevelMayBeDisabled_ReportsNalix037(string body)
         => AnalyzerTestHarness.AssertDiagnosticIdsAsync(Handler(body), "NALIX037");
 
+    // Neither compiles, but the analyzer sees such code while it is being typed and must not overflow the stack.
+    [Theory]
+    [InlineData("bool x = x; if (x) { _ = new Item(); }")]
+    [InlineData("bool a = b; bool b = a; if (a) { _ = new Item(); }")]
+    public Task Analyze_GuardLocalInitializedFromItself_ReportsNalix037(string body)
+        => AnalyzerTestHarness.AssertBrokenSourceDiagnosticIdsAsync(Handler(body), "NALIX037");
+
     [Theory]
     [InlineData("Item a = new Item();", "an instance of 'Item' via 'new'; consider using ObjectPoolManager or recycling instances")]
     [InlineData("byte[] a = new byte[number];", "a 'byte[]' array; rent a buffer, cache the array or use stackalloc")]
