@@ -51,15 +51,15 @@ internal sealed class ControlHandlers
         using PacketScope<ServerControlReply> lease = PacketFactory<ServerControlReply>.Acquire();
         ServerControlReply reply = lease.Value;
         reply.Action = action;
-        reply.TcpPort = _configStore.CurrentTcpPort;
-        reply.WebSocketPort = _configStore.CurrentWebSocketPort;
+        reply.TcpPort = ServerConfigStore.CurrentTcpPort;
+        reply.WebSocketPort = ServerConfigStore.CurrentWebSocketPort;
         reply.ReloadGeneration = _supervisor.ReloadGeneration;
         reply.UptimeSeconds = _supervisor.UptimeSeconds;
 
         if (!_supervisor.VerifyAdminKey(adminKey))
         {
             reply.Status = HarnessStatus.Unauthorized;
-            reply.TcpProxyProtocolEnabled = _configStore.IsTcpProxyProtocolEnabled;
+            reply.TcpProxyProtocolEnabled = ServerConfigStore.IsTcpProxyProtocolEnabled;
             reply.Message = "Invalid administrative key.";
             await context.Sender.ReplyAsync(reply, context.CancellationToken).ConfigureAwait(false);
             return;
@@ -78,7 +78,7 @@ internal sealed class ControlHandlers
         reply.ActiveConnections = _hub.Count;
         reply.StateKeyCount = _stateStore.KeyCount;
         reply.TotalMutations = _stateStore.TotalMutations;
-        reply.TcpProxyProtocolEnabled = _configStore.IsTcpProxyProtocolEnabled;
+        reply.TcpProxyProtocolEnabled = ServerConfigStore.IsTcpProxyProtocolEnabled;
         reply.Message = action switch
         {
             ServerControlAction.Status => "Host healthy.",
@@ -111,9 +111,9 @@ internal sealed class ControlHandlers
         ServerConfigReply reply = lease.Value;
         reply.Operation = operation;
         reply.ReloadGeneration = _supervisor.ReloadGeneration;
-        reply.TcpPort = _configStore.CurrentTcpPort;
-        reply.WebSocketPort = _configStore.CurrentWebSocketPort;
-        reply.TcpProxyProtocolEnabled = _configStore.IsTcpProxyProtocolEnabled;
+        reply.TcpPort = ServerConfigStore.CurrentTcpPort;
+        reply.WebSocketPort = ServerConfigStore.CurrentWebSocketPort;
+        reply.TcpProxyProtocolEnabled = ServerConfigStore.IsTcpProxyProtocolEnabled;
 
         if (!_supervisor.VerifyAdminKey(context.Packet.AdminKey))
         {
@@ -145,9 +145,9 @@ internal sealed class ControlHandlers
             _ => new ServerConfigState(
                 HarnessStatus.InvalidArgument,
                 $"Unsupported configuration operation '{operation}'.",
-                _configStore.CurrentTcpPort,
-                _configStore.CurrentWebSocketPort,
-                _configStore.IsTcpProxyProtocolEnabled,
+                ServerConfigStore.CurrentTcpPort,
+                ServerConfigStore.CurrentWebSocketPort,
+                ServerConfigStore.IsTcpProxyProtocolEnabled,
                 HasBackup: false,
                 ConfigHashHex: string.Empty,
                 ServerIniText: string.Empty,

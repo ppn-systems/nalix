@@ -72,7 +72,7 @@ internal static class Program
                 {
                     string serverKeyHex = Startup.GetServerPublicKeyHex();
                     Console.WriteLine(
-                        $"Nalix.Harness.Host gen={supervisor.ReloadGeneration} Wire=v{WireProtocol.Version} TCP=0.0.0.0:{configStore.CurrentTcpPort} (ProxyV2={configStore.IsTcpProxyProtocolEnabled}) WS=0.0.0.0:{configStore.CurrentWebSocketPort}{configStore.CurrentWebSocketPath} PubKey={serverKeyHex}");
+                        $"Nalix.Harness.Host gen={supervisor.ReloadGeneration} Wire=v{WireProtocol.Version} TCP=0.0.0.0:{ServerConfigStore.CurrentTcpPort} (ProxyV2={ServerConfigStore.IsTcpProxyProtocolEnabled}) WS=0.0.0.0:{ServerConfigStore.CurrentWebSocketPort}{ServerConfigStore.CurrentWebSocketPath} PubKey={serverKeyHex}");
 
                     try
                     {

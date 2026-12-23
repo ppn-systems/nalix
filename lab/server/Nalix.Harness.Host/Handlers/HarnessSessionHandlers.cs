@@ -26,7 +26,7 @@ internal sealed class HarnessSessionHandlers
     [PacketOpcode(HarnessOpCodes.SessionLogin)]
     [PacketPermission(PermissionLevel.ESTABLISHED)]
     [PacketEncryption(true)]
-    public async ValueTask HandleLoginAsync(IPacketContext<SessionLogin> context)
+    public static async ValueTask HandleLoginAsync(IPacketContext<SessionLogin> context)
     {
         ArgumentNullException.ThrowIfNull(context);
 

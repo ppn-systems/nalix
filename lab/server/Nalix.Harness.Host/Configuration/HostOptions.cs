@@ -77,7 +77,7 @@ internal sealed class HostOptions
         bool historyEnabled = ReadBool(ObservabilityHistoryVariable, defaultValue: true);
         string? obsKeyPath = global::System.Environment.GetEnvironmentVariable(ObservabilityKeyPathVariable);
         string? rawProxies = global::System.Environment.GetEnvironmentVariable(TrustedProxiesVariable);
-        IReadOnlyList<string> trustedProxies = ParseTrustedProxies(rawProxies);
+        List<string> trustedProxies = ParseTrustedProxies(rawProxies);
         bool tcpProxyEnabled = ReadBool(TcpProxyProtocolVariable, defaultValue: false);
 
         return new HostOptions
@@ -136,7 +136,7 @@ internal sealed class HostOptions
         }
     }
 
-    private static IReadOnlyList<string> ParseTrustedProxies(string? raw)
+    private static List<string> ParseTrustedProxies(string? raw)
     {
         string effective = string.IsNullOrWhiteSpace(raw) ? DefaultTrustedProxies : raw.Trim();
         if (string.Equals(effective, "none", StringComparison.OrdinalIgnoreCase))

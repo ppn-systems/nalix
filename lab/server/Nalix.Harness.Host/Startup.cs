@@ -56,7 +56,7 @@ internal static class Startup
         ArgumentNullException.ThrowIfNull(stateStore);
         ArgumentNullException.ThrowIfNull(supervisor);
 
-        ushort tcpPort = configStore.CurrentTcpPort;
+        ushort tcpPort = ServerConfigStore.CurrentTcpPort;
         NetworkWebSocketOptions wsOpts = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
         string wsPath = string.IsNullOrWhiteSpace(wsOpts.Path) ? HostOptions.DefaultWebSocketPath : wsOpts.Path;
 

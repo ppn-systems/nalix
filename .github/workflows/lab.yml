@@ -11,31 +11,29 @@ env:
 on:
   workflow_dispatch:
     inputs:
-      build_host_image:
-        description: "Build minimal Native AOT Host Docker image"
+      host_mode:
+        description: "Host Docker image (Native AOT)"
         required: true
-        default: true
-        type: boolean
-      push_host_image:
-        description: "Push Host Docker image to GHCR"
-        required: true
-        default: false
-        type: boolean
+        default: "build-only"
+        type: choice
+        options:
+          - build-only
+          - build-and-push
+          - skip
       image_tag:
         description: "Docker image tag when pushing (alongside sha-<short>)"
         required: true
         default: "latest"
         type: string
-      build_desktop:
-        description: "Build Native AOT Nalix.Harness.Desktop binaries"
+      desktop_mode:
+        description: "Desktop Client binaries (Native AOT)"
         required: true
-        default: true
-        type: boolean
-      upload_to_release:
-        description: "Attach Desktop Native AOT archives to a GitHub Release"
-        required: true
-        default: false
-        type: boolean
+        default: "build-only"
+        type: choice
+        options:
+          - build-only
+          - build-and-release
+          - skip
       release_tag:
         description: "Release tag (empty = latest draft release, like release-extensions.yml)"
         required: false
@@ -48,7 +46,7 @@ permissions:
 jobs:
   host-image:
     name: Build & Package Host (Docker AOT)
-    if: inputs.build_host_image
+    if: inputs.host_mode != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -71,7 +69,7 @@ jobs:
       - name: Build, smoke-test & push Host Docker image
         shell: bash
         env:
-          SHOULD_PUSH: ${{ inputs.push_host_image }}
+          SHOULD_PUSH: ${{ inputs.host_mode == 'build-and-push' }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           OWNER: ${{ github.repository_owner }}
           FULL_SHA: ${{ github.sha }}
@@ -124,7 +122,7 @@ jobs:
 
   desktop-aot:
     name: Build Desktop AOT (${{ matrix.rid }})
-    if: inputs.build_desktop
+    if: inputs.desktop_mode != 'skip'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -219,7 +217,7 @@ jobs:
   release-desktop:
     name: Upload Desktop to Release
     needs: [desktop-aot]
-    if: inputs.build_desktop && inputs.upload_to_release
+    if: inputs.desktop_mode == 'build-and-release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

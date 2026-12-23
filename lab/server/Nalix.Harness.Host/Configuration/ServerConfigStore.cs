@@ -50,11 +50,11 @@ internal sealed class ServerConfigStore
     public ServerConfigStore(HostOptions bootstrapOptions)
         => _bootstrapOptions = bootstrapOptions ?? throw new ArgumentNullException(nameof(bootstrapOptions));
 
-    public ushort CurrentTcpPort => ConfigurationManager.Instance.Get<NetworkSocketOptions>().Port;
+    public static ushort CurrentTcpPort => ConfigurationManager.Instance.Get<NetworkSocketOptions>().Port;
 
-    public ushort CurrentWebSocketPort => ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Port;
+    public static ushort CurrentWebSocketPort => ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Port;
 
-    public string CurrentWebSocketPath
+    public static string CurrentWebSocketPath
     {
         get
         {
@@ -63,7 +63,7 @@ internal sealed class ServerConfigStore
         }
     }
 
-    public bool IsTcpProxyProtocolEnabled => ConfigurationManager.Instance.Get<ProxyProtocolOptions>().Enabled;
+    public static bool IsTcpProxyProtocolEnabled => ConfigurationManager.Instance.Get<ProxyProtocolOptions>().Enabled;
 
     private static string ConfigDirectory => Directories.ConfigurationDirectory;
 
@@ -124,7 +124,7 @@ internal sealed class ServerConfigStore
                 };
             }
 
-            if (!this.TryValidateCandidateLocked(
+            if (!TryValidateCandidateLocked(
                 serverIniText,
                 trustedProxiesText,
                 blacklistText,
@@ -140,18 +140,18 @@ internal sealed class ServerConfigStore
                 };
             }
 
-            this.CreateBackupLocked();
+            CreateBackupLocked();
 
             try
             {
                 WriteTextWithRetry(ServerIniPath, NormalizeIniText(serverIniText));
-                WriteTextWithRetry(this.GetTrustedProxiesPathLocked(), NormalizeListText(trustedProxiesText));
-                WriteTextWithRetry(this.GetBlacklistPathLocked(), NormalizeListText(blacklistText));
+                WriteTextWithRetry(GetTrustedProxiesPathLocked(), NormalizeListText(trustedProxiesText));
+                WriteTextWithRetry(GetBlacklistPathLocked(), NormalizeListText(blacklistText));
                 ConfigurationManager.Instance.ReloadAll();
             }
             catch (Exception ex)
             {
-                this.RestoreBackupFilesLocked();
+                RestoreBackupFilesLocked();
                 try
                 {
                     ConfigurationManager.Instance.ReloadAll();
@@ -175,7 +175,7 @@ internal sealed class ServerConfigStore
     {
         lock (_gate)
         {
-            this.CreateBackupLocked();
+            CreateBackupLocked();
             this.SeedLabDefaultsLocked();
             File.WriteAllText(SeedMarkerPath, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture), Encoding.UTF8);
             return this.ReadSnapshotLocked(HarnessStatus.Ok, "Restored lab benchmark defaults; rebuilding runtime.");
@@ -192,24 +192,24 @@ internal sealed class ServerConfigStore
             }
 
             string backupIni = File.ReadAllText(ServerIniBackupPath, Encoding.UTF8);
-            string trustedBackupPath = this.GetTrustedProxiesBackupPathLocked();
-            string blacklistBackupPath = this.GetBlacklistBackupPathLocked();
-            string backupTrusted = File.Exists(trustedBackupPath) ? File.ReadAllText(trustedBackupPath, Encoding.UTF8) : this.ReadOptionalFileLocked(this.GetTrustedProxiesPathLocked());
-            string backupBlacklist = File.Exists(blacklistBackupPath) ? File.ReadAllText(blacklistBackupPath, Encoding.UTF8) : this.ReadOptionalFileLocked(this.GetBlacklistPathLocked());
+            string trustedBackupPath = GetTrustedProxiesBackupPathLocked();
+            string blacklistBackupPath = GetBlacklistBackupPathLocked();
+            string backupTrusted = File.Exists(trustedBackupPath) ? File.ReadAllText(trustedBackupPath, Encoding.UTF8) : ReadOptionalFileLocked(GetTrustedProxiesPathLocked());
+            string backupBlacklist = File.Exists(blacklistBackupPath) ? File.ReadAllText(blacklistBackupPath, Encoding.UTF8) : ReadOptionalFileLocked(GetBlacklistPathLocked());
 
-            if (!this.TryValidateCandidateLocked(
+            if (!TryValidateCandidateLocked(
                 backupIni,
                 backupTrusted,
                 backupBlacklist,
                 allowPortChange: true,
-                currentTcpPort: this.CurrentTcpPort,
-                currentWsPort: this.CurrentWebSocketPort,
+                currentTcpPort: CurrentTcpPort,
+                currentWsPort: CurrentWebSocketPort,
                 out string? validationError))
             {
                 return this.ReadSnapshotLocked(HarnessStatus.InvalidArgument, $"Backup validation failed: {validationError}");
             }
 
-            this.RestoreBackupFilesLocked();
+            RestoreBackupFilesLocked();
             ConfigurationManager.Instance.ReloadAll();
             return this.ReadSnapshotLocked(HarnessStatus.Ok, "Rolled back to .bak snapshot; rebuilding runtime.");
         }
@@ -283,7 +283,7 @@ internal sealed class ServerConfigStore
 
     private void EnsureListFilesExistLocked()
     {
-        string trustedPath = this.GetTrustedProxiesPathLocked();
+        string trustedPath = GetTrustedProxiesPathLocked();
         if (!File.Exists(trustedPath))
         {
             _bootstrapOptions.WriteTrustedProxiesFile(ConfigDirectory);
@@ -293,7 +293,7 @@ internal sealed class ServerConfigStore
             }
         }
 
-        string blacklistPath = this.GetBlacklistPathLocked();
+        string blacklistPath = GetBlacklistPathLocked();
         if (!File.Exists(blacklistPath))
         {
             WriteTextWithRetry(blacklistPath, "# One IP or CIDR per line\n");
@@ -301,7 +301,7 @@ internal sealed class ServerConfigStore
     }
 
     [SuppressMessage("Design", "CA1031", Justification = "Staging validation converts any INI binding or validation exception into a user-facing rejection message.")]
-    private bool TryValidateCandidateLocked(
+    private static bool TryValidateCandidateLocked(
         string serverIniText,
         string trustedProxiesText,
         string blacklistText,
@@ -398,17 +398,17 @@ internal sealed class ServerConfigStore
     {
         this.EnsureListFilesExistLocked();
 
-        string iniText = this.ReadOptionalFileLocked(ServerIniPath);
-        string trustedText = this.ReadOptionalFileLocked(this.GetTrustedProxiesPathLocked());
-        string blacklistText = this.ReadOptionalFileLocked(this.GetBlacklistPathLocked());
+        string iniText = ReadOptionalFileLocked(ServerIniPath);
+        string trustedText = ReadOptionalFileLocked(GetTrustedProxiesPathLocked());
+        string blacklistText = ReadOptionalFileLocked(GetBlacklistPathLocked());
         string hashHex = ComputeSnapshotHash(iniText, trustedText, blacklistText);
 
         return new ServerConfigState(
             Status: status,
             Message: message,
-            TcpPort: this.CurrentTcpPort,
-            WebSocketPort: this.CurrentWebSocketPort,
-            TcpProxyProtocolEnabled: this.IsTcpProxyProtocolEnabled,
+            TcpPort: CurrentTcpPort,
+            WebSocketPort: CurrentWebSocketPort,
+            TcpProxyProtocolEnabled: IsTcpProxyProtocolEnabled,
             HasBackup: File.Exists(ServerIniBackupPath),
             ConfigHashHex: hashHex,
             ServerIniText: iniText,
@@ -416,47 +416,47 @@ internal sealed class ServerConfigStore
             BlacklistText: blacklistText);
     }
 
-    private void CreateBackupLocked()
+    private static void CreateBackupLocked()
     {
         if (File.Exists(ServerIniPath))
         {
             File.Copy(ServerIniPath, ServerIniBackupPath, overwrite: true);
         }
 
-        string trustedPath = this.GetTrustedProxiesPathLocked();
+        string trustedPath = GetTrustedProxiesPathLocked();
         if (File.Exists(trustedPath))
         {
-            File.Copy(trustedPath, this.GetTrustedProxiesBackupPathLocked(), overwrite: true);
+            File.Copy(trustedPath, GetTrustedProxiesBackupPathLocked(), overwrite: true);
         }
 
-        string blacklistPath = this.GetBlacklistPathLocked();
+        string blacklistPath = GetBlacklistPathLocked();
         if (File.Exists(blacklistPath))
         {
-            File.Copy(blacklistPath, this.GetBlacklistBackupPathLocked(), overwrite: true);
+            File.Copy(blacklistPath, GetBlacklistBackupPathLocked(), overwrite: true);
         }
     }
 
-    private void RestoreBackupFilesLocked()
+    private static void RestoreBackupFilesLocked()
     {
         if (File.Exists(ServerIniBackupPath))
         {
             File.Copy(ServerIniBackupPath, ServerIniPath, overwrite: true);
         }
 
-        string trustedBackupPath = this.GetTrustedProxiesBackupPathLocked();
+        string trustedBackupPath = GetTrustedProxiesBackupPathLocked();
         if (File.Exists(trustedBackupPath))
         {
-            File.Copy(trustedBackupPath, this.GetTrustedProxiesPathLocked(), overwrite: true);
+            File.Copy(trustedBackupPath, GetTrustedProxiesPathLocked(), overwrite: true);
         }
 
-        string blacklistBackupPath = this.GetBlacklistBackupPathLocked();
+        string blacklistBackupPath = GetBlacklistBackupPathLocked();
         if (File.Exists(blacklistBackupPath))
         {
-            File.Copy(blacklistBackupPath, this.GetBlacklistPathLocked(), overwrite: true);
+            File.Copy(blacklistBackupPath, GetBlacklistPathLocked(), overwrite: true);
         }
     }
 
-    private string GetTrustedProxiesPathLocked()
+    private static string GetTrustedProxiesPathLocked()
     {
         string fileName = ConfigurationManager.Instance.Get<TrustedProxyOptions>().StoreFileName;
         if (string.IsNullOrWhiteSpace(fileName))
@@ -467,7 +467,7 @@ internal sealed class ServerConfigStore
         return Path.Combine(ConfigDirectory, Path.GetFileName(fileName));
     }
 
-    private string GetBlacklistPathLocked()
+    private static string GetBlacklistPathLocked()
     {
         string fileName = ConfigurationManager.Instance.Get<ConnectionBlacklistStoreOptions>().StoreFileName;
         if (string.IsNullOrWhiteSpace(fileName))
@@ -478,11 +478,11 @@ internal sealed class ServerConfigStore
         return Path.Combine(ConfigDirectory, Path.GetFileName(fileName));
     }
 
-    private string GetTrustedProxiesBackupPathLocked() => this.GetTrustedProxiesPathLocked() + ".bak";
+    private static string GetTrustedProxiesBackupPathLocked() => GetTrustedProxiesPathLocked() + ".bak";
 
-    private string GetBlacklistBackupPathLocked() => this.GetBlacklistPathLocked() + ".bak";
+    private static string GetBlacklistBackupPathLocked() => GetBlacklistPathLocked() + ".bak";
 
-    private string ReadOptionalFileLocked(string path)
+    private static string ReadOptionalFileLocked(string path)
         => File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : string.Empty;
 
     private static bool TryValidateCidrList(string text, string listName, out int entryCount, out string errorMessage)
