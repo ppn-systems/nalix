@@ -96,6 +96,45 @@ internal static class Verifier<TCodeFix>
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>
+    /// Runs the analyzer over <paramref name="source"/> compiled against the real assemblies, leaving out those that
+    /// <paramref name="isExcluded"/> matches by simple name. Every analyzer diagnostic is compared, including the ones
+    /// without a location such as NALIX105.
+    /// </summary>
+    public static async Task VerifyAnalyzerWithoutAssembliesAsync(
+        string source,
+        string assemblyName,
+        Func<string, bool> isExcluded,
+        params string[] expectedDiagnosticIds)
+    {
+        string[] trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            ?? [];
+
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview), path: "Test0.cs");
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            assemblyName,
+            [tree],
+            [.. trustedAssemblies
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(path => !isExcluded(Path.GetFileNameWithoutExtension(path)))
+                .Select(static path => MetadataReference.CreateFromFile(path))],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        Diagnostic[] compilationErrors = [.. compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)];
+        Assert.True(compilationErrors.Length == 0, string.Join(System.Environment.NewLine, compilationErrors.Select(static d => d.ToString())));
+        Assert.Null(compilation.GetTypeByMetadataName("Nalix.Codec.DataFrames.PacketBase`1"));
+
+        ImmutableArray<Diagnostic> diagnostics = await compilation
+            .WithAnalyzers([new NalixUsageAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync()
+            .ConfigureAwait(false);
+
+        string[] actual = [.. diagnostics.Select(d => d.Id).OrderBy(x => x, StringComparer.Ordinal)];
+        string[] expected = [.. expectedDiagnosticIds.OrderBy(x => x, StringComparer.Ordinal)];
+        Assert.Equal(expected, actual);
+    }
+
     public static async Task VerifyCodeFixAsync(string source, string fixedSource, string diagnosticId)
         => await VerifyCodeFixAsync(source, fixedSource, diagnosticId, 0).ConfigureAwait(false);
 
