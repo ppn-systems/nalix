@@ -58,17 +58,35 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         public string GenericArgument { get; }
         public ImmutableArray<RpcParameterModel> Parameters { get; }
 
-        public RpcMethodModel(string name, string returnType, string genericArgument, ImmutableArray<RpcParameterModel> parameters)
+        /// <summary>
+        /// For a generic method, the fully qualified interface that declares it; empty otherwise. A generic method is
+        /// implemented explicitly, so it inherits the interface method's type parameter constraints.
+        /// </summary>
+        public string ExplicitInterface { get; }
+
+        /// <summary>The method's type parameter list, such as <c>&lt;TResponse&gt;</c>; empty for a non-generic method.</summary>
+        public string TypeParameters { get; }
+
+        /// <summary>The <c>class</c> or <c>default</c> constraint clauses an explicit implementation must restate.</summary>
+        public string ConstraintClauses { get; }
+
+        public RpcMethodModel(string name, string returnType, string genericArgument, ImmutableArray<RpcParameterModel> parameters,
+            string explicitInterface = "", string typeParameters = "", string constraintClauses = "")
         {
             this.Name = name;
             this.ReturnType = returnType;
             this.GenericArgument = genericArgument;
             this.Parameters = parameters;
+            this.ExplicitInterface = explicitInterface;
+            this.TypeParameters = typeParameters;
+            this.ConstraintClauses = constraintClauses;
         }
 
         public bool Equals(RpcMethodModel other)
         {
-            if (this.Name != other.Name || this.ReturnType != other.ReturnType || this.GenericArgument != other.GenericArgument)
+            if (this.Name != other.Name || this.ReturnType != other.ReturnType || this.GenericArgument != other.GenericArgument ||
+                this.ExplicitInterface != other.ExplicitInterface || this.TypeParameters != other.TypeParameters ||
+                this.ConstraintClauses != other.ConstraintClauses)
             {
                 return false;
             }
@@ -78,7 +96,7 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         public override bool Equals(object obj) => obj is RpcMethodModel other && this.Equals(other);
         public override int GetHashCode()
         {
-            int hash = (this.Name, this.ReturnType, this.GenericArgument).GetHashCode();
+            int hash = (this.Name, this.ReturnType, this.GenericArgument, this.ExplicitInterface, this.TypeParameters, this.ConstraintClauses).GetHashCode();
             if (!this.Parameters.IsDefaultOrEmpty)
             {
                 foreach (RpcParameterModel p in this.Parameters)
@@ -250,7 +268,25 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
                     parameters.Add(new RpcParameterModel(paramType, paramName, defaultVal, kind));
                 }
 
-                methods.Add(new RpcMethodModel(method.Name, returnType, genericArgument, parameters.ToImmutable()));
+                string explicitInterface = "";
+                string typeParameters = "";
+                string constraintClauses = "";
+                if (method.IsGenericMethod)
+                {
+                    // A generic method cannot be implemented by a plain method that names its type parameters without
+                    // declaring them, and restating every constraint is error-prone, so it is implemented explicitly:
+                    // an explicit implementation inherits the constraints and restates only class or default, which
+                    // decide what T? means in its signature.
+                    explicitInterface = iface.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                    typeParameters = $"<{string.Join(", ", method.TypeParameters.Select(static t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))}>";
+                    constraintClauses = string.Concat(method.TypeParameters
+                        .Where(static t => !t.HasValueTypeConstraint && !t.HasUnmanagedTypeConstraint)
+                        .Select(static t => t.HasReferenceTypeConstraint
+                            ? $" where {t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)} : class{(t.ReferenceTypeConstraintNullableAnnotation == NullableAnnotation.Annotated ? "?" : "")}"
+                            : $" where {t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)} : default"));
+                }
+
+                methods.Add(new RpcMethodModel(method.Name, returnType, genericArgument, parameters.ToImmutable(), explicitInterface, typeParameters, constraintClauses));
             }
         }
 
@@ -473,10 +509,14 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         string? optionsArg = null;
         string? predicateArg = null;
 
+        bool isExplicit = !string.IsNullOrEmpty(method.ExplicitInterface);
+
         foreach (RpcParameterModel param in method.Parameters)
         {
             string paramDecl = $"{param.Type} {param.Name}";
-            if (!string.IsNullOrEmpty(param.DefaultValue))
+
+            // An explicit implementation's default values are never used (CS1066), so it takes none.
+            if (!isExplicit && !string.IsNullOrEmpty(param.DefaultValue))
             {
                 paramDecl += $" = {param.DefaultValue}";
             }
@@ -507,7 +547,9 @@ public sealed class RpcClientGenerator : IIncrementalGenerator
         }
 
         // A keyword name such as @event must keep its verbatim prefix in the generated client.
-        string methodSignature = $"        public {method.ReturnType} {SerializationMember.AccessName(method.Name)}({string.Join(", ", parameters)})";
+        string methodSignature = isExplicit
+            ? $"        {method.ReturnType} {method.ExplicitInterface}.{SerializationMember.AccessName(method.Name)}{method.TypeParameters}({string.Join(", ", parameters)}){method.ConstraintClauses}"
+            : $"        public {method.ReturnType} {SerializationMember.AccessName(method.Name)}({string.Join(", ", parameters)})";
         _ = sb.AppendLine(methodSignature);
         _ = sb.AppendLine($"        {{");
 
