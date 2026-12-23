@@ -6,3 +6,10 @@ Nalix.Runtime.Options.TokenBucketOptions.EndpointAggregateMultiplier.get -> int
 Nalix.Runtime.Options.TokenBucketOptions.EndpointAggregateMultiplier.set -> void
 Nalix.Runtime.Options.TokenBucketOptions.Partition.get -> Nalix.Runtime.Options.RateLimitPartition
 Nalix.Runtime.Options.TokenBucketOptions.Partition.set -> void
+Nalix.Runtime.Options.BroadcastOptions
+Nalix.Runtime.Options.BroadcastOptions.BroadcastOptions() -> void
+Nalix.Runtime.Options.BroadcastOptions.MaxPendingPackets.get -> int
+Nalix.Runtime.Options.BroadcastOptions.MaxPendingPackets.set -> void
+Nalix.Runtime.Options.BroadcastOptions.SlowConsumerGraceMs.get -> int
+Nalix.Runtime.Options.BroadcastOptions.SlowConsumerGraceMs.set -> void
+Nalix.Runtime.Options.BroadcastOptions.Validate() -> void

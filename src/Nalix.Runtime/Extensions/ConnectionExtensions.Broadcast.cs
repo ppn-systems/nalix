@@ -15,6 +15,7 @@ using Nalix.Environment.Configuration;
 using Nalix.Environment.Memory;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Pipelines;
+using Nalix.Runtime.Options;
 
 namespace Nalix.Runtime.Extensions;
 
@@ -32,6 +33,12 @@ public static partial class ConnectionExtensions
     /// <param name="enableEncrypt">Whether to encrypt the packet (defaults to true).</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task representing the asynchronous broadcast operation.</returns>
+    /// <remarks>
+    /// The task completes when the packet was queued for every receiver, which does not mean that it was written to
+    /// the network or received. Packets keep their order per connection. A connection that does not read fast enough to
+    /// keep its queue below <see cref="BroadcastOptions.MaxPendingPackets"/> is disconnected after
+    /// <see cref="BroadcastOptions.SlowConsumerGraceMs"/>, so that it cannot hold up the others.
+    /// </remarks>
     public static async Task BroadcastAsync(
         this IConnectionBroadcaster hub, IPacket packet,
         bool enableEncrypt = true, CancellationToken cancellationToken = default)
@@ -83,6 +90,12 @@ public static partial class ConnectionExtensions
     /// <param name="enableEncrypt">Whether to encrypt the packet (defaults to true).</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task representing the asynchronous multicast operation.</returns>
+    /// <remarks>
+    /// The task completes when the packet was queued for every receiver, which does not mean that it was written to
+    /// the network or received. Packets keep their order per connection. A connection that does not read fast enough to
+    /// keep its queue below <see cref="BroadcastOptions.MaxPendingPackets"/> is disconnected after
+    /// <see cref="BroadcastOptions.SlowConsumerGraceMs"/>, so that it cannot hold up the others.
+    /// </remarks>
     public static async Task MulticastAsync(
         this IConnectionBroadcaster hub,
         IConnectionGroupRegistry groupProvider,
@@ -140,6 +153,12 @@ public static partial class ConnectionExtensions
     /// <param name="enableEncrypt">Whether to encrypt the packet (defaults to true).</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task representing the asynchronous multicast operation.</returns>
+    /// <remarks>
+    /// The task completes when the packet was queued for every receiver, which does not mean that it was written to
+    /// the network or received. Packets keep their order per connection. A connection that does not read fast enough to
+    /// keep its queue below <see cref="BroadcastOptions.MaxPendingPackets"/> is disconnected after
+    /// <see cref="BroadcastOptions.SlowConsumerGraceMs"/>, so that it cannot hold up the others.
+    /// </remarks>
     public static async Task MulticastExceptAsync(
         this IConnectionBroadcaster hub,
         IConnectionGroupRegistry groupProvider,
@@ -266,11 +285,20 @@ public static partial class ConnectionExtensions
                 return default;
             }
 
-            IConnection.ITransport targetTransport = connection.Transport;
+            if (connection.IsDatagramSession())
+            {
+                // A datagram send only hands the message to the engine, which has its own bounded queue: it never waits.
+                return PacketPipeline.ProcessAndSendAsync(
+                    connection,
+                    connection.Transport,
+                    state.RawLease,
+                    needEncrypt,
+                    state.EnableCompress,
+                    state.MinSizeToCompress,
+                    ct);
+            }
 
-            return PacketPipeline.ProcessAndSendAsync(
-                connection,
-                targetTransport,
+            return BroadcastOutbox.For(connection).EnqueueAsync(
                 state.RawLease,
                 needEncrypt,
                 state.EnableCompress,

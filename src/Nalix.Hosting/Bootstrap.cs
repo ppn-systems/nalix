@@ -130,6 +130,7 @@ public static partial class Bootstrap
         _ = ConfigurationManager.Instance.Get<TokenBucketOptions>();
         _ = ConfigurationManager.Instance.Get<SessionStoreOptions>();
         _ = ConfigurationManager.Instance.Get<DirectiveGuardOptions>();
+        _ = ConfigurationManager.Instance.Get<BroadcastOptions>();
 
         // 3. Hosting specific options
         HostingOptions hostingOptions = ConfigurationManager.Instance.Get<HostingOptions>();

@@ -51,7 +51,7 @@ internal static class PacketPipeline
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static BufferLease CloneWithHeadroom(ReadOnlySpan<byte> source, bool zeroOnDispose)
+    internal static BufferLease CloneWithHeadroom(ReadOnlySpan<byte> source, bool zeroOnDispose)
     {
         BufferLease lease = BufferLease.Rent(source.Length, zeroOnDispose, BufferLease.TransportHeadroom);
         source.CopyTo(lease.SpanFull);
@@ -234,55 +234,8 @@ internal static class PacketPipeline
             IAsyncDisposable sendScope = await transport.AcquireSendLockAsync(ct).ConfigureAwait(false);
             try
             {
-                int prepared = 0;
-                ExceptionDispatchInfo? failure = null;
-
-                try
-                {
-                    for (; prepared < count; prepared++)
-                    {
-                        ThrowIfNoSessionKey(connection, needEncrypt);
-
-                        if (needEncrypt && transport.SendSequence.IsApproachingOverflow())
-                        {
-                            connection.Disconnect("Send sequence counter approaching overflow; reconnect required.");
-                            break;
-                        }
-
-                        uint? sequenceToUse = needEncrypt ? transport.NextSendSequence() : null;
-
-                        IBufferLease original = frames[prepared];
-                        IBufferLease current = original;
-
-                        FramePipeline.ProcessOutbound(
-                            ref current,
-                            enableCompress,
-                            minSizeToCompress,
-                            needEncrypt,
-                            connection.Secret.AsSpan(),
-                            sequenceToUse,
-                            connection.Algorithm);
-
-                        if (!ReferenceEquals(current, original))
-                        {
-                            frames[prepared] = current;
-                            original.Dispose();
-                        }
-                    }
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    // Frames before the failing one already hold reserved sequences: send them, as a
-                    // loop of single sends would have, then surface the failure.
-                    failure = ExceptionDispatchInfo.Capture(ex);
-                }
-
-                if (prepared > 0)
-                {
-                    await transport.SendAsyncCore(new ReadOnlyMemory<IBufferLease>(frames, 0, prepared), ct).ConfigureAwait(false);
-                }
-
-                failure?.Throw();
+                await TransformAndSendLockedAsync(
+                    connection, transport, frames, count, needEncrypt, enableCompress, minSizeToCompress, ct).ConfigureAwait(false);
             }
             finally
             {
@@ -298,5 +251,66 @@ internal static class PacketPipeline
 
             ArrayPool<IBufferLease>.Shared.Return(frames, clearArray: true);
         }
+    }
+
+    /// <summary>
+    /// Reserves a sequence for each of the first <paramref name="count"/> leases, transforms them in order and hands them
+    /// to the transport as one batch. The caller holds the send lock and keeps ownership of <paramref name="frames"/>;
+    /// a transformed frame takes the place of its original, which is released.
+    /// </summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    internal static async ValueTask TransformAndSendLockedAsync(
+        IConnection connection, IConnection.ITransport transport, IBufferLease[] frames, int count,
+        bool needEncrypt, bool enableCompress, int minSizeToCompress, CancellationToken ct)
+    {
+        int prepared = 0;
+        ExceptionDispatchInfo? failure = null;
+
+        try
+        {
+            for (; prepared < count; prepared++)
+            {
+                ThrowIfNoSessionKey(connection, needEncrypt);
+
+                if (needEncrypt && transport.SendSequence.IsApproachingOverflow())
+                {
+                    connection.Disconnect("Send sequence counter approaching overflow; reconnect required.");
+                    break;
+                }
+
+                uint? sequenceToUse = needEncrypt ? transport.NextSendSequence() : null;
+
+                IBufferLease original = frames[prepared];
+                IBufferLease current = original;
+
+                FramePipeline.ProcessOutbound(
+                    ref current,
+                    enableCompress,
+                    minSizeToCompress,
+                    needEncrypt,
+                    connection.Secret.AsSpan(),
+                    sequenceToUse,
+                    connection.Algorithm);
+
+                if (!ReferenceEquals(current, original))
+                {
+                    frames[prepared] = current;
+                    original.Dispose();
+                }
+            }
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            // Frames before the failing one already hold reserved sequences: send them, as a
+            // loop of single sends would have, then surface the failure.
+            failure = ExceptionDispatchInfo.Capture(ex);
+        }
+
+        if (prepared > 0)
+        {
+            await transport.SendAsyncCore(new ReadOnlyMemory<IBufferLease>(frames, 0, prepared), ct).ConfigureAwait(false);
+        }
+
+        failure?.Throw();
     }
 }
