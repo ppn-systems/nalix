@@ -23,7 +23,7 @@ public sealed class MiddlewareCodeFixProvider : CodeFixProvider
     private const string RemoveAlwaysExecuteTitle = "Remove AlwaysExecute = true";
     private const string RemoveAlwaysExecuteEquivalenceKey = "Nalix.Middleware.Stage.RemoveAlwaysExecute";
 
-    public override ImmutableArray<string> FixableDiagnosticIds => ["NALIX030", "NALIX031", "NALIX032"];
+    public override ImmutableArray<string> FixableDiagnosticIds => ["NALIX030", "NALIX032"];
 
     public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
 
@@ -43,7 +43,7 @@ public sealed class MiddlewareCodeFixProvider : CodeFixProvider
             return;
         }
 
-        if (diagnostic.Id is "NALIX030" or "NALIX031")
+        if (diagnostic.Id == "NALIX030")
         {
             context.RegisterCodeFix(
                 CodeAction.Create(

@@ -18,9 +18,11 @@ Generated files emit under `build/obj/<Project>/<Configuration>/<TFM>/generated/
 
 ## `NALIXxxx` Diagnostic Map (`DiagnosticDescriptors.cs` & `GeneratorDiagnosticDescriptors.cs`)
 
-- **`NALIX001–NALIX038`:** Handler/controller attributes, packet inheritance/CRTP, `[SerializeOrder]` missing/duplicate (`NALIX014`), configuration & `RequestOptions` encryption consistency (`NALIX029–031`), middleware order (`NALIX025`, `NALIX026` retired).
+- **`NALIX001–NALIX038`:** Handler/controller attributes, packet inheritance/CRTP, serialization layout (`NALIX014` duplicate `[SerializeOrder]`), configuration, `RequestOptions` values and middleware.
 - **`NALIX039`, `NALIX108–NALIX110`, `NALIX119`:** `IBufferLease` leak and `[Borrowed]` ownership CFG analysis (`NALIX108/109/110/119` = build errors).
-- **`NALIX040–NALIX078`:** Hosting, reserved opcodes, hot-path allocations, duplicate opcodes (`NALIX068`), crypto/logging/pooling/AOT rules (`NALIX043` retired).
+- **`NALIX040–NALIX058`, `NALIX071–NALIX078`:** Hosting, handler and packet checks, crypto/logging/pooling/AOT rules.
+- **`NALIX059–NALIX069`:** Source generator diagnostics, including duplicate `StaticOpCode` (`NALIX068`).
+- **`NALIX100–NALIX105`:** `[RpcService]` shapes, `[Inject]` fields and unresolved required symbols.
 - **`NALIX106`:** Duplicate opcode registration in `RegisterPacket<T>()` chains.
 - **`NALIX107`, `NALIX120`, `NALIX121`:** `ResetForPool()` completeness on `PacketBase<T>` (`107`) and all `IPoolable` types (`120`), plus post-`Return` use (`121`).
 - **`NALIX111–NALIX114` (`Rules/HandlerPolicyRules.cs`):** Missing `[PacketPermission]`, invalid `[PacketRateLimit]`/`[PacketTimeout]`, or policy attribute without matching middleware.
@@ -34,3 +36,4 @@ Generated files emit under `build/obj/<Project>/<Configuration>/<TFM>/generated/
 - If a test defines a local stub for a Nalix attribute/interface, the stub shadows the real type; any Nalix type **not** stubbed in that test source still resolves to the real `Nalix.Abstractions` symbol!
 - Therefore, adding a new analyzer rule keyed on a real `Nalix.Abstractions` attribute (for example `[PacketPermission]`) will also fire inside older test fixtures whose minimal handler snippets omitted that attribute — either isolate new-rule stubs (`PolicyTestSources`) or update affected fixtures deliberately.
 - Info-level diagnostics do not print to standard `dotnet build` console output; pass `-p:ErrorLog=out.sarif` when inspecting `DiagnosticSeverity.Info` rules from CLI builds.
+- **Full reference and removed IDs (007, 019, 025, 026, 031, 043):** `docs/analyzers/diagnostics.md`.

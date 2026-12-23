@@ -7,6 +7,9 @@ namespace Nalix.Analyzers.Diagnostics;
 
 internal static class DiagnosticDescriptors
 {
+    private const string HelpLinkBase =
+        "https://github.com/ppn-systems/nalix/blob/master/docs/analyzers/diagnostics.md#";
+
     public static readonly DiagnosticDescriptor DuplicateControllerOpcode = new(
         id: "NALIX001",
         title: "Packet controller contains duplicate PacketOpcode",
@@ -14,7 +17,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix controller dispatch relies on unique opcodes per controller.");
+        description: "Nalix controller dispatch relies on unique opcodes per controller.",
+        helpLinkUri: HelpLink("NALIX001"));
 
     public static readonly DiagnosticDescriptor ControllerMethodRequiresOpcode = new(
         id: "NALIX002",
@@ -23,7 +27,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet controller methods are only discovered when PacketOpcode is present.");
+        description: "Nalix packet controller methods are only discovered when PacketOpcode is present.",
+        helpLinkUri: HelpLink("NALIX002"));
 
     public static readonly DiagnosticDescriptor InvalidControllerHandlerSignature = new(
         id: "NALIX003",
@@ -32,7 +37,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet handlers must use IPacketContext<T> as the first parameter and [FromScope] for additional parameters supported by PacketHandlerGenerator.");
+        description: "Nalix packet handlers must use IPacketContext<T> as the first parameter and [FromScope] for additional parameters supported by PacketHandlerGenerator.",
+        helpLinkUri: HelpLink("NALIX003"));
 
     public static readonly DiagnosticDescriptor PacketContextTypeMismatch = new(
         id: "NALIX004",
@@ -41,7 +47,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix dispatch expects PacketContext<T> to use the same TPacket as PacketDispatchOptions<TPacket>.");
+        description: "Nalix dispatch expects PacketContext<T> to use the same TPacket as PacketDispatchOptions<TPacket>.",
+        helpLinkUri: HelpLink("NALIX004"));
 
     public static readonly DiagnosticDescriptor HandlerPacketTypeMismatch = new(
         id: "NALIX005",
@@ -50,7 +57,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix dispatch registration should use controllers whose handler packet types are compatible with PacketDispatchOptions<TPacket>.");
+        description: "Nalix dispatch registration should use controllers whose handler packet types are compatible with PacketDispatchOptions<TPacket>.",
+        helpLinkUri: HelpLink("NALIX005"));
 
     public static readonly DiagnosticDescriptor MiddlewareTypeMismatch = new(
         id: "NALIX006",
@@ -59,7 +67,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet middleware should be registered against a compatible PacketDispatchOptions<TPacket>.");
+        description: "Nalix packet middleware should be registered against a compatible PacketDispatchOptions<TPacket>.",
+        helpLinkUri: HelpLink("NALIX006"));
 
     // NALIX007 — removed. NetworkBufferMiddlewareType was intentionally dropped from Nalix.
 
@@ -70,7 +79,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix requires PacketHandlerAttribute on controller types registered through PacketDispatchOptions.WithHandler.");
+        description: "Nalix requires PacketHandlerAttribute on controller types registered through PacketDispatchOptions.WithHandler.",
+        helpLinkUri: HelpLink("NALIX008"));
 
     public static readonly DiagnosticDescriptor PacketRegistryPacketMissingDeserializer = new(
         id: "NALIX009",
@@ -79,7 +89,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet registry only binds packet types that expose the required static Deserialize(ReadOnlySpan<byte>) member.");
+        description: "Nalix packet registry only binds packet types that expose the required static Deserialize(ReadOnlySpan<byte>) member.",
+        helpLinkUri: HelpLink("NALIX009"));
 
     public static readonly DiagnosticDescriptor PacketBaseSelfTypeMismatch = new(
         id: "NALIX010",
@@ -88,7 +99,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet types should use themselves as the TSelf argument when inheriting from PacketBase<TSelf>.");
+        description: "Nalix packet types should use themselves as the TSelf argument when inheriting from PacketBase<TSelf>.",
+        helpLinkUri: HelpLink("NALIX010"));
 
     public static readonly DiagnosticDescriptor PacketDeserializerSelfTypeMismatch = new(
         id: "NALIX011",
@@ -97,7 +109,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet deserializer contracts should target the containing packet type for consistent registry binding.");
+        description: "Nalix packet deserializer contracts should target the containing packet type for consistent registry binding.",
+        helpLinkUri: HelpLink("NALIX011"));
 
     public static readonly DiagnosticDescriptor PacketBaseMissingDeserializeMethod = new(
         id: "NALIX012",
@@ -106,7 +119,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet types built on PacketBase<TSelf> should have an accessible static Deserialize(ReadOnlySpan<byte>) entry point, either declared on the type or inherited from its packet base hierarchy.");
+        description: "Nalix packet types built on PacketBase<TSelf> should have an accessible static Deserialize(ReadOnlySpan<byte>) entry point, either declared on the type or inherited from its packet base hierarchy.",
+        helpLinkUri: HelpLink("NALIX012"));
 
     public static readonly DiagnosticDescriptor ExplicitSerializationMemberMissingOrder = new(
         id: "NALIX013",
@@ -115,7 +129,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Explicit serialization layouts should assign a stable SerializeOrder to every serialized member. A property with no setter or init accessor and no backing field is computed, stores nothing and needs none.");
+        description: "Explicit serialization layouts should assign a stable SerializeOrder to every serialized member. A property with no setter or init accessor and no backing field is computed, stores nothing and needs none.",
+        helpLinkUri: HelpLink("NALIX013"));
 
     public static readonly DiagnosticDescriptor DuplicateSerializeOrder = new(
         id: "NALIX014",
@@ -124,7 +139,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "SerializeOrder values should be unique within a serializable type.");
+        description: "SerializeOrder values should be unique within a serializable type.",
+        helpLinkUri: HelpLink("NALIX014"));
 
     public static readonly DiagnosticDescriptor SerializeIgnoreConflictsWithOrder = new(
         id: "NALIX015",
@@ -133,7 +149,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "A member cannot be both ignored and explicitly ordered for serialization.");
+        description: "A member cannot be both ignored and explicitly ordered for serialization.",
+        helpLinkUri: HelpLink("NALIX015"));
 
     public static readonly DiagnosticDescriptor SerializeDynamicSizeOnFixedMember = new(
         id: "NALIX016",
@@ -142,7 +159,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "SerializeDynamicSize should be used only for variable-size serialization members such as strings, arrays, or variable-size collections.");
+        description: "SerializeDynamicSize should be used only for variable-size serialization members such as strings, arrays, or variable-size collections.",
+        helpLinkUri: HelpLink("NALIX016"));
 
     public static readonly DiagnosticDescriptor PacketDeserializeSignatureInvalid = new(
         id: "NALIX017",
@@ -151,7 +169,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet types should expose a public static Deserialize(ReadOnlySpan<byte>) helper with the packet type as return value.");
+        description: "Nalix packet types should expose a public static Deserialize(ReadOnlySpan<byte>) helper with the packet type as return value.",
+        helpLinkUri: HelpLink("NALIX017"));
 
     public static readonly DiagnosticDescriptor PacketRegistryPacketMustBeConcrete = new(
         id: "NALIX018",
@@ -160,7 +179,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet registry should register only concrete, non-abstract, non-generic packet types.");
+        description: "Nalix packet registry should register only concrete, non-abstract, non-generic packet types.",
+        helpLinkUri: HelpLink("NALIX018"));
 
     // NALIX019 — removed. NetworkBufferMiddlewareType was intentionally dropped from Nalix.
 
@@ -171,7 +191,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packets derived from PacketBase<TSelf> should call base.ResetForPool() to restore header fields and default metadata.");
+        description: "Nalix packets derived from PacketBase<TSelf> should call base.ResetForPool() to restore header fields and default metadata.",
+        helpLinkUri: HelpLink("NALIX020"));
 
     public static readonly DiagnosticDescriptor NegativeSerializeOrder = new(
         id: "NALIX021",
@@ -180,7 +201,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix explicit serialization layout should not use negative SerializeOrder values.");
+        description: "Nalix explicit serialization layout should not use negative SerializeOrder values.",
+        helpLinkUri: HelpLink("NALIX021"));
 
     public static readonly DiagnosticDescriptor ReservedPacketHeaderSlot = new(
         id: "NALIX022",
@@ -189,7 +211,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "On PacketBase<TSelf>-derived types, SerializeHeader(0) is reserved by the Nalix packet header. Use a non-zero header order or SerializeOrder for user-defined members.");
+        description: "On PacketBase<TSelf>-derived types, SerializeHeader(0) is reserved by the Nalix packet header. Use a non-zero header order or SerializeOrder for user-defined members.",
+        helpLinkUri: HelpLink("NALIX022"));
 
     public static readonly DiagnosticDescriptor UnsupportedConfigurationPropertyType = new(
         id: "NALIX023",
@@ -198,7 +221,8 @@ internal static class DiagnosticDescriptors
         category: "Configuration",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix ConfigurationLoader binds only supported scalar, Guid, TimeSpan, DateTime, and enum property types. Unsupported properties should be marked with ConfiguredIgnoreAttribute.");
+        description: "Nalix ConfigurationLoader binds only supported scalar, Guid, TimeSpan, DateTime, and enum property types. Unsupported properties should be marked with ConfiguredIgnoreAttribute.",
+        helpLinkUri: HelpLink("NALIX023"));
 
     public static readonly DiagnosticDescriptor ConfigurationPropertyNotBindable = new(
         id: "NALIX024",
@@ -207,7 +231,8 @@ internal static class DiagnosticDescriptors
         category: "Configuration",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix ConfigurationLoader binds only public instance properties with public setters. Non-bindable properties should either expose a public setter or be marked with ConfiguredIgnoreAttribute.");
+        description: "Nalix ConfigurationLoader binds only public instance properties with public setters. Non-bindable properties should either expose a public setter or be marked with ConfiguredIgnoreAttribute.",
+        helpLinkUri: HelpLink("NALIX024"));
 
     public static readonly DiagnosticDescriptor RequestOptionsRetryCountNegative = new(
         id: "NALIX027",
@@ -216,7 +241,8 @@ internal static class DiagnosticDescriptors
         category: "SDK",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix RequestOptions retry count must be zero or greater.");
+        description: "Nalix RequestOptions retry count must be zero or greater.",
+        helpLinkUri: HelpLink("NALIX027"));
 
     public static readonly DiagnosticDescriptor RequestOptionsTimeoutNegative = new(
         id: "NALIX028",
@@ -225,7 +251,8 @@ internal static class DiagnosticDescriptors
         category: "SDK",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix RequestOptions timeout must be zero or greater. Use 0 to wait indefinitely.");
+        description: "Nalix RequestOptions timeout must be zero or greater. Use 0 to wait indefinitely.",
+        helpLinkUri: HelpLink("NALIX028"));
 
     public static readonly DiagnosticDescriptor PacketMiddlewareMissingOrder = new(
         id: "NALIX030",
@@ -234,7 +261,8 @@ internal static class DiagnosticDescriptors
         category: "Middleware",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix packet middleware ordering is more predictable when each middleware declares MiddlewareOrderAttribute explicitly.");
+        description: "Nalix packet middleware ordering is more predictable when each middleware declares MiddlewareOrderAttribute explicitly.",
+        helpLinkUri: HelpLink("NALIX030"));
 
     // NALIX031 — removed. NetworkBufferMiddlewareType was intentionally dropped from Nalix.
 
@@ -245,7 +273,8 @@ internal static class DiagnosticDescriptors
         category: "Middleware",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix AlwaysExecute only changes outbound middleware behavior. It has no effect on inbound-only middleware.");
+        description: "Nalix AlwaysExecute only changes outbound middleware behavior. It has no effect on inbound-only middleware.",
+        helpLinkUri: HelpLink("NALIX032"));
 
     public static readonly DiagnosticDescriptor MiddlewareRegistrationDuplicateOrder = new(
         id: "NALIX033",
@@ -254,7 +283,8 @@ internal static class DiagnosticDescriptors
         category: "Middleware",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix middleware registration chains are easier to reason about when MiddlewareOrder values are unique within the same builder chain.");
+        description: "Nalix middleware registration chains are easier to reason about when MiddlewareOrder values are unique within the same builder chain.",
+        helpLinkUri: HelpLink("NALIX033"));
 
     public static readonly DiagnosticDescriptor SerializeHeaderConflictsWithOrder = new(
         id: "NALIX034",
@@ -263,7 +293,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix serialization members should not declare both SerializeHeader and SerializeOrder. SerializeHeader is a specialized form of ordering for header fields.");
+        description: "Nalix serialization members should not declare both SerializeHeader and SerializeOrder. SerializeHeader is a specialized form of ordering for header fields.",
+        helpLinkUri: HelpLink("NALIX034"));
 
     public static readonly DiagnosticDescriptor ReservedOpCodeRange = new(
         id: "NALIX035",
@@ -272,7 +303,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "OpCodes between 0x0000 and 0x00FF are reserved for internal Nalix system packets and should not be used for application handlers.");
+        description: "OpCodes between 0x0000 and 0x00FF are reserved for internal Nalix system packets and should not be used for application handlers.",
+        helpLinkUri: HelpLink("NALIX035"));
 
     public static readonly DiagnosticDescriptor GlobalDuplicateOpcode = new(
         id: "NALIX036",
@@ -281,7 +313,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix dispatch requires unique opcodes across all registered controllers in a compilation unit.");
+        description: "Nalix dispatch requires unique opcodes across all registered controllers in a compilation unit.",
+        helpLinkUri: HelpLink("NALIX036"));
 
     public static readonly DiagnosticDescriptor AllocationInHotPath = new(
         id: "NALIX037",
@@ -290,7 +323,8 @@ internal static class DiagnosticDescriptors
         category: "Performance",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix middleware and handlers are executed frequently. Objects, arrays, boxes, closures, method group delegates and LINQ in these paths add garbage collection pressure; error and logging code is not reported.");
+        description: "Nalix middleware and handlers are executed frequently. Objects, arrays, boxes, closures, method group delegates and LINQ in these paths add garbage collection pressure; error and logging code is not reported.",
+        helpLinkUri: HelpLink("NALIX037"));
 
     public static readonly DiagnosticDescriptor OpCodeDocMismatch = new(
         id: "NALIX038",
@@ -299,7 +333,8 @@ internal static class DiagnosticDescriptors
         category: "Documentation",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "XML documentation summaries should be synchronized with PacketOpcode values for clarity and automated protocol documentation.");
+        description: "XML documentation summaries should be synchronized with PacketOpcode values for clarity and automated protocol documentation.",
+        helpLinkUri: HelpLink("NALIX038"));
 
     public static readonly DiagnosticDescriptor PotentialBufferLeaseLeak = new(
         id: "NALIX039",
@@ -308,7 +343,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "IBufferLease represents a pooled resource that must be released exactly once, by Dispose() or by handing it to a new owner. The rule follows every path through the method and reports a lease-typed local or owning parameter that is certainly still owned where the method returns or where its variable is overwritten.");
+        description: "IBufferLease represents a pooled resource that must be released exactly once, by Dispose() or by handing it to a new owner. The rule follows every path through the method and reports a lease-typed local or owning parameter that is certainly still owned where the method returns or where its variable is overwritten.",
+        helpLinkUri: HelpLink("NALIX039"));
 
     public static readonly DiagnosticDescriptor NetworkHostingMissingBufferPoolManager = new(
         id: "NALIX040",
@@ -317,7 +353,8 @@ internal static class DiagnosticDescriptors
         category: "Performance",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix network hosting can reduce allocation pressure by registering an explicit BufferPoolManager before building the application.");
+        description: "Nalix network hosting can reduce allocation pressure by registering an explicit BufferPoolManager before building the application.",
+        helpLinkUri: HelpLink("NALIX040"));
 
     public static readonly DiagnosticDescriptor NetworkHostingMissingConnectionHub = new(
         id: "NALIX041",
@@ -326,7 +363,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix network hosting can use an explicitly configured ConnectionHub instead of relying on the default fallback instance.");
+        description: "Nalix network hosting can use an explicitly configured ConnectionHub instead of relying on the default fallback instance.",
+        helpLinkUri: HelpLink("NALIX041"));
 
     public static readonly DiagnosticDescriptor NetworkHostingHandlerTypeInvalid = new(
         id: "NALIX042",
@@ -335,7 +373,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix handler registration creates instances at runtime, so the handler type should be a concrete class.");
+        description: "Nalix handler registration creates instances at runtime, so the handler type should be a concrete class.",
+        helpLinkUri: HelpLink("NALIX042"));
 
     public static readonly DiagnosticDescriptor NetworkHostingMissingTcpBinding = new(
         id: "NALIX044",
@@ -344,7 +383,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix network hosting usually needs at least one TCP binding to serve clients.");
+        description: "Nalix network hosting usually needs at least one TCP binding to serve clients.",
+        helpLinkUri: HelpLink("NALIX044"));
 
     public static readonly DiagnosticDescriptor NetworkHostingUdpWithoutTcpBinding = new(
         id: "NALIX045",
@@ -353,7 +393,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Datagram (NDP) sessions are bootstrapped over a TCP or WebSocket session, so a datagram binding needs a stream binding.");
+        description: "Datagram (NDP) sessions are bootstrapped over a TCP or WebSocket session, so a datagram binding needs a stream binding.",
+        helpLinkUri: HelpLink("NALIX045"));
 
     public static readonly DiagnosticDescriptor UnusuallyLargeSerializeOrderGap = new(
         id: "NALIX046",
@@ -362,7 +403,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "SerializeOrder defines member ordering, not byte offsets. Large jumps are allowed, but may indicate accidental numbering.");
+        description: "SerializeOrder defines member ordering, not byte offsets. Large jumps are allowed, but may indicate accidental numbering.",
+        helpLinkUri: HelpLink("NALIX046"));
 
     public static readonly DiagnosticDescriptor DispatchLoopCountOutOfRange = new(
         id: "NALIX047",
@@ -371,7 +413,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix PacketDispatchOptions.WithDispatchLoopCount expects values between 1 and 64.");
+        description: "Nalix PacketDispatchOptions.WithDispatchLoopCount expects values between 1 and 64.",
+        helpLinkUri: HelpLink("NALIX047"));
 
     public static readonly DiagnosticDescriptor UnsupportedControllerHandlerReturnType = new(
         id: "NALIX048",
@@ -380,7 +423,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet handlers should return void, Task, ValueTask, IPacket, byte[], Memory<byte>, ReadOnlyMemory<byte>, or Task/ValueTask of supported result types.");
+        description: "Nalix packet handlers should return void, Task, ValueTask, IPacket, byte[], Memory<byte>, ReadOnlyMemory<byte>, or Task/ValueTask of supported result types.",
+        helpLinkUri: HelpLink("NALIX048"));
 
     public static readonly DiagnosticDescriptor PacketOpcodeOnNonControllerType = new(
         id: "NALIX050",
@@ -389,7 +433,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "PacketOpcode handlers are expected to be declared inside PacketHandler types.");
+        description: "PacketOpcode handlers are expected to be declared inside PacketHandler types.",
+        helpLinkUri: HelpLink("NALIX050"));
 
     public static readonly DiagnosticDescriptor FixedSizeSerializableHasDynamicMember = new(
         id: "NALIX051",
@@ -398,7 +443,8 @@ internal static class DiagnosticDescriptors
         category: "Serialization",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Fixed-size serializable types should avoid variable-sized members such as string, arrays, collections, nullable values, or nested packets.");
+        description: "Fixed-size serializable types should avoid variable-sized members such as string, arrays, collections, nullable values, or nested packets.",
+        helpLinkUri: HelpLink("NALIX051"));
 
     public static readonly DiagnosticDescriptor PacketDeserializeSpanOverloadMissing = new(
         id: "NALIX052",
@@ -407,7 +453,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet discovery and registry binding expect a ReadOnlySpan<byte> Deserialize entry point.");
+        description: "Nalix packet discovery and registry binding expect a ReadOnlySpan<byte> Deserialize entry point.",
+        helpLinkUri: HelpLink("NALIX052"));
 
     public static readonly DiagnosticDescriptor DuplicatePacketHandlerName = new(
         id: "NALIX054",
@@ -416,7 +463,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Duplicate PacketHandler names reduce routing and diagnostics clarity.");
+        description: "Duplicate PacketHandler names reduce routing and diagnostics clarity.",
+        helpLinkUri: HelpLink("NALIX054"));
 
     public static readonly DiagnosticDescriptor RedundantPacketContextPacketCast = new(
         id: "NALIX055",
@@ -425,7 +473,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "PacketContext<T> already provides a strongly-typed Packet value; additional casts to T are unnecessary.");
+        description: "PacketContext<T> already provides a strongly-typed Packet value; additional casts to T are unnecessary.",
+        helpLinkUri: HelpLink("NALIX055"));
 
     public static readonly DiagnosticDescriptor MiddlewareRegistrationNullLiteral = new(
         id: "NALIX056",
@@ -434,7 +483,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "PacketDispatchOptions middleware registration requires non-null middleware instances.");
+        description: "PacketDispatchOptions middleware registration requires non-null middleware instances.",
+        helpLinkUri: HelpLink("NALIX056"));
 
     public static readonly DiagnosticDescriptor RequestOptionsInfiniteTimeoutWithRetry = new(
         id: "NALIX057",
@@ -443,7 +493,8 @@ internal static class DiagnosticDescriptors
         category: "SDK",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "With TimeoutMs=0 each attempt can wait indefinitely, so RetryCount usually has no practical effect. Not reported when RetryOnRejection may be true, because a server rejection is then retried whatever the timeout.");
+        description: "With TimeoutMs=0 each attempt can wait indefinitely, so RetryCount usually has no practical effect. Not reported when RetryOnRejection may be true, because a server rejection is then retried whatever the timeout.",
+        helpLinkUri: HelpLink("NALIX057"));
 
     public static readonly DiagnosticDescriptor GenericPacketHandlerMethod = new(
         id: "NALIX058",
@@ -452,7 +503,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix packet dispatch expects concrete handler signatures; generic handler methods can lead to ambiguous or unsupported binding.");
+        description: "Nalix packet dispatch expects concrete handler signatures; generic handler methods can lead to ambiguous or unsupported binding.",
+        helpLinkUri: HelpLink("NALIX058"));
 
     public static readonly DiagnosticDescriptor UnguardedCatchException = new(
         id: "NALIX073",
@@ -461,7 +513,8 @@ internal static class DiagnosticDescriptors
         category: "Correctness",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix core code should use 'catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))' to avoid swallowing fatal runtime exceptions like OutOfMemoryException or StackOverflowException. A filter that only tests the caught exception for non-fatal class types, such as 'ex is SocketException or NotSupportedException', is also accepted.");
+        description: "Nalix core code should use 'catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))' to avoid swallowing fatal runtime exceptions like OutOfMemoryException or StackOverflowException. A filter that only tests the caught exception for non-fatal class types, such as 'ex is SocketException or NotSupportedException', is also accepted.",
+        helpLinkUri: HelpLink("NALIX073"));
 
     public static readonly DiagnosticDescriptor DisallowedCryptographyUsage = new(
         id: "NALIX071",
@@ -470,7 +523,8 @@ internal static class DiagnosticDescriptors
         category: "Security",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix Core assemblies should centralize cryptographic behavior behind Nalix-owned abstractions. Direct BCL crypto usage can bypass security review, create platform inconsistencies, and complicate Native AOT compatibility. Approved platform fallback shims are allowlisted.");
+        description: "Nalix Core assemblies should centralize cryptographic behavior behind Nalix-owned abstractions. Direct BCL crypto usage can bypass security review, create platform inconsistencies, and complicate Native AOT compatibility. Approved platform fallback shims are allowlisted.",
+        helpLinkUri: HelpLink("NALIX071"));
 
     public static readonly DiagnosticDescriptor AllocatingEndpointFormatting = new(
         id: "NALIX072",
@@ -479,7 +533,8 @@ internal static class DiagnosticDescriptors
         category: "Performance",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "IPAddress.ToString(), INetworkEndpoint.Address, and SocketEndpoint.Address allocate strings on every call. In networking hot paths, use SocketEndpoint.TryFormatAddress or Span-based formatting to avoid GC pressure. Not reported behind an IsEnabled guard, or in the Address getter and TryFormatAddress of an INetworkEndpoint implementation.");
+        description: "IPAddress.ToString(), INetworkEndpoint.Address, and SocketEndpoint.Address allocate strings on every call. In networking hot paths, use SocketEndpoint.TryFormatAddress or Span-based formatting to avoid GC pressure. Not reported behind an IsEnabled guard, or in the Address getter and TryFormatAddress of an INetworkEndpoint implementation.",
+        helpLinkUri: HelpLink("NALIX072"));
 
     public static readonly DiagnosticDescriptor PacketScopeNotDisposed = new(
         id: "NALIX075",
@@ -488,7 +543,8 @@ internal static class DiagnosticDescriptors
         category: "Pooling",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "PacketScope<T> wraps a pooled packet and must be disposed via 'using' to return it to the pool. Forgetting 'using' causes pool leaks.");
+        description: "PacketScope<T> wraps a pooled packet and must be disposed via 'using' to return it to the pool. Forgetting 'using' causes pool leaks.",
+        helpLinkUri: HelpLink("NALIX075"));
 
     public static readonly DiagnosticDescriptor UnboundedReflectionInAotCode = new(
         id: "NALIX078",
@@ -497,7 +553,8 @@ internal static class DiagnosticDescriptors
         category: "AOT",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Nalix Core assemblies targeting Native AOT should avoid runtime assembly scanning, dynamic code generation, and unannotated reflection. Use source-generated activators, compile-time registration, or DynamicallyAccessedMembers annotations.");
+        description: "Nalix Core assemblies targeting Native AOT should avoid runtime assembly scanning, dynamic code generation, and unannotated reflection. Use source-generated activators, compile-time registration, or DynamicallyAccessedMembers annotations.",
+        helpLinkUri: HelpLink("NALIX078"));
 
     public static readonly DiagnosticDescriptor EagerStringFormattingInDiagnosticLog = new(
         id: "NALIX074",
@@ -506,7 +563,8 @@ internal static class DiagnosticDescriptors
         category: "Performance",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "DiagnosticLog message arguments are eagerly evaluated. Interpolated strings, string.Format, or concatenation inside new DiagnosticLog(...) allocate even when the diagnostic event is disabled. In hot paths, prefer constant strings or guard formatting behind DiagnosticsEvents.Source.IsEnabled(...), either directly or through a local that only its initializer writes.");
+        description: "DiagnosticLog message arguments are eagerly evaluated. Interpolated strings, string.Format, or concatenation inside new DiagnosticLog(...) allocate even when the diagnostic event is disabled. In hot paths, prefer constant strings or guard formatting behind DiagnosticsEvents.Source.IsEnabled(...), either directly or through a local that only its initializer writes.",
+        helpLinkUri: HelpLink("NALIX074"));
 
     public static readonly DiagnosticDescriptor PacketContextEscapesHandlerScope = new(
         id: "NALIX076",
@@ -515,7 +573,8 @@ internal static class DiagnosticDescriptors
         category: "Correctness",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "IPacketContext<T> and its Packet are pooled and returned after the handler completes. Capturing them in a field, long-lived delegate, or offloaded task causes use-after-return bugs, including cross-packet/tenant data leaks. Extract needed data into locals before offloading work.");
+        description: "IPacketContext<T> and its Packet are pooled and returned after the handler completes. Capturing them in a field, long-lived delegate, or offloaded task causes use-after-return bugs, including cross-packet/tenant data leaks. Extract needed data into locals before offloading work.",
+        helpLinkUri: HelpLink("NALIX076"));
 
     public static readonly DiagnosticDescriptor RpcServiceInvalidReturnType = new(
         id: "NALIX100",
@@ -524,7 +583,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Nalix RpcService methods must return one of the supported Typed-RPC struct types to ensure zero-allocation execution.");
+        description: "Nalix RpcService methods must return one of the supported Typed-RPC struct types to ensure zero-allocation execution.",
+        helpLinkUri: HelpLink("NALIX100"));
 
     public static readonly DiagnosticDescriptor RpcServiceInvalidParameters = new(
         id: "NALIX101",
@@ -533,7 +593,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Nalix RpcService methods have strict parameter requirements to match the underlying transport session methods.");
+        description: "Nalix RpcService methods have strict parameter requirements to match the underlying transport session methods.",
+        helpLinkUri: HelpLink("NALIX101"));
 
     public static readonly DiagnosticDescriptor RpcServiceContainsInvalidMembers = new(
         id: "NALIX102",
@@ -542,7 +603,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Nalix RpcService interfaces must only contain methods.");
+        description: "Nalix RpcService interfaces must only contain methods.",
+        helpLinkUri: HelpLink("NALIX102"));
 
     public static readonly DiagnosticDescriptor RpcServiceMissingAttribute = new(
         id: "NALIX103",
@@ -551,7 +613,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix RpcService interfaces must be decorated with [RpcService] to be discovered by the Source Generator.");
+        description: "Nalix RpcService interfaces must be decorated with [RpcService] to be discovered by the Source Generator.",
+        helpLinkUri: HelpLink("NALIX103"));
 
     public static readonly DiagnosticDescriptor InjectFieldCannotBeReadOnly = new(
         id: "NALIX104",
@@ -560,7 +623,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Fields annotated with [Inject] cannot be readonly since they are assigned via reflection or source generation after object instantiation.");
+        description: "Fields annotated with [Inject] cannot be readonly since they are assigned via reflection or source generation after object instantiation.",
+        helpLinkUri: HelpLink("NALIX104"));
 
     public static readonly DiagnosticDescriptor RequiredSymbolUnresolved = new(
         id: "NALIX105",
@@ -570,7 +634,8 @@ internal static class DiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: "When a mandatory Nalix symbol cannot be resolved (e.g. a missing package reference), the entire analyzer silently reports nothing. This diagnostic surfaces that condition instead of leaving it indistinguishable from 'no issues found'.",
-        customTags: WellKnownDiagnosticTags.CompilationEnd);
+        customTags: WellKnownDiagnosticTags.CompilationEnd,
+        helpLinkUri: HelpLink("NALIX105"));
 
     public static readonly DiagnosticDescriptor DuplicatePacketStaticOpCode = new(
         id: "NALIX106",
@@ -579,7 +644,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Each registered packet type in a compilation must declare a unique ushort StaticOpCode to prevent opcode collisions in PacketRegistry.");
+        description: "Each registered packet type in a compilation must declare a unique ushort StaticOpCode to prevent opcode collisions in PacketRegistry.",
+        helpLinkUri: HelpLink("NALIX106"));
 
     public static readonly DiagnosticDescriptor PacketResetForPoolMissingMemberReset = new(
         id: "NALIX107",
@@ -588,7 +654,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Manual implementations of ResetForPool() on packet types must reset all mutable instance fields and auto-properties (unless annotated with [SkipClean]) to prevent cross-request data leaks when instances are reused from the object pool.");
+        description: "Manual implementations of ResetForPool() on packet types must reset all mutable instance fields and auto-properties (unless annotated with [SkipClean]) to prevent cross-request data leaks when instances are reused from the object pool.",
+        helpLinkUri: HelpLink("NALIX107"));
 
     public static readonly DiagnosticDescriptor BufferLeaseReleasedTwice = new(
         id: "NALIX108",
@@ -597,7 +664,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "An IBufferLease must be released exactly once per owned reference, either by Dispose() or by passing it to a parameter that takes ownership (a parameter not marked [Borrowed]). The rule follows branches, loops, try/catch/finally and aliases, and reports a release that can follow an earlier one on at least one path. Lease instances are pooled, so a stale second release can return a buffer that now belongs to a different lease. Call Retain() when an additional owner is intended.");
+        description: "An IBufferLease must be released exactly once per owned reference, either by Dispose() or by passing it to a parameter that takes ownership (a parameter not marked [Borrowed]). The rule follows branches, loops, try/catch/finally and aliases, and reports a release that can follow an earlier one on at least one path. Lease instances are pooled, so a stale second release can return a buffer that now belongs to a different lease. Call Retain() when an additional owner is intended.",
+        helpLinkUri: HelpLink("NALIX108"));
 
     public static readonly DiagnosticDescriptor BufferLeaseUsedAfterRelease = new(
         id: "NALIX109",
@@ -606,7 +674,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "After Dispose() or after passing an IBufferLease to a parameter that takes ownership (not marked [Borrowed]), the caller no longer owns the lease. The rule reports a use that can follow such a release on at least one path. Pooled lease instances are reused, so later reads or writes can touch another owner's buffer.");
+        description: "After Dispose() or after passing an IBufferLease to a parameter that takes ownership (not marked [Borrowed]), the caller no longer owns the lease. The rule reports a use that can follow such a release on at least one path. Pooled lease instances are reused, so later reads or writes can touch another owner's buffer.",
+        helpLinkUri: HelpLink("NALIX109"));
 
     public static readonly DiagnosticDescriptor BorrowedBufferLeaseReleased = new(
         id: "NALIX110",
@@ -615,7 +684,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "A [Borrowed] IBufferLease is owned by the caller, and a parameter inherits [Borrowed] from the interface member or base method it implements. The method must not dispose it, pass it to a parameter that takes ownership, return it, store it or its Memory in a field or property that is not itself marked [Borrowed], or capture it in a lambda queued to Task or ThreadPool. Call Retain() for a new owner (one Retain() grants one release), mark the target [Borrowed], or remove [Borrowed] if ownership is really transferred.");
+        description: "A [Borrowed] IBufferLease is owned by the caller, and a parameter inherits [Borrowed] from the interface member or base method it implements. The method must not dispose it, pass it to a parameter that takes ownership, return it, store it or its Memory in a field or property that is not itself marked [Borrowed], or capture it in a lambda queued to Task or ThreadPool. Call Retain() for a new owner (one Retain() grants one release), mark the target [Borrowed], or remove [Borrowed] if ownership is really transferred.",
+        helpLinkUri: HelpLink("NALIX110"));
 
     public static readonly DiagnosticDescriptor HandlerMissingPermission = new(
         id: "NALIX111",
@@ -624,7 +694,8 @@ internal static class DiagnosticDescriptors
         category: "Security",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "PacketHandler<T>.CanExecute denies a handler that has no [PacketPermission] (fail-closed). Handler metadata is built only from attributes on the handler method, so the handler can never run until it declares the permission level it requires, e.g. [PacketPermission(PermissionLevel.USER)] or [PacketPermission(PermissionLevel.NONE)] for public handlers.");
+        description: "PacketHandler<T>.CanExecute denies a handler that has no [PacketPermission] (fail-closed). Handler metadata is built only from attributes on the handler method, so the handler can never run until it declares the permission level it requires, e.g. [PacketPermission(PermissionLevel.USER)] or [PacketPermission(PermissionLevel.NONE)] for public handlers.",
+        helpLinkUri: HelpLink("NALIX111"));
 
     public static readonly DiagnosticDescriptor PacketRateLimitInvalidValue = new(
         id: "NALIX112",
@@ -633,7 +704,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "PolicyRateLimiter skips the limit when RequestsPerSecond is not positive, and denies every request to the handler when Burst is not positive. Use a positive RequestsPerSecond and a Burst of at least 1.");
+        description: "PolicyRateLimiter skips the limit when RequestsPerSecond is not positive, and denies every request to the handler when Burst is not positive. Use a positive RequestsPerSecond and a Burst of at least 1.",
+        helpLinkUri: HelpLink("NALIX112"));
 
     public static readonly DiagnosticDescriptor PacketTimeoutNonPositive = new(
         id: "NALIX113",
@@ -642,7 +714,8 @@ internal static class DiagnosticDescriptors
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "TimeoutMiddleware only applies a deadline when the configured value is greater than zero. A zero or negative [PacketTimeout] silently disables the timeout; remove the attribute or use a positive number of milliseconds.");
+        description: "TimeoutMiddleware only applies a deadline when the configured value is greater than zero. A zero or negative [PacketTimeout] silently disables the timeout; remove the attribute or use a positive number of milliseconds.",
+        helpLinkUri: HelpLink("NALIX113"));
 
     public static readonly DiagnosticDescriptor PolicyAttributeWithoutMiddleware = new(
         id: "NALIX114",
@@ -652,7 +725,8 @@ internal static class DiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
         description: "[PacketRateLimit] and [PacketTimeout] are enforced only by RateLimitMiddleware and TimeoutMiddleware; neither is added by NetworkApplicationBuilder. Register it with options.WithMiddleware(new ...) in ConfigureDispatchOptions. Not reported when the middleware is registered from another assembly.",
-        customTags: WellKnownDiagnosticTags.CompilationEnd);
+        customTags: WellKnownDiagnosticTags.CompilationEnd,
+        helpLinkUri: HelpLink("NALIX114"));
 
     public static readonly DiagnosticDescriptor RetryOnNonIdempotentPacket = new(
         id: "NALIX115",
@@ -661,7 +735,8 @@ internal static class DiagnosticDescriptors
         category: "SDK",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "RequestOptions.RetryCount > 0 resends the request after a timeout, while the server may already have processed the first attempt. Mark packet types that are safe to repeat with [PacketIdempotent], or remove the retry for non-idempotent operations.");
+        description: "RequestOptions.RetryCount > 0 resends the request after a timeout, while the server may already have processed the first attempt. Mark packet types that are safe to repeat with [PacketIdempotent], or remove the retry for non-idempotent operations.",
+        helpLinkUri: HelpLink("NALIX115"));
 
     public static readonly DiagnosticDescriptor DiscardedSubscription = new(
         id: "NALIX116",
@@ -670,7 +745,8 @@ internal static class DiagnosticDescriptors
         category: "SDK",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "On, OnExact and SubscribeTemp attach a handler to the session and return the IDisposable that detaches it. Keep the result and dispose it (using, or a field released on teardown) unless the handler is meant to live as long as the session.");
+        description: "On, OnExact and SubscribeTemp attach a handler to the session and return the IDisposable that detaches it. Keep the result and dispose it (using, or a field released on teardown) unless the handler is meant to live as long as the session.",
+        helpLinkUri: HelpLink("NALIX116"));
 
     public static readonly DiagnosticDescriptor NonConstantTimeSecretComparison = new(
         id: "NALIX117",
@@ -679,7 +755,8 @@ internal static class DiagnosticDescriptors
         category: "Security",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Comparing a MAC, tag, signature, proof, challenge, token or password with SequenceEqual returns as soon as a byte differs, which lets an attacker recover the value one byte at a time from response timing. Use a fixed-time comparison. A comparison with a literal or compile-time constant is not reported. The check is name-based, so rename the variable or suppress the diagnostic when the data is not secret.");
+        description: "Comparing a MAC, tag, signature, proof, challenge, token or password with SequenceEqual returns as soon as a byte differs, which lets an attacker recover the value one byte at a time from response timing. Use a fixed-time comparison. A comparison with a literal or compile-time constant is not reported. The check is name-based, so rename the variable or suppress the diagnostic when the data is not secret.",
+        helpLinkUri: HelpLink("NALIX117"));
 
     public static readonly DiagnosticDescriptor ConfigurationValidationAttributeInvalid = new(
         id: "NALIX118",
@@ -688,7 +765,8 @@ internal static class DiagnosticDescriptors
         category: "Configuration",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "ConfigurationGenerator turns [ValueRange], [DurationRange], [Length], [AllowedEnum] and [Required] into validation code. A range whose minimum exceeds its maximum rejects every value, an unparsable [DurationRange] bound throws when the configuration is validated, [ValueRange]/[DurationRange]/[Length] on an unsuitable type produce generated code that does not compile, and [AllowedEnum] on a non-enum or [Required] on a non-nullable value type is silently skipped.");
+        description: "ConfigurationGenerator turns [ValueRange], [DurationRange], [Length], [AllowedEnum] and [Required] into validation code. A range whose minimum exceeds its maximum rejects every value, an unparsable [DurationRange] bound throws when the configuration is validated, [ValueRange]/[DurationRange]/[Length] on an unsuitable type produce generated code that does not compile, and [AllowedEnum] on a non-enum or [Required] on a non-nullable value type is silently skipped.",
+        helpLinkUri: HelpLink("NALIX118"));
 
     public static readonly DiagnosticDescriptor BorrowedContractMismatch = new(
         id: "NALIX119",
@@ -697,7 +775,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "The ownership contract of an IBufferLease parameter is set by the interface member or base method. An implementation or override inherits [Borrowed] from it, but cannot add [Borrowed] on its own: callers that only see the base declaration treat the lease as transferred and do not release it, so the buffer leaks. Put [Borrowed] on the base declaration, or remove it here.");
+        description: "The ownership contract of an IBufferLease parameter is set by the interface member or base method. An implementation or override inherits [Borrowed] from it, but cannot add [Borrowed] on its own: callers that only see the base declaration treat the lease as transferred and do not release it, so the buffer leaks. Put [Borrowed] on the base declaration, or remove it here.",
+        helpLinkUri: HelpLink("NALIX119"));
 
     public static readonly DiagnosticDescriptor PoolableResetForPoolMissingMemberReset = new(
         id: "NALIX120",
@@ -706,7 +785,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "An IPoolable instance is handed out again after ResetForPool(). Every mutable instance field and auto-property that ResetForPool() does not assign keeps the value of the previous renter. Reset the member, or mark it [SkipClean] when it must survive pooling (a generation counter, a rent flag, a cached buffer).");
+        description: "An IPoolable instance is handed out again after ResetForPool(). Every mutable instance field and auto-property that ResetForPool() does not assign keeps the value of the previous renter. Reset the member, or mark it [SkipClean] when it must survive pooling (a generation counter, a rent flag, a cached buffer).",
+        helpLinkUri: HelpLink("NALIX120"));
 
     public static readonly DiagnosticDescriptor PooledObjectUsedAfterReturn = new(
         id: "NALIX121",
@@ -715,5 +795,8 @@ internal static class DiagnosticDescriptors
         category: "Lifecycle",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "After an IPoolable object is passed to a Return method, or its own Return() is called, the pool can hand the same instance to another caller. The rule follows branches, loops, try/catch/finally and aliases, and reports a use or a second return that can follow the first return on at least one path.");
+        description: "After an IPoolable object is passed to a Return method, or its own Return() is called, the pool can hand the same instance to another caller. The rule follows branches, loops, try/catch/finally and aliases, and reports a use or a second return that can follow the first return on at least one path.",
+        helpLinkUri: HelpLink("NALIX121"));
+
+    private static string HelpLink(string id) => HelpLinkBase + id.ToLowerInvariant();
 }

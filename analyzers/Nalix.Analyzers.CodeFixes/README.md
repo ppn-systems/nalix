@@ -8,23 +8,25 @@
 
 | Code Fix Provider | Diagnostic ID | Automated Quick-Fix Action |
 | :--- | :--- | :--- |
-| **`PacketOpcodeCodeFixProvider`** | `NALIX002` | Resolves invalid or duplicate packet opcodes by suggesting distinct identifiers. |
+| **`PacketOpcodeCodeFixProvider`** | `NALIX002` | Adds `[PacketOpcode(...)]` to the handler with the next free opcode. |
 | **`HandlerPermissionCodeFixProvider`** | `NALIX111` | Adds `[PacketPermission(PermissionLevel.USER)]` to a handler that has none; adjust the level if the handler needs a different one. |
-| **`PacketHandlerCodeFixProvider`** | `NALIX008` | Injects or corrects missing controller attribute declarations on message handling classes. |
-| **`PacketRegistryDeserializerCodeFixProvider`** | `NALIX009` | Repairs incorrect deserializer factory registrations inside custom packet registries. |
-| **`PacketSelfTypeCodeFixProvider`** | `NALIX010`, `NALIX011` | Automatically corrects self-referential generic type mismatches on `PacketBase<T>` inheritance. |
-| **`PacketDeserializeCodeFixProvider`** | `NALIX012`, `NALIX052` | Generates boilerplate deserialization override methods for packet types. |
-| **`SerializeOrderMissingCodeFixProvider`** | `NALIX013` | Appends `[SerializeOrder(next)]` or `[SerializeIgnore]` to layout properties or fields. |
-| **`DuplicateSerializeOrderCodeFixProvider`** | `NALIX014` | Re-calculates and re-orders conflicting or duplicate serialize layout indices. |
-| **`SerializationConflictCodeFixProvider`** | `NALIX015` | Resolves attribute conflicts (e.g. having both ignore and ordering on a single member). |
-| ****`ResetForPoolCodeFixProvider`**** | `NALIX020` | Generates standard field/property `Reset()` operations for classes implementing `IPoolable`. |
-| **`ConfigurationIgnoreCodeFixProvider`** | `NALIX023`, `NALIX024` | Injects `[ConfiguredIgnore]` to fields that must be excluded from static configuration binding. |
-| **`MiddlewareCodeFixProvider`** | `NALIX030`, `NALIX031`, `NALIX032` | Templates and corrects required signatures for connection and request middleware pipelines. |
-| **`DispatchLoopCountCodeFixProvider`** | `NALIX047` | Configures correct execution thread loop boundary counts on dispatch systems. |
-| **`RedundantPacketCastCodeFixProvider`** | `NALIX055` | Safely refactors and cleans up redundant class type casts in packet handling logic. |
-| **`NullMiddlewareCodeFixProvider`** | `NALIX056` | Repairs boundary checks on null references inside active middleware routing nodes. |
-| **`RequestOptionsConsistencyCodeFixProvider`** | `NALIX057` | Standardizes inconsistent timeout configurations across FFI message boundaries. |
-| **`GenericPacketHandlerCodeFixProvider`** | `NALIX058` | Aligns mismatched generic packet type declarations on async listeners. |
+| **`PacketHandlerCodeFixProvider`** | `NALIX008` | Adds `[PacketHandler]` to the registered type when it is declared in the same file. |
+| **`PacketRegistryDeserializerCodeFixProvider`** | `NALIX009` | Adds a static `Deserialize(ReadOnlySpan<byte>)` method to the packet type. It does not add `IPacketDeserializer<T>`. |
+| **`PacketSelfTypeCodeFixProvider`** | `NALIX010`, `NALIX011` | Changes the type argument of `PacketBase<TSelf>` or `IPacketDeserializer<T>` to the containing type. |
+| **`PacketDeserializeCodeFixProvider`** | `NALIX012`, `NALIX052` | Adds a static `Deserialize(ReadOnlySpan<byte>)`; for `NALIX052` the body throws `NotImplementedException`. |
+| **`SerializeOrderMissingCodeFixProvider`** | `NALIX013` | Adds `[SerializeOrder(next)]` or `[SerializeIgnore]` to the property or field. |
+| **`DuplicateSerializeOrderCodeFixProvider`** | `NALIX014` | Assigns the next available `SerializeOrder` value to the duplicate. |
+| **`SerializationConflictCodeFixProvider`** | `NALIX015` | Removes `[SerializeOrder]` from a member that also has `[SerializeIgnore]`. |
+| **`ResetForPoolCodeFixProvider`** | `NALIX020` | Adds a `base.ResetForPool()` call to the override. |
+| **`ConfigurationIgnoreCodeFixProvider`** | `NALIX023`, `NALIX024` | Adds `[ConfiguredIgnore]` to the property; for `NALIX024` it can also make the setter public. |
+| **`MiddlewareCodeFixProvider`** | `NALIX030`, `NALIX032` | Adds `[MiddlewareOrder(0)]` (`NALIX030`) or removes `AlwaysExecute = true` (`NALIX032`). |
+| **`DispatchLoopCountCodeFixProvider`** | `NALIX047` | Clamps the dispatch loop count to the range 1 to 64. |
+| **`RedundantPacketCastCodeFixProvider`** | `NALIX055` | Removes the redundant cast on `context.Packet`. |
+| **`NullMiddlewareCodeFixProvider`** | `NALIX056` | Removes the `WithMiddleware(null)` registration. |
+| **`RequestOptionsConsistencyCodeFixProvider`** | `NALIX057` | Sets `RetryCount` to 0. |
+| **`GenericPacketHandlerCodeFixProvider`** | `NALIX058` | Removes `[PacketOpcode]` from the generic method. |
+
+The rules themselves are described in the [Nalix diagnostics reference](https://github.com/ppn-systems/nalix/blob/master/docs/analyzers/diagnostics.md).
 
 ## Key Namespaces
 

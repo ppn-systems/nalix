@@ -13,6 +13,10 @@
 | **`PacketSchemaGenerator`** | Reflection-free binary serialization schemas mapping property layouts and fixed size constraints. | Classes with layout attributes (`[SerializeOrder]`, `[SerializeHeader]`, `[SerializeIgnore]`). |
 | **`ConfigurationGenerator`** | Zero-reflection INI configuration binding, parsing, default writing, and DataAnnotations validation helpers. | Classes inheriting from the `ConfigurationLoader` base type. |
 
+## Diagnostics
+
+The generators report their own `NALIXxxxx` diagnostics. Each is described in the [Nalix diagnostics reference](https://github.com/ppn-systems/nalix/blob/master/docs/analyzers/diagnostics.md).
+
 ## Key Namespaces
 
 | Namespace | Purpose | Key Types |
