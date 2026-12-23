@@ -27,10 +27,9 @@ internal sealed class HostSupervisorSignal
     private ServerControlAction _pendingAction = ServerControlAction.Status;
     private int _reloadGeneration;
 
-    public HostSupervisorSignal(string adminKey, bool initialTcpProxyProtocol = false)
+    public HostSupervisorSignal(string adminKey)
     {
         ArgumentException.ThrowIfNullOrEmpty(adminKey);
-        this.TcpProxyProtocolEnabled = initialTcpProxyProtocol;
 
         byte[] keyBytes = Encoding.UTF8.GetBytes(adminKey);
         try
@@ -42,8 +41,6 @@ internal sealed class HostSupervisorSignal
             MemorySecurity.ZeroMemory(keyBytes);
         }
     }
-
-    public bool TcpProxyProtocolEnabled { get; private set; }
 
     public int ReloadGeneration => Volatile.Read(ref _reloadGeneration);
 
@@ -103,20 +100,9 @@ internal sealed class HostSupervisorSignal
         CancellationTokenSource? targetCts;
         lock (_gate)
         {
-            if (action == ServerControlAction.EnableTcpProxyProtocol)
-            {
-                this.TcpProxyProtocolEnabled = true;
-                _pendingAction = ServerControlAction.ReloadRuntime;
-            }
-            else if (action == ServerControlAction.DisableTcpProxyProtocol)
-            {
-                this.TcpProxyProtocolEnabled = false;
-                _pendingAction = ServerControlAction.ReloadRuntime;
-            }
-            else
-            {
-                _pendingAction = action;
-            }
+            _pendingAction = action is ServerControlAction.EnableTcpProxyProtocol or ServerControlAction.DisableTcpProxyProtocol
+                ? ServerControlAction.ReloadRuntime
+                : action;
 
             targetCts = _generationCts;
         }

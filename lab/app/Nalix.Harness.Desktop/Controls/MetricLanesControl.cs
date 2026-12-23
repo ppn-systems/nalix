@@ -12,7 +12,7 @@ using Avalonia.Media;
 namespace Nalix.Harness.Desktop.Controls;
 
 /// <summary>
-/// Synchronized stacked multi-lane telemetry control modeled after <c>n12d</c> <c>UiLanes</c>.
+/// Synchronized stacked multi-lane telemetry control.
 /// Renders Throughput (RPS), Tail Latency (dual p95 + p50 overlay), and Wire Traffic (Mbps)
 /// on one shared time axis with synchronized pointer scrubbing.
 /// </summary>

@@ -18,7 +18,6 @@ using Nalix.Observability;
 using Nalix.Runtime.Groups;
 using Nalix.Runtime.Handlers;
 using Nalix.Runtime.Middleware.Standard;
-using Nalix.Runtime.Options;
 using Nalix.Runtime.Throttling;
 
 namespace Nalix.Harness.Host;
@@ -46,52 +45,20 @@ internal static class Startup
 {
     internal static HostRuntime BuildHost(
         HostOptions options,
+        ServerConfigStore configStore,
         ILogger logger,
         HarnessStateStore stateStore,
         HostSupervisorSignal supervisor)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(configStore);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(stateStore);
         ArgumentNullException.ThrowIfNull(supervisor);
 
-        // Relax anti-abuse per-IP quotas for high-concurrency loopback and load-generator testing.
-        ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();
-        quota.MaxConnectionsPerIpAddress = options.MaxConnectionsPerIp;
-        quota.MaxConnectionsPerWindow = options.MaxConnectionsPerIp;
-        quota.MaxConnectionsPerSubnet = options.MaxConnectionsPerIp;
-        quota.MaxSubnetConnectionsPerWindow = options.MaxConnectionsPerIp;
-        quota.MinConnectionIntervalMs = 0;
-        quota.BurstThreshold = 100;
-
-        // Configure trusted proxies, WebSocket X-Forwarded-For, and toggleable TCP Proxy Protocol v2.
-        options.WriteTrustedProxiesFile(Nalix.Environment.IO.Directories.ConfigurationDirectory);
-        bool hasTrustedProxies = options.TrustedProxyEntries.Count > 0;
-
-        TrustedProxyOptions trustedOpts = ConfigurationManager.Instance.Get<TrustedProxyOptions>();
-        trustedOpts.StoreFileName = HostOptions.TrustedProxiesFileName;
-        trustedOpts.MaxConnectionsPerTrustedProxy = Math.Clamp(options.MaxConnections, 1, 100_000);
-        trustedOpts.MaxAttemptsPerTrustedProxyWindow = 1_000_000;
-
-        ForwardedHeadersOptions fwdOpts = ConfigurationManager.Instance.Get<ForwardedHeadersOptions>();
-        fwdOpts.Enabled = hasTrustedProxies;
-        fwdOpts.RequireTrustedProxy = true;
-        fwdOpts.ClientIpHeader = ForwardedClientIpHeader.XForwardedFor;
-
-        bool tcpProxy = supervisor.TcpProxyProtocolEnabled && hasTrustedProxies;
-        ProxyProtocolOptions proxyOpts = ConfigurationManager.Instance.Get<ProxyProtocolOptions>();
-        proxyOpts.Enabled = tcpProxy;
-        proxyOpts.RequireTrustedProxy = tcpProxy;
-
-        // Allow long-lived plaintext connections alongside encrypted AEAD sessions.
-        ConfigurationManager.Instance.Get<TimingWheelOptions>().HandshakeTimeoutMs = 0;
-
-        TokenBucketOptions bucketOptions = ConfigurationManager.Instance.Get<TokenBucketOptions>();
-        bucketOptions.Partition = RateLimitPartition.Connection;
-        bucketOptions.CapacityTokens = 1_000_000;
-        bucketOptions.RefillTokensPerSecond = 10_000_000.0;
-        bucketOptions.HardLockoutSeconds = 0;
-        bucketOptions.AdaptiveThrottlingEnabled = false;
+        ushort tcpPort = configStore.CurrentTcpPort;
+        NetworkWebSocketOptions wsOpts = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        string wsPath = string.IsNullOrWhiteSpace(wsOpts.Path) ? HostOptions.DefaultWebSocketPath : wsOpts.Path;
 
         ConnectionHub connectionHub = new();
         InMemoryGroupStore groupStore = new();
@@ -110,13 +77,6 @@ internal static class Startup
                 obs.PrivateKeyPath = options.ObservabilityKeyPath;
                 obs.HistoryEnabled = options.ObservabilityHistoryEnabled;
             })
-            .Configure<NetworkWebSocketOptions>(ws =>
-            {
-                ws.Port = options.WebSocketPort;
-                ws.Path = options.WebSocketPath;
-                ws.AllowMissingOrigin = true;
-            })
-            .Configure<ConnectionGuardOptions>(guard => guard.MaxConnections = options.MaxConnections)
             .ConfigureDispatchOptions(dispatch =>
             {
                 TokenBucketLimiter bucket = new();
@@ -133,15 +93,15 @@ internal static class Startup
             .MapHandlers<BurstHandlers>()
             .MapHandlers(() => new HarnessSessionHandlers(stateStore))
             .MapHandlers(() => new GroupHandlers(connectionHub, groupStore))
-            .MapHandlers(() => new ControlHandlers(options, connectionHub, stateStore, supervisor));
+            .MapHandlers(() => new ControlHandlers(configStore, connectionHub, stateStore, supervisor));
 
         _ = builder.MapTcp<DefaultProtocol>()
-            .OnPort(options.TcpPort)
+            .OnPort(tcpPort)
             .Bind();
 
         _ = builder.MapWebSocket<DefaultProtocol>()
-            .OnPort(options.WebSocketPort)
-            .WithPath(options.WebSocketPath)
+            .OnPort(wsOpts.Port)
+            .WithPath(wsPath)
             .Bind();
 
 #pragma warning disable NALIX040 // Default BufferPoolManager is intentional for baseline harness measurements.

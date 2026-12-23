@@ -1,10 +1,11 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Nalix.Harness.Desktop.ViewModels"
+             xmlns:cfg="using:Nalix.Harness.Desktop.Configuration"
              x:Class="Nalix.Harness.Desktop.Views.Pages.ServerControlView"
              x:DataType="vm:MainWindowViewModel">
     <StackPanel Spacing="18">
-        <!-- n12d Unboxed HealthHeadline Section -->
+        <!-- Unboxed Health Headline Section -->
         <Grid ColumnDefinitions="Auto,16,*,24,Auto" Margin="0,4,0,4">
             <Border Grid.Column="0"
                     Width="52"
@@ -23,32 +24,38 @@
 
             <StackPanel Grid.Column="2" Spacing="3" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                    <TextBlock Classes="HeroTitle" Text="Administrative Server Control" />
+                    <TextBlock Classes="HeroTitle" Text="Server Configuration &amp; Control" />
                     <Border Classes="ui-badge neutral"
                             Classes.success="{Binding ServerControl.IsStatusOk}"
                             Padding="8,3"
                             VerticalAlignment="Center">
                         <TextBlock Classes="Mono" FontSize="12" FontWeight="SemiBold" Text="{Binding ServerControl.StatusBadge}" />
                     </Border>
+                    <Border Classes="ui-badge info"
+                            IsVisible="{Binding ServerControl.HasServerConfigLoaded}"
+                            Padding="8,3"
+                            VerticalAlignment="Center">
+                        <TextBlock Classes="Mono" FontSize="11.5" Foreground="{DynamicResource Harness.Info}" Text="{Binding ServerControl.ConfigHashDisplay}" />
+                    </Border>
                 </StackPanel>
                 <TextBlock Classes="HeroDetail" Text="{Binding ServerControl.LastResponseMessage}" TextWrapping="Wrap" />
             </StackPanel>
 
             <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <TextBox Width="220"
+                <TextBox Width="210"
                          PasswordChar="•"
                          PlaceholderText="HARNESS_ADMIN_KEY"
                          Text="{Binding ServerControl.AdminKey}" />
                 <Button Classes="ui-btn-primary" Command="{Binding ServerControl.RefreshStatusCommand}">
                     <StackPanel Orientation="Horizontal" Spacing="7">
                         <PathIcon Data="{DynamicResource Harness.Icon.Sync}" Width="14" Height="14" />
-                        <TextBlock Text="Refresh Status" />
+                        <TextBlock Text="Sync Server" />
                     </StackPanel>
                 </Button>
             </StackPanel>
         </Grid>
 
-        <!-- 7-Tile n12d UiStatGroup -->
+        <!-- 7-Tile Live Health Strip -->
         <Border Classes="ui-stat-group">
             <Grid ColumnDefinitions="*,*,*,*,*,*,1.35*">
                 <Border Grid.Column="0" Classes="ui-stat">
@@ -109,53 +116,351 @@
             </Grid>
         </Border>
 
-        <!-- Arming Safety Banner -->
-        <Border Classes="ui-badge warning" CornerRadius="14" Padding="18,12">
-            <Grid ColumnDefinitions="Auto,12,*,Auto">
-                <PathIcon Grid.Column="0" Data="{DynamicResource Harness.Icon.Lock}" Width="18" Height="18" Foreground="{DynamicResource Harness.Warning}" VerticalAlignment="Center" />
-                <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
-                    <TextBlock Text="Lifecycle Protection" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Harness.WarningText}" />
-                    <TextBlock Text="Arm administrative actions below before reloading the Nalix runtime, toggling Proxy Protocol v2, or restarting the host."
-                               FontSize="12.5"
-                               Foreground="{DynamicResource Harness.WarningText}" />
+        <!-- Unified Remote server.ini & Access-List Studio -->
+        <Border Classes="ui-card">
+            <StackPanel Spacing="16">
+                <!-- Studio Header: Mode Tabs + Modified Pill + Import/Export -->
+                <Grid ColumnDefinitions="Auto,12,Auto,*,Auto">
+                    <Border Grid.Column="0" Classes="ui-segmented" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <Button Classes="ui-seg-btn"
+                                    Classes.active="{Binding ServerControl.IsVisualMode}"
+                                    Content="Visual Inspector"
+                                    Command="{Binding ServerControl.SetEditorModeCommand}"
+                                    CommandParameter="0" />
+                            <Button Classes="ui-seg-btn"
+                                    Classes.active="{Binding ServerControl.IsRawIniMode}"
+                                    Content="Raw server.ini"
+                                    Command="{Binding ServerControl.SetEditorModeCommand}"
+                                    CommandParameter="1" />
+                            <Button Classes="ui-seg-btn"
+                                    Classes.active="{Binding ServerControl.IsAccessListMode}"
+                                    Content="Access Lists (CIDR)"
+                                    Command="{Binding ServerControl.SetEditorModeCommand}"
+                                    CommandParameter="2" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Column="2"
+                            Classes="ui-badge neutral"
+                            Classes.warning="{Binding ServerControl.HasModifiedEntries}"
+                            VerticalAlignment="Center"
+                            Padding="10,4">
+                        <TextBlock Classes="Mono"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Text="{Binding ServerControl.ModifiedSummaryText}" />
+                    </Border>
+
+                    <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Classes="ui-btn-ghost ui-btn-sm"
+                                Content="Import .ini"
+                                Command="{Binding ServerControl.ImportIniFileCommand}" />
+                        <Button Classes="ui-btn-ghost ui-btn-sm"
+                                Content="Export .ini"
+                                Command="{Binding ServerControl.ExportIniFileCommand}" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- One-Click Benchmark & Security Presets Bar -->
+                <Border Classes="ui-well">
+                    <Grid ColumnDefinitions="Auto,12,*,Auto">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <PathIcon Data="{DynamicResource Harness.Icon.Sliders}" Width="14" Height="14" Foreground="{DynamicResource Harness.TextMuted}" />
+                            <TextBlock Classes="FieldLabel" Text="Presets:" VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="ui-btn-secondary ui-btn-sm"
+                                    Content="Max Throughput (Lab)"
+                                    Command="{Binding ServerControl.ApplyPresetMaxThroughputCommand}" />
+                            <Button Classes="ui-btn-secondary ui-btn-sm"
+                                    Content="Production DDoS Guard"
+                                    Command="{Binding ServerControl.ApplyPresetProductionGuardCommand}" />
+                            <Button Classes="ui-btn-secondary ui-btn-sm"
+                                    Content="Proxy v2 + Multi-IP"
+                                    Command="{Binding ServerControl.ApplyPresetProxyReadyCommand}" />
+                            <Button Classes="ui-btn-ghost ui-btn-sm"
+                                    Content="Direct TCP (Proxy Off)"
+                                    Command="{Binding ServerControl.ApplyPresetDirectTcpCommand}" />
+                        </StackPanel>
+
+                        <TextBlock Grid.Column="3"
+                                   Classes="Mono"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource Harness.TextMuted}"
+                                   VerticalAlignment="Center"
+                                   Text="{Binding ServerControl.SectionCountText}" />
+                    </Grid>
+                </Border>
+
+                <!-- Mode 0: Visual Inspector (Left Section Tree + Right Parameter Editor) -->
+                <Grid ColumnDefinitions="245,16,*" IsVisible="{Binding ServerControl.IsVisualMode}">
+                    <!-- Left: Search + Modified Filter + Section List -->
+                    <Border Grid.Column="0" Classes="ui-well" Padding="10">
+                        <StackPanel Spacing="10">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBox Grid.Column="0"
+                                         PlaceholderText="Search key or section..."
+                                         Text="{Binding ServerControl.SearchQuery}" />
+                                <Button Grid.Column="1"
+                                        Classes="ui-icon-btn"
+                                        Width="30"
+                                        Height="30"
+                                        Margin="4,0,0,0"
+                                        IsVisible="{Binding !ServerControl.IsSearchEmpty}"
+                                        Command="{Binding ServerControl.ClearSearchCommand}"
+                                        ToolTip.Tip="Clear search">
+                                    <PathIcon Data="{DynamicResource Harness.Icon.Close}" Width="12" Height="12" />
+                                </Button>
+                            </Grid>
+
+                            <ToggleSwitch Content="Modified only"
+                                          IsChecked="{Binding ServerControl.ShowModifiedOnly}"
+                                          FontSize="12.5" />
+
+                            <Border Height="1" Background="{DynamicResource Harness.BorderSubtle}" />
+
+                            <ScrollViewer Height="370" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding ServerControl.Sections}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="cfg:IniSectionItem">
+                                            <Button Classes="ui-menu-item"
+                                                    MinHeight="34"
+                                                    Padding="10,5"
+                                                    Command="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).ServerControl.SelectSectionCommand}"
+                                                    CommandParameter="{Binding}">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <TextBlock Grid.Column="0"
+                                                               Text="{Binding Name}"
+                                                               FontSize="12.5"
+                                                               FontWeight="Medium"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               VerticalAlignment="Center" />
+                                                    <Border Grid.Column="1"
+                                                            Classes="ui-badge neutral"
+                                                            Classes.warning="{Binding HasModifications}"
+                                                            Padding="6,1"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Classes="Mono"
+                                                                   FontSize="10.5"
+                                                                   Text="{Binding BadgeText}" />
+                                                    </Border>
+                                                </Grid>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Right: Selected Section Header + Parameter Rows -->
+                    <StackPanel Grid.Column="2" Spacing="10">
+                        <StackPanel Spacing="2" Margin="2,0,0,2">
+                            <TextBlock Classes="CardTitle" Text="{Binding ServerControl.SelectedSectionTitle}" />
+                            <TextBlock Classes="CardSubtitle" Text="{Binding ServerControl.SelectedSectionDescription}" TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <Border Classes="ui-well"
+                                Padding="24"
+                                IsVisible="{Binding !ServerControl.HasServerConfigLoaded}">
+                            <StackPanel Spacing="6" HorizontalAlignment="Center">
+                                <TextBlock Text="No server configuration loaded yet."
+                                           FontSize="14"
+                                           FontWeight="SemiBold"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Harness.TextPrimary}" />
+                                <TextBlock Text="Click Sync Server above to fetch all 23 live server.ini sections and access lists over AEAD."
+                                           FontSize="12.5"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Harness.TextSecondary}" />
+                            </StackPanel>
+                        </Border>
+
+                        <ScrollViewer Height="422"
+                                      VerticalScrollBarVisibility="Auto"
+                                      IsVisible="{Binding ServerControl.HasServerConfigLoaded}">
+                            <ItemsControl ItemsSource="{Binding ServerControl.VisibleEntries}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="cfg:IniEntryItem">
+                                        <Border Classes="ui-profile-card"
+                                                Classes.active="{Binding IsModified}"
+                                                Margin="0,0,4,8"
+                                                Padding="14,10">
+                                            <Grid ColumnDefinitions="*,16,240">
+                                                <StackPanel Grid.Column="0" Spacing="3" VerticalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                        <TextBlock Classes="Mono"
+                                                                   FontSize="13"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource Harness.TextPrimary}"
+                                                                   Text="{Binding Key}" />
+                                                        <Border Classes="ui-badge info" Padding="6,1" IsVisible="{Binding $parent[UserControl].((vm:MainWindowViewModel)DataContext).ServerControl.IsSearchEmpty, Converter={x:Static BoolConverters.Not}}">
+                                                            <TextBlock Classes="Mono" FontSize="10.5" Foreground="{DynamicResource Harness.Info}" Text="{Binding SectionTag}" />
+                                                        </Border>
+                                                        <Border Classes="ui-badge warning" Padding="6,1" IsVisible="{Binding IsModified}">
+                                                            <TextBlock FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource Harness.WarningText}" Text="Modified" />
+                                                        </Border>
+                                                        <Border Classes="ui-badge danger" Padding="6,1" IsVisible="{Binding IsPortKey}">
+                                                            <TextBlock FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource Harness.Danger}" Text="Port" />
+                                                        </Border>
+                                                    </StackPanel>
+
+                                                    <TextBlock FontSize="12"
+                                                               TextWrapping="Wrap"
+                                                               IsVisible="{Binding HasDescription}"
+                                                               Foreground="{DynamicResource Harness.TextSecondary}"
+                                                               Text="{Binding Description}" />
+
+                                                    <TextBlock Classes="Mono"
+                                                               FontSize="11"
+                                                               IsVisible="{Binding IsModified}"
+                                                               Foreground="{DynamicResource Harness.WarningText}"
+                                                               Text="{Binding BaselineHintText}" />
+                                                </StackPanel>
+
+                                                <Panel Grid.Column="2" VerticalAlignment="Center">
+                                                    <ToggleSwitch IsVisible="{Binding IsBoolean}"
+                                                                  IsChecked="{Binding BoolValue}"
+                                                                  OnContent="True"
+                                                                  OffContent="False"
+                                                                  HorizontalAlignment="Right" />
+
+                                                    <ComboBox IsVisible="{Binding IsEnum}"
+                                                              ItemsSource="{Binding EnumChoices}"
+                                                              SelectedItem="{Binding Value}"
+                                                              HorizontalAlignment="Stretch" />
+
+                                                    <TextBox IsVisible="{Binding IsText}"
+                                                             Classes="Mono"
+                                                             FontSize="12.5"
+                                                             Text="{Binding Value}" />
+                                                </Panel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Mode 1: Raw server.ini Editor -->
+                <StackPanel Spacing="8" IsVisible="{Binding ServerControl.IsRawIniMode}">
+                    <TextBlock Classes="CardSubtitle"
+                               Text="Full server.ini text. Changes here sync back to the Visual Inspector and are pre-validated on the server before saving." />
+                    <TextBox Classes="Mono"
+                             Height="440"
+                             FontSize="12.5"
+                             AcceptsReturn="True"
+                             TextWrapping="NoWrap"
+                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             VerticalContentAlignment="Top"
+                             Text="{Binding ServerControl.RawServerIniText}" />
                 </StackPanel>
-                <ToggleSwitch Grid.Column="3"
-                              Content="Armed"
-                              IsChecked="{Binding ServerControl.ConfirmDangerousActions}"
-                              VerticalAlignment="Center" />
-            </Grid>
+
+                <!-- Mode 2: Access Lists (Trusted Proxies & IP Blacklist) -->
+                <Grid ColumnDefinitions="*,16,*" IsVisible="{Binding ServerControl.IsAccessListMode}">
+                    <StackPanel Grid.Column="0" Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Classes="CardTitle" Text="Trusted Proxies (harness_trusted_proxies.txt)" />
+                                <TextBlock Classes="CardSubtitle" Text="IP/CIDR allowed to send Proxy Protocol v2 &amp; X-Forwarded-For." />
+                            </StackPanel>
+                            <Button Grid.Column="1"
+                                    Classes="ui-btn-ghost ui-btn-sm"
+                                    Content="Default Private CIDRs"
+                                    Command="{Binding ServerControl.ResetDefaultCidrsCommand}" />
+                        </Grid>
+                        <TextBox Classes="Mono"
+                                 Height="380"
+                                 FontSize="12.5"
+                                 AcceptsReturn="True"
+                                 TextWrapping="NoWrap"
+                                 PlaceholderText="127.0.0.0/8&#10;::1/128&#10;10.0.0.0/8"
+                                 VerticalContentAlignment="Top"
+                                 Text="{Binding ServerControl.TrustedProxiesText}" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Spacing="8">
+                        <StackPanel Spacing="2">
+                            <TextBlock Classes="CardTitle" Text="IP Blacklist (blacklist.txt)" />
+                            <TextBlock Classes="CardSubtitle" Text="IP/CIDR entries blocked at accept before handshake." />
+                        </StackPanel>
+                        <TextBox Classes="Mono"
+                                 Height="380"
+                                 FontSize="12.5"
+                                 AcceptsReturn="True"
+                                 TextWrapping="NoWrap"
+                                 PlaceholderText="# One IP or CIDR per line"
+                                 VerticalContentAlignment="Top"
+                                 Text="{Binding ServerControl.BlacklistText}" />
+                    </StackPanel>
+                </Grid>
+
+                <Border Height="1" Background="{DynamicResource Harness.BorderSubtle}" />
+
+                <!-- Studio Apply Footer -->
+                <Grid ColumnDefinitions="Auto,16,Auto,*,Auto,10,Auto">
+                    <ToggleSwitch Grid.Column="0"
+                                  Content="Allow Port Change"
+                                  IsChecked="{Binding ServerControl.AllowPortChange}"
+                                  VerticalAlignment="Center" />
+
+                    <Button Grid.Column="2"
+                            Classes="ui-btn-ghost"
+                            Content="Discard Edits"
+                            IsVisible="{Binding ServerControl.HasModifiedEntries}"
+                            Command="{Binding ServerControl.DiscardLocalChangesCommand}" />
+
+                    <Button Grid.Column="4"
+                            Classes="ui-btn-secondary"
+                            Content="Apply (Hot Reload)"
+                            Command="{Binding ServerControl.ApplyHotReloadCommand}" />
+
+                    <Button Grid.Column="6"
+                            Classes="ui-btn-primary"
+                            Content="Apply &amp; Rebuild Runtime"
+                            Command="{Binding ServerControl.ApplyAndRebuildCommand}" />
+                </Grid>
+            </StackPanel>
         </Border>
 
-        <!-- Two-Column Action Cards -->
-        <Grid ColumnDefinitions="*,16,*">
-            <Border Grid.Column="0" Classes="ui-card">
-                <StackPanel Spacing="14">
-                    <StackPanel Spacing="2">
-                        <TextBlock Classes="CardTitle" Text="Runtime &amp; Proxy Protocol Control" />
-                        <TextBlock Classes="CardSubtitle" Text="Hot-reload the in-process Nalix runtime or toggle TCP HAProxy Proxy Protocol v2 for multi-IP tests." />
-                    </StackPanel>
-
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <Button Classes="ui-btn-primary" Content="Reload Nalix Runtime" Command="{Binding ServerControl.ReloadRuntimeCommand}" />
-                        <Button Classes="ui-btn-secondary" Content="Enable TCP Proxy v2" Command="{Binding ServerControl.EnableTcpProxyCommand}" />
-                        <Button Classes="ui-btn-ghost" Content="Disable TCP Proxy v2" Command="{Binding ServerControl.DisableTcpProxyCommand}" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <Border Grid.Column="2" Classes="ui-card">
-                <StackPanel Spacing="14">
-                    <StackPanel Spacing="2">
-                        <TextBlock Classes="CardTitle" Text="Process &amp; Container Lifecycle" />
-                        <TextBlock Classes="CardSubtitle" Text="Restart exits with code 75 for Docker/supervisor restart; Shutdown exits cleanly with code 0." />
-                    </StackPanel>
-
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <Button Classes="ui-btn-secondary" Content="Restart Process (Docker)" Command="{Binding ServerControl.RestartProcessCommand}" />
-                        <Button Classes="ui-btn-danger" Content="Shutdown Server" Command="{Binding ServerControl.ShutdownServerCommand}" />
+        <!-- Lifecycle & Recovery Card -->
+        <Border Classes="ui-card">
+            <Grid ColumnDefinitions="*,16,Auto">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                    <ToggleSwitch Content="Armed"
+                                  IsChecked="{Binding ServerControl.ConfirmDangerousActions}"
+                                  VerticalAlignment="Center" />
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Lifecycle &amp; Recovery Controls" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Harness.TextPrimary}" />
+                        <TextBlock Text="Arm to enable .bak rollback, lab default reset, in-process reload, Docker restart, or shutdown."
+                                   FontSize="12"
+                                   Foreground="{DynamicResource Harness.TextSecondary}" />
                     </StackPanel>
                 </StackPanel>
-            </Border>
-        </Grid>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button Classes="ui-btn-secondary ui-btn-sm"
+                            Content="Rollback (.bak)"
+                            Command="{Binding ServerControl.RollbackBackupCommand}" />
+                    <Button Classes="ui-btn-ghost ui-btn-sm"
+                            Content="Reset Lab Defaults"
+                            Command="{Binding ServerControl.ResetLabDefaultsCommand}" />
+                    <Button Classes="ui-btn-secondary ui-btn-sm"
+                            Content="Reload Runtime"
+                            Command="{Binding ServerControl.ReloadRuntimeCommand}" />
+                    <Button Classes="ui-btn-secondary ui-btn-sm"
+                            Content="Restart (Docker)"
+                            Command="{Binding ServerControl.RestartProcessCommand}" />
+                    <Button Classes="ui-btn-danger ui-btn-sm"
+                            Content="Shutdown"
+                            Command="{Binding ServerControl.ShutdownServerCommand}" />
+                </StackPanel>
+            </Grid>
+        </Border>
     </StackPanel>
 </UserControl>

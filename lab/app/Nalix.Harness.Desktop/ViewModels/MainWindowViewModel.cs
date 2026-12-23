@@ -118,7 +118,12 @@ internal sealed partial class MainWindowViewModel : ObservableObject
     {
         this.LoadBenchmark = new LoadBenchmarkViewModel(this.BuildEndpointOptions, this.AppendLog);
         this.InteractiveLab = new InteractiveLabViewModel(() => _activeSession, this.AppendLog);
-        this.ServerControl = new ServerControlViewModel(this.BuildEndpointOptions, this.ReconnectIfConnectedAsync, this.AppendLog);
+        this.ServerControl = new ServerControlViewModel(
+            this.BuildEndpointOptions,
+            this.ReconnectIfConnectedAsync,
+            this.OnServerPortsChanged,
+            this.AppendLog,
+            this.ShowToast);
 
         List<ServerProfileItem> saved = ProfileStore.Load();
         for (int i = 0; i < saved.Count; i++)
@@ -674,6 +679,12 @@ internal sealed partial class MainWindowViewModel : ObservableObject
             await this.DisconnectAsync();
             await this.ConnectCoreAsync();
         }
+    }
+
+    private void OnServerPortsChanged(ushort tcpPort, ushort wsPort)
+    {
+        this.TcpPort = tcpPort;
+        this.WebSocketPort = wsPort;
     }
 
     private void AppendLog(string message)

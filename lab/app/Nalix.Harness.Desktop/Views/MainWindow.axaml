@@ -18,7 +18,7 @@
             <!-- Top Navigation & Status Bar -->
             <shell:TopbarView Grid.Row="0" />
 
-            <!-- Centered n12d Page Viewport -->
+            <!-- Centered Page Viewport -->
             <ScrollViewer Grid.Row="1"
                           HorizontalScrollBarVisibility="Disabled"
                           VerticalScrollBarVisibility="Auto">
@@ -34,7 +34,7 @@
             <shell:ActivityConsoleView Grid.Row="2" />
         </Grid>
 
-        <!-- Nx-Style Floating Toast Notification -->
+        <!-- Floating Toast Notification -->
         <Border IsVisible="{Binding IsToastVisible}"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Top"

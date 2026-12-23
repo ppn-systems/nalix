@@ -85,4 +85,10 @@ public static class HarnessOpCodes
 
     /// <summary>Administrative server status and lifecycle control reply.</summary>
     public const ushort ServerControlReply = 0x7151;
+
+    /// <summary>Administrative server INI and access-list configuration request.</summary>
+    public const ushort ServerConfigRequest = 0x7152;
+
+    /// <summary>Administrative server INI and access-list configuration reply.</summary>
+    public const ushort ServerConfigReply = 0x7153;
 }

@@ -556,6 +556,52 @@ public sealed class HarnessClientSession : IAsyncDisposable
         };
     }
 
+    /// <summary>Queries, validates, applies, resets, or rolls back remote server INI and access-list configuration.</summary>
+    public async Task<ServerConfigSnapshot> ManageServerConfigAsync(
+        ServerConfigOperation operation,
+        string adminKey,
+        string serverIniText = "",
+        string trustedProxiesText = "",
+        string blacklistText = "",
+        bool allowPortChange = false,
+        string expectedHashHex = "",
+        CancellationToken ct = default)
+    {
+        using PacketScope<ServerConfigRequest> lease = PacketFactory<ServerConfigRequest>.Acquire();
+        lease.Value.Operation = operation;
+        lease.Value.AdminKey = adminKey;
+        lease.Value.AllowPortChange = allowPortChange;
+        lease.Value.ExpectedHashHex = expectedHashHex;
+        lease.Value.ServerIniText = serverIniText;
+        lease.Value.TrustedProxiesText = trustedProxiesText;
+        lease.Value.BlacklistText = blacklistText;
+
+        RequestOptions opts = RequestOptions.Default
+            .WithTimeout(Math.Max(10_000, _options.TimeoutMs))
+            .WithEncrypt(true)
+            .WithFailOnDirective();
+
+        using ServerConfigReply reply = await _session
+            .RequestAsync<ServerConfigReply>(lease.Value, opts, predicate: null, ct)
+            .ConfigureAwait(false);
+
+        return new ServerConfigSnapshot
+        {
+            Status = reply.Status,
+            Operation = reply.Operation,
+            ReloadGeneration = reply.ReloadGeneration,
+            TcpPort = reply.TcpPort,
+            WebSocketPort = reply.WebSocketPort,
+            TcpProxyProtocolEnabled = reply.TcpProxyProtocolEnabled,
+            HasBackup = reply.HasBackup,
+            ConfigHashHex = reply.ConfigHashHex,
+            Message = reply.Message,
+            ServerIniText = reply.ServerIniText,
+            TrustedProxiesText = reply.TrustedProxiesText,
+            BlacklistText = reply.BlacklistText
+        };
+    }
+
     /// <inheritdoc />
     [SuppressMessage("Design", "CA1031", Justification = "Best-effort graceful disconnect during disposal.")]
     public async ValueTask DisposeAsync()

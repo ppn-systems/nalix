@@ -7,7 +7,7 @@ Performance and protocol workbench for Nalix, consuming core `Nalix.*` libraries
 - `contracts/` — Shared wire protocol (`WireHello`, `PingFixed`, `EchoPayload`, `Session`/`State`, `Groups`, `BurstStream`, `ServerControl`).
 - `server/` — Native AOT dual-transport (`TCP` + `WebSocket /ws/`) `Nalix.Harness.Host` (outputs `Harness.Host.exe`) with `UseSecureConnections`, `UseSessions`, `UseGroups`, `UseObservability`, middleware pipeline, and supervisor reload/restart/shutdown.
 - `socket/` — Reusable client SDK and multi-connection `WorkloadRunner` (`Nalix.Harness.Socket`).
-- `app/` — Avalonia 12 Desktop Workbench (`Nalix.Harness.Desktop`, outputs `Harness.exe` under `lab/artifacts/bin/Nalix.Harness.Desktop/release/Harness.exe`).
+- `app/` — Avalonia 12 Desktop Workbench (`Nalix.Harness.Desktop`, outputs `Harness.exe` under `lab/artifacts/bin/Nalix.Harness.Desktop/release/Harness.exe`), including the unified **Server Config** studio to inspect, preset, hot-reload, or rebuild remote `server.ini` and CIDR access lists over AEAD.
 - `deploy/` — Native AOT `host.Dockerfile`, `docker-compose.yml` (with optional `--profile auto-pull` Watchtower), and `.env.example`.
 - `libs/` — Extension DLLs (`Nalix.Observability.dll`, `Nalix.Observability.Contracts.dll`).
 

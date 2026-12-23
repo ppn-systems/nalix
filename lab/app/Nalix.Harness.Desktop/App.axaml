@@ -5,7 +5,7 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <ResourceInclude Source="avares://Harness/Styles/N12dTokens.axaml" />
+                <ResourceInclude Source="avares://Harness/Styles/ThemeTokens.axaml" />
                 <ResourceInclude Source="avares://Harness/Styles/Icons.axaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>

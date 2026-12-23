@@ -20,6 +20,8 @@ internal static class Program
     public static async Task<int> Main()
     {
         HostOptions options = HostOptions.Parse();
+        ServerConfigStore configStore = new(options);
+        configStore.EnsureInitialized();
 
         using ILoggerFactory loggerFactory = LoggerFactory.Create(builder =>
         {
@@ -34,7 +36,7 @@ internal static class Program
         }
 
         HarnessStateStore stateStore = new();
-        HostSupervisorSignal supervisor = new(options.AdminKey, options.TcpProxyProtocolEnabled);
+        HostSupervisorSignal supervisor = new(options.AdminKey);
 
         using CancellationTokenSource processCts = new();
         void OnProcessExit(object? _, EventArgs __)
@@ -65,12 +67,12 @@ internal static class Program
                 using CancellationTokenSource generationCts = CancellationTokenSource.CreateLinkedTokenSource(processCts.Token);
                 supervisor.BeginGeneration(generationCts);
 
-                HostRuntime runtime = Startup.BuildHost(options, logger, stateStore, supervisor);
+                HostRuntime runtime = Startup.BuildHost(options, configStore, logger, stateStore, supervisor);
                 await using (runtime.ConfigureAwait(false))
                 {
                     string serverKeyHex = Startup.GetServerPublicKeyHex();
                     Console.WriteLine(
-                        $"Nalix.Harness.Host gen={supervisor.ReloadGeneration} Wire=v{WireProtocol.Version} TCP=0.0.0.0:{options.TcpPort} (ProxyV2={supervisor.TcpProxyProtocolEnabled}) WS=0.0.0.0:{options.WebSocketPort}{options.WebSocketPath} PubKey={serverKeyHex}");
+                        $"Nalix.Harness.Host gen={supervisor.ReloadGeneration} Wire=v{WireProtocol.Version} TCP=0.0.0.0:{configStore.CurrentTcpPort} (ProxyV2={configStore.IsTcpProxyProtocolEnabled}) WS=0.0.0.0:{configStore.CurrentWebSocketPort}{configStore.CurrentWebSocketPath} PubKey={serverKeyHex}");
 
                     try
                     {

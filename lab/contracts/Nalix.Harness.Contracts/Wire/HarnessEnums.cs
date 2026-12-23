@@ -50,3 +50,24 @@ public enum ServerControlAction : byte
     /// <summary>Disable TCP HAProxy Proxy Protocol v2 and reload runtime.</summary>
     DisableTcpProxyProtocol = 5
 }
+
+/// <summary>
+/// Configuration management operations supported by <c>ServerConfigRequest</c>.
+/// </summary>
+public enum ServerConfigOperation : byte
+{
+    /// <summary>Fetch active <c>server.ini</c>, trusted proxies, and IP blacklist text.</summary>
+    Get = 0,
+
+    /// <summary>Validate, persist, and hot-reload configuration in-place without dropping connections.</summary>
+    ApplyHotReload = 1,
+
+    /// <summary>Validate, persist, reload configuration, and rebuild the in-process Nalix runtime (Gen +1).</summary>
+    ApplyAndReloadRuntime = 2,
+
+    /// <summary>Restore lab benchmark defaults on disk and rebuild the in-process Nalix runtime.</summary>
+    ResetLabDefaults = 3,
+
+    /// <summary>Restore the last backup snapshot (<c>.bak</c>) and rebuild the in-process Nalix runtime.</summary>
+    RollbackBackup = 4
+}

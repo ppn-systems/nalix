@@ -81,7 +81,7 @@
         <Setter Property="FontFamily" Value="Cascadia Mono, Cascadia Code, JetBrains Mono, Consolas, monospace" />
     </Style>
 
-    <!-- Borderless Elevated Surfaces (n12d UiCard & UiStatGroup) -->
+    <!-- Borderless Elevated Surfaces (Cards & Stat Groups) -->
     <Style Selector="Border.ui-card">
         <Setter Property="Background" Value="{DynamicResource Harness.Surface1}" />
         <Setter Property="CornerRadius" Value="20" />
@@ -124,7 +124,7 @@
         <Setter Property="BorderThickness" Value="0" />
     </Style>
 
-    <!-- Pill Buttons (n12d UiButton) with explicit PathIcon & pressed/disabled states -->
+    <!-- Pill Buttons with explicit PathIcon & pressed/disabled states -->
     <Style Selector="Button.ui-btn-primary">
         <Setter Property="Height" Value="36" />
         <Setter Property="Padding" Value="18,0" />
@@ -278,7 +278,7 @@
         <Setter Property="Background" Value="{DynamicResource Harness.BorderSubtle}" />
     </Style>
 
-    <!-- Segmented Pill Controls (n12d UiSegmented & AreaTabs) -->
+    <!-- Segmented Pill Controls & Area Tabs -->
     <Style Selector="Border.ui-segmented">
         <Setter Property="Background" Value="{DynamicResource Harness.Surface2}" />
         <Setter Property="CornerRadius" Value="999" />
@@ -351,7 +351,7 @@
         <Setter Property="Foreground" Value="{DynamicResource Harness.AccentContrast}" />
     </Style>
 
-    <!-- Soft-Tint Semantic Badges (n12d UiBadge) -->
+    <!-- Soft-Tint Semantic Badges -->
     <Style Selector="Border.ui-badge">
         <Setter Property="CornerRadius" Value="6" />
         <Setter Property="Padding" Value="8,3" />
@@ -372,7 +372,7 @@
         <Setter Property="Background" Value="{DynamicResource Harness.InfoSoft}" />
     </Style>
 
-    <!-- Form Controls (n12d .ui-input / .ui-select) + NumericUpDown double-border fix -->
+    <!-- Form Controls + NumericUpDown double-border fix -->
     <Style Selector="TextBox">
         <Setter Property="MinHeight" Value="36" />
         <Setter Property="CornerRadius" Value="8" />
@@ -451,7 +451,7 @@
         <Setter Property="Background" Value="{DynamicResource Harness.StateSelected}" />
     </Style>
 
-    <!-- ProgressBar & ToggleSwitch (n12d neutral accent) -->
+    <!-- ProgressBar & ToggleSwitch -->
     <Style Selector="ProgressBar">
         <Setter Property="Background" Value="{DynamicResource Harness.Surface2}" />
         <Setter Property="Foreground" Value="{DynamicResource Harness.Chart1}" />

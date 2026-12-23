@@ -1,7 +1,7 @@
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ResourceDictionary.ThemeDictionaries>
-        <!-- n12d Dark Theme ("Ink on Neutral Grey" — surfaces separated by lightness, not borders) -->
+        <!-- Dark Theme (surfaces separated by lightness, not borders) -->
         <ResourceDictionary x:Key="Dark">
             <SolidColorBrush x:Key="Harness.SurfacePage" Color="#0B0D0E" />
             <SolidColorBrush x:Key="Harness.Surface1" Color="#15181A" />
@@ -46,7 +46,7 @@
             <SolidColorBrush x:Key="Harness.BackdropScrim" Color="#99000000" />
         </ResourceDictionary>
 
-        <!-- n12d Light Theme -->
+        <!-- Light Theme -->
         <ResourceDictionary x:Key="Light">
             <SolidColorBrush x:Key="Harness.SurfacePage" Color="#EEF0F1" />
             <SolidColorBrush x:Key="Harness.Surface1" Color="#FFFFFF" />
@@ -92,7 +92,7 @@
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 
-    <!-- Flush borderless FlyoutPresenter (Nx pattern) -->
+    <!-- Flush borderless FlyoutPresenter -->
     <ControlTheme x:Key="Harness.FlyoutPresenter.Flush" TargetType="FlyoutPresenter">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="Transparent" />

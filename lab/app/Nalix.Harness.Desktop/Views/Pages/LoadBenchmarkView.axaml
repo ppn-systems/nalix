@@ -5,7 +5,7 @@
              x:Class="Nalix.Harness.Desktop.Views.Pages.LoadBenchmarkView"
              x:DataType="vm:MainWindowViewModel">
     <StackPanel Spacing="18">
-        <!-- n12d Unboxed HealthHeadline Section -->
+        <!-- Unboxed Health Headline Section -->
         <Grid ColumnDefinitions="Auto,16,*,24,Auto,16,Auto" Margin="0,4,0,4">
             <!-- 52x52 Solid Semantic Verdict Circle -->
             <Border Grid.Column="0"
@@ -152,7 +152,7 @@
             </StackPanel>
         </Border>
 
-        <!-- n12d UiStatGroup KPI Strip -->
+        <!-- KPI Stat Group Strip -->
         <Border Classes="ui-stat-group">
             <Grid ColumnDefinitions="*,*,*,*,*,*,*">
                 <Border Grid.Column="0" Classes="ui-stat">
@@ -235,7 +235,7 @@
             </Grid>
         </Border>
 
-        <!-- n12d Signature Stacked Synchronized MetricLanes Card -->
+        <!-- Stacked Synchronized MetricLanes Card -->
         <Border Classes="ui-card" Padding="24,18,24,14">
             <StackPanel Spacing="8">
                 <Grid ColumnDefinitions="*,Auto">
@@ -281,7 +281,7 @@
             </StackPanel>
         </Border>
 
-        <!-- Completed Runs Table Card (n12d UiTable) -->
+        <!-- Completed Runs Table Card -->
         <Border Classes="ui-card" Padding="0" ClipToBounds="True">
             <StackPanel>
                 <Grid ColumnDefinitions="*,Auto,Auto" Margin="24,20,24,14">

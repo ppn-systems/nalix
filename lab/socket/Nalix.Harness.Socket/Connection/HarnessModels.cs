@@ -116,3 +116,43 @@ public sealed record ServerStatusSnapshot
     /// <summary>Gets a value indicating whether TCP Proxy Protocol v2 is enabled on the host.</summary>
     public bool TcpProxyProtocolEnabled { get; init; }
 }
+
+/// <summary>Snapshot returned by <c>ServerConfigRequest</c>.</summary>
+public sealed record ServerConfigSnapshot
+{
+    /// <summary>Gets the operation status.</summary>
+    public HarnessStatus Status { get; init; }
+
+    /// <summary>Gets the executed configuration operation.</summary>
+    public ServerConfigOperation Operation { get; init; }
+
+    /// <summary>Gets the runtime reload generation counter.</summary>
+    public int ReloadGeneration { get; init; }
+
+    /// <summary>Gets the bound TCP port.</summary>
+    public ushort TcpPort { get; init; }
+
+    /// <summary>Gets the bound WebSocket port.</summary>
+    public ushort WebSocketPort { get; init; }
+
+    /// <summary>Gets a value indicating whether TCP Proxy Protocol v2 is enabled on the host.</summary>
+    public bool TcpProxyProtocolEnabled { get; init; }
+
+    /// <summary>Gets a value indicating whether a <c>.bak</c> rollback snapshot exists on the host.</summary>
+    public bool HasBackup { get; init; }
+
+    /// <summary>Gets the 16-char SHA-256 hash of the active server configuration snapshot.</summary>
+    public string ConfigHashHex { get; init; } = string.Empty;
+
+    /// <summary>Gets the result or validation error message.</summary>
+    public string Message { get; init; } = string.Empty;
+
+    /// <summary>Gets the active <c>server.ini</c> text.</summary>
+    public string ServerIniText { get; init; } = string.Empty;
+
+    /// <summary>Gets the active trusted proxy CIDR list text.</summary>
+    public string TrustedProxiesText { get; init; } = string.Empty;
+
+    /// <summary>Gets the active IP blacklist CIDR list text.</summary>
+    public string BlacklistText { get; init; } = string.Empty;
+}

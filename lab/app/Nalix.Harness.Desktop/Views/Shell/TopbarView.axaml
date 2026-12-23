@@ -6,7 +6,7 @@
              x:DataType="vm:MainWindowViewModel">
     <Border Padding="24,14,24,8" Background="{DynamicResource Harness.SurfacePage}">
         <Grid ColumnDefinitions="*,Auto,*">
-            <!-- Left: n12d Brand Mark + Calm 2-Line Server Summary + ServerMenu Flyout -->
+            <!-- Left: Brand Mark + Calm 2-Line Server Summary + ServerMenu Flyout -->
             <Button Grid.Column="0"
                     HorizontalAlignment="Left"
                     Padding="4,4,10,4"
@@ -27,7 +27,7 @@
                                 Padding="8"
                                 BoxShadow="0 16 48 0 #55000000">
                             <StackPanel Spacing="2">
-                                <!-- Active Endpoint Header (n12d ServerMenu style) -->
+                                <!-- Active Endpoint Header -->
                                 <StackPanel Margin="12,8,12,8" Spacing="2">
                                     <TextBlock Text="Active Target"
                                                FontSize="12"
@@ -125,7 +125,7 @@
                 </StackPanel>
             </Button>
 
-            <!-- Center: n12d Pure Typographic AreaTabs Pill Navigation -->
+            <!-- Center: Pure Typographic AreaTabs Pill Navigation -->
             <Border Grid.Column="1" Classes="ui-area-tabs" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="2">
                     <Button Classes="ui-area-tab"
@@ -149,7 +149,7 @@
                             CommandParameter="1" />
                     <Button Classes="ui-area-tab"
                             Classes.active="{Binding IsControlTab}"
-                            Content="Server Control"
+                            Content="Server Config"
                             Command="{Binding SelectNavCommand}"
                             CommandParameter="2" />
                     <Button Classes="ui-area-tab"
@@ -160,7 +160,7 @@
                 </StackPanel>
             </Border>
 
-            <!-- Right: n12d StatusPill + Circular Tools + Connect CTA -->
+            <!-- Right: StatusPill + Circular Tools + Connect CTA -->
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,6,0">
                     <Border Width="9" Height="9" CornerRadius="999" IsVisible="{Binding IsConnected}" Background="{DynamicResource Harness.Success}" />
