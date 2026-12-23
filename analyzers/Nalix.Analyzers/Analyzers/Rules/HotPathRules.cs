@@ -27,19 +27,23 @@ internal static class HotPathRules
     {
         context.RegisterOperationBlockStartAction(blockContext =>
         {
-            // Decided once per method, so ordinary methods get none of the operation actions below.
-            if (blockContext.OwningSymbol is not IMethodSymbol method || !IsNalixHotPath(method, symbols))
+            // Decided once per method, so ordinary methods get no operation actions. Nothing is captured here: a closure
+            // over the method would be allocated on entry, for every method in the compilation.
+            if (blockContext.OwningSymbol is IMethodSymbol method && IsNalixHotPath(method, symbols))
             {
-                return;
+                RegisterHotPathMethod(blockContext, method, enumerable);
             }
-
-            blockContext.RegisterOperationAction(c => AnalyzeObjectCreation(c, method), OperationKind.ObjectCreation);
-            blockContext.RegisterOperationAction(c => AnalyzeArrayCreation(c, method), OperationKind.ArrayCreation);
-            blockContext.RegisterOperationAction(c => AnalyzeCollectionExpression(c, method), OperationKind.CollectionExpression);
-            blockContext.RegisterOperationAction(c => AnalyzeConversion(c, method), OperationKind.Conversion);
-            blockContext.RegisterOperationAction(c => AnalyzeDelegateCreation(c, method, enumerable), OperationKind.DelegateCreation);
-            blockContext.RegisterOperationAction(c => AnalyzeInvocation(c, method, enumerable), OperationKind.Invocation);
         });
+    }
+
+    private static void RegisterHotPathMethod(OperationBlockStartAnalysisContext context, IMethodSymbol method, INamedTypeSymbol? enumerable)
+    {
+        context.RegisterOperationAction(c => AnalyzeObjectCreation(c, method), OperationKind.ObjectCreation);
+        context.RegisterOperationAction(c => AnalyzeArrayCreation(c, method), OperationKind.ArrayCreation);
+        context.RegisterOperationAction(c => AnalyzeCollectionExpression(c, method), OperationKind.CollectionExpression);
+        context.RegisterOperationAction(c => AnalyzeConversion(c, method), OperationKind.Conversion);
+        context.RegisterOperationAction(c => AnalyzeDelegateCreation(c, method, enumerable), OperationKind.DelegateCreation);
+        context.RegisterOperationAction(c => AnalyzeInvocation(c, method, enumerable), OperationKind.Invocation);
     }
 
     private static void AnalyzeObjectCreation(OperationAnalysisContext context, IMethodSymbol method)
@@ -165,7 +169,7 @@ internal static class HotPathRules
             }
         }
 
-        return DiagnosticGuards.IsInsideIsEnabledGuard(operation);
+        return DiagnosticGuards.IsInsideEnabledBranch(operation);
     }
 
     private static string Display(ITypeSymbol type) => type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);

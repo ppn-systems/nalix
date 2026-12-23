@@ -17,6 +17,8 @@ public sealed class HotPathAnalyzerTests
     private const int Limit = 3;
     private int[] items = null!;
     private System.Collections.Generic.List<Item> list = null!;
+    private Logger logger = null!;
+    private Logger? optional;
 
     private static void Use<T>(T value) { }
     private static void Objects(params object[] values) { }
@@ -28,6 +30,11 @@ public sealed class HotPathAnalyzerTests
 """;
 
     private const string Types = """
+public sealed class Logger
+{
+    public bool IsEnabled(int level) => level > 0;
+}
+
 public sealed class Item
 {
     public int Id;
@@ -330,6 +337,47 @@ public sealed class Service
 
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source, "NALIX037");
     }
+
+    public static TheoryData<string> EnabledOnly => new()
+    {
+        "if (logger.IsEnabled(1)) { _ = new Item(); }",
+        "if (optional?.IsEnabled(1) == true) { _ = new Item(); }",
+        "if (true == optional?.IsEnabled(1)) { _ = new Item(); }",
+        "if (optional != null && optional.IsEnabled(1)) { _ = new Item(); }",
+        "if (logger.IsEnabled(1) && number > 0) { _ = new Item(); }",
+        "if (logger.IsEnabled(1) || logger.IsEnabled(2)) { _ = new Item(); }",
+        "bool enabled = logger.IsEnabled(1); if (enabled) { _ = new Item(); }",
+        "bool enabled = number > 0 && logger.IsEnabled(1); if (enabled && number > 1) { _ = new Item(); }",
+        "if (!logger.IsEnabled(1)) { } else { _ = new Item(); }",
+        "if (logger.IsEnabled(1)) { if (number > 0) { } else { _ = new Item(); } }",
+        "Item? a = logger.IsEnabled(1) ? new Item() : null;",
+    };
+
+    public static TheoryData<string> NotEnabledOnly => new()
+    {
+        "if (logger.IsEnabled(1)) { } else { _ = new Item(); }",
+        "if (!logger.IsEnabled(1)) { _ = new Item(); return; }",
+        "Item? a = logger.IsEnabled(1) ? null : new Item();",
+        "if (logger.IsEnabled(1)) { return; } else if (number > 0) { object z = number; }",
+        "if (logger.IsEnabled(1) || number > 0) { _ = new Item(); }",
+        "if (optional?.IsEnabled(1) != true) { _ = new Item(); }",
+        "if (optional?.IsEnabled(1) == false) { _ = new Item(); }",
+        "bool disabled = !logger.IsEnabled(1); if (disabled) { _ = new Item(); }",
+        "bool enabled = logger.IsEnabled(1); enabled = true; if (enabled) { _ = new Item(); }",
+        "bool enabled = logger.IsEnabled(1); if (!enabled) { _ = new Item(); }",
+        "if (logger.IsEnabled(new[] { number }.Length)) { }",
+        "if (!logger.IsEnabled(1)) { return; } _ = new Item();",
+    };
+
+    [Theory]
+    [MemberData(nameof(EnabledOnly))]
+    public Task Analyze_AllocationOnlyWhenLevelIsEnabled_ReportsNoDiagnostic(string body)
+        => AnalyzerTestHarness.AssertDiagnosticIdsAsync(Handler(body));
+
+    [Theory]
+    [MemberData(nameof(NotEnabledOnly))]
+    public Task Analyze_AllocationWhenLevelMayBeDisabled_ReportsNalix037(string body)
+        => AnalyzerTestHarness.AssertDiagnosticIdsAsync(Handler(body), "NALIX037");
 
     [Theory]
     [InlineData("Item a = new Item();", "an instance of 'Item' via 'new'; consider using ObjectPoolManager or recycling instances")]
