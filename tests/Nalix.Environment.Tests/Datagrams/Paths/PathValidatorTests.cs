@@ -6,7 +6,7 @@ using System.Net;
 using Nalix.Environment.Datagrams.Paths;
 using Xunit;
 
-namespace Nalix.Environment.Tests.Datagrams;
+namespace Nalix.Environment.Tests.Datagrams.Paths;
 
 public sealed class PathValidatorTests
 {
