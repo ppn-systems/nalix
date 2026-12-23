@@ -187,6 +187,7 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
             startContext.RegisterOperationAction(
                 operationContext => PacketContextEscapeRules.AnalyzeContextEscape(operationContext, symbols),
                 OperationKind.SimpleAssignment,
+                OperationKind.CoalesceAssignment,
                 OperationKind.Invocation,
                 OperationKind.EventAssignment);
 
