@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using Nalix.Framework.Memory.Internal.PoolTypes;
 
 namespace Nalix.Framework.Memory.Objects;
 
@@ -120,17 +121,40 @@ public sealed partial class ObjectPoolManager
 
         public int ConsecutiveFailures;
 
-        /// <summary>No health check has judged this pool yet.</summary>
-        public const int NotJudged = 0;
+        private int _lastVerdict;
 
-        /// <summary>The last judged window passed or failed.</summary>
-        public const int Judged = 1;
+        /// <summary>Gets the pool's health as the checks left it.</summary>
+        public PoolHealth Health => new(
+            System.Threading.Volatile.Read(ref this.ConsecutiveFailures),
+            (PoolVerdict)System.Threading.Volatile.Read(ref _lastVerdict));
 
-        /// <summary>The last judged window had too many misses, excused because the pool was below its capacity.</summary>
-        public const int Excused = 2;
+        /// <summary>Takes in a health check's verdict and returns the failures now in a row.</summary>
+        public int Record(PoolVerdict verdict)
+        {
+            _ = System.Threading.Interlocked.Exchange(ref _lastVerdict, (int)verdict);
+            if (verdict == PoolVerdict.Failed)
+            {
+                return System.Threading.Interlocked.Increment(ref this.ConsecutiveFailures);
+            }
 
-        /// <summary>What the last health check that had enough gets to judge this pool did.</summary>
-        public int LastJudgement;
+            _ = System.Threading.Interlocked.Exchange(ref this.ConsecutiveFailures, 0);
+            return 0;
+        }
+
+        public void ResetHealth()
+        {
+            _ = System.Threading.Interlocked.Exchange(ref _lastVerdict, (int)PoolVerdict.NotJudged);
+            _ = System.Threading.Interlocked.Exchange(ref this.ConsecutiveFailures, 0);
+        }
+
+        /// <summary>Gets the objects created: every miss, plus the preallocated ones.</summary>
+        public long CreatedOf(in TypeCounts counts) => counts.Misses + System.Threading.Interlocked.Read(ref this.Preallocated);
+
+        /// <summary>Gets the objects the pool let go: cleared, trimmed, or refused because it was full.</summary>
+        public long Disposed
+            => System.Threading.Interlocked.Read(ref this.TotalDisposed)
+                + System.Threading.Interlocked.Read(ref this.TrimCount)
+                + System.Threading.Interlocked.Read(ref this.TotalDropped);
 
         /// <summary>
         /// Gets the number of objects currently checked out (Get without Return): the gets minus the returns, both
@@ -187,6 +211,19 @@ public sealed partial class ObjectPoolManager
 
         /// <summary>The returns <see cref="TotalLifetimeTicks"/> covers: only objects that had a sentinel.</summary>
         public long MeasuredReturns;
+
+        /// <summary>Gets the average lifetime of the measured returns, or <see langword="null"/> when none was measured.</summary>
+        public double? AverageLifetimeMs
+        {
+            get
+            {
+                long measured = System.Threading.Interlocked.Read(ref this.MeasuredReturns);
+                return measured > 0
+                    ? System.Threading.Interlocked.Read(ref this.TotalLifetimeTicks) / (double)measured
+                        / System.Diagnostics.Stopwatch.Frequency * 1000.0
+                    : null;
+            }
+        }
         public long MaxLifetimeTicks;
         public long[]? LifetimeReservoir;
         public int ReservoirIndex;
@@ -228,63 +265,63 @@ public sealed partial class ObjectPoolManager
     {
         /// <summary>Every get is a hit or a miss.</summary>
         public long Gets => this.Hits + this.Misses;
+
+        /// <summary>The percentage of the gets that were hits.</summary>
+        public double HitRate => this.PercentageOfGets(this.Hits);
+
+        /// <summary>The percentage of the gets that were misses.</summary>
+        public double MissRate => this.PercentageOfGets(this.Misses);
+
+        private double PercentageOfGets(long part) => this.Gets > 0 ? part / (double)this.Gets * 100.0 : 0.0;
     }
 
-    /// <summary>The sums over the types that <see cref="ResetStatistics"/> starts again from zero.</summary>
-    private readonly record struct Totals(TypeCounts Counts, long Created, long Disposed);
+    /// <summary>What one type, or all of them, counted: the figures <see cref="ResetStatistics"/> starts again.</summary>
+    private readonly record struct PoolTotals(TypeCounts Counts, long Created, long Disposed)
+    {
+        public static PoolTotals Of(PoolMetrics metrics, in TypeCounts counts)
+            => new(counts, metrics.CreatedOf(counts), metrics.Disposed);
+
+        public PoolTotals Plus(in PoolTotals other)
+            => new(
+                new TypeCounts(
+                    this.Counts.Returns + other.Counts.Returns,
+                    this.Counts.Hits + other.Counts.Hits,
+                    this.Counts.Misses + other.Counts.Misses),
+                this.Created + other.Created,
+                this.Disposed + other.Disposed);
+
+        /// <summary>These figures without those of <paramref name="baseline"/>, never below zero.</summary>
+        public PoolTotals Since(in PoolTotals baseline)
+            => new(
+                new TypeCounts(
+                    Math.Max(0, this.Counts.Returns - baseline.Counts.Returns),
+                    Math.Max(0, this.Counts.Hits - baseline.Counts.Hits),
+                    Math.Max(0, this.Counts.Misses - baseline.Counts.Misses)),
+                Math.Max(0, this.Created - baseline.Created),
+                Math.Max(0, this.Disposed - baseline.Disposed));
+    }
 
     /// <summary>A power of two of at least the processor count, capped at 64.</summary>
     private static int StatSlotCount()
         => (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(System.Environment.ProcessorCount, 1, 64));
 
-    /// <summary>The percentage <paramref name="part"/> is of <paramref name="whole"/>, 0 when that is empty.</summary>
-    private static double Percentage(long part, long whole) => whole > 0 ? part / (double)whole * 100.0 : 0.0;
-
     // The dictionary is enumerated itself: its Values property takes all of its locks and copies the list.
-    private Totals SumOverTypes()
+    private PoolTotals SumOverTypes()
     {
-        long returns = 0, hits = 0, misses = 0, created = 0, disposed = 0;
+        PoolTotals sum = default;
         foreach (System.Collections.Generic.KeyValuePair<Type, PoolMetrics> kvp in _metricsDict)
         {
-            PoolMetrics metrics = kvp.Value;
-            TypeCounts counts = metrics.ReadCounts();
-            returns += counts.Returns;
-            hits += counts.Hits;
-            misses += counts.Misses;
-            created += counts.Misses + System.Threading.Interlocked.Read(ref metrics.Preallocated);
-            disposed += DisposedOf(metrics);
+            sum = sum.Plus(PoolTotals.Of(kvp.Value, kvp.Value.ReadCounts()));
         }
 
-        return new Totals(new TypeCounts(returns, hits, misses), created, disposed);
+        return sum;
     }
 
-    // Every object a pool let go: cleared, trimmed, or refused because the pool was full.
-    private static long DisposedOf(PoolMetrics metrics)
-        => System.Threading.Interlocked.Read(ref metrics.TotalDisposed)
-            + System.Threading.Interlocked.Read(ref metrics.TrimCount)
-            + System.Threading.Interlocked.Read(ref metrics.TotalDropped);
-
     /// <summary>The manager-wide totals since the last <see cref="ResetStatistics"/>, from the sums over the types.</summary>
-    private Totals SinceReset(in Totals sums)
-        => new(
-            new TypeCounts(
-                Math.Max(0, sums.Counts.Returns - System.Threading.Interlocked.Read(ref _returnsBaseline)),
-                Math.Max(0, sums.Counts.Hits - System.Threading.Interlocked.Read(ref _hitsBaseline)),
-                Math.Max(0, sums.Counts.Misses - System.Threading.Interlocked.Read(ref _missesBaseline))),
-            Math.Max(0, sums.Created - System.Threading.Interlocked.Read(ref _createdBaseline)),
-            Math.Max(0, sums.Disposed - System.Threading.Interlocked.Read(ref _disposedBaseline)));
+    private PoolTotals SinceReset(in PoolTotals sums) => sums.Since(System.Threading.Volatile.Read(ref _baseline).Value);
 
     /// <summary>The manager-wide get and return counts since the last <see cref="ResetStatistics"/>.</summary>
     private TypeCounts ReadTotals() => this.SinceReset(this.SumOverTypes()).Counts;
-
-    private void SetBaselines(in Totals sums)
-    {
-        _ = System.Threading.Interlocked.Exchange(ref _returnsBaseline, sums.Counts.Returns);
-        _ = System.Threading.Interlocked.Exchange(ref _hitsBaseline, sums.Counts.Hits);
-        _ = System.Threading.Interlocked.Exchange(ref _missesBaseline, sums.Counts.Misses);
-        _ = System.Threading.Interlocked.Exchange(ref _createdBaseline, sums.Created);
-        _ = System.Threading.Interlocked.Exchange(ref _disposedBaseline, sums.Disposed);
-    }
 
     private void RestartUptime()
     {

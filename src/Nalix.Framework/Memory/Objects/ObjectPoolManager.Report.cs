@@ -23,102 +23,8 @@ public sealed partial class ObjectPoolManager
     public string GenerateReport()
     {
         StringBuilder sb = new(4096);
-        ReportSnapshot report = this.TAKE_REPORT_SNAPSHOT();
-
-        // Header
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}] ObjectPoolManager Status:");
-        _ = sb.AppendLine();
-
-        // Overall Statistics
-        string lastCheck = report.LastHealthCheckTicks == 0
-            ? "never"
-            : new DateTime(report.LastHealthCheckTicks, DateTimeKind.Utc).ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
-
-        _ = sb.AppendLine("======================================================================");
-        _ = sb.AppendLine("Overall Statistics");
-        _ = sb.AppendLine("======================================================================");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Last Heal              : {lastCheck}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Uptime                 : {report.Uptime.TotalHours:F2} hours ({report.Uptime.TotalSeconds:F0}s)");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Pools            : {report.Pools.Count} (Peak: {report.PeakPoolCount})");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Unhealthy Pools        : {report.Unhealthy.Count}");
-        _ = sb.AppendLine();
-
-        // Operation Statistics
-        TypeCounts totals = report.Totals.Counts;
-        _ = sb.AppendLine("Operation Statistics:");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Get Operations   : {totals.Gets:N0}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Return Operations: {totals.Returns:N0}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Net Objects            : {report.NetObjects:N0}");
-
-        if (report.Uptime.TotalSeconds > 0)
-        {
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Throughput             : {report.Throughput:F1} ops/s");
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Creation Rate          : {report.CreationRate:F1} objects/s");
-        }
-
-        if (report.TotalLeaked is not long leaked)
-        {
-            _ = sb.AppendLine("GC Leak Detected       : leak detection is off (needs EnableDiagnostics)");
-        }
-        else if (_config.EnableLeakDetection)
-        {
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Leak Detected       : {leaked:N0} objects");
-        }
-        _ = sb.AppendLine();
-
-        // Cache Performance
-        _ = sb.AppendLine("Cache Performance:");
-        if (totals.Gets > 0)
-        {
-            double hitRate = Percentage(totals.Hits, totals.Gets);
-            double missRate = Percentage(totals.Misses, totals.Gets);
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Cache Hits             : {totals.Hits:N0} ({hitRate:F2}%)");
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Cache Misses           : {totals.Misses:N0} ({missRate:F2}%)");
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Overall Hit Rate       : {hitRate:F2}%");
-        }
-        else
-        {
-            _ = sb.AppendLine("Cache Hits             : 0 (0.00%)");
-            _ = sb.AppendLine("Cache Misses           : 0 (0.00%)");
-            _ = sb.AppendLine("Overall Hit Rate       : N/A");
-        }
-        _ = sb.AppendLine();
-
-        // Configuration
-        _ = sb.AppendLine("Configuration:");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Default Max s_pool Size: {_defaultMaxPoolSize}");
-        _ = sb.AppendLine();
-
-        // Pool Details
-        _ = sb.AppendLine("========================================================================================================================");
-        _ = sb.AppendLine("Object Details (Dashboard):");
-        _ = sb.AppendLine("========================================================================================================================");
-        _ = sb.AppendLine("TYPE                         | STORAGE (A/M)     | USAGE (O/P)       | TRAFFIC (G/R)     | FALLBACK | TRIMMED | HIT%   | STATUS");
-        _ = sb.AppendLine("-----------------------------+-------------------+-------------------+-------------------+----------+---------+--------+-------");
-
-        foreach (PoolSnapshot row in report.Pools)
-        {
-            string typeName = ReportExtensions.FormatTypeName(row.Type.Name, 28);
-            string status = row.Status == "Unhealthy" ? "⚠ FAIL" : row.Status;
-
-            string storage = ReportExtensions.FormatGroup(row.Available, row.MaxCapacity, compact: true);
-            string usage = ReportExtensions.FormatGroup(row.Outstanding, row.PeakOutstanding, compact: true);
-            string traffic = ReportExtensions.FormatGroup(row.Counts.Gets, row.Counts.Returns, compact: true);
-            double hitPercent = Percentage(row.Counts.Hits, row.Counts.Gets);
-
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"{typeName} | {storage,-17} | {usage,-17} | {traffic,-17} | {row.Counts.Misses.FormatCompact(),-8} | {row.Trimmed.FormatCompact(),-7} | {hitPercent,5:F1}% | {status}");
-
-            if (_config.EnableDiagnostics && row.Metrics is { } metrics && Interlocked.Read(ref metrics.MeasuredReturns) > 0)
-            {
-                double avgMs = AverageLifetimeMs(metrics);
-                double maxMs = metrics.MaxLifetimeTicks / (double)Stopwatch.Frequency * 1000.0;
-                double p95Ms = this.CALCULATE_P95(metrics);
-                _ = sb.AppendLine(CultureInfo.InvariantCulture, $"                             | Lifetime (ms): Avg={avgMs:F2}, p95={p95Ms:F2}, Max={maxMs:F2}");
-            }
-        }
-
-        _ = sb.AppendLine("----------------------------------------------------------------------------------------------------------");
-        _ = sb.AppendLine();
+        PoolReport report = PoolReport.Take(this);
+        report.AppendOverview(sb);
 
         // Suspicious Objects Section
         if (_config.EnableDiagnostics)
@@ -126,27 +32,7 @@ public sealed partial class ObjectPoolManager
             this.AppendSuspiciousObjects(sb);
         }
 
-        // Pool Health Details
-        if (report.Unhealthy.Count > 0)
-        {
-            _ = sb.AppendLine("Unhealthy Pools:");
-            _ = sb.AppendLine("----------------------------------------------------------------------");
-            _ = sb.AppendLine("TYPE                     | Consecutive Failures | Last Access");
-            _ = sb.AppendLine("-------------------------+----------------------+---------------------");
-
-            foreach (PoolSnapshot row in report.Unhealthy)
-            {
-                string typeName = row.Type.Name.Length > 24
-                    ? $"{row.Type.Name.AsSpan(0, 21)}..."
-                    : row.Type.Name.PadRight(24);
-
-                _ = sb.AppendLine(CultureInfo.InvariantCulture, $"{typeName} | {row.ConsecutiveFailures,20} | {row.LastAccessUtc:HH:mm:ss}");
-            }
-
-            _ = sb.AppendLine("----------------------------------------------------------------------");
-            _ = sb.AppendLine();
-        }
-
+        report.AppendUnhealthy(sb);
         return sb.ToString();
     }
 
@@ -154,198 +40,12 @@ public sealed partial class ObjectPoolManager
     public void WriteReportData(System.Text.Json.Utf8JsonWriter writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
-
-        ReportSnapshot report = this.TAKE_REPORT_SNAPSHOT();
-        TypeCounts totals = report.Totals.Counts;
-
-        writer.WriteStartObject();
-        writer.WriteString("UtcNow", DateTime.UtcNow);
-        writer.WriteNumber("UptimeSeconds", report.Uptime.TotalSeconds);
-        writer.WriteNumber(nameof(this.PoolCount), report.Pools.Count);
-        writer.WriteNumber(nameof(this.PeakPoolCount), report.PeakPoolCount);
-        writer.WriteNumber(nameof(this.UnhealthyPoolCount), report.Unhealthy.Count);
-        writer.WriteNumber("DefaultMaxPoolSize", _defaultMaxPoolSize);
-        writer.WriteString("StartTime", report.StartTime);
-        WRITE_NUMBER_OR_NULL(writer, "LastHealthCheckTicks", report.LastHealthCheckTicks == 0 ? null : report.LastHealthCheckTicks);
-        writer.WriteNumber(nameof(this.TotalGetOperations), totals.Gets);
-        writer.WriteNumber(nameof(this.TotalReturnOperations), totals.Returns);
-        writer.WriteNumber(nameof(this.TotalCacheHits), totals.Hits);
-        writer.WriteNumber(nameof(this.TotalCacheMisses), totals.Misses);
-        writer.WriteNumber("TotalCreated", report.Totals.Created);
-        writer.WriteNumber("TotalDisposed", report.Totals.Disposed);
-        WRITE_NUMBER_OR_NULL(writer, "TotalLeaked", report.TotalLeaked);
-        writer.WriteNumber(nameof(this.CacheHitRate), Percentage(totals.Hits, totals.Gets));
-        writer.WriteNumber("Throughput", report.Throughput);
-        writer.WriteNumber("CreationRate", report.CreationRate);
-        writer.WriteNumber("NetObjects", report.NetObjects);
-
-        writer.WriteStartArray("Pools");
-        foreach (PoolSnapshot row in report.Pools)
-        {
-            writer.WriteStartObject();
-            writer.WriteString("Type", row.Type.FullName ?? row.Type.Name);
-            writer.WriteNumber("Available", row.Available);
-            writer.WriteNumber("MaxCapacity", row.MaxCapacity);
-            writer.WriteBoolean("IsActive", row.IsActive);
-
-            if (row.Metrics is { } metrics)
-            {
-                writer.WriteNumber("Gets", row.Counts.Gets);
-                writer.WriteNumber("Hits", row.Counts.Hits);
-                writer.WriteNumber("Misses", row.Counts.Misses);
-                writer.WriteNumber("Trimmed", row.Trimmed);
-                writer.WriteNumber("Dropped", row.Dropped);
-                writer.WriteNumber("HitRate", Percentage(row.Counts.Hits, row.Counts.Gets));
-                writer.WriteString("LastAccessUtc", row.LastAccessUtc);
-                writer.WriteString("LastAccessType", row.LastAccessType);
-                writer.WriteNumber("Outstanding", row.Outstanding);
-                writer.WriteNumber("PeakOutstanding", row.PeakOutstanding);
-                writer.WriteNumber("ConsecutiveFailures", row.ConsecutiveFailures);
-                writer.WriteString("Status", row.Status);
-
-                if (_config.EnableDiagnostics && row.Counts.Returns > 0)
-                {
-                    // Null, not 0, when none of the returns had a sentinel to measure it with.
-                    bool measured = Interlocked.Read(ref metrics.MeasuredReturns) > 0;
-                    WRITE_NUMBER_OR_NULL(writer, "LifetimeAvgMs", measured ? AverageLifetimeMs(metrics) : null);
-                    WRITE_NUMBER_OR_NULL(writer, "LifetimeP95Ms", measured ? this.CALCULATE_P95(metrics) : null);
-                    WRITE_NUMBER_OR_NULL(writer, "LifetimeMaxMs", measured ? metrics.MaxLifetimeTicks / (double)Stopwatch.Frequency * 1000.0 : null);
-                }
-            }
-            writer.WriteEndObject();
-        }
-        writer.WriteEndArray();
-
-        if (report.Unhealthy.Count > 0)
-        {
-            writer.WriteStartArray("UnhealthyPools");
-            foreach (PoolSnapshot row in report.Unhealthy)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("Type", row.Type.FullName ?? row.Type.Name);
-                writer.WriteNumber("ConsecutiveFailures", row.ConsecutiveFailures);
-                writer.WriteString("LastAccessUtc", row.LastAccessUtc);
-                writer.WriteNumber("Outstanding", row.Outstanding);
-                writer.WriteEndObject();
-            }
-            writer.WriteEndArray();
-        }
-
-        writer.WriteEndObject();
+        PoolReport.Take(this).WriteTo(writer);
     }
 
-    // Reads every per-type count once. All totals, rates, lists and rows of a report come from this, so they agree
-    // with each other however much traffic runs while the report is written.
-    private ReportSnapshot TAKE_REPORT_SNAPSHOT()
-    {
-        List<PoolSnapshot> pools = new(_poolDict.Count);
-        long returns = 0, hits = 0, misses = 0, created = 0, disposed = 0, netObjects = 0;
-
-        // The dictionary itself, not Values (see SumOverTypes). A pool gets its metrics after it is added here, so
-        // every counted type has a row.
-        foreach (KeyValuePair<Type, ObjectPool> kvp in _poolDict)
-        {
-            (int available, int maxCapacity, bool isActive) = kvp.Value.GetPoolStats(kvp.Key);
-            PoolSnapshot row = new()
-            {
-                Type = kvp.Key,
-                Available = available,
-                MaxCapacity = maxCapacity,
-                IsActive = isActive,
-                LastAccessType = "None",
-                Status = "OK",
-            };
-
-            if (_metricsDict.TryGetValue(kvp.Key, out PoolMetrics? metrics))
-            {
-                TypeCounts counts = metrics.ReadCounts();
-                long outstanding = metrics.OutstandingOf(counts);
-                int failures = Volatile.Read(ref metrics.ConsecutiveFailures);
-                metrics.ObserveActivity(counts);
-                metrics.RaisePeak(outstanding);
-
-                row = row with
-                {
-                    Metrics = metrics,
-                    Counts = counts,
-                    Outstanding = outstanding,
-                    PeakOutstanding = Interlocked.Read(ref metrics.PeakOutstanding),
-                    Trimmed = Interlocked.Read(ref metrics.TrimCount),
-                    Dropped = Interlocked.Read(ref metrics.TotalDropped),
-                    ConsecutiveFailures = failures,
-                    Status = GET_POOL_STATUS(failures, metrics, counts),
-                    LastAccessUtc = metrics.LastAccessUtc,
-                    LastAccessType = metrics.LastAccessType ?? "None",
-                };
-
-                returns += counts.Returns;
-                hits += counts.Hits;
-                misses += counts.Misses;
-                created += counts.Misses + Interlocked.Read(ref metrics.Preallocated);
-                disposed += Interlocked.Read(ref metrics.TotalDisposed) + row.Trimmed + row.Dropped;
-                netObjects += outstanding;
-            }
-
-            pools.Add(row);
-        }
-
-        pools.Sort(static (a, b) => string.CompareOrdinal(a.Type.Name, b.Type.Name));
-
-        List<PoolSnapshot> unhealthy = [];
-        foreach (PoolSnapshot row in pools)
-        {
-            if (row.ConsecutiveFailures >= UnhealthyFailures)
-            {
-                unhealthy.Add(row);
-            }
-        }
-
-        // Sentinels exist only with diagnostics: without one ever created, nothing was measured.
-        bool leaksMeasured = _config.EnableDiagnostics || Volatile.Read(ref _sentinelCreated);
-
-        return new ReportSnapshot(
-            pools,
-            unhealthy,
-            this.SinceReset(new Totals(new TypeCounts(returns, hits, misses), created, disposed)),
-            netObjects,
-            this.Uptime,
-            _startTime,
-            Math.Max(Volatile.Read(ref _peakPoolCount), pools.Count),
-            Interlocked.Read(ref _lastHealthCheckUtc),
-            leaksMeasured ? PoolSentinel.TotalLeaked : null);
-    }
-
-    private static double AverageLifetimeMs(PoolMetrics metrics)
-    {
-        long measured = Interlocked.Read(ref metrics.MeasuredReturns);
-        return measured > 0
-            ? Interlocked.Read(ref metrics.TotalLifetimeTicks) / (double)measured / Stopwatch.Frequency * 1000.0
-            : 0.0;
-    }
-
-    private static void WRITE_NUMBER_OR_NULL(System.Text.Json.Utf8JsonWriter writer, string name, long? value)
-    {
-        if (value is long number)
-        {
-            writer.WriteNumber(name, number);
-        }
-        else
-        {
-            writer.WriteNull(name);
-        }
-    }
-
-    private static void WRITE_NUMBER_OR_NULL(System.Text.Json.Utf8JsonWriter writer, string name, double? value)
-    {
-        if (value is double number)
-        {
-            writer.WriteNumber(name, number);
-        }
-        else
-        {
-            writer.WriteNull(name);
-        }
-    }
+    // Sentinels exist only with diagnostics: without one ever created, nothing was measured.
+    private long? MeasuredLeaks
+        => _config.EnableDiagnostics || Volatile.Read(ref _sentinelCreated) ? PoolSentinel.TotalLeaked : null;
 
     private void AppendSuspiciousObjects(StringBuilder sb)
     {
@@ -427,7 +127,7 @@ public sealed partial class ObjectPoolManager
     }
 
     /// <summary>One row of a report.</summary>
-    private readonly record struct PoolSnapshot
+    private readonly record struct PoolRow
     {
         public Type Type { get; init; }
         public PoolMetrics? Metrics { get; init; }
@@ -435,21 +135,24 @@ public sealed partial class ObjectPoolManager
         public int MaxCapacity { get; init; }
         public bool IsActive { get; init; }
         public TypeCounts Counts { get; init; }
+        public PoolHealth Health { get; init; }
         public long Outstanding { get; init; }
         public long PeakOutstanding { get; init; }
         public long Trimmed { get; init; }
         public long Dropped { get; init; }
-        public int ConsecutiveFailures { get; init; }
-        public string Status { get; init; }
         public DateTime LastAccessUtc { get; init; }
         public string LastAccessType { get; init; }
     }
 
-    /// <summary>Everything a report says, read at one moment.</summary>
-    private sealed record ReportSnapshot(
-        List<PoolSnapshot> Pools,
-        List<PoolSnapshot> Unhealthy,
-        Totals Totals,
+    /// <summary>
+    /// Everything a report says, read at one moment, and how it is written as text and as JSON. Every per-type count
+    /// is read once, so the totals, rates, lists and rows agree however much traffic runs meanwhile.
+    /// </summary>
+    private sealed record PoolReport(
+        ObjectPoolManager Manager,
+        List<PoolRow> Pools,
+        List<PoolRow> Unhealthy,
+        PoolTotals Totals,
         long NetObjects,
         TimeSpan Uptime,
         DateTime StartTime,
@@ -457,8 +160,305 @@ public sealed partial class ObjectPoolManager
         long LastHealthCheckTicks,
         long? TotalLeaked)
     {
-        public double Throughput => this.Uptime.TotalSeconds > 0 ? this.Totals.Counts.Gets / this.Uptime.TotalSeconds : 0;
+        private double Throughput => this.Uptime.TotalSeconds > 0 ? this.Totals.Counts.Gets / this.Uptime.TotalSeconds : 0;
 
-        public double CreationRate => this.Uptime.TotalSeconds > 0 ? this.Totals.Created / this.Uptime.TotalSeconds : 0;
+        private double CreationRate => this.Uptime.TotalSeconds > 0 ? this.Totals.Created / this.Uptime.TotalSeconds : 0;
+
+        public static PoolReport Take(ObjectPoolManager manager)
+        {
+            List<PoolRow> pools = new(manager._poolDict.Count);
+            List<PoolRow> unhealthy = [];
+            PoolTotals sum = default;
+            long netObjects = 0;
+
+            // The dictionary itself, not Values (see SumOverTypes). A pool gets its metrics after it is added here,
+            // so every counted type has a row.
+            foreach (KeyValuePair<Type, ObjectPool> kvp in manager._poolDict)
+            {
+                (int available, int maxCapacity, bool isActive) = kvp.Value.GetPoolStats(kvp.Key);
+                PoolRow row = new()
+                {
+                    Type = kvp.Key,
+                    Available = available,
+                    MaxCapacity = maxCapacity,
+                    IsActive = isActive,
+                    LastAccessType = "None",
+                };
+
+                if (manager._metricsDict.TryGetValue(kvp.Key, out PoolMetrics? metrics))
+                {
+                    TypeCounts counts = metrics.ReadCounts();
+                    long outstanding = metrics.OutstandingOf(counts);
+                    metrics.ObserveActivity(counts);
+                    metrics.RaisePeak(outstanding);
+
+                    row = row with
+                    {
+                        Metrics = metrics,
+                        Counts = counts,
+                        Health = metrics.Health,
+                        Outstanding = outstanding,
+                        PeakOutstanding = Interlocked.Read(ref metrics.PeakOutstanding),
+                        Trimmed = Interlocked.Read(ref metrics.TrimCount),
+                        Dropped = Interlocked.Read(ref metrics.TotalDropped),
+                        LastAccessUtc = metrics.LastAccessUtc,
+                        LastAccessType = metrics.LastAccessType ?? "None",
+                    };
+
+                    sum = sum.Plus(PoolTotals.Of(metrics, counts));
+                    netObjects += outstanding;
+                }
+
+                pools.Add(row);
+            }
+
+            pools.Sort(static (a, b) => string.CompareOrdinal(a.Type.Name, b.Type.Name));
+            foreach (PoolRow row in pools)
+            {
+                if (row.Health.IsUnhealthy)
+                {
+                    unhealthy.Add(row);
+                }
+            }
+
+            return new PoolReport(
+                manager,
+                pools,
+                unhealthy,
+                manager.SinceReset(sum),
+                netObjects,
+                manager.Uptime,
+                manager._startTime,
+                Math.Max(Volatile.Read(ref manager._peakPoolCount), pools.Count),
+                Interlocked.Read(ref manager._lastHealthCheckUtc),
+                manager.MeasuredLeaks);
+        }
+
+        /// <summary>Writes the text report up to the end of the pool table.</summary>
+        public void AppendOverview(StringBuilder sb)
+        {
+            // Header
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}] ObjectPoolManager Status:");
+            _ = sb.AppendLine();
+
+            // Overall Statistics
+            string lastCheck = this.LastHealthCheckTicks == 0
+                ? "never"
+                : new DateTime(this.LastHealthCheckTicks, DateTimeKind.Utc).ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
+
+            _ = sb.AppendLine("======================================================================");
+            _ = sb.AppendLine("Overall Statistics");
+            _ = sb.AppendLine("======================================================================");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Last Heal              : {lastCheck}");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Uptime                 : {this.Uptime.TotalHours:F2} hours ({this.Uptime.TotalSeconds:F0}s)");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Pools            : {this.Pools.Count} (Peak: {this.PeakPoolCount})");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Unhealthy Pools        : {this.Unhealthy.Count}");
+            _ = sb.AppendLine();
+
+            // Operation Statistics
+            TypeCounts totals = this.Totals.Counts;
+            _ = sb.AppendLine("Operation Statistics:");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Get Operations   : {totals.Gets:N0}");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Return Operations: {totals.Returns:N0}");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Net Objects            : {this.NetObjects:N0}");
+
+            if (this.Uptime.TotalSeconds > 0)
+            {
+                _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Throughput             : {this.Throughput:F1} ops/s");
+                _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Creation Rate          : {this.CreationRate:F1} objects/s");
+            }
+
+            if (this.TotalLeaked is not long leaked)
+            {
+                _ = sb.AppendLine("GC Leak Detected       : leak detection is off (needs EnableDiagnostics)");
+            }
+            else if (this.Manager._config.EnableLeakDetection)
+            {
+                _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Leak Detected       : {leaked:N0} objects");
+            }
+            _ = sb.AppendLine();
+
+            // Cache Performance
+            _ = sb.AppendLine("Cache Performance:");
+            if (totals.Gets > 0)
+            {
+                double hitRate = totals.HitRate;
+                double missRate = totals.MissRate;
+                _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Cache Hits             : {totals.Hits:N0} ({hitRate:F2}%)");
+                _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Cache Misses           : {totals.Misses:N0} ({missRate:F2}%)");
+                _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Overall Hit Rate       : {hitRate:F2}%");
+            }
+            else
+            {
+                _ = sb.AppendLine("Cache Hits             : 0 (0.00%)");
+                _ = sb.AppendLine("Cache Misses           : 0 (0.00%)");
+                _ = sb.AppendLine("Overall Hit Rate       : N/A");
+            }
+            _ = sb.AppendLine();
+
+            // Configuration
+            _ = sb.AppendLine("Configuration:");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Default Max s_pool Size: {this.Manager._defaultMaxPoolSize}");
+            _ = sb.AppendLine();
+
+            // Pool Details
+            _ = sb.AppendLine("========================================================================================================================");
+            _ = sb.AppendLine("Object Details (Dashboard):");
+            _ = sb.AppendLine("========================================================================================================================");
+            _ = sb.AppendLine("TYPE                         | STORAGE (A/M)     | USAGE (O/P)       | TRAFFIC (G/R)     | FALLBACK | TRIMMED | HIT%   | STATUS");
+            _ = sb.AppendLine("-----------------------------+-------------------+-------------------+-------------------+----------+---------+--------+-------");
+
+            foreach (PoolRow row in this.Pools)
+            {
+                string typeName = ReportExtensions.FormatTypeName(row.Type.Name, 28);
+                string status = row.Health.IsUnhealthy ? "⚠ FAIL" : row.Health.Status(row.Counts.Gets, row.Counts.Misses);
+
+                string storage = ReportExtensions.FormatGroup(row.Available, row.MaxCapacity, compact: true);
+                string usage = ReportExtensions.FormatGroup(row.Outstanding, row.PeakOutstanding, compact: true);
+                string traffic = ReportExtensions.FormatGroup(row.Counts.Gets, row.Counts.Returns, compact: true);
+                double hitPercent = row.Counts.HitRate;
+
+                _ = sb.AppendLine(CultureInfo.InvariantCulture, $"{typeName} | {storage,-17} | {usage,-17} | {traffic,-17} | {row.Counts.Misses.FormatCompact(),-8} | {row.Trimmed.FormatCompact(),-7} | {hitPercent,5:F1}% | {status}");
+
+                if (this.Manager._config.EnableDiagnostics && row.Metrics is { } metrics && metrics.AverageLifetimeMs is double avgMs)
+                {
+                    double maxMs = metrics.MaxLifetimeTicks / (double)Stopwatch.Frequency * 1000.0;
+                    double p95Ms = this.Manager.CALCULATE_P95(metrics);
+                    _ = sb.AppendLine(CultureInfo.InvariantCulture, $"                             | Lifetime (ms): Avg={avgMs:F2}, p95={p95Ms:F2}, Max={maxMs:F2}");
+                }
+            }
+
+            _ = sb.AppendLine("----------------------------------------------------------------------------------------------------------");
+            _ = sb.AppendLine();
+        }
+
+        public void AppendUnhealthy(StringBuilder sb)
+        {
+            // Pool Health Details
+            if (this.Unhealthy.Count > 0)
+            {
+                _ = sb.AppendLine("Unhealthy Pools:");
+                _ = sb.AppendLine("----------------------------------------------------------------------");
+                _ = sb.AppendLine("TYPE                     | Consecutive Failures | Last Access");
+                _ = sb.AppendLine("-------------------------+----------------------+---------------------");
+
+                foreach (PoolRow row in this.Unhealthy)
+                {
+                    string typeName = row.Type.Name.Length > 24
+                        ? $"{row.Type.Name.AsSpan(0, 21)}..."
+                        : row.Type.Name.PadRight(24);
+
+                    _ = sb.AppendLine(CultureInfo.InvariantCulture, $"{typeName} | {row.Health.ConsecutiveFailures,20} | {row.LastAccessUtc:HH:mm:ss}");
+                }
+
+                _ = sb.AppendLine("----------------------------------------------------------------------");
+                _ = sb.AppendLine();
+            }
+        }
+
+        public void WriteTo(System.Text.Json.Utf8JsonWriter writer)
+        {
+            TypeCounts totals = this.Totals.Counts;
+
+            writer.WriteStartObject();
+            writer.WriteString("UtcNow", DateTime.UtcNow);
+            writer.WriteNumber("UptimeSeconds", this.Uptime.TotalSeconds);
+            writer.WriteNumber(nameof(ObjectPoolManager.PoolCount), this.Pools.Count);
+            writer.WriteNumber(nameof(ObjectPoolManager.PeakPoolCount), this.PeakPoolCount);
+            writer.WriteNumber(nameof(ObjectPoolManager.UnhealthyPoolCount), this.Unhealthy.Count);
+            writer.WriteNumber("DefaultMaxPoolSize", this.Manager._defaultMaxPoolSize);
+            writer.WriteString(nameof(this.StartTime), this.StartTime);
+            WRITE_NUMBER_OR_NULL(writer, "LastHealthCheckTicks", this.LastHealthCheckTicks == 0 ? null : this.LastHealthCheckTicks);
+            writer.WriteNumber(nameof(ObjectPoolManager.TotalGetOperations), totals.Gets);
+            writer.WriteNumber(nameof(ObjectPoolManager.TotalReturnOperations), totals.Returns);
+            writer.WriteNumber(nameof(ObjectPoolManager.TotalCacheHits), totals.Hits);
+            writer.WriteNumber(nameof(ObjectPoolManager.TotalCacheMisses), totals.Misses);
+            writer.WriteNumber("TotalCreated", this.Totals.Created);
+            writer.WriteNumber("TotalDisposed", this.Totals.Disposed);
+            WRITE_NUMBER_OR_NULL(writer, "TotalLeaked", this.TotalLeaked);
+            writer.WriteNumber(nameof(ObjectPoolManager.CacheHitRate), totals.HitRate);
+            writer.WriteNumber(nameof(this.Throughput), this.Throughput);
+            writer.WriteNumber(nameof(this.CreationRate), this.CreationRate);
+            writer.WriteNumber(nameof(this.NetObjects), this.NetObjects);
+
+            writer.WriteStartArray(nameof(this.Pools));
+            foreach (PoolRow row in this.Pools)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("Type", row.Type.FullName ?? row.Type.Name);
+                writer.WriteNumber("Available", row.Available);
+                writer.WriteNumber("MaxCapacity", row.MaxCapacity);
+                writer.WriteBoolean("IsActive", row.IsActive);
+
+                if (row.Metrics is { } metrics)
+                {
+                    writer.WriteNumber("Gets", row.Counts.Gets);
+                    writer.WriteNumber("Hits", row.Counts.Hits);
+                    writer.WriteNumber("Misses", row.Counts.Misses);
+                    writer.WriteNumber("Trimmed", row.Trimmed);
+                    writer.WriteNumber("Dropped", row.Dropped);
+                    writer.WriteNumber("HitRate", row.Counts.HitRate);
+                    writer.WriteString("LastAccessUtc", row.LastAccessUtc);
+                    writer.WriteString("LastAccessType", row.LastAccessType);
+                    writer.WriteNumber("Outstanding", row.Outstanding);
+                    writer.WriteNumber("PeakOutstanding", row.PeakOutstanding);
+                    writer.WriteNumber("ConsecutiveFailures", row.Health.ConsecutiveFailures);
+                    writer.WriteString("Status", row.Health.Status(row.Counts.Gets, row.Counts.Misses));
+
+                    if (this.Manager._config.EnableDiagnostics && row.Counts.Returns > 0)
+                    {
+                        // Null, not 0, when none of the returns had a sentinel to measure it with.
+                        double? avgMs = metrics.AverageLifetimeMs;
+                        bool measured = avgMs.HasValue;
+                        WRITE_NUMBER_OR_NULL(writer, "LifetimeAvgMs", avgMs);
+                        WRITE_NUMBER_OR_NULL(writer, "LifetimeP95Ms", measured ? this.Manager.CALCULATE_P95(metrics) : null);
+                        WRITE_NUMBER_OR_NULL(writer, "LifetimeMaxMs", measured ? metrics.MaxLifetimeTicks / (double)Stopwatch.Frequency * 1000.0 : null);
+                    }
+                }
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+
+            if (this.Unhealthy.Count > 0)
+            {
+                writer.WriteStartArray("UnhealthyPools");
+                foreach (PoolRow row in this.Unhealthy)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("Type", row.Type.FullName ?? row.Type.Name);
+                    writer.WriteNumber("ConsecutiveFailures", row.Health.ConsecutiveFailures);
+                    writer.WriteString("LastAccessUtc", row.LastAccessUtc);
+                    writer.WriteNumber("Outstanding", row.Outstanding);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
+
+            writer.WriteEndObject();
+        }
+
+        private static void WRITE_NUMBER_OR_NULL(System.Text.Json.Utf8JsonWriter writer, string name, long? value)
+        {
+            if (value is long number)
+            {
+                writer.WriteNumber(name, number);
+            }
+            else
+            {
+                writer.WriteNull(name);
+            }
+        }
+
+        private static void WRITE_NUMBER_OR_NULL(System.Text.Json.Utf8JsonWriter writer, string name, double? value)
+        {
+            if (value is double number)
+            {
+                writer.WriteNumber(name, number);
+            }
+            else
+            {
+                writer.WriteNull(name);
+            }
+        }
     }
 }
