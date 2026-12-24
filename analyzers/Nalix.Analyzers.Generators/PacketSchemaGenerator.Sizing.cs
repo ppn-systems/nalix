@@ -410,7 +410,7 @@ public sealed partial class PacketSchemaGenerator
         for (int i = 0; i < elemTypes.Length; i++)
         {
             string element = elemTypes.Length == 1 ? item : $"{item}.{(i == 0 ? "Key" : "Value")}";
-            EMIT_SIZE(sb, elemTypes[i], element, body + "    ", depth + 1, isMember: false, expanding);
+            _ = EMIT_SIZE(sb, elemTypes[i], element, body + "    ", depth + 1, isMember: false, expanding);
         }
 
         _ = sb.Append(body).AppendLine("}");
