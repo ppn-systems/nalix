@@ -151,7 +151,7 @@ public abstract partial class ConfigurationLoader
         SectionSnapshot snapshot;
         try
         {
-            snapshot = configFile.BeginBinding(section, out SectionSnapshot? outer);
+            snapshot = configFile.BeginBinding(section, out IniConfig? outer);
             try
             {
                 this.BindProperties(configFile, section);
@@ -183,17 +183,6 @@ public abstract partial class ConfigurationLoader
     /// </summary>
     internal bool IsSectionChanged(IniConfig configFile)
         => _boundSection is not SectionSnapshot snapshot || !configFile.IsUnchanged(snapshot);
-
-    /// <summary>
-    /// Counts the default template <paramref name="other"/> wrote into a section shared with this instance as bound.
-    /// </summary>
-    internal void AddTemplateOf(ConfigurationLoader other)
-    {
-        if (other._boundSection is SectionSnapshot written)
-        {
-            _boundSection?.AddTemplateOf(written);
-        }
-    }
 
     #endregion Private Methods
 }

@@ -6,7 +6,10 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
+using Nalix.Abstractions;
 using Nalix.Abstractions.Diagnostics;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Configuration.Binding;
 using Nalix.Environment.IO;
@@ -192,6 +195,102 @@ public sealed partial class ConfigurationManagerWatcherReloadTests : IDisposable
         Assert.Equal(77, first.First);
     }
 
+    [Fact]
+    public async Task FileWatcher_WhenFirstBindingsOfSharedSectionOverlap_KeepsValuesSetInCode()
+    {
+        _manager.SetConfigFilePath(this.FilePath);
+        using Barrier bothStarted = new(2);
+        RacingConfig.OnBinding = RacingOptions.OnBinding = () => Assert.True(bothStarted.SignalAndWait(s_timeout));
+        Task<RacingConfig> config = Task.Factory.StartNew(_manager.Get<RacingConfig>, TaskCreationOptions.LongRunning);
+        Task<RacingOptions> options = Task.Factory.StartNew(_manager.Get<RacingOptions>, TaskCreationOptions.LongRunning);
+        RacingConfig first = await config.WaitAsync(s_timeout);
+        RacingOptions second = await options.WaitAsync(s_timeout);
+        RacingConfig.OnBinding = RacingOptions.OnBinding = null;
+        first.First = 77;
+        second.Second = 88;
+
+        this.AwaitWatcher(_manager.Flush);
+
+        Assert.Equal(77, first.First);
+        Assert.Equal(88, second.Second);
+    }
+
+    [Fact]
+    public void FileWatcher_WhenSharingContainerFailsValidation_KeepsValuesSetInCode()
+    {
+        _manager.SetConfigFilePath(this.FilePath);
+        RejectedConfig accepted = _manager.Get<RejectedConfig>();
+        _ = Assert.Throws<ValidationException>(_manager.Get<RejectedOptions>);
+        accepted.First = 77;
+
+        this.AwaitWatcher(_manager.Flush);
+
+        Assert.Equal(77, accepted.First);
+    }
+
+    [Fact]
+    public void FileWatcher_WhenBindingGetsSharingContainer_KeepsValuesSetInCode()
+    {
+        _manager.SetConfigFilePath(this.FilePath);
+        NestedOptions? inner = null;
+        NestedConfig.OnBinding = () => inner = _manager.Get<NestedOptions>();
+        NestedConfig outer = _manager.Get<NestedConfig>();
+        NestedConfig.OnBinding = null;
+        outer.First = 77;
+        inner!.Second = 88;
+
+        this.AwaitWatcher(_manager.Flush);
+
+        Assert.Equal(77, outer.First);
+        Assert.Equal(88, inner.Second);
+    }
+
+    [Theory]
+    [InlineData("First")]
+    [InlineData("Second")]
+    public void FileWatcher_WhenKeyIsRemovedFromSharedSection_RebindsEveryContainerOfTheSection(string removed)
+    {
+        File.WriteAllText(this.FilePath, "[Shared]\nFirst = 1\nSecond = 2\n");
+        _manager.SetConfigFilePath(this.FilePath);
+        SharedConfig first = _manager.Get<SharedConfig>();
+        SharedOptions second = _manager.Get<SharedOptions>();
+        first.First = 77;
+        second.Second = 88;
+        string kept = removed == "First" ? "Second = 2" : "First = 1";
+
+        this.AwaitWatcher(() => File.WriteAllText(this.FilePath, $"[Shared]\n{kept}\n"));
+
+        Assert.Equal(1, first.First);
+        Assert.Equal(2, second.Second);
+    }
+
+    [Fact]
+    public void FileWatcher_WhenKeyAddedByAnotherProcessIsRemoved_RestoresTheDeclaredDefault()
+    {
+        _manager.SetConfigFilePath(this.FilePath);
+        DefaultedSampleConfig defaulted = _manager.Get<DefaultedSampleConfig>();
+        this.AwaitWatcher(() => File.WriteAllText(this.FilePath, "[DefaultedSample]\nLimit = 25\n"));
+        defaulted.Limit = 77;
+
+        this.AwaitWatcher(() => File.WriteAllText(this.FilePath, "[DefaultedSample]\n"));
+
+        Assert.Equal(25, defaulted.Limit);
+    }
+
+    [Fact]
+    public void FileWatcher_WhenValueIsEditedToTheTemplateValue_Rebinds()
+    {
+        _manager.SetConfigFilePath(this.FilePath);
+        DefaultedSampleConfig defaulted = _manager.Get<DefaultedSampleConfig>();
+        this.AwaitWatcher(() => File.WriteAllText(this.FilePath, "[DefaultedSample]\nLimit = 9\n"));
+        _ = _manager.Remove<DefaultedSampleConfig>();
+        defaulted = _manager.Get<DefaultedSampleConfig>();
+
+        this.AwaitWatcher(() => File.WriteAllText(this.FilePath, "[DefaultedSample]\nLimit = 25\n"));
+
+        Assert.Equal(25, defaulted.Limit);
+    }
+
     private (SampleConfig Sample, AnotherConfig Another) BindTwoSections()
     {
         File.WriteAllText(this.FilePath, "[Sample]\nNumber = 1\nMessage = a\n\n[Another]\nEnabled = False\n");
@@ -229,6 +328,74 @@ public sealed partial class ConfigurationManagerWatcherReloadTests : IDisposable
     public sealed partial class SharedOptions : ConfigurationLoader
     {
         public int Second { get; set; } = 2;
+    }
+
+    public sealed partial class RacingConfig : ConfigurationLoader
+    {
+        private int _first = 1;
+
+        internal static Action? OnBinding { get; set; }
+
+        public int First
+        {
+            get => _first;
+            set
+            {
+                OnBinding?.Invoke();
+                _first = value;
+            }
+        }
+    }
+
+    public sealed partial class RacingOptions : ConfigurationLoader
+    {
+        private int _second = 2;
+
+        internal static Action? OnBinding { get; set; }
+
+        public int Second
+        {
+            get => _second;
+            set
+            {
+                OnBinding?.Invoke();
+                _second = value;
+            }
+        }
+    }
+
+    public sealed partial class NestedConfig : ConfigurationLoader
+    {
+        private int _first = 1;
+
+        internal static Action? OnBinding { get; set; }
+
+        public int First
+        {
+            get => _first;
+            set
+            {
+                OnBinding?.Invoke();
+                _first = value;
+            }
+        }
+    }
+
+    public sealed partial class NestedOptions : ConfigurationLoader
+    {
+        public int Second { get; set; } = 2;
+    }
+
+    public sealed partial class RejectedConfig : ConfigurationLoader
+    {
+        public int First { get; set; } = 1;
+    }
+
+    public sealed partial class RejectedOptions : ConfigurationLoader, IValidatableConfiguration
+    {
+        public int Second { get; set; } = 2;
+
+        public void Validate() => throw new ValidationException("Always rejected.");
     }
 
     private sealed class OverwrittenObserver : IObserver<KeyValuePair<string, object?>>, IDisposable

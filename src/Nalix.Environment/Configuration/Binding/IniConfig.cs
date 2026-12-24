@@ -30,6 +30,13 @@ public sealed class IniConfig : IDisposable
 
     #endregion Constants
 
+    #region Types
+
+    // A value a binding wrote: the text, the text it replaced (null for a new key) and when it was written.
+    private readonly record struct TemplateEntry(string Value, string? Replaced, long Stamp);
+
+    #endregion Types
+
     #region Fields
 
     // Thread synchronization for file operations
@@ -51,15 +58,19 @@ public sealed class IniConfig : IDisposable
 
     private DateTime _lastFileReadTime;
 
+    // Every value a binding wrote, by section and key: this process's own writes, which are not an edit of the file.
+    private readonly Dictionary<string, Dictionary<string, TemplateEntry>> _templates;
+    private long _templateStamp;
+
     // The default template that bindings wrote and that is not on disk yet, with its comments. A load puts it back:
     // otherwise re-reading the file would make those keys look as if a person had removed them.
     private readonly Dictionary<(string Section, string Key), string> _pendingDefaults;
     private readonly Dictionary<string, string> _pendingComments;
 
-    // The binding that runs on this thread, so its writes can be told apart from any other write.
+    // The data a binding on this thread writes to, so its writes can be told apart from any other write.
     [ThreadStatic]
     [SuppressMessage("Style", "IDE1006:Naming Styles", Justification = "Thread-static fields are prefixed t_.")]
-    private static SectionSnapshot? t_binding;
+    private static IniConfig? t_binding;
 
     #endregion Fields
 
@@ -130,6 +141,7 @@ public sealed class IniConfig : IDisposable
         _iniData = new(StringComparer.Ordinal);
         _valueCache = new(StringComparer.Ordinal);
         _comments = new(StringComparer.Ordinal);
+        _templates = new(StringComparer.Ordinal);
         _pendingDefaults = [];
         _pendingComments = new(StringComparer.Ordinal);
         _fileLock = new(LockRecursionPolicy.NoRecursion);
@@ -220,14 +232,9 @@ public sealed class IniConfig : IDisposable
 
                 sectionData[key] = stringValue;
 
-                if (t_binding is SectionSnapshot binding && ReferenceEquals(binding.Source, this))
+                if (ReferenceEquals(t_binding, this))
                 {
-                    _pendingDefaults[(section, key)] = stringValue;
-
-                    if (string.Equals(binding.Section, section, StringComparison.Ordinal))
-                    {
-                        binding.RecordWrite(key, stringValue);
-                    }
+                    this.RecordTemplate(section, key, stringValue, replaced: existing);
                 }
 
                 // Dispose any cached values for this key.
@@ -327,7 +334,7 @@ public sealed class IniConfig : IDisposable
                     _comments[commentKey] = comment;
                     _isDirty = true;
 
-                    if (t_binding is SectionSnapshot binding && ReferenceEquals(binding.Source, this))
+                    if (ReferenceEquals(t_binding, this))
                     {
                         _pendingComments[commentKey] = comment;
                     }
@@ -626,53 +633,107 @@ public sealed class IniConfig : IDisposable
     #region Binding
 
     /// <summary>
-    /// Takes a snapshot of <paramref name="section"/> and records, into it, what this thread writes until
-    /// <see cref="EndBinding"/>.
+    /// Takes a snapshot of <paramref name="section"/> and records the writes this thread makes as template writes
+    /// until <see cref="EndBinding"/>.
     /// </summary>
     /// <param name="section">The section that is about to be bound.</param>
     /// <param name="outer">The binding this one is nested in, to hand back to <see cref="EndBinding"/>.</param>
-    internal SectionSnapshot BeginBinding(string section, out SectionSnapshot? outer)
+    internal SectionSnapshot BeginBinding(string section, out IniConfig? outer)
     {
         this.CheckFileChanges();
 
-        Dictionary<string, string> read;
+        SectionSnapshot snapshot;
         _fileLock.EnterReadLock();
         try
         {
-            read = _iniData.TryGetValue(section, out Dictionary<string, string>? data)
+            Dictionary<string, string> values = _iniData.TryGetValue(section, out Dictionary<string, string>? data)
                 ? new(data, StringComparer.Ordinal)
                 : new(StringComparer.Ordinal);
+
+            snapshot = new(section, values, _templateStamp);
         }
         finally
         {
             _fileLock.ExitReadLock();
         }
 
-        SectionSnapshot snapshot = new(this, section, read);
         outer = t_binding;
-        t_binding = snapshot;
+        t_binding = this;
         return snapshot;
     }
 
     /// <summary>
     /// Ends the binding started by the matching <see cref="BeginBinding"/>.
     /// </summary>
-    internal static void EndBinding(SectionSnapshot? outer) => t_binding = outer;
+    internal static void EndBinding(IniConfig? outer) => t_binding = outer;
 
     /// <summary>
-    /// Returns <see langword="true"/> when the section still holds what <paramref name="snapshot"/> was bound from.
+    /// Returns <see langword="true"/> when the section has not been edited since <paramref name="snapshot"/>: it has
+    /// the same keys and values, apart from what bindings wrote, in whatever order the bindings ran.
     /// </summary>
     internal bool IsUnchanged(SectionSnapshot snapshot)
     {
         _fileLock.EnterReadLock();
         try
         {
-            return snapshot.Matches(_iniData.GetValueOrDefault(snapshot.Section));
+            Dictionary<string, string>? current = _iniData.GetValueOrDefault(snapshot.Section);
+            Dictionary<string, TemplateEntry>? templates = _templates.GetValueOrDefault(snapshot.Section);
+            int matched = 0;
+
+            if (current is not null)
+            {
+                foreach (KeyValuePair<string, string> entry in current)
+                {
+                    bool bound = snapshot.Values.TryGetValue(entry.Key, out string? before);
+                    if (!(bound && string.Equals(before, entry.Value, StringComparison.Ordinal)))
+                    {
+                        // A template value stands for the file's content only where it added the key after the
+                        // snapshot, or was written over the very value the snapshot holds.
+                        if (templates is null || !templates.TryGetValue(entry.Key, out TemplateEntry template) ||
+                            !string.Equals(template.Value, entry.Value, StringComparison.Ordinal) ||
+                            !(bound
+                                ? string.Equals(template.Replaced, before, StringComparison.Ordinal)
+                                : template.Stamp > snapshot.TemplateStamp))
+                        {
+                            return false;
+                        }
+                    }
+
+                    matched++;
+                }
+            }
+
+            int expected = snapshot.Values.Count;
+            if (templates is not null)
+            {
+                foreach (KeyValuePair<string, TemplateEntry> entry in templates)
+                {
+                    if (entry.Value.Stamp > snapshot.TemplateStamp && !snapshot.Values.ContainsKey(entry.Key))
+                    {
+                        expected++;
+                    }
+                }
+            }
+
+            // Every current key is one of the expected keys, so equal counts mean none was removed.
+            return matched == expected;
         }
         finally
         {
             _fileLock.ExitReadLock();
         }
+    }
+
+    // Called under the write lock.
+    private void RecordTemplate(string section, string key, string value, string? replaced)
+    {
+        if (!_templates.TryGetValue(section, out Dictionary<string, TemplateEntry>? keys))
+        {
+            _templates[section] = keys = new(StringComparer.Ordinal);
+        }
+
+        keys[key] = new(value, replaced, ++_templateStamp);
+        _pendingDefaults[(section, key)] = value;
     }
 
     #endregion Binding
@@ -846,15 +907,22 @@ public sealed class IniConfig : IDisposable
                 _iniData[section] = data = new(StringComparer.Ordinal);
             }
 
+            string commentKey = IniFormat.CommentKey(section, key);
+
             if (data.TryAdd(key, entry.Value))
             {
-                string commentKey = IniFormat.CommentKey(section, key);
                 if (_pendingComments.TryGetValue(commentKey, out string? comment))
                 {
                     _ = _comments.TryAdd(commentKey, comment);
                 }
 
                 restored = true;
+            }
+            else
+            {
+                // The file has the key, so it is on disk: removing it later is an edit like any other.
+                _ = _pendingDefaults.Remove(entry.Key);
+                _ = _pendingComments.Remove(commentKey);
             }
         }
 
