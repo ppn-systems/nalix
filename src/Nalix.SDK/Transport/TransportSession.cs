@@ -221,14 +221,15 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     }
 
     /// <summary>
-    /// Serializes <paramref name="packet"/> into a newly rented lease. If serialization throws, the lease is returned to
+    /// Serializes <paramref name="packet"/> into a newly rented lease, with <see cref="BufferLease.TransportHeadroom"/>
+    /// bytes free in front for a stream transport's length prefix. If serialization throws, the lease is returned to
     /// the pool before the exception propagates, since no sender ever took ownership of it.
     /// </summary>
     /// <param name="packet">The packet to serialize.</param>
     /// <returns>A lease holding the serialized packet; the caller owns it.</returns>
     internal static BufferLease SerializeToLease(IPacket packet)
     {
-        BufferLease lease = BufferLease.Rent(packet.Length);
+        BufferLease lease = BufferLease.Rent(packet.Length, zeroOnDispose: false, BufferLease.TransportHeadroom);
         try
         {
             lease.CommitLength(packet.Serialize(lease.SpanFull));

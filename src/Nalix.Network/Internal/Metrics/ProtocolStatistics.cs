@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Runtime.CompilerServices;
-using Nalix.Shared;
+using Nalix.Environment.Diagnostics;
 
 namespace Nalix.Network.Internal.Metrics;
 
@@ -11,9 +11,9 @@ namespace Nalix.Network.Internal.Metrics;
 /// </summary>
 internal sealed class ProtocolStatistics
 {
-    private readonly StripedCounter _received = new();
-    private readonly StripedCounter _sent = new();
-    private readonly StripedCounter _errors = new();
+    private readonly ShardedCounter _received = new();
+    private readonly ShardedCounter _sent = new();
+    private readonly ShardedCounter _errors = new();
 
     /// <summary>Messages handed to the frame processor.</summary>
     public ulong Received => (ulong)_received.Sum();
