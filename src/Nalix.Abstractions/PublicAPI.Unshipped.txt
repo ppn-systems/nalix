@@ -3,3 +3,4 @@ Nalix.Abstractions.Networking.IConnection.ResetIdleTimeout() -> void
 Nalix.Abstractions.Networking.IConnectionPendingPackets
 Nalix.Abstractions.Networking.IConnectionPendingPackets.PendingPackets.get -> int
 Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.IDENTITY_ACCESS = 240 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
+Nalix.Abstractions.Networking.Protocols.ProtocolOpCode.RBAC_SYNC = 239 -> Nalix.Abstractions.Networking.Protocols.ProtocolOpCode
