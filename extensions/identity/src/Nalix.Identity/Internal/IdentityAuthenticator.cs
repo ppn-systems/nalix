@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Framework.Injection;
 using Nalix.Identity.Contracts;
 
 namespace Nalix.Identity.Internal;
@@ -11,6 +12,7 @@ internal sealed class IdentityAuthenticator : IDisposable
     private static readonly Uri s_googleJwksUri = new("https://www.googleapis.com/oauth2/v3/certs", UriKind.Absolute);
     private static readonly Uri s_microsoftJwksUri = new("https://login.microsoftonline.com/common/discovery/v2.0/keys", UriKind.Absolute);
 
+    private readonly IIdentityAccessResolver? _accessResolver;
     private readonly HttpClient? _ownedHttpClient;
     private readonly JwksCache? _googleJwks;
     private readonly JwksCache? _microsoftJwks;
@@ -25,6 +27,7 @@ internal sealed class IdentityAuthenticator : IDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        _accessResolver = options.AccessResolver;
         this.Policy = AccessPolicy.Build(options);
         this.TimeProvider = options.TimeProvider ?? TimeProvider.System;
         this.MaxFailedAttempts = Math.Max(1, options.MaxFailedAttempts);
@@ -160,6 +163,9 @@ internal sealed class IdentityAuthenticator : IDisposable
     public OidcJwtVerifier? CustomOidcVerifier { get; }
 
     public GitHubDeviceAuthenticator? GitHubAuthenticator { get; }
+
+    public IIdentityAccessResolver? ResolveAccessResolver()
+        => _accessResolver ?? InstanceManager.Instance.GetExistingInstance<IIdentityAccessResolver>();
 
     public OidcJwtVerifier? GetOidcVerifier(IdentityProvider provider) => provider switch
     {

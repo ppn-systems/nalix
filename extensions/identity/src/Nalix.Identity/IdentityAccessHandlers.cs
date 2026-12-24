@@ -7,8 +7,10 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.Pooling;
+using Nalix.Framework.Injection;
 using Nalix.Identity.Contracts;
 using Nalix.Identity.Internal;
+using Nalix.Runtime.Extensions;
 
 namespace Nalix.Identity;
 
@@ -50,6 +52,7 @@ public sealed class IdentityAccessHandlers
         // Extract all request data synchronously before any await; PacketContext returns to the pool when HandleAsync completes.
         IdentityAccess request = context.Packet;
         IConnection connection = context.Connection;
+        CancellationToken cancellationToken = context.CancellationToken;
         IdentityAccessStage stage = request.Stage;
         IdentityProvider provider = request.Provider;
 
@@ -70,7 +73,8 @@ public sealed class IdentityAccessHandlers
             return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.RATE_LIMITED));
         }
 
-        if (_authenticator.Policy.IsEmpty)
+        IIdentityAccessResolver? customResolver = _authenticator.ResolveAccessResolver();
+        if (customResolver is null && _authenticator.Policy.IsEmpty)
         {
             return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.FORBIDDEN));
         }
@@ -83,14 +87,13 @@ public sealed class IdentityAccessHandlers
                 return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.OPERATION_UNSUPPORTED));
             }
 
-            ValueTask<OidcVerificationResult> verifyTask = verifier.VerifyAsync(tokenOrCode);
+            ValueTask<OidcVerificationResult> verifyTask = verifier.VerifyAsync(tokenOrCode, cancellationToken);
             if (verifyTask.IsCompletedSuccessfully)
             {
-                return new ValueTask<IdentityAccess>(
-                    this.COMPLETE_TOKEN_REQUEST(connection, provider, verifyTask.Result));
+                return this.COMPLETE_TOKEN_REQUEST_ASYNC(connection, provider, verifyTask.Result, customResolver, cancellationToken);
             }
 
-            return this.AWAIT_TOKEN_REQUEST_ASYNC(connection, provider, verifyTask);
+            return this.AWAIT_TOKEN_REQUEST_ASYNC(connection, provider, verifyTask, customResolver, cancellationToken);
         }
 
         GitHubDeviceAuthenticator? github = _authenticator.GitHubAuthenticator;
@@ -101,45 +104,68 @@ public sealed class IdentityAccessHandlers
 
         if (stage == IdentityAccessStage.DEVICE_START)
         {
-            ValueTask<GitHubStartResult> startTask = github.StartAsync(connection);
+            ValueTask<GitHubStartResult> startTask = github.StartAsync(connection, cancellationToken);
             return startTask.IsCompletedSuccessfully
                 ? new ValueTask<IdentityAccess>(COMPLETE_DEVICE_START(provider, startTask.Result))
                 : this.AWAIT_DEVICE_START_ASYNC(provider, startTask);
         }
 
-        ValueTask<GitHubPollResult> pollTask = github.PollAsync(connection);
+        ValueTask<GitHubPollResult> pollTask = github.PollAsync(connection, allowUnboundVerifiedEmail: customResolver is not null, cancellationToken);
         return pollTask.IsCompletedSuccessfully
-            ? new ValueTask<IdentityAccess>(this.COMPLETE_DEVICE_POLL(connection, provider, pollTask.Result))
-            : this.AWAIT_DEVICE_POLL_ASYNC(connection, provider, pollTask);
+            ? this.COMPLETE_DEVICE_POLL_ASYNC(connection, provider, pollTask.Result, customResolver, cancellationToken)
+            : this.AWAIT_DEVICE_POLL_ASYNC(connection, provider, pollTask, customResolver, cancellationToken);
     }
 
     private async ValueTask<IdentityAccess> AWAIT_TOKEN_REQUEST_ASYNC(
         IConnection connection,
         IdentityProvider provider,
-        ValueTask<OidcVerificationResult> verifyTask)
+        ValueTask<OidcVerificationResult> verifyTask,
+        IIdentityAccessResolver? customResolver,
+        CancellationToken cancellationToken)
     {
         OidcVerificationResult verification = await verifyTask.ConfigureAwait(false);
-        return this.COMPLETE_TOKEN_REQUEST(connection, provider, verification);
+        return await this.COMPLETE_TOKEN_REQUEST_ASYNC(connection, provider, verification, customResolver, cancellationToken).ConfigureAwait(false);
     }
 
-    private IdentityAccess COMPLETE_TOKEN_REQUEST(
+    private ValueTask<IdentityAccess> COMPLETE_TOKEN_REQUEST_ASYNC(
         IConnection connection,
         IdentityProvider provider,
-        OidcVerificationResult verification)
+        OidcVerificationResult verification,
+        IIdentityAccessResolver? customResolver,
+        CancellationToken cancellationToken)
     {
         if (!verification.IsSuccess)
         {
             _ = INCREMENT_FAILURE_COUNT(connection);
-            return RESPONSE(provider, verification.Reason);
+            return new ValueTask<IdentityAccess>(RESPONSE(provider, verification.Reason));
         }
 
-        if (!_authenticator.Policy.TryResolve(verification.VerifiedEmail!, out PermissionLevel grantedLevel, out string normalizedEmail))
+        bool matched = _authenticator.Policy.TryResolve(verification.VerifiedEmail!, out PermissionLevel configuredLevel, out string normalizedEmail);
+        if (customResolver is null)
+        {
+            if (!matched)
+            {
+                _ = INCREMENT_FAILURE_COUNT(connection);
+                return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.FORBIDDEN));
+            }
+
+            return this.GRANT_ACCESS_ASYNC(connection, provider, configuredLevel, normalizedEmail, verification.Subject, normalizedEmail, cancellationToken);
+        }
+
+        if (!matched && !AccessPolicy.TryNormalizeEmail(verification.VerifiedEmail!, out normalizedEmail))
         {
             _ = INCREMENT_FAILURE_COUNT(connection);
-            return RESPONSE(provider, ProtocolReason.FORBIDDEN);
+            return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.FORBIDDEN));
         }
 
-        return this.GRANT_ACCESS(connection, provider, grantedLevel, normalizedEmail);
+        return this.RESOLVE_CUSTOM_ACCESS_ASYNC(
+            connection,
+            provider,
+            normalizedEmail,
+            verification.Subject,
+            configuredLevel,
+            customResolver,
+            cancellationToken);
     }
 
     private async ValueTask<IdentityAccess> AWAIT_DEVICE_START_ASYNC(
@@ -170,22 +196,26 @@ public sealed class IdentityAccessHandlers
     private async ValueTask<IdentityAccess> AWAIT_DEVICE_POLL_ASYNC(
         IConnection connection,
         IdentityProvider provider,
-        ValueTask<GitHubPollResult> pollTask)
+        ValueTask<GitHubPollResult> pollTask,
+        IIdentityAccessResolver? customResolver,
+        CancellationToken cancellationToken)
     {
         GitHubPollResult poll = await pollTask.ConfigureAwait(false);
-        return this.COMPLETE_DEVICE_POLL(connection, provider, poll);
+        return await this.COMPLETE_DEVICE_POLL_ASYNC(connection, provider, poll, customResolver, cancellationToken).ConfigureAwait(false);
     }
 
-    private IdentityAccess COMPLETE_DEVICE_POLL(
+    private ValueTask<IdentityAccess> COMPLETE_DEVICE_POLL_ASYNC(
         IConnection connection,
         IdentityProvider provider,
-        GitHubPollResult poll)
+        GitHubPollResult poll,
+        IIdentityAccessResolver? customResolver,
+        CancellationToken cancellationToken)
     {
         if (poll.IsPending)
         {
             IdentityAccess pending = PacketFactory<IdentityAccess>.Acquire().Value;
             pending.InitializeDevicePending(provider, poll.IntervalSeconds);
-            return pending;
+            return new ValueTask<IdentityAccess>(pending);
         }
 
         if (!poll.IsSuccess)
@@ -195,32 +225,99 @@ public sealed class IdentityAccessHandlers
                 _ = INCREMENT_FAILURE_COUNT(connection);
             }
 
-            return RESPONSE(provider, poll.Reason);
+            return new ValueTask<IdentityAccess>(RESPONSE(provider, poll.Reason));
         }
 
-        return this.GRANT_ACCESS(connection, provider, poll.GrantedLevel, poll.VerifiedEmail!);
+        if (customResolver is null)
+        {
+            return this.GRANT_ACCESS_ASYNC(connection, provider, poll.GrantedLevel, poll.VerifiedEmail!, string.Empty, poll.VerifiedEmail!, cancellationToken);
+        }
+
+        return this.RESOLVE_CUSTOM_ACCESS_ASYNC(
+            connection,
+            provider,
+            poll.VerifiedEmail!,
+            string.Empty,
+            poll.GrantedLevel,
+            customResolver,
+            cancellationToken);
     }
 
-    private IdentityAccess GRANT_ACCESS(
+    private async ValueTask<IdentityAccess> RESOLVE_CUSTOM_ACCESS_ASYNC(
+        IConnection connection,
+        IdentityProvider provider,
+        string normalizedEmail,
+        string subject,
+        PermissionLevel configuredLevel,
+        IIdentityAccessResolver customResolver,
+        CancellationToken cancellationToken)
+    {
+        IdentityPrincipal principal = new(provider, normalizedEmail, subject);
+        IdentityAccessDecision decision = await customResolver.ResolveAsync(
+            connection,
+            principal,
+            configuredLevel,
+            cancellationToken).ConfigureAwait(false);
+
+        if (!decision.IsAllowed)
+        {
+            _ = INCREMENT_FAILURE_COUNT(connection);
+            return RESPONSE(provider, decision.Reason);
+        }
+
+        string targetUserId = string.IsNullOrWhiteSpace(decision.UserId) ? normalizedEmail : decision.UserId.Trim();
+        return await this.GRANT_ACCESS_ASYNC(
+            connection,
+            provider,
+            decision.GrantedLevel,
+            normalizedEmail,
+            subject,
+            targetUserId,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private ValueTask<IdentityAccess> GRANT_ACCESS_ASYNC(
         IConnection connection,
         IdentityProvider provider,
         PermissionLevel grantedLevel,
-        string normalizedEmail)
+        string normalizedEmail,
+        string subject,
+        string targetUserId,
+        CancellationToken cancellationToken)
     {
         RESET_FAILURE_COUNT(connection);
 
         connection.Level = grantedLevel;
-        if (_authenticator.SetConnectionUserId)
-        {
-            connection.UserId = normalizedEmail;
-        }
-
         connection.SetIdentity(new VerifiedIdentity(
             normalizedEmail,
             provider,
             grantedLevel,
-            _authenticator.TimeProvider.GetUtcNow()));
+            _authenticator.TimeProvider.GetUtcNow(),
+            subject));
 
+        if (_authenticator.SetConnectionUserId)
+        {
+            if (InstanceManager.Instance.GetExistingInstance<IConnectionGroupRegistry>() is { } groups)
+            {
+                return MAP_USER_AND_RESPOND_ASYNC(groups, targetUserId, connection, provider, grantedLevel, normalizedEmail, cancellationToken);
+            }
+
+            connection.UserId = targetUserId;
+        }
+
+        return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.NONE, grantedLevel, normalizedEmail));
+    }
+
+    private static async ValueTask<IdentityAccess> MAP_USER_AND_RESPOND_ASYNC(
+        IConnectionGroupRegistry groups,
+        string targetUserId,
+        IConnection connection,
+        IdentityProvider provider,
+        PermissionLevel grantedLevel,
+        string normalizedEmail,
+        CancellationToken cancellationToken)
+    {
+        await groups.MapToUserAsync(targetUserId, connection, cancellationToken).ConfigureAwait(false);
         return RESPONSE(provider, ProtocolReason.NONE, grantedLevel, normalizedEmail);
     }
 

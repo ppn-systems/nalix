@@ -15,6 +15,7 @@ namespace Nalix.Identity.Internal;
 internal sealed class OidcJwtVerifier
 {
     private const int MaxKidChars = 128;
+    private const int MaxSubjectChars = 256;
 
     private static ReadOnlySpan<byte> MsIssSuffix => "/v2.0"u8;
     private static ReadOnlySpan<byte> GoogleIssBare => "accounts.google.com"u8;
@@ -113,6 +114,7 @@ internal sealed class OidcJwtVerifier
 
         string? kidForRefresh;
         string? emailForRefresh;
+        string? subjectForRefresh;
         bool isRs256;
 
         using (BufferLease workspaceLease = BufferLease.Rent(totalWorkspace))
@@ -156,7 +158,8 @@ internal sealed class OidcJwtVerifier
             }
 
             Span<char> emailBuffer = stackalloc char[IdentityAccess.MaxUriOrEmailLength];
-            if (!this.TRY_PARSE_CLAIMS(jsonScratch[..payloadLen], emailBuffer, out JwtClaims claims))
+            Span<char> subjectBuffer = stackalloc char[MaxSubjectChars];
+            if (!this.TRY_PARSE_CLAIMS(jsonScratch[..payloadLen], emailBuffer, subjectBuffer, out JwtClaims claims))
             {
                 return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
             }
@@ -168,6 +171,11 @@ internal sealed class OidcJwtVerifier
                 return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(claimFailure));
             }
 
+            ReadOnlySpan<char> subjectSpan = subjectBuffer[..claims.SubjectLength];
+            string verifiedSubject = subjectSpan.IsEmpty || subjectSpan.IsWhiteSpace()
+                ? string.Empty
+                : new string(subjectSpan);
+
             ReadOnlySpan<char> kidSpan = kidBuffer[..kidLen];
             if (!_jwksCache.TryGetCachedKey(kidSpan, out JwksKey? key, out bool shouldRefreshAsync))
             {
@@ -178,6 +186,7 @@ internal sealed class OidcJwtVerifier
 
                 kidForRefresh = new string(kidSpan);
                 emailForRefresh = new string(emailBuffer[..claims.EmailLength]);
+                subjectForRefresh = verifiedSubject;
             }
             else
             {
@@ -187,7 +196,7 @@ internal sealed class OidcJwtVerifier
                 }
 
                 return new ValueTask<OidcVerificationResult>(
-                    OidcVerificationResult.Success(new string(emailBuffer[..claims.EmailLength])));
+                    OidcVerificationResult.Success(new string(emailBuffer[..claims.EmailLength]), verifiedSubject));
             }
         }
 
@@ -197,6 +206,7 @@ internal sealed class OidcJwtVerifier
             kidForRefresh!,
             isRs256,
             emailForRefresh!,
+            subjectForRefresh!,
             cancellationToken);
     }
 
@@ -206,6 +216,7 @@ internal sealed class OidcJwtVerifier
         string kid,
         bool isRs256,
         string candidateEmail,
+        string candidateSubject,
         CancellationToken cancellationToken)
     {
         JwksKey? refreshed = await _jwksCache.GetKeyAsync(kid, cancellationToken).ConfigureAwait(false);
@@ -232,7 +243,7 @@ internal sealed class OidcJwtVerifier
         }
 
         return VERIFY_SIGNATURE(refreshed, isRs256, signedBytes, sigScratch[..sigLen])
-            ? OidcVerificationResult.Success(candidateEmail)
+            ? OidcVerificationResult.Success(candidateEmail, candidateSubject)
             : OidcVerificationResult.Fail(ProtocolReason.SIGNATURE_INVALID);
     }
 
@@ -459,6 +470,7 @@ internal sealed class OidcJwtVerifier
     private bool TRY_PARSE_CLAIMS(
         ReadOnlySpan<byte> payloadBytes,
         Span<char> emailBuffer,
+        Span<char> subjectBuffer,
         out JwtClaims claims)
     {
         claims = default;
@@ -494,6 +506,21 @@ internal sealed class OidcJwtVerifier
                     if (reader.Read() && reader.TokenType == JsonTokenType.String)
                     {
                         claims.AzpMatched = reader.ValueTextEquals(_expectedClientIdUtf8);
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
+                }
+                else if (reader.ValueTextEquals("sub"u8))
+                {
+                    if (reader.Read() &&
+                        reader.TokenType == JsonTokenType.String &&
+                        !reader.HasValueSequence &&
+                        reader.ValueSpan.Length > 0 &&
+                        reader.ValueSpan.Length <= subjectBuffer.Length)
+                    {
+                        claims.SubjectLength = reader.CopyString(subjectBuffer);
                     }
                     else
                     {
@@ -659,6 +686,7 @@ internal sealed class OidcJwtVerifier
         public bool AudienceMatched;
         public bool AzpMatched;
         public int EmailLength;
+        public int SubjectLength;
         public byte EmailVerifiedState;
         public byte XmsEdovState;
         public bool HasExpiration;
@@ -676,15 +704,19 @@ internal readonly struct OidcVerificationResult
 
     public string? VerifiedEmail { get; }
 
+    public string Subject { get; }
+
     public bool IsSuccess => this.Reason == ProtocolReason.NONE && !string.IsNullOrEmpty(this.VerifiedEmail);
 
-    private OidcVerificationResult(ProtocolReason reason, string? verifiedEmail)
+    private OidcVerificationResult(ProtocolReason reason, string? verifiedEmail, string subject)
     {
         this.Reason = reason;
         this.VerifiedEmail = verifiedEmail;
+        this.Subject = subject;
     }
 
-    public static OidcVerificationResult Success(string verifiedEmail) => new(ProtocolReason.NONE, verifiedEmail);
+    public static OidcVerificationResult Success(string verifiedEmail, string subject = "")
+        => new(ProtocolReason.NONE, verifiedEmail, subject);
 
-    public static OidcVerificationResult Fail(ProtocolReason reason) => new(reason, null);
+    public static OidcVerificationResult Fail(ProtocolReason reason) => new(reason, null, string.Empty);
 }

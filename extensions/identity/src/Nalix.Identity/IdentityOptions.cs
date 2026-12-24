@@ -147,6 +147,14 @@ public sealed partial class IdentityOptions : ConfigurationLoader, IValidatableC
     public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
     /// <summary>
+    /// Gets or sets an optional <see cref="IIdentityAccessResolver"/> invoked after external identity verification
+    /// to resolve final authorization (for example RBAC roles or database account lookups).
+    /// When <see langword="null"/>, the runtime checks <see cref="Nalix.Framework.Injection.InstanceManager"/> before falling back to <see cref="AccessBindings"/>.
+    /// </summary>
+    [ConfiguredIgnore("Runtime authorization / RBAC resolver override")]
+    public IIdentityAccessResolver? AccessResolver { get; set; }
+
+    /// <summary>
     /// Binds a specific verified email address to the specified <see cref="PermissionLevel"/>.
     /// </summary>
     /// <param name="email">The exact email address to allow (case-insensitive).</param>

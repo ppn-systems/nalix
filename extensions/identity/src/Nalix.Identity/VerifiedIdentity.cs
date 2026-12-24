@@ -18,11 +18,13 @@ public sealed class VerifiedIdentity
     /// <param name="provider">The external identity provider that authenticated the user.</param>
     /// <param name="grantedLevel">The permission level granted to the connection.</param>
     /// <param name="authenticatedAtUtc">The UTC timestamp when authentication succeeded.</param>
+    /// <param name="subject">The immutable OIDC <c>sub</c> identifier when available, or an empty string.</param>
     public VerifiedIdentity(
         string email,
         IdentityProvider provider,
         PermissionLevel grantedLevel,
-        DateTimeOffset authenticatedAtUtc)
+        DateTimeOffset authenticatedAtUtc,
+        string subject = "")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(email);
 
@@ -30,6 +32,7 @@ public sealed class VerifiedIdentity
         this.Provider = provider;
         this.GrantedLevel = grantedLevel;
         this.AuthenticatedAtUtc = authenticatedAtUtc;
+        this.Subject = subject ?? string.Empty;
     }
 
     /// <summary>
@@ -51,4 +54,9 @@ public sealed class VerifiedIdentity
     /// Gets the UTC timestamp when authentication succeeded.
     /// </summary>
     public DateTimeOffset AuthenticatedAtUtc { get; }
+
+    /// <summary>
+    /// Gets the immutable OIDC <c>sub</c> identifier when provided by the issuer, or an empty string.
+    /// </summary>
+    public string Subject { get; }
 }

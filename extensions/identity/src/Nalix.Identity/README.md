@@ -62,3 +62,10 @@ NetworkApplication host = NetworkApplication.CreateBuilder()
         .Bind()
     .Build();
 ```
+
+## Extending with Custom RBAC / Database Authorization
+
+To integrate with an external RBAC engine or database, implement `IIdentityAccessResolver` and register it on
+`IdentityOptions.AccessResolver` (or via `InstanceManager.Instance.Register<IIdentityAccessResolver>(...)`).
+Verified principals include `Provider`, normalized `Email`, and immutable OIDC `Subject` (`sub`), and when
+`IConnectionGroupRegistry` is active, authenticated connections are automatically mapped via `MapToUserAsync`.

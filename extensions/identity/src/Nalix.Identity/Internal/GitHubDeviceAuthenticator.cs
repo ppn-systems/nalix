@@ -20,18 +20,19 @@ internal sealed class GitHubDeviceAuthenticator
     private static readonly Uri s_deviceCodeUri = new("https://github.com/login/device/code", UriKind.Absolute);
     private static readonly Uri s_accessTokenUri = new("https://github.com/login/oauth/access_token", UriKind.Absolute);
     private static readonly Uri s_userEmailsUri = new("https://api.github.com/user/emails", UriKind.Absolute);
-    private static readonly AttributeKey s_deviceSessionKey = AttributeKey.FromName("Nalix.Identity.GitHubDevice");
+
     private static readonly MediaTypeHeaderValue s_jsonMediaType = new("application/json");
+    private static readonly ProductInfoHeaderValue s_userAgent = new("Nalix-Identity", "1.0");
     private static readonly MediaTypeWithQualityHeaderValue s_acceptJson = new("application/json");
     private static readonly MediaTypeWithQualityHeaderValue s_acceptGitHub = new("application/vnd.github+json");
-    private static readonly ProductInfoHeaderValue s_userAgent = new("Nalix-Identity", "1.0");
+    private static readonly AttributeKey s_deviceSessionKey = AttributeKey.FromName("Nalix.Identity.GitHubDevice");
 
-    private readonly HttpClient _httpClient;
     private readonly string _clientId;
-    private readonly byte[] _deviceCodeRequestUtf8;
+    private readonly AccessPolicy _policy;
+    private readonly HttpClient _httpClient;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _deviceFlowTimeout;
-    private readonly AccessPolicy _policy;
+    private readonly byte[] _deviceCodeRequestUtf8;
 
     public GitHubDeviceAuthenticator(
         HttpClient httpClient,
@@ -127,6 +128,7 @@ internal sealed class GitHubDeviceAuthenticator
 
     public ValueTask<GitHubPollResult> PollAsync(
         IConnection connection,
+        bool allowUnboundVerifiedEmail = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -164,7 +166,7 @@ internal sealed class GitHubDeviceAuthenticator
             session.NextPollAllowedUtc = now.AddSeconds(intervalSeconds);
         }
 
-        return this.POLL_HTTP_ASYNC(connection, session, deviceCode, intervalSeconds, cancellationToken);
+        return this.POLL_HTTP_ASYNC(connection, session, deviceCode, intervalSeconds, allowUnboundVerifiedEmail, cancellationToken);
     }
 
     private async ValueTask<GitHubPollResult> POLL_HTTP_ASYNC(
@@ -172,6 +174,7 @@ internal sealed class GitHubDeviceAuthenticator
         GitHubDeviceSession session,
         string deviceCode,
         ushort intervalSeconds,
+        bool allowUnboundVerifiedEmail,
         CancellationToken cancellationToken)
     {
         HttpResponseMessage tokenResponse;
@@ -287,7 +290,7 @@ internal sealed class GitHubDeviceAuthenticator
             return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
         }
 
-        GitHubPollResult result = this.EVALUATE_VERIFIED_EMAILS(emailsPayload.Span);
+        GitHubPollResult result = this.EVALUATE_VERIFIED_EMAILS(emailsPayload.Span, allowUnboundVerifiedEmail);
         if (result.IsSuccess)
         {
             _ = connection.Attributes?.Remove(s_deviceSessionKey);
@@ -296,7 +299,7 @@ internal sealed class GitHubDeviceAuthenticator
         return result;
     }
 
-    private GitHubPollResult EVALUATE_VERIFIED_EMAILS(ReadOnlySpan<byte> json)
+    private GitHubPollResult EVALUATE_VERIFIED_EMAILS(ReadOnlySpan<byte> json, bool allowUnboundVerifiedEmail)
     {
         bool anyVerified = false;
         PermissionLevel explicitSecondaryLevel = PermissionLevel.NONE;
@@ -305,6 +308,8 @@ internal sealed class GitHubDeviceAuthenticator
         string? fallbackPrimaryEmail = null;
         PermissionLevel fallbackSecondaryLevel = PermissionLevel.NONE;
         string? fallbackSecondaryEmail = null;
+        string? unboundPrimaryEmail = null;
+        string? unboundSecondaryEmail = null;
         Span<char> emailBuffer = stackalloc char[IdentityAccess.MaxUriOrEmailLength];
 
         try
@@ -399,6 +404,19 @@ internal sealed class GitHubDeviceAuthenticator
                         fallbackSecondaryEmail = normalizedEmail;
                     }
                 }
+                else if (allowUnboundVerifiedEmail &&
+                         ((primary && unboundPrimaryEmail is null) || (!primary && unboundSecondaryEmail is null)) &&
+                         AccessPolicy.TryNormalizeEmail(emailSpan, out string normalizedUnbound))
+                {
+                    if (primary)
+                    {
+                        unboundPrimaryEmail = normalizedUnbound;
+                    }
+                    else
+                    {
+                        unboundSecondaryEmail = normalizedUnbound;
+                    }
+                }
             }
         }
         catch (JsonException)
@@ -419,6 +437,15 @@ internal sealed class GitHubDeviceAuthenticator
         if (fallbackSecondaryEmail is not null)
         {
             return GitHubPollResult.Success(fallbackSecondaryLevel, fallbackSecondaryEmail);
+        }
+
+        if (allowUnboundVerifiedEmail)
+        {
+            string? unboundCandidate = unboundPrimaryEmail ?? unboundSecondaryEmail;
+            if (unboundCandidate is not null)
+            {
+                return GitHubPollResult.Success(PermissionLevel.NONE, unboundCandidate);
+            }
         }
 
         return GitHubPollResult.Fail(

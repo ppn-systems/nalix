@@ -8,16 +8,19 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.DataFrames;
+using Nalix.Framework.Injection;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Identity.Contracts;
 using Nalix.Identity.Internal;
 using Nalix.Identity.Tests.TestSupport;
 using Nalix.Observability;
 using Nalix.Observability.Contracts;
+using Nalix.Runtime.Groups;
 using NSubstitute;
 
 namespace Nalix.Identity.Tests;
 
+[Collection(TestCollections.IdentityConfiguration)]
 public sealed class IdentityAccessHandlersTests
 {
     private static readonly DateTimeOffset s_now = new(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
@@ -523,6 +526,167 @@ public sealed class IdentityAccessHandlersTests
         Assert.Equal(PermissionLevel.ESTABLISHED, permAttr.Level);
         Assert.NotNull(encAttr);
         Assert.True(encAttr.IsEncrypted);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenCustomResolverAndGroupRegistryActive_GrantsResolvedLevelOverridesUserIdAndMapsGroup()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler http = new((req, _) =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url == "https://github.com/login/device/code")
+            {
+                return FakeHttpMessageHandler.Json(
+                    HttpStatusCode.OK,
+                    """{"device_code":"dc-custom","user_code":"CUST-1234","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}""");
+            }
+
+            if (url == "https://github.com/login/oauth/access_token")
+            {
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, """{"access_token":"gho_custom","token_type":"bearer","scope":"user:email"}""");
+            }
+
+            if (url == "https://api.github.com/user/emails")
+            {
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, """[{"email":"GH-User@Example.COM","primary":true,"verified":true}]""");
+            }
+
+            return FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson());
+        });
+        using HttpClient httpClient = new(http);
+        ManualTimeProvider time = new(s_now);
+
+        FakeAccessResolver resolver = new(
+            (principal, configuredLevel) => IdentityAccessDecision.Allow(
+                PermissionLevel.SUPERVISOR,
+                principal.Provider == IdentityProvider.GOOGLE ? $"acct:{principal.Subject}" : $"gh:{principal.Email}"));
+        InMemoryGroupStore groupStore = new();
+
+        InstanceManager.Instance.Register<IIdentityAccessResolver>(resolver);
+        InstanceManager.Instance.Register<IConnectionGroupRegistry>(groupStore);
+
+        try
+        {
+            // Empty AccessBindings + FallbackLevel=NONE must still delegate when IIdentityAccessResolver is registered.
+            IdentityOptions options = new()
+            {
+                GoogleClientId = "n12d-google",
+                GitHubClientId = "Iv1.public",
+                HttpClient = httpClient,
+                TimeProvider = time
+            };
+
+            using IdentityAuthenticator authenticator = new(options);
+            IdentityAccessHandlers handler = new(authenticator);
+            long nowUnix = s_now.ToUnixTimeSeconds();
+
+            IConnection oidcConn = CreateConnection();
+            string jwt = signer.SignJwt(w =>
+            {
+                w.WriteString("iss", "https://accounts.google.com");
+                w.WriteString("aud", "n12d-google");
+                w.WriteString("sub", "google-sub-999");
+                w.WriteString("email", "Admin@Gmail.com");
+                w.WriteBoolean("email_verified", true);
+                w.WriteNumber("iat", nowUnix);
+                w.WriteNumber("exp", nowUnix + 300);
+            });
+
+            using IdentityAccess oidcReq = PacketBase<IdentityAccess>.Create();
+            oidcReq.InitializeTokenRequest(IdentityProvider.GOOGLE, jwt);
+            using IdentityAccess oidcResp = await handler.HandleAsync(CreateContext(oidcReq, oidcConn));
+
+            Assert.Equal(ProtocolReason.NONE, oidcResp.Reason);
+            Assert.Equal(PermissionLevel.SUPERVISOR, oidcConn.Level);
+            Assert.Equal("acct:google-sub-999", oidcConn.UserId);
+            Assert.True(oidcConn.TryGetIdentity(out VerifiedIdentity? oidcPrincipal));
+            Assert.Equal("google-sub-999", oidcPrincipal.Subject);
+            Assert.Equal(PermissionLevel.NONE, resolver.LastConfiguredLevel);
+            Assert.Single(groupStore.GetGroupMembers("__user_:acct:google-sub-999"));
+
+            IConnection ghConn = CreateConnection();
+            using IdentityAccess startReq = PacketBase<IdentityAccess>.Create();
+            startReq.InitializeDeviceStart(IdentityProvider.GITHUB);
+            using IdentityAccess challenge = await handler.HandleAsync(CreateContext(startReq, ghConn));
+            Assert.Equal(IdentityAccessStage.DEVICE_CHALLENGE, challenge.Stage);
+
+            time.Advance(TimeSpan.FromSeconds(5));
+            using IdentityAccess pollReq = PacketBase<IdentityAccess>.Create();
+            pollReq.InitializeDevicePoll(IdentityProvider.GITHUB);
+            using IdentityAccess ghResp = await handler.HandleAsync(CreateContext(pollReq, ghConn));
+
+            Assert.Equal(ProtocolReason.NONE, ghResp.Reason);
+            Assert.Equal(PermissionLevel.SUPERVISOR, ghConn.Level);
+            Assert.Equal("gh:gh-user@example.com", ghConn.UserId);
+            Assert.Single(groupStore.GetGroupMembers("__user_:gh:gh-user@example.com"));
+        }
+        finally
+        {
+            _ = InstanceManager.Instance.RemoveInstance(typeof(IIdentityAccessResolver));
+            _ = InstanceManager.Instance.RemoveInstance(typeof(IConnectionGroupRegistry));
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenCustomResolverDenies_ReturnsDecisionReasonAndCountsFailure()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler http = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(http);
+        ManualTimeProvider time = new(s_now);
+
+        FakeAccessResolver resolver = new((_, _) => IdentityAccessDecision.Deny(ProtocolReason.BANNED));
+        IdentityOptions options = new()
+        {
+            GoogleClientId = "n12d-google",
+            AccessResolver = resolver,
+            HttpClient = httpClient,
+            TimeProvider = time
+        };
+        _ = options.AllowEmail("admin@gmail.com", PermissionLevel.OWNER);
+
+        using IdentityAuthenticator authenticator = new(options);
+        IdentityAccessHandlers handler = new(authenticator);
+        IConnection connection = CreateConnection();
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "n12d-google");
+            w.WriteString("sub", "sub-banned");
+            w.WriteString("email", "admin@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        using IdentityAccess request = PacketBase<IdentityAccess>.Create();
+        request.InitializeTokenRequest(IdentityProvider.GOOGLE, jwt);
+        using IdentityAccess response = await handler.HandleAsync(CreateContext(request, connection));
+
+        Assert.Equal(ProtocolReason.BANNED, response.Reason);
+        Assert.Equal(PermissionLevel.OWNER, resolver.LastConfiguredLevel);
+        Assert.Equal(PermissionLevel.ESTABLISHED, connection.Level);
+        Assert.False(connection.TryGetIdentity(out _));
+    }
+
+    private sealed class FakeAccessResolver(
+        Func<IdentityPrincipal, PermissionLevel, IdentityAccessDecision> evaluate) : IIdentityAccessResolver
+    {
+        private readonly Func<IdentityPrincipal, PermissionLevel, IdentityAccessDecision> _evaluate = evaluate;
+
+        public PermissionLevel LastConfiguredLevel { get; private set; }
+
+        public ValueTask<IdentityAccessDecision> ResolveAsync(
+            IConnection connection,
+            IdentityPrincipal principal,
+            PermissionLevel configuredLevel,
+            CancellationToken cancellationToken = default)
+        {
+            this.LastConfiguredLevel = configuredLevel;
+            return new ValueTask<IdentityAccessDecision>(_evaluate(principal, configuredLevel));
+        }
     }
 
     private static IConnection CreateConnection(PermissionLevel level = PermissionLevel.ESTABLISHED)
