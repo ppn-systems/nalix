@@ -25,12 +25,11 @@ namespace Nalix.Codec.Tests.Serialization;
 [Collection(TestCollections.PooledBufferScrub)]
 public sealed partial class LiteSerializerStructPaddingTests : IDisposable
 {
-    private const byte Filler = 0xAA;
+    private const byte FirstFiller = 0xAA;
+    private const byte SecondFiller = 0x55;
     private const long Long = 0x0102030405060708;
     private const byte Byte = 0x11;
     private const int Int = 0x12131415;
-
-    public LiteSerializerStructPaddingTests() => BufferLease.ByteArrayPool.Configure(new DirtyPool());
 
     public void Dispose() => BufferLease.ByteArrayPool.Configure(new SharedPool());
 
@@ -99,14 +98,15 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
             Map = new Dictionary<int, (byte, int)> { [Int] = (Byte, Int) },
         };
 
-        byte[] wire = Write(FormatterProvider.Get<TupleWrappers>(), input, grows);
-        TupleWrappers output = LiteSerializer.Deserialize<TupleWrappers>(wire, out _)!;
+        foreach (byte[] wire in WriteTwice(filler => Write(FormatterProvider.Get<TupleWrappers>(), input, grows, filler)))
+        {
+            TupleWrappers output = LiteSerializer.Deserialize<TupleWrappers>(wire, out _)!;
 
-        Assert.DoesNotContain(Filler, wire);
-        Assert.Equal(input.Nullable, output.Nullable);
-        Assert.Equal(input.Array, output.Array);
-        Assert.Equal(input.List, output.List);
-        Assert.Equal(input.Map, output.Map);
+            Assert.Equal(input.Nullable, output.Nullable);
+            Assert.Equal(input.Array, output.Array);
+            Assert.Equal(input.List, output.List);
+            Assert.Equal(input.Map, output.Map);
+        }
     }
 
     [Fact]
@@ -162,16 +162,25 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
     [Fact]
     public void Serialize_WhenStructIsStoredFieldByField_LeavesNothingOfTheBufferThere()
     {
-        byte[] formatted = Enumerable.Repeat(Filler, Unsafe.SizeOf<Spread>()).ToArray();
-        byte[] intoArray = [.. formatted];
-        byte[] intoSpan = [.. formatted];
-
-        WriteOptimized(new Spread(Byte, Long, Byte), formatted, intoArray, intoSpan);
-
+        int size = Unsafe.SizeOf<Spread>();
         Spread expected = new(Byte, Long, Byte);
-        AssertImage(formatted, expected);
-        AssertImage(intoArray, expected);
-        AssertImage(intoSpan, expected);
+
+        // The three targets of one run, one after the other.
+        byte[][] runs = WriteTwice(filler =>
+        {
+            byte[] formatted = Filled(size, filler);
+            byte[] intoArray = Filled(size, filler);
+            byte[] intoSpan = Filled(size, filler);
+
+            WriteOptimized(new Spread(Byte, Long, Byte), formatted, intoArray, intoSpan);
+
+            return [.. formatted, .. intoArray, .. intoSpan];
+        });
+
+        foreach (byte[] image in runs.SelectMany(run => run.Chunk(size)))
+        {
+            AssertImage(image, expected);
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
@@ -185,11 +194,17 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
     [Fact]
     public void Write_WhenStructHasMoreThanFourFields_LeavesNothingOfTheBufferThere()
     {
-        byte[] target = Enumerable.Repeat(Filler, Unsafe.SizeOf<Many>()).ToArray();
+        byte[][] images = WriteTwice(filler =>
+        {
+            byte[] target = Filled(Unsafe.SizeOf<Many>(), filler);
+            WriteBuilt(Byte, Int, target);
+            return target;
+        });
 
-        WriteBuilt(Byte, Int, target);
-
-        AssertImage(target, new Many(Byte, Int, Byte, Int, Byte));
+        foreach (byte[] image in images)
+        {
+            AssertImage(image, new Many(Byte, Int, Byte, Int, Byte));
+        }
     }
 
     private static Padded Tail() => new() { A = Long, B = Byte };
@@ -205,16 +220,32 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
         return big;
     }
 
+    private static byte[] Filled(int length, byte filler) => Enumerable.Repeat(filler, length).ToArray();
+
+    // One filler can be met by chance, two different ones in the same place cannot.
+    private static byte[][] WriteTwice(Func<byte, byte[]> write)
+    {
+        BufferLease.ByteArrayPool.Configure(new DirtyPool(FirstFiller));
+        byte[] first = write(FirstFiller);
+
+        BufferLease.ByteArrayPool.Configure(new DirtyPool(SecondFiller));
+        byte[] second = write(SecondFiller);
+
+        Assert.Equal(first.Length, second.Length);
+        Assert.DoesNotContain(true, first.Zip(second, (a, b) => a == FirstFiller && b == SecondFiller));
+
+        return [first, second];
+    }
+
     private static void AssertImage<T>(ReadOnlySpan<byte> image, T value, IEqualityComparer<T>? comparer = null)
     {
         Assert.Equal(Unsafe.SizeOf<T>(), image.Length);
-        Assert.DoesNotContain(Filler, image.ToArray());
         Assert.Equal(value, LiteSerializer.Deserialize<T>(image, out _)!, comparer ?? EqualityComparer<T>.Default);
     }
 
-    private static byte[] Write<T>(IFormatter<T> formatter, T value, bool grows)
+    private static byte[] Write<T>(IFormatter<T> formatter, T value, bool grows, byte filler)
     {
-        DataWriter writer = grows ? new DataWriter(1) : new DataWriter(Enumerable.Repeat(Filler, 8192).ToArray());
+        DataWriter writer = grows ? new DataWriter(1) : new DataWriter(Filled(8192, filler));
         try
         {
             ClearStack();
@@ -227,17 +258,18 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
         }
     }
 
-    /// <summary>Writes <paramref name="value"/>, checks length and filler and reads it back.</summary>
-    private static TOuter AssertWritten<TOuter, T>(TOuter value, int prefix, bool grows)
+    /// <summary>Writes <paramref name="value"/>, checks length and buffer content, and passes each read-back to <paramref name="check"/>.</summary>
+    private static void AssertWritten<TOuter, T>(TOuter value, int prefix, bool grows, Action<TOuter> check)
     {
         IFormatter<TOuter> formatter = FormatterProvider.Get<TOuter>();
-        byte[] wire = Write(formatter, value, grows);
 
-        Assert.Equal(prefix + Unsafe.SizeOf<T>(), wire.Length);
-        Assert.DoesNotContain(Filler, wire);
+        foreach (byte[] wire in WriteTwice(filler => Write(formatter, value, grows, filler)))
+        {
+            Assert.Equal(prefix + Unsafe.SizeOf<T>(), wire.Length);
 
-        DataReader reader = new(wire);
-        return formatter.Deserialize(ref reader);
+            DataReader reader = new(wire);
+            check(formatter.Deserialize(ref reader));
+        }
     }
 
     private static void AssertEveryPosition<T>(T value, bool grows, IEqualityComparer<T>? comparer = null)
@@ -246,39 +278,52 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
         FormatterProvider.RegisterAllFormatters<T>();
         comparer ??= EqualityComparer<T>.Default;
 
-        Assert.Equal(value, AssertWritten<T, T>(value, 0, grows), comparer);
-        Assert.Equal(value, AssertWritten<T?, T>(value, 1, grows)!.Value, comparer);
-        Assert.Equal(value, AssertWritten<T[], T>([value], 4, grows)[0], comparer);
-        Assert.Equal(value, AssertWritten<List<T>, T>([value], 4, grows)[0], comparer);
-        Assert.Equal(value, AssertWritten<Memory<T>, T>(new T[] { value }, 4, grows).Span[0], comparer);
-        Assert.Equal(value, AssertWritten<Dictionary<int, T>, T>(new() { [Int] = value }, 8, grows)[Int], comparer);
+        AssertWritten<T, T>(value, 0, grows, output => Assert.Equal(value, output, comparer));
+        AssertWritten<T?, T>(value, 1, grows, output => Assert.Equal(value, output!.Value, comparer));
+        AssertWritten<T[], T>([value], 4, grows, output => Assert.Equal(value, output[0], comparer));
+        AssertWritten<List<T>, T>([value], 4, grows, output => Assert.Equal(value, output[0], comparer));
+        AssertWritten<Memory<T>, T>(new T[] { value }, 4, grows, output => Assert.Equal(value, output.Span[0], comparer));
+        AssertWritten<Dictionary<int, T>, T>(new() { [Int] = value }, 8, grows, output => Assert.Equal(value, output[Int], comparer));
     }
 
     private static void AssertMember<THolder, T>(THolder holder, bool grows, IEqualityComparer<T>? comparer = null)
         where THolder : class, IHolder<T>
     {
-        THolder output = AssertWritten<THolder, T>(holder, 0, grows);
-
-        Assert.Equal(holder.Value, output.Value, comparer ?? EqualityComparer<T>.Default);
+        AssertWritten<THolder, T>(
+            holder, 0, grows, output => Assert.Equal(holder.Value, output.Value, comparer ?? EqualityComparer<T>.Default));
     }
 
     private static void AssertNewArray<T>(T value, IEqualityComparer<T>? comparer = null)
     {
-        ClearStack();
-        byte[] wire = LiteSerializer.Serialize(value);
+        byte[][] images = WriteTwice(_ =>
+        {
+            ClearStack();
+            return LiteSerializer.Serialize(value);
+        });
 
-        AssertImage(wire, value, comparer);
+        foreach (byte[] image in images)
+        {
+            AssertImage(image, value, comparer);
+        }
     }
 
     private static void AssertCallerBuffer<T>(T value, bool asSpan, IEqualityComparer<T>? comparer = null)
     {
-        byte[] buffer = Enumerable.Repeat(Filler, Unsafe.SizeOf<T>() + 8).ToArray();
+        byte[][] images = WriteTwice(filler =>
+        {
+            byte[] buffer = Filled(Unsafe.SizeOf<T>() + 8, filler);
 
-        ClearStack();
-        int written = asSpan ? LiteSerializer.Serialize(value, buffer.AsSpan()) : LiteSerializer.Serialize(value, buffer);
+            ClearStack();
+            int written = asSpan ? LiteSerializer.Serialize(value, buffer.AsSpan()) : LiteSerializer.Serialize(value, buffer);
 
-        AssertImage(buffer.AsSpan(0, written), value, comparer);
-        Assert.All(buffer.Skip(written), b => Assert.Equal(Filler, b));
+            Assert.All(buffer.Skip(written), b => Assert.Equal(filler, b));
+            return buffer[..written];
+        });
+
+        foreach (byte[] image in images)
+        {
+            AssertImage(image, value, comparer);
+        }
     }
 
     public record struct Padded(long A, byte B);
@@ -390,12 +435,12 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
         public static TupleWrappers Create() => new();
     }
 
-    private sealed class DirtyPool : IBufferPoolManager
+    private sealed class DirtyPool(byte filler) : IBufferPoolManager
     {
         public byte[] Rent(int minimumLength = 256)
         {
             byte[] array = ArrayPool<byte>.Shared.Rent(minimumLength);
-            array.AsSpan().Fill(Filler);
+            array.AsSpan().Fill(filler);
             return array;
         }
 
