@@ -101,6 +101,45 @@ public sealed class SessionEventDispatcherTests
         lease.Dispose();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunAsyncHandlers_WhenTheDispatcherKeepsTheWorkAndThrows_NeverCallsTheHandler(bool asyncHandlers)
+    {
+        KeepingDispatcher dispatcher = new() { Refuses = true };
+        using TcpSession session = new(new TransportOptions { Dispatcher = dispatcher });
+        SessionEventDispatcher events = new(session);
+        BufferLease lease = BufferLease.CopyFrom(new byte[16]);
+        int calls = 0;
+
+        _ = Assert.Throws<NotSupportedException>(() => Post(events, lease, asyncHandlers, () => calls++));
+        dispatcher.Work!();
+
+        Assert.Equal(0, calls);
+        Assert.Equal(1, References(lease));
+        lease.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunAsyncHandlers_WhenTheDispatcherRunsTheWorkTwice_CallsTheHandlerOnce(bool asyncHandlers)
+    {
+        KeepingDispatcher dispatcher = new();
+        using TcpSession session = new(new TransportOptions { Dispatcher = dispatcher });
+        SessionEventDispatcher events = new(session);
+        BufferLease lease = BufferLease.CopyFrom(new byte[16]);
+        int calls = 0;
+
+        Post(events, lease, asyncHandlers, () => calls++);
+        dispatcher.Work!();
+        dispatcher.Work!();
+
+        Assert.Equal(1, calls);
+        Assert.Equal(1, References(lease));
+        lease.Dispose();
+    }
+
     [Fact]
     public void RunAsyncHandlers_WithSeveralHandlers_CallsThemInOrderOfSubscription()
     {
@@ -123,12 +162,49 @@ public sealed class SessionEventDispatcherTests
         }
     }
 
+    private static void Post(SessionEventDispatcher events, BufferLease lease, bool asyncHandlers, Action called)
+    {
+        if (asyncHandlers)
+        {
+            events.RunAsyncHandlers(memory =>
+            {
+                Assert.Equal(16, memory.Length);
+                called();
+                return Task.CompletedTask;
+            }, lease, null);
+        }
+        else
+        {
+            events.RaiseWithLease((_, received) =>
+            {
+                Assert.Same(lease, received);
+                called();
+            }, lease);
+        }
+    }
+
     private static int References(BufferLease lease)
         => (int)typeof(BufferLease).GetField("_refCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lease)!;
 
     private sealed class CallingThreadDispatcher : IThreadDispatcher
     {
         public void Post(Action action) => action();
+    }
+
+    private sealed class KeepingDispatcher : IThreadDispatcher
+    {
+        public bool Refuses { get; init; }
+
+        public Action? Work { get; private set; }
+
+        public void Post(Action action)
+        {
+            this.Work = action;
+            if (this.Refuses)
+            {
+                throw new NotSupportedException("shutting down");
+            }
+        }
     }
 
     private sealed class RefusingDispatcher : IThreadDispatcher

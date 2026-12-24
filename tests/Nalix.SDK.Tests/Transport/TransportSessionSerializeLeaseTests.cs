@@ -10,7 +10,9 @@ using System.Threading.Tasks;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
+using Nalix.Environment.Configuration;
 using Nalix.Environment.Memory;
+using Nalix.Environment.Options;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Internal.Tcp;
@@ -68,6 +70,21 @@ public sealed class TransportSessionSerializeLeaseTests : IDisposable
         Assert.Empty(_pool.Outstanding);
     }
 
+    [Theory]
+    [InlineData(32_768, false)]
+    [InlineData(-1, true)]
+    public async Task SendAsync_WhenPayloadIsCopied_RentsHeadroomOnlyForASingleFrame(int length, bool singleFrame)
+    {
+        using Socket unconnected = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using TcpFrameSender sender = new(() => unconnected, new TransportOptions { CompressionEnabled = false }, new SessionState(), static (_, _) => { });
+        int size = length < 0 ? ConfigurationManager.Instance.Get<FragmentOptions>().MaxChunkSize - 1 : length;
+
+        _ = await sender.SendAsync(new byte[size], encrypt: false, TestContext.Current.CancellationToken);
+
+        Assert.Contains(singleFrame ? size + BufferLease.TransportHeadroom : size, _pool.RentSizes);
+        Assert.DoesNotContain(singleFrame ? size : size + BufferLease.TransportHeadroom, _pool.RentSizes);
+    }
+
     [Fact]
     public void SerializeToLease_WhenPacketSerializes_ReturnsLeaseHoldingThePacket()
     {
@@ -111,6 +128,8 @@ public sealed class TransportSessionSerializeLeaseTests : IDisposable
         /// <summary>Also tracks a rent without headroom, which a copy made before the headroom one would be.</summary>
         public bool TrackBareLength { get; set; }
 
+        public ConcurrentQueue<int> RentSizes { get; } = new();
+
         public ConcurrentDictionary<byte[], byte> Rented { get; } = new(ReferenceEqualityComparer.Instance);
 
         public ConcurrentDictionary<byte[], byte> Outstanding { get; } = new(ReferenceEqualityComparer.Instance);
@@ -118,6 +137,7 @@ public sealed class TransportSessionSerializeLeaseTests : IDisposable
         public byte[] Rent(int minimumLength = 256)
         {
             byte[] array = ArrayPool<byte>.Shared.Rent(minimumLength);
+            this.RentSizes.Enqueue(minimumLength);
             if (minimumLength == PacketLength + BufferLease.TransportHeadroom || (this.TrackBareLength && minimumLength == PacketLength))
             {
                 _ = this.Rented.TryAdd(array, 0);

@@ -163,7 +163,8 @@ internal sealed class SessionEventDispatcher(TransportSession session)
     /// </summary>
     private abstract class PostedMessage
     {
-        // Null once the work has started (or was refused), so the reference is released exactly once.
+        // Null once the work has started or was refused: the reference is then gone, and a dispatcher that still
+        // runs the item (again) finds nothing to do.
         private IBufferLease? _lease;
 
         internal void Post(IThreadDispatcher dispatcher, [Borrowed] IBufferLease lease)
@@ -188,7 +189,11 @@ internal sealed class SessionEventDispatcher(TransportSession session)
 
         private void Run()
         {
-            IBufferLease lease = _lease!;
+            if (_lease is not { } lease)
+            {
+                return;
+            }
+
             _lease = null;
             try
             {

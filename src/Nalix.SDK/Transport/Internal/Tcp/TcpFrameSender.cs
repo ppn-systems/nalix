@@ -56,13 +56,13 @@ internal sealed class TcpFrameSender : IDisposable
     #region Public Send APIs
 
     public bool Send(ReadOnlySpan<byte> data, bool encrypt = true)
-        => this.Send(CopyWithHeadroom(data), encrypt);
+        => this.Send(this.CopyWithHeadroom(data), encrypt);
 
     public bool Send(IBufferLease lease, bool encrypt = true)
         => this.SEND_CORE(lease, encrypt, sync: true, default).GetAwaiter().GetResult();
 
     public Task<bool> SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
-        => this.SendAsync(CopyWithHeadroom(payload.Span), encrypt, ct);
+        => this.SendAsync(this.CopyWithHeadroom(payload.Span), encrypt, ct);
 
     public Task<bool> SendAsync(IBufferLease lease, bool? encrypt = null, CancellationToken ct = default)
         => this.SEND_CORE(lease, encrypt ?? _state.EncryptionEnabled, sync: false, ct);
@@ -79,9 +79,11 @@ internal sealed class TcpFrameSender : IDisposable
 
     #region Core Implementation
 
-    private static BufferLease CopyWithHeadroom(ReadOnlySpan<byte> payload)
+    private BufferLease CopyWithHeadroom(ReadOnlySpan<byte> payload)
     {
-        BufferLease lease = BufferLease.Rent(payload.Length, zeroOnDispose: false, BufferLease.TransportHeadroom);
+        // A fragmented payload never uses the headroom, and at the size of a pool bucket it would double the rent.
+        int headroom = payload.Length < _fragmentOptions.MaxChunkSize ? BufferLease.TransportHeadroom : 0;
+        BufferLease lease = BufferLease.Rent(payload.Length, zeroOnDispose: false, headroom);
         payload.CopyTo(lease.SpanFull);
         lease.CommitLength(payload.Length);
         return lease;
