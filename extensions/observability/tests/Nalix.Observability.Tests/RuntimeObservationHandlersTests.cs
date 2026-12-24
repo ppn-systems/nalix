@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Diagnostics;
@@ -335,7 +337,6 @@ public sealed class RuntimeObservationHandlersTests
                 answer = answers.MoveNextAsync().AsTask();
 
                 Assert.False(answer.IsCompleted);
-                Assert.Equal(0, HistoryRecorder.Current!.Index.SamplesDecoded);
             }
 
             Assert.True(await answer.WaitAsync(Patience));
@@ -357,6 +358,7 @@ public sealed class RuntimeObservationHandlersTests
         {
             using CancellationTokenSource cancellation = new();
             using RuntimeObservation request = HistoryRequest(Series);
+            using (HoldDayFile(directory))
             using (await TakeTurn())
             {
                 Task<List<RuntimeObservation>> cancelled = ObservationChunks.CollectAsync(
@@ -366,7 +368,6 @@ public sealed class RuntimeObservationHandlersTests
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled.WaitAsync(Patience));
             }
 
-            Assert.Equal(0, HistoryRecorder.Current!.Index.SamplesDecoded);
             await AssertAnswered(request);
         }
         finally
@@ -385,10 +386,12 @@ public sealed class RuntimeObservationHandlersTests
             IPacketContext<RuntimeObservation> context = CreateContext(request);
             context.Connection.IsDisposed.Returns(true);
 
-            List<RuntimeObservation> chunks = await ObservationChunks.CollectAsync(RuntimeObservationHandlers.HandleAsync(context));
+            // A query that ran would fail on the held file.
+            using (HoldDayFile(directory))
+            {
+                Assert.Empty(await ObservationChunks.CollectAsync(RuntimeObservationHandlers.HandleAsync(context)).WaitAsync(Patience));
+            }
 
-            Assert.Empty(chunks);
-            Assert.Equal(0, HistoryRecorder.Current!.Index.SamplesDecoded);
             await AssertAnswered(request);
         }
         finally
@@ -404,7 +407,7 @@ public sealed class RuntimeObservationHandlersTests
         try
         {
             using RuntimeObservation request = HistoryRequest(Series);
-            using (FileStream exclusive = new(directory.DayFile(HistoryTestSupport.Day), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            using (HoldDayFile(directory))
             {
                 await Assert.ThrowsAsync<IOException>(() => ObservationChunks.CollectAsync(
                     RuntimeObservationHandlers.HandleAsync(CreateContext(request))).WaitAsync(Patience));
@@ -419,7 +422,12 @@ public sealed class RuntimeObservationHandlersTests
     }
 
     // Fails instead of hanging when an earlier question kept the turn.
-    private static Task<HistoryTurn.Holder> TakeTurn() => HistoryTurn.TakeAsync(CancellationToken.None).AsTask().WaitAsync(Patience);
+    private static Task<HistoryTurn.Holder> TakeTurn()
+        => HistoryTurn.TryTake(Substitute.For<IConnection>(), CancellationToken.None)!.WaitAsync(Patience);
+
+    // While this is held, a query that reads the day throws an IOException.
+    private static FileStream HoldDayFile(TempHistoryDirectory directory)
+        => new(directory.DayFile(HistoryTestSupport.Day), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
 
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
@@ -456,6 +464,177 @@ public sealed class RuntimeObservationHandlersTests
         {
             ObservationChunks.DisposeAll(chunks);
         }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenTheTurnIsFree_LeavesTheCallingThread()
+    {
+        using TempHistoryDirectory directory = StartHistory();
+        try
+        {
+            using RuntimeObservation request = HistoryRequest(Series);
+            using ManualResetEventSlim returned = new();
+            IPacketContext<RuntimeObservation> context = CreateContext(request);
+            context.Connection.IsDisposed.Returns(call =>
+            {
+                _ = returned.Wait(Patience);
+                return false;
+            });
+            await using IAsyncEnumerator<RuntimeObservation> answers =
+                RuntimeObservationHandlers.HandleAsync(context).GetAsyncEnumerator();
+
+            Task<bool> answer = answers.MoveNextAsync().AsTask();
+            bool pending = !answer.IsCompleted;
+            returned.Set();
+
+            Assert.True(await answer.WaitAsync(Patience));
+            using RuntimeObservation response = answers.Current;
+            Assert.True(pending);
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenOneConnectionHasManyQuestionsWaiting_AnswersAnotherAfterAtMostTwo()
+    {
+        using TempHistoryDirectory directory = StartHistory();
+        try
+        {
+            using RuntimeObservation request = HistoryRequest(Series);
+            ConcurrentQueue<string> turns = new();
+            IPacketContext<RuntimeObservation> many = CreateContext(request);
+            IPacketContext<RuntimeObservation> other = CreateContext(request);
+            NoteTurns(many.Connection, turns);
+            NoteTurns(other.Connection, turns);
+            List<Task> answers = [];
+            using (await TakeTurn())
+            {
+                answers.AddRange(Enumerable.Range(0, 200).Select(_ => Answer(many, "A")));
+                answers.Add(Answer(other, "B"));
+            }
+
+            await Task.WhenAll(answers).WaitAsync(Patience);
+
+            Assert.Equal(HistoryTurn.MaxWaitingPerConnection + 2, turns.Count);
+            Assert.InRange(turns.ToList().IndexOf("B"), 0, 2);
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenTooManyQuestionsOfAConnectionWait_RefusesTheNextAndAnswersTheRestInOrder()
+    {
+        using TempHistoryDirectory directory = StartHistory();
+        try
+        {
+            using RuntimeObservation request = HistoryRequest(Series);
+            IPacketContext<RuntimeObservation> context = CreateContext(request);
+            ConcurrentQueue<string> turns = new();
+            NoteTurns(context.Connection, turns);
+            List<Task<ProtocolReason>> accepted = [];
+            using (await TakeTurn())
+            {
+                for (int i = 0; i <= HistoryTurn.MaxWaitingPerConnection; i++)
+                {
+                    accepted.Add(Answer(context, i.ToString(CultureInfo.InvariantCulture)));
+                }
+
+                Task<ProtocolReason> refused = Answer(context, "refused");
+
+                Assert.True(refused.IsCompleted, "the refusal was to be answered at once");
+                Assert.Equal(ProtocolReason.RATE_LIMITED, await refused);
+                Assert.All(accepted, answer => Assert.False(answer.IsCompleted));
+            }
+
+            Assert.All(await Task.WhenAll(accepted).WaitAsync(Patience), reason => Assert.Equal(ProtocolReason.NONE, reason));
+            Assert.Equal(Enumerable.Range(0, accepted.Count).Select(i => i.ToString(CultureInfo.InvariantCulture)), turns);
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("cancelled")]
+    [InlineData("failing")]
+    [InlineData("closed")]
+    public async Task HandleAsync_AfterQuestionsThatWereNotAnswered_HasTheWholeLineAgain(string how)
+    {
+        using TempHistoryDirectory directory = StartHistory();
+        try
+        {
+            using CancellationTokenSource cancellation = new();
+            using RuntimeObservation request = HistoryRequest(Series);
+            IPacketContext<RuntimeObservation> context = CreateContext(request, cancellation.Token);
+            IConnection connection = context.Connection;
+            connection.IsDisposed.Returns(how == "closed");
+            int line = HistoryTurn.MaxWaitingPerConnection + 1;
+
+            // Fill the line, with waits that end without an answer.
+            using (how == "failing" ? HoldDayFile(directory) : null)
+            {
+                Task<ProtocolReason>[] questions;
+                using (await TakeTurn())
+                {
+                    questions = [.. Enumerable.Range(0, line).Select(_ => Answer(context))];
+                    if (how == "cancelled")
+                    {
+                        await cancellation.CancelAsync();
+                    }
+                }
+
+                Exception? thrown = await Record.ExceptionAsync(() => Task.WhenAll(questions).WaitAsync(Patience));
+                Assert.Equal(how == "closed", thrown is null);
+            }
+
+            connection.IsDisposed.Returns(false);
+            IPacketContext<RuntimeObservation> later = CreateContext(request);
+            later.Connection.Returns(connection);
+            Task<ProtocolReason>[] again;
+            using (await TakeTurn())
+            {
+                again = [.. Enumerable.Range(0, line).Select(_ => Answer(later))];
+            }
+
+            Assert.All(await Task.WhenAll(again).WaitAsync(Patience), reason => Assert.Equal(ProtocolReason.NONE, reason));
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+        }
+    }
+
+    // Runs one question to its end; the reason of its answer, NONE also when there is no answer.
+    private static async Task<ProtocolReason> Answer(IPacketContext<RuntimeObservation> context)
+    {
+        List<RuntimeObservation> chunks = await ObservationChunks.CollectAsync(RuntimeObservationHandlers.HandleAsync(context));
+        ProtocolReason reason = chunks.Count == 0 ? ProtocolReason.NONE : chunks[0].Reason;
+        ObservationChunks.DisposeAll(chunks);
+        return reason;
+    }
+
+    // The question a flow of execution belongs to.
+    private static readonly AsyncLocal<string> s_question = new();
+
+    // The handler asks whether the connection is gone when a question has the turn: notes the order of those asks.
+    private static void NoteTurns(IConnection connection, ConcurrentQueue<string> turns)
+        => connection.IsDisposed.Returns(_ =>
+        {
+            turns.Enqueue(s_question.Value!);
+            return false;
+        });
+
+    private static async Task<ProtocolReason> Answer(IPacketContext<RuntimeObservation> context, string question)
+    {
+        s_question.Value = question;
+        return await Answer(context);
     }
 
     private static RuntimeObservation HistoryRequest(string json)

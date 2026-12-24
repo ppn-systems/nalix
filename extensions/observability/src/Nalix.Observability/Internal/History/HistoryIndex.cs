@@ -20,9 +20,6 @@ internal sealed class HistoryIndex
 
     public HistoryIndex() => _share = this.SHARE;
 
-    /// <summary>Gets or sets the number of samples queries have decoded to fold them.</summary>
-    public long SamplesDecoded { get; set; }
-
     /// <summary>
     /// Opens a day file and brings its index up to date; <see langword="null"/> when the file is gone. The caller
     /// disposes the reader.

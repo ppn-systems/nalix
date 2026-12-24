@@ -1,6 +1,10 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.Json;
+using Nalix.Environment.Memory;
 using Nalix.Observability.Internal.History;
 using Nalix.Observability.Tests.TestSupport;
 
@@ -135,16 +139,106 @@ public sealed class HistoryIndexTests : IDisposable
         Assert.Same(one.Columns[0].Name, other.Columns[0].Name);
     }
 
+    // Every block the hour does not need gets sample times inside the hour after the index was built: a query that
+    // decoded one of them would count its samples.
     [Fact]
     public void Series_WhenOneHourOfAFullDayIsAsked_DecodesOnlyItsBlocks()
     {
         this.WRITE(s_day, 8_640, "A.Value");
+        long from = s_day + 36_000_000;
+        long to = s_day + 39_599_999;
+        string expected = this.HOUR(from, to);
 
-        using (HistoryQuery.Series(_warm, s_day + 36_000_000, s_day + 39_599_999, 360, ["A.Value"]))
+        string path = _directory.DayFile(s_day);
+        long firstNeeded = 3_600 / HistoryFormat.FullInterval * HistoryFormat.FullInterval;
+        long pastNeeded = ((3_959 / HistoryFormat.FullInterval) + 1) * HistoryFormat.FullInterval;
+        byte[] bytes = File.ReadAllBytes(path);
+        DateTime written = File.GetLastWriteTimeUtc(path);
+        int sample = 0;
+        using (HistoryReader reader = new(path))
+        {
+            while (reader.Next())
+            {
+                if (!reader.IsSample())
+                {
+                    continue;
+                }
+
+                // The last 4 KiB stay: the index reads them to know the file is still the one it was built from.
+                if ((sample < firstNeeded || sample >= pastNeeded) && reader.Position <= bytes.Length - 4096)
+                {
+                    BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan((int)reader.Offset + 2), from);
+                }
+
+                sample++;
+            }
+        }
+
+        File.WriteAllBytes(path, bytes);
+        File.SetLastWriteTimeUtc(path, written);
+
+        Assert.Equal(expected, this.HOUR(from, to));
+    }
+
+    // Seen through the names: a name no other file holds is dropped with its file, so it is a new one afterwards.
+    [Fact]
+    public void Catalog_AfterAFileWasDeleted_DropsItsIndex()
+    {
+        this.WRITE(s_day, 1, "A.Value");
+        string before = this.NAME(s_day);
+        File.Delete(_directory.DayFile(s_day));
+
+        using (HistoryQuery.Catalog(_warm, 0, HistoryQuery.MaxUnixMilliseconds))
         {
         }
 
-        Assert.InRange(_warm.Index.SamplesDecoded, 360, 360 + (2 * HistoryFormat.FullInterval));
+        this.WRITE(s_day, 1, "A.Value");
+        Assert.NotSame(before, this.NAME(s_day));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Query_WhenCancelled_EndsBeforeTheNextFile(bool catalog)
+    {
+        this.WRITE(s_day, 1, "A.Value");
+        using CancellationTokenSource cancellation = new();
+        cancellation.Cancel();
+
+        _ = Assert.Throws<OperationCanceledException>(() =>
+        {
+            using BufferLease lease = catalog
+                ? HistoryQuery.Catalog(_warm, s_day, s_day + NextDay, cancellationToken: cancellation.Token)
+                : HistoryQuery.Series(_warm, s_day, s_day + NextDay, 2, ["A.Value"], cancellation.Token);
+        });
+    }
+
+    // Older writers could give an id to a second name (see HistoryBlock.Columns).
+    [Fact]
+    public void Series_WhenAnOldFileDefinesAnIdTwice_GivesEachNameTheSamplesAfterItsDefinition()
+    {
+        new HistoryTestSupport.OldHistoryFile()
+            .Column(0, "A.Value").Sample(s_day, (0, 1f))
+            .Column(0, "B.Value").Sample(s_day + 10_000, (0, 2f))
+            .Save(_directory.DayFile(s_day));
+
+        using BufferLease lease = HistoryQuery.Series(_warm, s_day, s_day + 19_999, 2, ["A.Value", "B.Value"]);
+        using JsonDocument json = JsonDocument.Parse(lease.Memory);
+        JsonElement series = json.RootElement.GetProperty("series");
+        Assert.Equal([1d, 1d], HistoryTestSupport.Buckets(series.GetProperty("A.Value").GetProperty("avg")));
+        Assert.Equal([null, 2d], HistoryTestSupport.Buckets(series.GetProperty("B.Value").GetProperty("avg")));
+    }
+
+    private string HOUR(long from, long to)
+    {
+        using BufferLease lease = HistoryQuery.Series(_warm, from, to, 360, ["A.Value"]);
+        return Encoding.UTF8.GetString(lease.Span);
+    }
+
+    private string NAME(long day)
+    {
+        using HistoryReader? reader = _warm.Index.Open(_directory.DayFile(day), out HistoryFileIndex file);
+        return file.Columns[0].Name;
     }
 
     private static HistoryTestSupport.OldHistoryFile OldFile() => new HistoryTestSupport.OldHistoryFile()

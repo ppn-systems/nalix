@@ -9,7 +9,11 @@ namespace Nalix.Observability.Internal.History;
 /// at any block with nothing known.
 /// </summary>
 /// <param name="Offset">The byte offset of the first record of the block.</param>
-/// <param name="Columns">The number of column records of the file before <paramref name="Offset"/>.</param>
+/// <param name="Columns">
+/// The number of column records of the file before <paramref name="Offset"/>. A reader that starts here maps just
+/// these: writers before id allocation by the highest id could, after a sample that failed, give an id already in
+/// the file to another name, which holds only from there on.
+/// </param>
 /// <param name="MinTime">The smallest sample time; the wall clock can go back, so not always the first one.</param>
 /// <param name="MaxTime">The largest sample time.</param>
 /// <param name="Samples">The number of samples.</param>

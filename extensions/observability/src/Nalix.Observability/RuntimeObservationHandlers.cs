@@ -62,12 +62,20 @@ public sealed class RuntimeObservationHandlers
                 yield break;
             }
 
-            // Reading files takes long: leave the dispatch worker first, also when the turn is free.
+            // In line before leaving the dispatch worker, so that the questions of a connection keep their order.
             CancellationToken cancellationToken = context.CancellationToken;
+            Task<HistoryTurn.Holder>? turn = HistoryTurn.TryTake(context.Connection, cancellationToken);
+            if (turn is null)
+            {
+                yield return STAMP(HISTORY_REPLY(ProtocolReason.RATE_LIMITED), sequenceId);
+                yield break;
+            }
+
+            // Reading files takes long: leave the dispatch worker, also when the turn is free.
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
             RuntimeObservation answer;
-            using (await HistoryTurn.TakeAsync(cancellationToken).ConfigureAwait(false))
+            using (await turn.ConfigureAwait(false))
             {
                 // Nobody is left to read the answer.
                 if (context.Connection.IsDisposed)

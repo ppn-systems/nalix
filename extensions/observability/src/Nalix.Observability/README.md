@@ -54,7 +54,10 @@ Unless disabled, `UseObservability` also records numeric metrics to disk so a da
   the file grows and rebuilt when the file was cut or replaced. The catalog is answered from the index, and a
   series reads only the parts of the files that overlap the range, folding samples into at most 2 000 buckets
   (average and maximum). A query's own memory use is bounded by the number of metrics times the bucket count.
-- History queries run on the thread pool, one at a time, so they do not hold up packet dispatch.
+- History queries run on the thread pool, one at a time, so they do not hold up packet dispatch. A connection has one
+  query running or next in line; up to 32 more of its queries wait behind it, in order, so one connection cannot
+  keep others waiting for more than one query. A further one is answered at once with `ProtocolReason.RATE_LIMITED`
+  and no data.
 - Derived rates are recorded too: `Process.CpuPercent`, `Process.AllocationBytesPerSecond`, `Process.GcPerSecond`,
   `Buffers.RentsPerSecond`, `Buffers.BytesRentedPerSecond`, `Dispatch.ExecutionsPerSecond` and
   `Dispatch.ErrorsPerSecond`. Their interval is measured with a monotonic clock, so a correction of the wall clock

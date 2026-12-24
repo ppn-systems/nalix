@@ -304,7 +304,6 @@ internal static class HistoryQuery
                         continue;
                     }
 
-                    recorder.Index.SamplesDecoded++;
                     SampleRecord sample = reader.Sample;
                     current.Apply(in sample, map);
 
