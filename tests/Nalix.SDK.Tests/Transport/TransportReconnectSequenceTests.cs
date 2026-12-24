@@ -19,6 +19,7 @@ using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Extensions;
 using Nalix.SDK.Tests.TestSupport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.SDK.Tests.Transport;
 
@@ -138,7 +139,7 @@ public sealed class TransportReconnectSequenceTests : IDisposable
     public void Dispose()
     {
         _diagnostics.Dispose();
-        Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     private static uint CurrentSendSequence(object session)

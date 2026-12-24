@@ -25,6 +25,7 @@ using Nalix.Hosting.Tests.TestSupport;
 using Nalix.Network.Connections;
 using Nalix.Runtime.Dispatching;
 using NSubstitute;
+using Nalix.Tests.Shared;
 
 namespace Nalix.Hosting.Tests;
 
@@ -464,5 +465,5 @@ public sealed class NetworkApplicationShutdownTests : IDisposable
         }
     }
 
-    public void Dispose() => InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 }

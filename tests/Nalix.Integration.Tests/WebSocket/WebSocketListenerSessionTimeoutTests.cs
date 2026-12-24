@@ -311,6 +311,6 @@ public sealed class WebSocketListenerSessionTimeoutTests : IDisposable
             // Best-effort cleanup only.
         }
 
-        Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 }

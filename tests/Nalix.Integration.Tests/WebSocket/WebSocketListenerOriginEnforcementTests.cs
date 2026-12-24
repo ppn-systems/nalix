@@ -8,7 +8,6 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
 using Nalix.Environment.Configuration;
-using Nalix.Framework.Injection;
 using Nalix.Hosting;
 using Nalix.Integration.Tests.TestSupport;
 using Nalix.Network.Connections;
@@ -135,6 +134,6 @@ public sealed class WebSocketListenerOriginEnforcementTests : IDisposable
             }
         }
         catch { }
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 }

@@ -11,6 +11,7 @@ using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.Hosting.Tests.TestSupport;
 using NSubstitute;
+using Nalix.Tests.Shared;
 
 namespace Nalix.Hosting.Tests;
 
@@ -237,5 +238,5 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
         }
     }
 
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 }

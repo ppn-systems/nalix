@@ -101,7 +101,7 @@ public sealed class PacketDispatcherChurnEndToEndTests(ITestOutputHelper output)
         finally
         {
             await app.DeactivateAsync();
-            Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+            TestInstances.Clear();
             try
             {
                 if (File.Exists(certPath))

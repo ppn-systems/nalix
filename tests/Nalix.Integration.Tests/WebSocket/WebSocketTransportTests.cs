@@ -518,7 +518,7 @@ public sealed class WebSocketTransportTests : IDisposable
             // Best-effort cleanup only.
         }
 
-        Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     private void EnsureCertificate()

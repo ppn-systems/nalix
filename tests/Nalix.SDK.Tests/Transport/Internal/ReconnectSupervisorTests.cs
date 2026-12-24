@@ -16,6 +16,7 @@ using Nalix.SDK.Options;
 using Nalix.SDK.Tests.TestSupport;
 using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Extensions;
+using Nalix.Tests.Shared;
 
 namespace Nalix.SDK.Tests.Transport.Internal;
 
@@ -256,7 +257,7 @@ public sealed class ReconnectSupervisorTests : IDisposable
     public void Dispose()
     {
         _diagnostics.Dispose();
-        Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     /// <summary>

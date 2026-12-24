@@ -13,6 +13,7 @@ using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Extensions;
 using Xunit;
 using Nalix.SDK.Tests.TestSupport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.SDK.Tests.Transport.Extensions;
 
@@ -61,5 +62,5 @@ public sealed class DisconnectIntegrationTests : IDisposable
             await app.DeactivateAsync();
         }
     }
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 }

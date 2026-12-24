@@ -7,7 +7,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
-using Nalix.Framework.Injection;
 using Nalix.Hosting;
 using Nalix.Integration.Tests.TestSupport;
 using Nalix.Network.Connections;
@@ -117,6 +116,6 @@ public sealed class WebSocketListenerPathMatchTests : IDisposable
             }
         }
         catch { }
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 }

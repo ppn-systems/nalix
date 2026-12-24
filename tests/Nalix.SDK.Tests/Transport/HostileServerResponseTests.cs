@@ -14,6 +14,7 @@ using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Xunit;
 using Nalix.SDK.Tests.TestSupport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.SDK.Tests.Transport;
 
@@ -169,5 +170,5 @@ public sealed class HostileServerResponseTests : IDisposable
         }
     }
 
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 }
