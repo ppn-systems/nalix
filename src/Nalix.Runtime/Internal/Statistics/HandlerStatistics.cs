@@ -64,11 +64,14 @@ internal sealed class HandlerStatistics(ushort opCode, string name)
     }
 
     /// <summary>Records one execution.</summary>
+    /// <remarks>
+    /// Writes the maximum, then the bucket, then the time; readers read the time, then the buckets, then the maximum.
+    /// So a report taken meanwhile never has time of an execution it has not counted, or a counted execution longer
+    /// than the maximum: the average and the percentiles stay at or below the maximum.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Record(long ticks)
     {
-        _ = Interlocked.Add(ref _data[TotalTicksSlot], ticks);
-
         ref long maxSlot = ref _data[MaxTicksSlot];
         long max = Volatile.Read(ref maxSlot);
         while (ticks > max)
@@ -82,8 +85,8 @@ internal sealed class HandlerStatistics(ushort opCode, string name)
             max = previous;
         }
 
-        // Last, so that a reader that counts this execution also sees its time.
         _ = Interlocked.Increment(ref _data[FirstBucketSlot + LatencyHistogram.IndexOf(ticks)]);
+        _ = Interlocked.Add(ref _data[TotalTicksSlot], ticks);
     }
 
     /// <summary>Records a failure of the handler.</summary>

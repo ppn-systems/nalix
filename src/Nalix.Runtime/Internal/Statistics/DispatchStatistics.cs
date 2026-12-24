@@ -57,17 +57,21 @@ internal sealed class DispatchStatistics
     }
 
     /// <summary>Sums the handlers.</summary>
+    /// <remarks>
+    /// The finished executions of all handlers are read before the started ones, so the active count also holds the
+    /// executions that start during that pass. It is never too small.
+    /// </remarks>
     public void ReadTotals(out long active, out long executions, out long totalTicks, out long maxTicks)
     {
         executions = 0;
         totalTicks = 0;
         maxTicks = 0;
 
-        // Finished executions are read before started ones, so the difference is never too small.
         foreach (HandlerStatistics handler in Volatile.Read(ref _handlers))
         {
-            executions += handler.Executions;
+            // Time, then count, then maximum: see HandlerStatistics.Record.
             totalTicks += handler.TotalTicks;
+            executions += handler.Executions;
             maxTicks = Math.Max(maxTicks, handler.MaxTicks);
         }
 
@@ -89,6 +93,8 @@ internal sealed class DispatchStatistics
 
             foreach (HandlerStatistics handler in handlers)
             {
+                // Time, then counts, then maximum: see HandlerStatistics.Record.
+                long totalTicks = handler.TotalTicks;
                 long executions = handler.CopyCounts(window);
                 _window.Restrict(handler, window);
                 for (int i = 0; i < window.Length; i++)
@@ -109,7 +115,7 @@ internal sealed class DispatchStatistics
 
                 reports.Add(new HandlerReport(
                     handler.Name, handler.OpCode, executions, handler.Errors, handler.Timeouts, handler.Denials,
-                    handler.TotalTicks, maxTicks,
+                    totalTicks, maxTicks,
                     LatencyHistogram.Percentile(window, 50, maxTicks),
                     LatencyHistogram.Percentile(window, 95, maxTicks),
                     LatencyHistogram.Percentile(window, 99, maxTicks)));

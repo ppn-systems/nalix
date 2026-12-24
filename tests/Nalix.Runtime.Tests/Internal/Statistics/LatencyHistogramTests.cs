@@ -42,14 +42,14 @@ public sealed class LatencyHistogramTests
             counts[LatencyHistogram.IndexOf(i * 1000L)]++;
         }
 
-        long estimate = LatencyHistogram.Percentile(counts, percent, maxTicks: 1_000_000);
+        long estimate = LatencyHistogram.Percentile(counts, percent, maxTicks: 1_000_000)!.Value;
 
         Assert.InRange(estimate, expected * 3 / 4, expected * 5 / 4);
     }
 
     [Fact]
-    public void Percentile_WithNothingCounted_ReturnsZero()
-        => Assert.Equal(0, LatencyHistogram.Percentile(new long[LatencyHistogram.BucketCount], 50, maxTicks: 0));
+    public void Percentile_WithNothingCounted_ReturnsNull()
+        => Assert.Null(LatencyHistogram.Percentile(new long[LatencyHistogram.BucketCount], 50, maxTicks: 0));
 
     [Fact]
     public void Percentile_InTheOverflowBucket_ReturnsItsLowerEdge()

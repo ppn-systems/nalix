@@ -37,7 +37,7 @@ public sealed class DispatchStatisticsAccuracyTests
         Assert.Equal(durations.Length, report.TotalExecutions);
         Assert.Equal(durations.Sum(), report.TotalTicks);
         Assert.Equal(sorted[^1], report.MaxTicks);
-        foreach ((int percent, long estimate) in ((int, long)[])[(50, report.P50Ticks), (95, report.P95Ticks), (99, report.P99Ticks)])
+        foreach ((int percent, long estimate) in ((int, long)[])[(50, report.P50Ticks!.Value), (95, report.P95Ticks!.Value), (99, report.P99Ticks!.Value)])
         {
             long exact = sorted[(int)Math.Ceiling(sorted.Length * percent / 100.0) - 1];
             int bucket = LatencyHistogram.IndexOf(exact);

@@ -34,6 +34,12 @@ internal static class ReportAssert
             ? value.GetDouble()
             : handlers.Select(h => h.GetProperty("MaxTimeMs").GetDouble()).DefaultIfEmpty(0).Max();
         Ordered(pipeline, max);
+
+        // The totals and the rows cover the same window.
+        if (pipeline.GetProperty("P50TimeMs").ValueKind == JsonValueKind.Null)
+        {
+            Assert.All(handlers, h => Assert.Equal(JsonValueKind.Null, h.GetProperty("P50TimeMs").ValueKind));
+        }
     }
 
     /// <summary>Holds for every report written while nothing is running.</summary>
@@ -53,6 +59,14 @@ internal static class ReportAssert
 
     private static void Ordered(JsonElement figures, double max)
     {
+        // Nothing ran in the window: there is no percentile, and none of the three has one.
+        string[] names = ["P50TimeMs", "P95TimeMs", "P99TimeMs"];
+        if (names.Any(n => figures.GetProperty(n).ValueKind == JsonValueKind.Null))
+        {
+            Assert.All(names, n => Assert.Equal(JsonValueKind.Null, figures.GetProperty(n).ValueKind));
+            return;
+        }
+
         double p50 = figures.GetProperty("P50TimeMs").GetDouble();
         double p95 = figures.GetProperty("P95TimeMs").GetDouble();
         double p99 = figures.GetProperty("P99TimeMs").GetDouble();

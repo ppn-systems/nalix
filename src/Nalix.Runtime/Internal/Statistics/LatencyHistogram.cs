@@ -59,8 +59,8 @@ internal static class LatencyHistogram
     /// <param name="counts">One count per bucket.</param>
     /// <param name="percent">The percentile, from 1 to 100.</param>
     /// <param name="maxTicks">The largest time recorded, used to keep the estimate from passing it.</param>
-    /// <returns>The estimate in ticks, or 0 when nothing was counted.</returns>
-    public static long Percentile(ReadOnlySpan<long> counts, int percent, long maxTicks)
+    /// <returns>The estimate in ticks, or <see langword="null"/> when nothing was counted.</returns>
+    public static long? Percentile(ReadOnlySpan<long> counts, int percent, long maxTicks)
     {
         long total = 0;
         foreach (long count in counts)
@@ -70,7 +70,7 @@ internal static class LatencyHistogram
 
         if (total == 0)
         {
-            return 0;
+            return null;
         }
 
         long rank = ((total * percent) + 99) / 100;
