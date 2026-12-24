@@ -21,19 +21,29 @@ public sealed partial class ObjectPoolManager
         private readonly StatSlot[] _stats = new StatSlot[StatSlotCount() + 1];
 
         /// <summary>Gets the number of gets: every get is a hit or a miss, so it is not counted on its own.</summary>
-        public long TotalGets => SumOf(_stats, StatField.Hits) + SumOf(_stats, StatField.Misses);
-
-        public long TotalReturns => SumOf(_stats, StatField.Returns);
-
-        /// <summary>
-        /// Failed to get from pool, created new
-        /// </summary>
-        public long CacheMisses => SumOf(_stats, StatField.Misses);
+        public long TotalGets => this.ReadCounts().Gets;
 
         /// <summary>
         /// Got from pool successfully
         /// </summary>
-        public long CacheHits => SumOf(_stats, StatField.Hits);
+        public long CacheHits => this.ReadCounts().Hits;
+
+        /// <summary>
+        /// Reads each processor's slot once, its three counts together: they share a cache line, which the core
+        /// writing them has to fetch back after every read.
+        /// </summary>
+        public TypeCounts ReadCounts()
+        {
+            long returns = 0, hits = 0, misses = 0;
+            for (int i = 0; i < _stats.Length; i++)
+            {
+                returns += System.Threading.Volatile.Read(ref _stats[i].Returns);
+                hits += System.Threading.Volatile.Read(ref _stats[i].Hits);
+                misses += System.Threading.Volatile.Read(ref _stats[i].Misses);
+            }
+
+            return new TypeCounts(returns, hits, misses);
+        }
 
         /// <summary>
         /// Gets the counters of the current processor. Slot 0 is never used: it shares a cache line with the array's
@@ -41,16 +51,25 @@ public sealed partial class ObjectPoolManager
         /// </summary>
         public ref StatSlot Current => ref _stats[(System.Threading.Thread.GetCurrentProcessorId() & (_stats.Length - 2)) + 1];
 
-        public void Reset(StatField field) => ResetOf(_stats, field);
-
-        public long Sum(StatField field) => SumOf(_stats, field);
+        public void ResetCounts()
+        {
+            for (int i = 0; i < _stats.Length; i++)
+            {
+                _ = System.Threading.Interlocked.Exchange(ref _stats[i].Returns, 0);
+                _ = System.Threading.Interlocked.Exchange(ref _stats[i].Hits, 0);
+                _ = System.Threading.Interlocked.Exchange(ref _stats[i].Misses, 0);
+            }
+        }
 
         /// <summary>
         /// Number of objects evicted/trimmed from this pool.
         /// </summary>
         public long TrimCount;
 
-        public long TotalCreated;
+        /// <summary>Objects created by preallocation; every other created object is a miss.</summary>
+        public long Preallocated;
+
+        /// <summary>Objects removed by clearing the pool.</summary>
         public long TotalDisposed;
         public long TotalDropped;
         /// <summary>The recent peak of outstanding objects the trim floor protects (see UPDATE_TRIM_PEAK).</summary>
@@ -62,7 +81,7 @@ public sealed partial class ObjectPoolManager
         /// <summary>
         /// <see cref="System.Environment.TickCount64"/> when activity (a Get or a Return) was last observed, 0 before
         /// the first. It is not written by Get or Return: every thread using the type would write this cache line.
-        /// <see cref="ObserveActivity"/> sets it when the counts moved since the previous observation (trim cycles
+        /// <see cref="ObserveActivity()"/> sets it when the counts moved since the previous observation (trim cycles
         /// and reads of the metrics), so its resolution is the interval between those.
         /// </summary>
         public long LastAccessTick;
@@ -82,10 +101,13 @@ public sealed partial class ObjectPoolManager
         }
 
         /// <summary>Records the current time as the last access when the counts moved since the previous call.</summary>
-        public void ObserveActivity()
+        public void ObserveActivity() => this.ObserveActivity(this.ReadCounts());
+
+        /// <summary>The same, with counts the caller has already read.</summary>
+        public void ObserveActivity(in TypeCounts counts)
         {
-            long gets = this.TotalGets;
-            long returns = this.TotalReturns;
+            long gets = counts.Gets;
+            long returns = counts.Returns;
             long previousGets = System.Threading.Interlocked.Exchange(ref _observedGets, gets);
             long previousReturns = System.Threading.Interlocked.Exchange(ref _observedReturns, returns);
 
@@ -98,11 +120,27 @@ public sealed partial class ObjectPoolManager
 
         public int ConsecutiveFailures;
 
+        /// <summary>No health check has judged this pool yet.</summary>
+        public const int NotJudged = 0;
+
+        /// <summary>The last judged window passed or failed.</summary>
+        public const int Judged = 1;
+
+        /// <summary>The last judged window had too many misses, excused because the pool was below its capacity.</summary>
+        public const int Excused = 2;
+
+        /// <summary>What the last health check that had enough gets to judge this pool did.</summary>
+        public int LastJudgement;
+
         /// <summary>
         /// Gets the number of objects currently checked out (Get without Return): the gets minus the returns, both
         /// summed from the per-processor counts, so nothing on the Get or Return path writes a shared counter.
         /// </summary>
-        public long Outstanding => System.Math.Max(0, System.Threading.Interlocked.Read(ref this.OutstandingAtReset) + this.TotalGets - this.TotalReturns);
+        public long Outstanding => this.OutstandingOf(this.ReadCounts());
+
+        /// <summary><see cref="Outstanding"/> from counts the caller has already read.</summary>
+        public long OutstandingOf(in TypeCounts counts)
+            => System.Math.Max(0, System.Threading.Interlocked.Read(ref this.OutstandingAtReset) + counts.Gets - counts.Returns);
 
         /// <summary>
         /// Objects still checked out when the per-type counts were last reset (see <c>ResetMetrics</c>). The gets and
@@ -111,8 +149,8 @@ public sealed partial class ObjectPoolManager
         public long OutstandingAtReset;
 
         /// <summary>
-        /// Maximum outstanding objects observed. Sampled with <see cref="SamplePeak"/> when the pool misses (the only
-        /// moment the working set can outgrow what the pool holds), at every trim cycle and when the metrics are read.
+        /// The highest outstanding count seen at a miss, a trim cycle or a report: not every get is looked at, so a
+        /// peak reached while all gets are hits can be higher.
         /// </summary>
         public long PeakOutstanding;
 
@@ -120,6 +158,13 @@ public sealed partial class ObjectPoolManager
         public long SamplePeak()
         {
             long outstanding = this.Outstanding;
+            this.RaisePeak(outstanding);
+            return outstanding;
+        }
+
+        /// <summary>Raises <see cref="PeakOutstanding"/> to <paramref name="outstanding"/> when that is higher.</summary>
+        public void RaisePeak(long outstanding)
+        {
             long peak;
             while (outstanding > (peak = System.Threading.Interlocked.Read(ref this.PeakOutstanding)))
             {
@@ -128,8 +173,6 @@ public sealed partial class ObjectPoolManager
                     break;
                 }
             }
-
-            return outstanding;
         }
 
         /// <summary>Forgets the observed counts after the per-processor counts were reset.</summary>
@@ -141,6 +184,9 @@ public sealed partial class ObjectPoolManager
 
         // Diagnostic Metrics (Only populated when diagnostics enabled)
         public long TotalLifetimeTicks;
+
+        /// <summary>The returns <see cref="TotalLifetimeTicks"/> covers: only objects that had a sentinel.</summary>
+        public long MeasuredReturns;
         public long MaxLifetimeTicks;
         public long[]? LifetimeReservoir;
         public int ReservoirIndex;
@@ -177,68 +223,72 @@ public sealed partial class ObjectPoolManager
         public long Misses;
     }
 
-    private enum StatField
+    /// <summary>The counts of one type, or their sum over the types.</summary>
+    private readonly record struct TypeCounts(long Returns, long Hits, long Misses)
     {
-        Returns,
-        Hits,
-        Misses,
+        /// <summary>Every get is a hit or a miss.</summary>
+        public long Gets => this.Hits + this.Misses;
     }
 
-    private const int StatFieldCount = 3;
+    /// <summary>The sums over the types that <see cref="ResetStatistics"/> starts again from zero.</summary>
+    private readonly record struct Totals(TypeCounts Counts, long Created, long Disposed);
 
     /// <summary>A power of two of at least the processor count, capped at 64.</summary>
     private static int StatSlotCount()
         => (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(System.Environment.ProcessorCount, 1, 64));
 
-    private static ref long StatOf(ref StatSlot slot, StatField field)
+    /// <summary>The percentage <paramref name="part"/> is of <paramref name="whole"/>, 0 when that is empty.</summary>
+    private static double Percentage(long part, long whole) => whole > 0 ? part / (double)whole * 100.0 : 0.0;
+
+    // The dictionary is enumerated itself: its Values property takes all of its locks and copies the list.
+    private Totals SumOverTypes()
     {
-        switch (field)
+        long returns = 0, hits = 0, misses = 0, created = 0, disposed = 0;
+        foreach (System.Collections.Generic.KeyValuePair<Type, PoolMetrics> kvp in _metricsDict)
         {
-            case StatField.Returns:
-                return ref slot.Returns;
-            case StatField.Hits:
-                return ref slot.Hits;
-            case StatField.Misses:
-            default:
-                return ref slot.Misses;
+            PoolMetrics metrics = kvp.Value;
+            TypeCounts counts = metrics.ReadCounts();
+            returns += counts.Returns;
+            hits += counts.Hits;
+            misses += counts.Misses;
+            created += counts.Misses + System.Threading.Interlocked.Read(ref metrics.Preallocated);
+            disposed += DisposedOf(metrics);
         }
+
+        return new Totals(new TypeCounts(returns, hits, misses), created, disposed);
     }
 
-    /// <summary>The manager-wide count of <paramref name="field"/> since the last <see cref="ResetStatistics"/>.</summary>
-    private long SumStats(StatField field)
-        => Math.Max(0, this.SumOverTypes(field) - System.Threading.Interlocked.Read(ref _statBaselines[(int)field]));
+    // Every object a pool let go: cleared, trimmed, or refused because the pool was full.
+    private static long DisposedOf(PoolMetrics metrics)
+        => System.Threading.Interlocked.Read(ref metrics.TotalDisposed)
+            + System.Threading.Interlocked.Read(ref metrics.TrimCount)
+            + System.Threading.Interlocked.Read(ref metrics.TotalDropped);
 
-    /// <summary>Starts the manager-wide count of <paramref name="field"/> again from zero.</summary>
-    private void ResetStats(StatField field)
-        => System.Threading.Interlocked.Exchange(ref _statBaselines[(int)field], this.SumOverTypes(field));
+    /// <summary>The manager-wide totals since the last <see cref="ResetStatistics"/>, from the sums over the types.</summary>
+    private Totals SinceReset(in Totals sums)
+        => new(
+            new TypeCounts(
+                Math.Max(0, sums.Counts.Returns - System.Threading.Interlocked.Read(ref _returnsBaseline)),
+                Math.Max(0, sums.Counts.Hits - System.Threading.Interlocked.Read(ref _hitsBaseline)),
+                Math.Max(0, sums.Counts.Misses - System.Threading.Interlocked.Read(ref _missesBaseline))),
+            Math.Max(0, sums.Created - System.Threading.Interlocked.Read(ref _createdBaseline)),
+            Math.Max(0, sums.Disposed - System.Threading.Interlocked.Read(ref _disposedBaseline)));
 
-    private long SumOverTypes(StatField field)
+    /// <summary>The manager-wide get and return counts since the last <see cref="ResetStatistics"/>.</summary>
+    private TypeCounts ReadTotals() => this.SinceReset(this.SumOverTypes()).Counts;
+
+    private void SetBaselines(in Totals sums)
     {
-        long sum = 0;
-        foreach (PoolMetrics metrics in _metricsDict.Values)
-        {
-            sum += metrics.Sum(field);
-        }
-
-        return sum;
+        _ = System.Threading.Interlocked.Exchange(ref _returnsBaseline, sums.Counts.Returns);
+        _ = System.Threading.Interlocked.Exchange(ref _hitsBaseline, sums.Counts.Hits);
+        _ = System.Threading.Interlocked.Exchange(ref _missesBaseline, sums.Counts.Misses);
+        _ = System.Threading.Interlocked.Exchange(ref _createdBaseline, sums.Created);
+        _ = System.Threading.Interlocked.Exchange(ref _disposedBaseline, sums.Disposed);
     }
 
-    private static long SumOf(StatSlot[] stats, StatField field)
+    private void RestartUptime()
     {
-        long sum = 0;
-        for (int i = 0; i < stats.Length; i++)
-        {
-            sum += System.Threading.Volatile.Read(ref StatOf(ref stats[i], field));
-        }
-
-        return sum;
-    }
-
-    private static void ResetOf(StatSlot[] stats, StatField field)
-    {
-        for (int i = 0; i < stats.Length; i++)
-        {
-            _ = System.Threading.Interlocked.Exchange(ref StatOf(ref stats[i], field), 0);
-        }
+        _startTime = DateTime.UtcNow;
+        _ = System.Threading.Interlocked.Exchange(ref _uptimeStart, System.Diagnostics.Stopwatch.GetTimestamp());
     }
 }

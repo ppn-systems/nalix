@@ -107,22 +107,30 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     // Configuration
 
     /// <summary>
-    /// Statistics tracking
+    /// The manager-wide counts at the last <see cref="ResetStatistics"/>. The manager does not count these itself:
+    /// the totals are the sums of the per-type counts (<see cref="PoolMetrics"/>) minus these baselines.
     /// </summary>
-    /// <summary>
-    /// The manager-wide return, hit and miss counts at the last <see cref="ResetStatistics"/>, by
-    /// <see cref="StatField"/>. The manager does not count these itself: the totals are the sums of the per-type
-    /// counts (<see cref="PoolMetrics"/>), which every Get and Return already updates, minus these baselines.
-    /// </summary>
-    private readonly long[] _statBaselines = new long[StatFieldCount];
-    internal long _totalCreated;
-    internal long _totalDisposed;
+    private long _returnsBaseline;
+    private long _hitsBaseline;
+    private long _missesBaseline;
+    private long _createdBaseline;
+    private long _disposedBaseline;
+
     internal DateTime _startTime = DateTime.UtcNow;
+
+    /// <summary>
+    /// <see cref="Stopwatch.GetTimestamp"/> when the statistics last started. The uptime is measured from it, so
+    /// setting the system clock does not move it; <see cref="_startTime"/> is only for display.
+    /// </summary>
+    internal long _uptimeStart = Stopwatch.GetTimestamp();
+
     internal int _peakPoolCount;
 
+    /// <summary>UTC ticks of the last health check, 0 before the first.</summary>
     private long _lastHealthCheckUtc;
 
-    private int _unhealthyPoolCount;
+    /// <summary>Set once a leak sentinel was created: from then on the leak count means something.</summary>
+    private bool _sentinelCreated;
 
     private int _disposed;
     private int _trimCycleCount;
@@ -135,6 +143,9 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     private const int MinimumHealthSample = 32;
 
     private const int SentinelPruneMin = 512;
+
+    /// <summary>A pool that failed this many health checks in a row is unhealthy.</summary>
+    private const int UnhealthyFailures = 2;
 
     /// <summary>A pool's peak outstanding count is sampled at every miss up to this many, then at one miss in this many.</summary>
     private const int PeakSampleInterval = 16;
@@ -160,22 +171,22 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     /// Gets the total number of get operations performed.
     /// </summary>
     /// <remarks>Every get is a hit or a miss, so it is not counted on its own.</remarks>
-    public long TotalGetOperations => this.SumStats(StatField.Hits) + this.SumStats(StatField.Misses);
+    public long TotalGetOperations => this.ReadTotals().Gets;
 
     /// <summary>
     /// Gets the total number of return operations performed.
     /// </summary>
-    public long TotalReturnOperations => this.SumStats(StatField.Returns);
+    public long TotalReturnOperations => this.ReadTotals().Returns;
 
     /// <summary>
     /// Gets the total number of cache hits (objects retrieved from pool).
     /// </summary>
-    public long TotalCacheHits => this.SumStats(StatField.Hits);
+    public long TotalCacheHits => this.ReadTotals().Hits;
 
     /// <summary>
     /// Gets the total number of cache misses (new objects created).
     /// </summary>
-    public long TotalCacheMisses => this.SumStats(StatField.Misses);
+    public long TotalCacheMisses => this.ReadTotals().Misses;
 
     /// <summary>
     /// Gets the overall cache hit rate as a percentage (0-100).
@@ -184,20 +195,36 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     {
         get
         {
-            long total = this.TotalGetOperations;
-            return total == 0 ? 0.0 : this.TotalCacheHits / (double)total * 100.0;
+            TypeCounts totals = this.ReadTotals();
+            return Percentage(totals.Hits, totals.Gets);
         }
     }
 
     /// <summary>
     /// Gets the uptime of the pool manager.
     /// </summary>
-    public TimeSpan Uptime => DateTime.UtcNow - _startTime;
+    public TimeSpan Uptime => Stopwatch.GetElapsedTime(Interlocked.Read(ref _uptimeStart));
 
     /// <summary>
-    /// Gets the number of unhealthy pools (those with high failure rates).
+    /// Gets the number of unhealthy pools: those that failed at least two health checks in a row. A pool keeps
+    /// that state while it is idle, until a check with enough traffic clears it.
     /// </summary>
-    public int UnhealthyPoolCount => Volatile.Read(ref _unhealthyPoolCount);
+    public int UnhealthyPoolCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (KeyValuePair<Type, PoolMetrics> kvp in _metricsDict)
+            {
+                if (Volatile.Read(ref kvp.Value.ConsecutiveFailures) >= UnhealthyFailures)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+    }
 
     #endregion Properties
 
@@ -220,7 +247,6 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         ArgumentNullException.ThrowIfNull(config, nameof(config));
         _config = config;
         _config.Validate();
-        _lastHealthCheckUtc = DateTime.UtcNow.Ticks;
         _defaultMaxPoolSize = config.DefaultMaxPoolSize;
         _threadCacheDepth = config.ThreadCacheDepth;
 
@@ -293,11 +319,6 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
 
         (T? result, bool isCacheHit) = pool.GetWithInfoFast<T>(id);
 
-        if (!isCacheHit)
-        {
-            _ = Interlocked.Increment(ref _totalCreated);
-        }
-
         // 1. Per-type counts, always: trimming, the outstanding count and the reports read them, and the manager-wide
         //    totals are their sums. They are per processor, so they stay cheap; nothing here writes a counter every
         //    thread renting the type shares.
@@ -308,12 +329,13 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         }
         else
         {
-            _ = Interlocked.Increment(ref typeStats.Misses);
+            // A miss also creates an object: the created count is the misses plus the preallocated objects.
+            long misses = Interlocked.Increment(ref typeStats.Misses);
 
             // 2. A miss is the only moment the working set can outgrow what the pool holds, so the peak outstanding
-            //    count is sampled here (every miss while the pool warms up, then one in PeakSampleInterval).
-            long created = Interlocked.Increment(ref metrics.TotalCreated);
-            if (created <= PeakSampleInterval || (created & (PeakSampleInterval - 1)) == 0)
+            //    count is sampled here: at each of the first PeakSampleInterval misses of this processor's slot,
+            //    then at one in PeakSampleInterval.
+            if (misses <= PeakSampleInterval || (misses & (PeakSampleInterval - 1)) == 0)
             {
                 _ = metrics.SamplePeak();
             }
@@ -374,6 +396,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
 
                 long elapsedTicks = Stopwatch.GetTimestamp() - sentinel.RentTimestamp;
                 _ = Interlocked.Add(ref metrics.TotalLifetimeTicks, elapsedTicks);
+                _ = Interlocked.Increment(ref metrics.MeasuredReturns);
 
                 long currentMax;
                 while (elapsedTicks > (currentMax = Interlocked.Read(ref metrics.MaxLifetimeTicks)))
@@ -444,8 +467,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         _ = _defaultPreallocatedTypes.TryAdd(type, 0);
 
         int allocated = pool.Prealloc<T>(count);
-        _ = Interlocked.Add(ref _totalCreated, allocated);
-        _ = Interlocked.Add(ref metrics.TotalCreated, allocated);
+        _ = Interlocked.Add(ref metrics.Preallocated, allocated);
 
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Memory.PoolExpanded))
         {
@@ -489,17 +511,19 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ResetMetrics()
     {
-        foreach (PoolMetrics metrics in _metricsDict.Values)
+        foreach (KeyValuePair<Type, PoolMetrics> kvp in _metricsDict)
         {
+            PoolMetrics metrics = kvp.Value;
+
             // Objects checked out now stay out across the reset: keep them in the outstanding count (and its peak).
             long outstanding = metrics.Outstanding;
             _ = Interlocked.Exchange(ref metrics.OutstandingAtReset, outstanding);
-            metrics.Reset(StatField.Returns);
-            metrics.Reset(StatField.Hits);
-            metrics.Reset(StatField.Misses);
+            metrics.ResetCounts();
             metrics.ResetObservation();
             _ = Interlocked.Exchange(ref metrics.ConsecutiveFailures, 0);
-            _ = Interlocked.Exchange(ref metrics.TotalCreated, 0);
+            _ = Interlocked.Exchange(ref metrics.Preallocated, 0);
+            _ = Interlocked.Exchange(ref metrics.LastJudgement, PoolMetrics.NotJudged);
+            _ = Interlocked.Exchange(ref metrics.MeasuredReturns, 0);
             _ = Interlocked.Exchange(ref metrics.TotalDisposed, 0);
             _ = Interlocked.Exchange(ref metrics.TotalDropped, 0);
             _ = Interlocked.Exchange(ref metrics.LastHealthGets, 0);
@@ -522,13 +546,11 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         }
 
         // The per-type counts are zero now, so are the manager-wide totals.
-        Array.Clear(_statBaselines);
-        _ = Interlocked.Exchange(ref _totalCreated, 0);
-        _ = Interlocked.Exchange(ref _totalDisposed, 0);
+        this.SetBaselines(default);
 
         // The throughput and creation rate divide those totals by the uptime: restart it with them, or the next run's
         // rates are spread over the time before the reset too.
-        _startTime = DateTime.UtcNow;
+        this.RestartUptime();
     }
 
     /// <summary>Gets information about a specific type's pool.</summary>
@@ -575,29 +597,27 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         // Add metrics if available
         if (_metricsDict.TryGetValue(type, out PoolMetrics? metrics))
         {
-            metrics.ObserveActivity();
-            _ = metrics.SamplePeak();
+            TypeCounts counts = metrics.ReadCounts();
+            long outstanding = metrics.OutstandingOf(counts);
+            metrics.ObserveActivity(counts);
+            metrics.RaisePeak(outstanding);
 
-            info["TotalGets"] = metrics.TotalGets;
-            info["TotalReturns"] = metrics.TotalReturns;
-            info["TotalCreated"] = metrics.TotalCreated;
+            info["TotalGets"] = counts.Gets;
+            info["TotalReturns"] = counts.Returns;
+            info["TotalCreated"] = counts.Misses + Interlocked.Read(ref metrics.Preallocated);
             info["TotalDropped"] = metrics.TotalDropped;
-            info["CacheHitRate"] = metrics.TotalGets > 0
-                ? (metrics.CacheHits / (double)metrics.TotalGets * 100.0)
-                : 0.0;
-            info["CacheMisses"] = metrics.CacheMisses;
+            info["CacheHitRate"] = Percentage(counts.Hits, counts.Gets);
+            info["CacheMisses"] = counts.Misses;
             info["TrimCount"] = metrics.TrimCount;
             info["LastAccessUtc"] = metrics.LastAccessUtc;
             info["LastAccessType"] = metrics.LastAccessType ?? "None";
-            info["Outstanding"] = metrics.Outstanding;
+            info["Outstanding"] = outstanding;
             info["PeakOutstanding"] = metrics.PeakOutstanding;
-            info["Status"] = this.GET_POOL_STATUS(type, metrics);
+            info["Status"] = GET_POOL_STATUS(Volatile.Read(ref metrics.ConsecutiveFailures), metrics, counts);
 
             if (_config.EnableDiagnostics)
             {
-                double avgMs = metrics.TotalReturns > 0
-                    ? (metrics.TotalLifetimeTicks / (double)metrics.TotalReturns / Stopwatch.Frequency * 1000.0)
-                    : 0;
+                double avgMs = AverageLifetimeMs(metrics);
                 double maxMs = metrics.MaxLifetimeTicks / (double)Stopwatch.Frequency * 1000.0;
 
                 info["AvgLifetimeMs"] = avgMs;
@@ -627,7 +647,6 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         if (_poolDict.TryGetValue(type, out ObjectPool? pool))
         {
             int removed = pool.ClearType<T>();
-            _ = Interlocked.Add(ref _totalDisposed, removed);
             if (_metricsDict.TryGetValue(type, out PoolMetrics? metrics))
             {
                 _ = Interlocked.Add(ref metrics.TotalDisposed, removed);
@@ -642,12 +661,16 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     {
         int totalRemoved = 0;
 
-        foreach (ObjectPool pool in _poolDict.Values)
+        foreach (KeyValuePair<Type, ObjectPool> kvp in _poolDict)
         {
-            totalRemoved += pool.Clear();
+            // Each of the manager's pools holds one type.
+            int removed = kvp.Value.Clear();
+            totalRemoved += removed;
+            if (_metricsDict.TryGetValue(kvp.Key, out PoolMetrics? metrics))
+            {
+                _ = Interlocked.Add(ref metrics.TotalDisposed, removed);
+            }
         }
-
-        _ = Interlocked.Add(ref _totalDisposed, totalRemoved);
 
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Memory.PoolTrimmed))
         {
@@ -660,7 +683,11 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     /// <summary>
     /// Performs a health check on all pools and identifies unhealthy ones.
     /// </summary>
-    /// <returns>Number of unhealthy pools detected.</returns>
+    /// <returns>
+    /// The number of pools that failed this check, a first failing window included, plus the pools already
+    /// unhealthy whose window had too few gets to be judged. Pools without a get since the previous check are not
+    /// counted. This is not <see cref="UnhealthyPoolCount"/>, which counts two or more failures in a row.
+    /// </returns>
     public int PerformHealthCheck()
     {
         int unhealthyCount = 0;
@@ -669,14 +696,15 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         {
             PoolMetrics metrics = kvp.Value;
 
-            long lifetimeGets = metrics.TotalGets;
+            TypeCounts counts = metrics.ReadCounts();
+            long lifetimeGets = counts.Gets;
             if (lifetimeGets == 0)
             {
                 continue;
             }
 
-            long lifetimeHits = metrics.CacheHits;
-            long lifetimeMisses = metrics.CacheMisses;
+            long lifetimeHits = counts.Hits;
+            long lifetimeMisses = counts.Misses;
             long previousGets = Interlocked.Exchange(ref metrics.LastHealthGets, lifetimeGets);
             _ = Interlocked.Exchange(ref metrics.LastHealthHits, lifetimeHits);
             long previousMisses = Interlocked.Exchange(ref metrics.LastHealthMisses, lifetimeMisses);
@@ -694,7 +722,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
 
             if (windowGets < MinimumHealthSample)
             {
-                if (metrics.ConsecutiveFailures >= 2)
+                if (metrics.ConsecutiveFailures >= UnhealthyFailures)
                 {
                     unhealthyCount++;
                 }
@@ -702,7 +730,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
                 continue;
             }
 
-            long totalCreated = Interlocked.Read(ref metrics.TotalCreated);
+            long totalCreated = lifetimeMisses + Interlocked.Read(ref metrics.Preallocated);
             int maxCapacity = 0;
             if (_poolDict.TryGetValue(kvp.Key, out ObjectPool? pool))
             {
@@ -710,8 +738,10 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             }
 
             bool isWarmingUp = maxCapacity > 0 && totalCreated <= maxCapacity;
+            bool tooManyMisses = windowMissRate > FailureThreshold;
+            _ = Interlocked.Exchange(ref metrics.LastJudgement, tooManyMisses && isWarmingUp ? PoolMetrics.Excused : PoolMetrics.Judged);
 
-            if (windowMissRate > FailureThreshold && !isWarmingUp)
+            if (tooManyMisses && !isWarmingUp)
             {
                 int consecutiveFailures = Interlocked.Increment(ref metrics.ConsecutiveFailures);
                 unhealthyCount++;
@@ -733,8 +763,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             }
         }
 
-        Volatile.Write(ref _unhealthyPoolCount, unhealthyCount);
-        _lastHealthCheckUtc = DateTime.UtcNow.Ticks;
+        _ = Interlocked.Exchange(ref _lastHealthCheckUtc, DateTime.UtcNow.Ticks);
 
         return unhealthyCount;
     }
@@ -745,10 +774,11 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     public void ResetStatistics()
     {
         // Capture snapshot before reset
-        long gets = this.TotalGetOperations;
-        long returns = this.SumStats(StatField.Returns);
-        long hits = this.SumStats(StatField.Hits);
-        long misses = this.SumStats(StatField.Misses);
+        TypeCounts totals = this.ReadTotals();
+        long gets = totals.Gets;
+        long returns = totals.Returns;
+        long hits = totals.Hits;
+        long misses = totals.Misses;
 
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Memory.PoolReturned))
         {
@@ -757,15 +787,10 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             DiagnosticsEvents.Write(DiagnosticsEvents.Memory.PoolReturned, new DiagnosticLog("FW.ObjectPoolManager:ResetStatistics", $"reset-statistics phase=before-reset gets={gets} returns={returns} hits={hits} misses={misses} hit-rate={hitRateStr}% uptime-seconds={uptimeStr} pool-count={this.PoolCount}"));
         }
 
-        this.ResetStats(StatField.Returns);
-        this.ResetStats(StatField.Hits);
-        this.ResetStats(StatField.Misses);
-
         // The created and disposed totals are manager-wide totals too, and the creation rate divides the created
         // total by the uptime restarted here: kept, they mixed the objects of the whole run into the new period.
-        _ = Interlocked.Exchange(ref _totalCreated, 0);
-        _ = Interlocked.Exchange(ref _totalDisposed, 0);
-        _startTime = DateTime.UtcNow;
+        this.SetBaselines(this.SumOverTypes());
+        this.RestartUptime();
 
         // Also reset statistics for all pools
         foreach (ObjectPool pool in _poolDict.Values)
@@ -837,6 +862,8 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     {
         lock (_sentinelTrackerLock)
         {
+            Volatile.Write(ref _sentinelCreated, true);
+
             if (_trackedSentinels >= _sentinelPruneAt)
             {
                 this.PRUNE_SENTINEL_TRACKER_LOCKED();
@@ -868,35 +895,27 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private string GET_POOL_STATUS(Type type, PoolMetrics metrics)
+    private static string GET_POOL_STATUS(int consecutiveFailures, PoolMetrics metrics, in TypeCounts counts)
     {
-        if (Volatile.Read(ref metrics.ConsecutiveFailures) >= 2)
+        if (consecutiveFailures >= UnhealthyFailures)
         {
             return "Unhealthy";
         }
-        else if (Volatile.Read(ref metrics.ConsecutiveFailures) == 1)
+        else if (consecutiveFailures == 1)
         {
             return "Fail (1)";
         }
 
-        long gets = metrics.TotalGets;
-        long misses = metrics.CacheMisses;
-
-        long totalCreated = Interlocked.Read(ref metrics.TotalCreated);
-        int maxCapacity = 0;
-        if (_poolDict.TryGetValue(type, out ObjectPool? pool))
+        int judgement = Volatile.Read(ref metrics.LastJudgement);
+        if (judgement != PoolMetrics.NotJudged)
         {
-            maxCapacity = pool.GetMaxCapacity(type);
+            return judgement == PoolMetrics.Excused ? "Warming" : "OK";
         }
 
-        bool isWarmingUp = maxCapacity > 0 && totalCreated <= maxCapacity;
-
-        if (isWarmingUp && misses > 0)
-        {
-            return "Warming";
-        }
-
-        return gets > 0 && gets < MinimumHealthSample && misses > 0 ? "Warming" : "OK";
+        // No check has judged this pool yet.
+        bool warming = counts.Misses > 0 &&
+            (counts.Gets < MinimumHealthSample || counts.Misses / (double)counts.Gets > FailureThreshold);
+        return warming ? "Warming" : "OK";
     }
 
     private void EMIT_POOL_FAILURE_IF_NEEDED(
@@ -987,9 +1006,8 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             return;
         }
 
-        _ = Interlocked.Add(ref _totalCreated, allocated);
         PoolMetrics metrics = _metricsDict.GetOrAdd(typeof(T), _ => new PoolMetrics());
-        _ = Interlocked.Add(ref metrics.TotalCreated, allocated);
+        _ = Interlocked.Add(ref metrics.Preallocated, allocated);
 
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Memory.PoolExpanded))
         {
@@ -1001,7 +1019,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
     private double CALCULATE_P95(PoolMetrics metrics)
     {
         long[]? reservoir = metrics.LifetimeReservoir;
-        if (reservoir == null || metrics.TotalReturns == 0)
+        if (reservoir == null)
         {
             return 0;
         }

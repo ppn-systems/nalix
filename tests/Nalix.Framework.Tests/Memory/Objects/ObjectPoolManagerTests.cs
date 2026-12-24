@@ -4,6 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Reflection;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Framework.Options;
@@ -152,7 +153,8 @@ public sealed class ObjectPoolManagerTests
     public void ResetMetrics_AfterALongRun_RestartsTheUptimeTheRatesUse()
     {
         using ObjectPoolManager manager = new(new ObjectPoolOptions { EnableObjectTrimming = false, DefaultPreallocate = 0 });
-        manager._startTime = DateTime.UtcNow.AddHours(-1);
+        manager._uptimeStart = Stopwatch.GetTimestamp() - (3600 * Stopwatch.Frequency);
+        Assert.True(manager.Uptime >= TimeSpan.FromHours(1), $"Uptime before reset: {manager.Uptime}");
         for (int i = 0; i < 10; i++)
         {
             manager.Return(manager.Get<TestPoolable>());
