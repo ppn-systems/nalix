@@ -41,18 +41,20 @@ public sealed class FreeSlotsTests
     }
 
     [Fact]
-    public void Take_FromManyThreadsAtOnce_NeverHandsAnObjectOutTwice()
+    public void Take_FromManyThreadsAtOnce_NeverHandsAnObjectOutTwiceAndLosesNone()
     {
         const int Threads = 8;
         TimeSpan duration = TimeSpan.FromSeconds(2);
         FreeSlots<Item> slots = new();
-        for (int i = 0; i < 4; i++)
+        Item[] items = [new(), new(), new(), new()];
+        foreach (Item item in items)
         {
-            slots.TryPut(new Item()).Should().BeTrue();
+            slots.TryPut(item).Should().BeTrue();
         }
 
         using Barrier start = new(Threads);
         int twice = 0;
+        int refused = 0;
         Thread[] workers = new Thread[Threads];
         for (int i = 0; i < workers.Length; i++)
         {
@@ -74,7 +76,10 @@ public sealed class FreeSlotsTests
                     }
 
                     _ = Interlocked.Decrement(ref item.Holders);
-                    _ = slots.TryPut(item);
+                    if (!slots.TryPut(item))
+                    {
+                        _ = Interlocked.Increment(ref refused);
+                    }
                 }
             })
             { IsBackground = true };
@@ -87,5 +92,13 @@ public sealed class FreeSlotsTests
         }
 
         twice.Should().Be(0, "an object belongs to the one thread that took it");
+        refused.Should().Be(0, "the set has room for far more than these");
+        List<Item> left = [];
+        for (Item? item = slots.Take(); item is not null && left.Count <= items.Length; item = slots.Take())
+        {
+            left.Add(item);
+        }
+
+        left.Should().HaveCount(items.Length, "no object got lost").And.OnlyHaveUniqueItems();
     }
 }
