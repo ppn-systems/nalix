@@ -70,6 +70,7 @@
 		<InternalsVisibleTo Include="Nalix.Framework.Benchmarks" />
 		<InternalsVisibleTo Include="Nalix.Network.Benchmarks" />
 		<InternalsVisibleTo Include="Nalix.Runtime.Benchmarks" />
+		<InternalsVisibleTo Include="Nalix.SDK.Benchmarks" />
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(PublishAot)' != 'true' And '$(DisableNalixAnalyzers)' != 'true' And '$(MSBuildProjectName)' != 'Nalix.Analyzers' And '$(MSBuildProjectName)' != 'Nalix.Analyzers.CodeFixes' And '$(MSBuildProjectName)' != 'Nalix.Analyzers.Tests'">

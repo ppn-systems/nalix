@@ -38,7 +38,7 @@ description: >-
 ## Hot Paths vs Cold Paths & Native AOT
 
 - **Proportional Optimization:**
-  - **Hot paths** (socket send/receive, frame transform, serialization, packet dispatch, middleware, throttling, timing wheels, Roslyn analyzer callbacks): **zero heap allocations** — `Span<T>` / `ReadOnlySpan<T>`, `LeaseRef` (`AsRef()`), `ObjectPoolManager`, `PacketFactory<T>.Acquire()`, `ValueTask`, static lambdas (`csharp_prefer_static_anonymous_function = true`), no LINQ, no boxing (`Bytes32` or structs).
+  - **Hot paths** (socket send/receive, frame transform, serialization, packet dispatch, middleware, throttling, timing wheels, Roslyn analyzer callbacks): **zero heap allocations** — `Span<T>` / `ReadOnlySpan<T>`, `LeaseRef` (`AsRef()`), `ObjectPoolManager`, `PacketFactory<T>.Acquire()`, `ValueTask`, static lambdas (`csharp_prefer_static_anonymous_function = true`), no LINQ, no boxing (`Bytes32` or structs). `Interlocked.Read` is a locked write (it takes the cache line for itself): read a 64-bit counter with `Volatile.Read`.
   - **Cold paths** (host startup, `NetworkApplicationBuilder`, option configuration): prioritize clarity, order-independence before `Build()`, and AOT safety.
 - **Native AOT & Trimming (`IsAotCompatible=true`, `IsTrimmable=true`):**
   - Never use unannotated reflection (`Activator.CreateInstance` on arbitrary `Type`, reflection-based binding, `Expression.Compile` without AOT fallback).

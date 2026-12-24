@@ -87,6 +87,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         _packetCount = 0;
         _bytesSent = 0;
         _bytesReceived = 0;
+        _activityTick = 0;
         _openFragmentStreams = 0;
         _receiveLoopTask = null;
         _fragmentAssembler = null;
@@ -188,6 +189,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     private int _packetCount;
     private long _bytesSent;
     private long _bytesReceived;
+    private long _activityTick; // Environment.TickCount64 at the last reading of the clock for LastPingTime.
     private int _openFragmentStreams;
     private Task? _receiveLoopTask;
     private CancellationTokenRegistration _shutdownRegistration;
@@ -250,12 +252,12 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
 
     /// <summary>
     /// Gets or sets the timestamp (in milliseconds) of the last received ping.
-    /// Thread-safe via Interlocked operations.
+    /// Read and written volatile: atomic, and nobody needs the previous value.
     /// </summary>
     public long LastPingTime
     {
-        get => Interlocked.Read(ref field);
-        set => Interlocked.Exchange(ref field, value);
+        get => Volatile.Read(ref field);
+        set => Volatile.Write(ref field, value);
     } = Clock.UnixMillisecondsNow();
 
     /// <summary>
@@ -697,7 +699,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                 }
 
                 _bufferDataLength += n;
-                _ = Interlocked.Add(ref _bytesReceived, n);
+                this.COUNT_RECEIVED_BYTES(n);
 
                 return ValueTask.FromResult(ReceiveResult.Success);
             }
@@ -729,7 +731,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                 }
 
                 self._bufferDataLength += n;
-                _ = Interlocked.Add(ref self._bytesReceived, n);
+                self.COUNT_RECEIVED_BYTES(n);
                 return ReceiveResult.Success;
             }
             catch (SocketException ex) when (ex.SocketErrorCode is
@@ -744,6 +746,23 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
             {
                 return ReceiveResult.Failed;
             }
+        }
+    }
+
+    // The receive loop is the only writer, so the sum needs no locked add.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void COUNT_RECEIVED_BYTES(int count) => Volatile.Write(ref _bytesReceived, _bytesReceived + count);
+
+    // A frame is activity. The clock is read again only when the cheap system tick, which writes nothing shared,
+    // has moved; a slow inline handler moves it, so the frame after it gets a fresh time.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void MARK_ACTIVITY()
+    {
+        long tick = System.Environment.TickCount64;
+        if (tick != _activityTick)
+        {
+            _activityTick = tick;
+            this.LastPingTime = Clock.UnixMillisecondsNow();
         }
     }
 
@@ -768,7 +787,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
 
             // Each chunk is activity: a large message can take longer than IdleTimeoutMs to arrive, and the timing
             // wheel must not close the connection mid-transfer because LastPingTime only moved once it was complete.
-            this.LastPingTime = Clock.UnixMillisecondsNow();
+            this.MARK_ACTIVITY();
 
             // Direct zero-copy handoff. Only the inner chunk body is passed.
             this.HANDLE_FRAGMENTED_FRAME_DIRECT(header, rawPayloadSpan[FragmentHeader.WireSize..]);
@@ -800,7 +819,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         // Regular Frame Path.
         // Update last-ping timestamp at the transport layer so the timing
         // wheel sees activity even if the sink drops the frame.
-        this.LastPingTime = Clock.UnixMillisecondsNow();
+        this.MARK_ACTIVITY();
 
         bool handled = _connectionOwner?.OnFrameReceived(lease) ?? true;
         if (!handled)
@@ -862,7 +881,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                     return;
                 }
 
-                this.LastPingTime = Clock.UnixMillisecondsNow();
+                this.MARK_ACTIVITY();
 
                 bool handled = false;
                 try

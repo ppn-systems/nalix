@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace Nalix.Environment.Time;
@@ -36,13 +37,13 @@ public static partial class Clock
     /// <summary>
     /// Gets the current synchronization offset applied to <see cref="NowUtc"/>.
     /// </summary>
-    public static TimeSpan SynchronizationOffset => TimeSpan.FromTicks(Interlocked.Read(ref s_offsetTicks));
+    public static TimeSpan SynchronizationOffset => TimeSpan.FromTicks(Volatile.Read(ref s_offsetTicks));
 
     /// <summary>
     /// Gets the current synchronization offset in milliseconds applied to <see cref="NowUtc"/>.
     /// </summary>
     public static double SynchronizationOffsetMilliseconds
-        => (double)Interlocked.Read(ref s_offsetTicks) / TimeSpan.TicksPerMillisecond;
+        => (double)Volatile.Read(ref s_offsetTicks) / TimeSpan.TicksPerMillisecond;
 
     /// <summary>
     /// Gets a <see cref="System.TimeProvider"/> backed by <see cref="NowUtc"/> and <see cref="MonoTicksNow"/>.
@@ -137,7 +138,18 @@ public static partial class Clock
     }
 
     internal static long ScaleStopwatchTicksToDateTimeTicks(long elapsedTicks, long frequency)
-        => (long)((Int128)elapsedTicks * TimeSpan.TicksPerSecond / frequency);
+        => ScaleTimestamp(elapsedTicks, TimeSpan.TicksPerSecond, frequency);
+
+    /// <summary>
+    /// <c>timestamp * unitsPerSecond / frequency</c> for a timestamp that is not negative. Linux counts 1,000,000,000
+    /// a second and Windows 10,000,000, whole multiples of the unit: there one division is exact, and it costs a
+    /// multiplication when the compiler knows the frequency. Every other frequency takes the 128-bit division.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static long ScaleTimestamp(long timestamp, long unitsPerSecond, long frequency)
+        => frequency % unitsPerSecond == 0
+            ? timestamp / (frequency / unitsPerSecond)
+            : (long)((Int128)timestamp * unitsPerSecond / frequency);
 
     private static long GetUnsynchronizedUtcTicks()
         => s_utcBaseTicks + ScaleStopwatchTicksToDateTimeTicks(s_utcStopwatch.ElapsedTicks, Stopwatch.Frequency);

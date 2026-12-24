@@ -17,4 +17,5 @@
   <Project Path="Nalix.Framework.Benchmarks/Nalix.Framework.Benchmarks.csproj" />
   <Project Path="Nalix.Network.Benchmarks/Nalix.Network.Benchmarks.csproj" />
   <Project Path="Nalix.Runtime.Benchmarks/Nalix.Runtime.Benchmarks.csproj" />
+  <Project Path="Nalix.SDK.Benchmarks/Nalix.SDK.Benchmarks.csproj" />
 </Solution>

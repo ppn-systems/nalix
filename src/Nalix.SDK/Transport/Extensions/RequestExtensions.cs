@@ -317,12 +317,11 @@ public static class RequestExtensions
                         client,
                         predicate: effectivePredicate,
                         timeoutMs: attemptTimeoutMs,
-                        sendAsync: token => client.SendAsync(request, encrypt: options.ResolveEncrypt(client), token),
+                        request,
+                        options.ResolveEncrypt(client),
                         ct,
                         matchSequenceId,
-                        options.WantsDirective,
-                        expectedSeqId,
-                        request.Header.OpCode).ConfigureAwait(false);
+                        options.WantsDirective).ConfigureAwait(false);
 
                     return DONE(RequestOutcome<TResponse>.Ok(result));
                 }

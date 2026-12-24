@@ -14,6 +14,7 @@ using Nalix.Environment.Datagrams.Recovery;
 using Nalix.Environment.Datagrams.Reliability;
 using Nalix.Environment.Datagrams.Wire;
 using Nalix.Environment.Options;
+using Nalix.Environment.Time;
 
 namespace Nalix.Environment.Datagrams;
 
@@ -167,7 +168,7 @@ public sealed partial class DatagramEngine : IReportable, IDisposable
     public static long NowMicros() => ScaleTimestampToMicros(Stopwatch.GetTimestamp(), Stopwatch.Frequency);
 
     internal static long ScaleTimestampToMicros(long timestamp, long frequency)
-        => (long)((Int128)timestamp * 1_000_000 / frequency);
+        => Clock.ScaleTimestamp(timestamp, 1_000_000, frequency);
 
     #region Sending API
 

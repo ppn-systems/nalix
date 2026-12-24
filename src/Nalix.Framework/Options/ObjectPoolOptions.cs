@@ -35,10 +35,11 @@ public sealed partial class ObjectPoolOptions : ConfigurationLoader, IValidatabl
     public int SuspiciousThresholdSeconds { get; set; } = 30;
 
     /// <summary>
-    /// Enables GC-based leak detection using finalizers.
-    /// When enabled, a sentinel is attached to rented objects to report if they are GC'd without being returned.
+    /// Adds the number of leaked objects (collected by the GC without being returned) to the text report.
+    /// Requires <see cref="EnableDiagnostics"/>, which is what attaches the sentinels that detect a leak;
+    /// this setting alone does nothing.
     /// </summary>
-    [IniComment("Enable GC-based leak detection using sentinel finalizers")]
+    [IniComment("Show GC-detected leaks in the text report (requires EnableDiagnostics=true)")]
     public bool EnableLeakDetection { get; set; } = false;
 
     /// <summary>

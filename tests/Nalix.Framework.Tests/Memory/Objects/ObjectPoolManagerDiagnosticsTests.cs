@@ -130,13 +130,7 @@ public sealed class ObjectPoolManagerDiagnosticsTests
 
     private static (long Created, long Disposed) ReadReportTotals(ObjectPoolManager manager)
     {
-        using System.IO.MemoryStream ms = new();
-        using (System.Text.Json.Utf8JsonWriter writer = new(ms))
-        {
-            manager.WriteReportData(writer);
-        }
-
-        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(ms.ToArray());
+        using System.Text.Json.JsonDocument doc = PoolReportJson.Read(manager);
         return (doc.RootElement.GetProperty("TotalCreated").GetInt64(), doc.RootElement.GetProperty("TotalDisposed").GetInt64());
     }
 

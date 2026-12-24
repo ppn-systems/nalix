@@ -545,7 +545,19 @@ public sealed class BufferLease : IBufferLease, IPoolable, IPoolRentable
         }
         else
         {
-            byte[]? buf = Interlocked.Exchange(ref _buffer, null);
+            // Taking the count to 0 made this thread the only owner, so plain accesses are enough here and for
+            // _isRented below. Except after -1: ReleaseOwnership may still be taking the array on another thread.
+            byte[]? buf;
+            if (current == 1)
+            {
+                buf = _buffer;
+                _buffer = null;
+            }
+            else
+            {
+                buf = Interlocked.Exchange(ref _buffer, null);
+            }
+
             int start = _start;
             int len = this.Length;
 
@@ -576,8 +588,9 @@ public sealed class BufferLease : IBufferLease, IPoolable, IPoolRentable
         if (IsPoolingEnabled)
         {
             // Fast path: delegate to configured ObjectPoolManager
-            if (Interlocked.Exchange(ref _isRented, 0) == 1)
+            if (_isRented == 1)
             {
+                _isRented = 0;
                 IObjectPoolManager? mgr = Volatile.Read(ref ShellPoolManager);
 
                 if (mgr is not null)
