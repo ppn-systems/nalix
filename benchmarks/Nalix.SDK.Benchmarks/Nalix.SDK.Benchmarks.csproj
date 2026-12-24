@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Workstation GC: the client under measurement is an application, not a server. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <!-- Sessions and pooled requests live for one row and are released with it. -->
+    <NoWarn>$(NoWarn);CA2000</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Nalix.SDK\Nalix.SDK.csproj" />
+    <ProjectReference Include="..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
+    <ProjectReference Include="..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
+  </ItemGroup>
+</Project>

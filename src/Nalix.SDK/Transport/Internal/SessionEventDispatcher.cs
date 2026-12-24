@@ -20,6 +20,12 @@ internal sealed class SessionEventDispatcher(TransportSession session)
     // The session is the sender of every event. Its options are read per call, so a dispatcher set later takes effect.
     private readonly TransportSession _session = session;
 
+    // Null when handlers run on the calling thread. Nothing on that path may capture: it is taken for every frame.
+    private IThreadDispatcher? Target => _session.Options.Dispatcher is { } dispatcher and not InlineDispatcher ? dispatcher : null;
+
+    // The lambdas are in methods of their own: the compiler creates the object for captured variables on entry to the
+    // method that declares them, whether or not the lambda is reached.
+
     /// <summary>
     /// Raises an <see cref="EventHandler"/> using <see cref="TransportOptions.Dispatcher"/> when configured.
     /// </summary>
@@ -30,9 +36,9 @@ internal sealed class SessionEventDispatcher(TransportSession session)
             return;
         }
 
-        if (_session.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
+        if (this.Target is { } dispatcher)
         {
-            dispatcher.Post(() => handler.Invoke(_session, EventArgs.Empty));
+            this.Post(dispatcher, handler);
         }
         else
         {
@@ -50,9 +56,9 @@ internal sealed class SessionEventDispatcher(TransportSession session)
             return;
         }
 
-        if (_session.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
+        if (this.Target is { } dispatcher)
         {
-            dispatcher.Post(() => handler.Invoke(_session, args));
+            this.Post(dispatcher, handler, args);
         }
         else
         {
@@ -70,28 +76,9 @@ internal sealed class SessionEventDispatcher(TransportSession session)
             return;
         }
 
-        if (_session.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
+        if (this.Target is { } dispatcher)
         {
-            lease.Retain();
-            try
-            {
-                dispatcher.Post(() =>
-                {
-                    try
-                    {
-                        handler.Invoke(_session, lease);
-                    }
-                    finally
-                    {
-                        lease.Dispose();
-                    }
-                });
-            }
-            catch
-            {
-                lease.Dispose();
-                throw;
-            }
+            new PostedRaise(_session, handler).Post(dispatcher, lease);
         }
         else
         {
@@ -111,83 +98,122 @@ internal sealed class SessionEventDispatcher(TransportSession session)
             return;
         }
 
-        lease.Retain();
-        try
+        if (this.Target is { } dispatcher)
         {
-            this.Post(() => this.InvokeEachHandler(handler, lease, onError));
+            new PostedHandlers(this, handler, onError).Post(dispatcher, lease);
         }
-        catch
+        else
         {
-            // The dispatcher refused the work item, so nothing will release the reference taken for it.
-            lease.Dispose();
-            throw;
+            // The caller holds its reference until this returns; only an unfinished task needs one of its own.
+            this.InvokeEachHandler(handler, lease, onError);
         }
     }
 
-    private void InvokeEachHandler(Func<ReadOnlyMemory<byte>, Task> handler, IBufferLease lease, EventHandler<Exception>? onError)
+    private void Post(IThreadDispatcher dispatcher, EventHandler handler)
+        => dispatcher.Post(() => handler.Invoke(_session, EventArgs.Empty));
+
+    private void Post<TEventArgs>(IThreadDispatcher dispatcher, EventHandler<TEventArgs> handler, TEventArgs args)
+        => dispatcher.Post(() => handler.Invoke(_session, args));
+
+    private void InvokeEachHandler(Func<ReadOnlyMemory<byte>, Task> handler, [Borrowed] IBufferLease lease, EventHandler<Exception>? onError)
     {
-        try
+        // Invoked one by one: invoking the multicast delegate returns only the last handler's task, so a slower
+        // earlier handler would still be reading the buffer after it went back to the pool.
+        foreach (Func<ReadOnlyMemory<byte>, Task> subscriber in Delegate.EnumerateInvocationList(handler))
         {
-            // Invoked one by one: invoking the multicast delegate returns only the last handler's task, so a slower
-            // earlier handler would still be reading the buffer after it went back to the pool.
-            foreach (Delegate subscriber in handler.GetInvocationList())
+            Task task;
+            try
             {
-                Task task;
+                task = subscriber(lease.Memory);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                this.Raise(onError, ex);
+                continue;
+            }
+
+            if (task.IsCompletedSuccessfully)
+            {
+                continue;
+            }
+
+            lease.Retain();
+            _ = task.ContinueWith(static (completed, state) =>
+            {
+                (SessionEventDispatcher self, IBufferLease retained, EventHandler<Exception>? errorHandler) =
+                    ((SessionEventDispatcher, IBufferLease, EventHandler<Exception>?))state!;
                 try
                 {
-                    task = ((Func<ReadOnlyMemory<byte>, Task>)subscriber)(lease.Memory);
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    this.Raise(onError, ex);
-                    continue;
-                }
-
-                if (task.IsCompletedSuccessfully)
-                {
-                    continue;
-                }
-
-                lease.Retain();
-                _ = task.ContinueWith(static (completed, state) =>
-                {
-                    (SessionEventDispatcher self, IBufferLease retained, EventHandler<Exception>? errorHandler) =
-                        ((SessionEventDispatcher, IBufferLease, EventHandler<Exception>?))state!;
-                    try
+                    if (completed.Exception?.GetBaseException() is Exception ex)
                     {
-                        if (completed.Exception?.GetBaseException() is Exception ex)
-                        {
-                            self.Raise(errorHandler, ex);
-                        }
+                        self.Raise(errorHandler, ex);
                     }
-                    finally
-                    {
-                        retained.Dispose();
-                    }
-                }, (this, lease, onError), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            }
-        }
-        finally
-        {
-            lease.Dispose();
+                }
+                finally
+                {
+                    retained.Dispose();
+                }
+            }, (this, lease, onError), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
     }
 
     /// <summary>
-    /// Invokes <paramref name="action"/> via <see cref="TransportOptions.Dispatcher"/> when a custom
-    /// dispatcher is configured, or runs it inline otherwise.
+    /// A message posted to the dispatcher: holds a reference to its lease until it has run. It is the only object
+    /// a posted message needs besides the delegate, which closures would make two of each.
     /// </summary>
-    private void Post(Action action)
+    private abstract class PostedMessage
     {
-        ArgumentNullException.ThrowIfNull(action);
+        // Null once the work has started or was refused: the reference is then gone, and a dispatcher that still
+        // runs the item (again) finds nothing to do.
+        private IBufferLease? _lease;
 
-        if (_session.Options.Dispatcher is { } dispatcher and not InlineDispatcher)
+        internal void Post(IThreadDispatcher dispatcher, [Borrowed] IBufferLease lease)
         {
-            dispatcher.Post(action);
+            lease.Retain();
+            _lease = lease;
+            try
+            {
+                dispatcher.Post(this.Run);
+            }
+            catch when (_lease is { } refused)
+            {
+                // The dispatcher refused the work item, so nothing will release the reference taken for it. An
+                // exception from work that did run (a dispatcher that runs it inside Post) has released it already.
+                _lease = null;
+                refused.Dispose();
+                throw;
+            }
         }
-        else
+
+        protected abstract void Invoke([Borrowed] IBufferLease lease);
+
+        private void Run()
         {
-            action();
+            if (_lease is not { } lease)
+            {
+                return;
+            }
+
+            _lease = null;
+            try
+            {
+                this.Invoke(lease);
+            }
+            finally
+            {
+                lease.Dispose();
+            }
         }
+    }
+
+    private sealed class PostedRaise(TransportSession session, EventHandler<IBufferLease> handler) : PostedMessage
+    {
+        protected override void Invoke([Borrowed] IBufferLease lease) => handler.Invoke(session, lease);
+    }
+
+    private sealed class PostedHandlers(SessionEventDispatcher owner, Func<ReadOnlyMemory<byte>, Task> handler, EventHandler<Exception>? onError)
+        : PostedMessage
+    {
+        protected override void Invoke([Borrowed] IBufferLease lease) => owner.InvokeEachHandler(handler, lease, onError);
     }
 }
