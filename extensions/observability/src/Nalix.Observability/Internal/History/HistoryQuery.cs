@@ -27,9 +27,15 @@ internal static class HistoryQuery
     private static readonly JsonWriterOptions s_options = new() { Indented = false, SkipValidation = true };
 
     // Worst-case JSON bytes per bucket: one time value plus avg and max for every metric.
-    // A float is written in up to 15 characters (e.g. -1.02125844E-22), plus the separating comma.
+    // A float is written in up to 15 characters (e.g. -1.02125844E-22), and so is a whole number (see WRITE_VALUE),
+    // plus the separating comma.
     private const int BytesPerTime = 15;
     private const int BytesPerValue = 16;
+
+    // Figures from MetricValue.WideFrom up are written as whole numbers while they fit in 15 characters; a float
+    // would round them.
+    private const double MaxWhole = 999_999_999_999_999;
+    private const double MinWhole = -99_999_999_999_999;
 
     // JSON bytes around each metric's name in a series response: quotes, colon, {"avg":[],"max":[]} and a comma (23), rounded up.
     private const int BytesPerMetricFrame = 32;
@@ -184,14 +190,14 @@ internal static class HistoryQuery
             {
                 while (reader.Next())
                 {
-                    if (reader.Kind == HistoryFormat.ColumnRecord)
+                    if (reader.Kind == HistoryFormat.ColumnTag)
                     {
-                        _ = metrics.Add(reader.ColumnName);
+                        _ = metrics.Add(reader.Column.Name);
                     }
                     else
                     {
-                        first = samples == 0 ? reader.SampleTime : first;
-                        last = reader.SampleTime;
+                        first = samples == 0 ? reader.Sample.Time : first;
+                        last = reader.Sample.Time;
                         samples++;
                     }
                 }
@@ -250,9 +256,9 @@ internal static class HistoryQuery
         int buckets = (int)Math.Min(points, ((to - from) / step) + 1);
 
         double[] sum = new double[metricCount * buckets];
-        float[] max = new float[metricCount * buckets];
+        double[] max = new double[metricCount * buckets];
         int[] count = new int[metricCount * buckets];
-        float[] current = new float[metricCount];
+        KnownValues current = new(metricCount);
         Dictionary<string, int> wanted = new(metricCount, StringComparer.Ordinal);
         for (int m = 0; m < metricCount; m++)
         {
@@ -264,42 +270,37 @@ internal static class HistoryQuery
         {
             // Column ids and carried values are per file: every day starts from an empty state.
             Array.Fill(map, -1);
-            Array.Fill(current, float.NaN);
+            current.Clear();
 
             using HistoryReader reader = new(path);
             while (reader.Next())
             {
-                if (reader.Kind == HistoryFormat.ColumnRecord)
+                if (reader.Kind == HistoryFormat.ColumnTag)
                 {
-                    if (wanted.TryGetValue(reader.ColumnName, out int metric) && reader.ColumnId < map.Length)
+                    ColumnRecord column = reader.Column;
+                    if (wanted.TryGetValue(column.Name, out int metric) && column.Id < map.Length)
                     {
-                        map[reader.ColumnId] = metric;
+                        map[column.Id] = metric;
                     }
 
                     continue;
                 }
 
-                for (int i = 0; i < reader.PairCount; i++)
-                {
-                    (ushort id, float value) = reader.GetPair(i);
-                    int metric = id < map.Length ? map[id] : -1;
-                    if (metric >= 0)
-                    {
-                        current[metric] = value;
-                    }
-                }
+                SampleRecord sample = reader.Sample;
+                current.Apply(in sample, map);
 
-                long time = reader.SampleTime;
+                long time = sample.Time;
                 if (time < from || time > to)
                 {
                     continue;
                 }
 
                 int bucket = (int)Math.Min(buckets - 1, (time - from) / step);
+                ReadOnlySpan<MetricValue> known = current.Values;
                 for (int m = 0; m < metricCount; m++)
                 {
-                    float value = current[m];
-                    if (float.IsNaN(value))
+                    double value = known[m].Number;
+                    if (!known[m].IsKnown)
                     {
                         continue;
                     }
@@ -339,7 +340,7 @@ internal static class HistoryQuery
                 }
                 else
                 {
-                    writer.WriteNumberValue((float)(sum[index] / count[index]));
+                    WRITE_VALUE(writer, sum[index] / count[index]);
                 }
             }
 
@@ -354,7 +355,7 @@ internal static class HistoryQuery
                 }
                 else
                 {
-                    writer.WriteNumberValue(max[index]);
+                    WRITE_VALUE(writer, max[index]);
                 }
             }
 
@@ -366,6 +367,18 @@ internal static class HistoryQuery
         writer.WriteEndObject();
         writer.Flush();
         return buffer.ExtractLease();
+    }
+
+    private static void WRITE_VALUE(Utf8JsonWriter writer, double value)
+    {
+        if (value is (>= MetricValue.WideFrom and <= MaxWhole) or (>= MinWhole and <= -MetricValue.WideFrom))
+        {
+            writer.WriteNumberValue((long)Math.Round(value));
+        }
+        else
+        {
+            writer.WriteNumberValue((float)value);
+        }
     }
 
     // Day files whose UTC date overlaps [from, to], oldest first. Enumerates what exists rather than walking

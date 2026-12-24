@@ -23,12 +23,8 @@ public sealed class HistoryReaderTests : IDisposable
     {
         using (HistoryWriter writer = new(_directory.FullPath))
         {
-            writer.Begin(s_day);
-            writer.Write("A.Value", 1);
-            writer.End();
-            writer.Begin(s_day + 1000);
-            writer.Write("A.Value", 2);
-            writer.End();
+            HistoryTestSupport.WriteSample(writer, s_day, ("A.Value", 1));
+            HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A.Value", 2));
         }
 
         using (FileStream file = new(_directory.DayFile(s_day), FileMode.Open))
@@ -40,7 +36,7 @@ public sealed class HistoryReaderTests : IDisposable
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            samples += reader.Kind == HistoryFormat.SampleRecord ? 1 : 0;
+            samples += reader.IsSample() ? 1 : 0;
         }
 
         Assert.Equal(1, samples);

@@ -7,7 +7,7 @@ using Nalix.Observability.Tests.TestSupport;
 namespace Nalix.Observability.Tests.Internal.History;
 
 /// <summary>
-/// Verifies what <see cref="HistoryWriter"/> persists: change-only sample writes and stable column ids across reopen.
+/// Verifies what <see cref="HistoryWriter"/> persists: one sample per tick holding what changed and stable column ids across reopen.
 /// </summary>
 [Collection(TestCollections.ObservabilityState)]
 public sealed class HistoryWriterTests : IDisposable
@@ -25,10 +25,7 @@ public sealed class HistoryWriterTests : IDisposable
         {
             for (int i = 0; i < 3; i++)
             {
-                writer.Begin(s_day + (i * 10_000));
-                writer.Write("A.Constant", 5);
-                writer.Write("A.Counter", i);
-                writer.End();
+                HistoryTestSupport.WriteSample(writer, s_day + (i * 10_000), ("A.Constant", 5), ("A.Counter", i));
             }
         }
 
@@ -37,9 +34,9 @@ public sealed class HistoryWriterTests : IDisposable
         Assert.True(reader.IsValid);
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.SampleRecord)
+            if (reader.IsSample())
             {
-                samples.Add((reader.SampleTime, reader.PairCount));
+                samples.Add((reader.Sample.Time, reader.Sample.PairCount()));
             }
         }
 
@@ -52,35 +49,33 @@ public sealed class HistoryWriterTests : IDisposable
         using (HistoryWriter writer = new(_directory.FullPath))
         {
             // A sample that fails after Write but before End (for example while flattening the snapshot).
-            writer.Begin(s_day);
+            writer.Begin(s_day, s_day);
             writer.Write("A.Value", 1);
 
-            writer.Begin(s_day + 1000);
-            writer.Write("A.Value", 1);
-            writer.End();
+            HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A.Value", 1));
         }
 
         List<string> columns = [];
-        List<(long Time, ushort Id, float Value)> pairs = [];
+        List<(long Time, ushort Id, double Value)> pairs = [];
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.ColumnRecord)
+            if (reader.Kind == HistoryFormat.ColumnTag)
             {
-                columns.Add(reader.ColumnId + ":" + reader.ColumnName);
+                columns.Add(reader.Column.Id + ":" + reader.Column.Name);
             }
-            else if (reader.Kind == HistoryFormat.SampleRecord)
+            else if (reader.IsSample())
             {
-                for (int i = 0; i < reader.PairCount; i++)
+                for (int i = 0; i < reader.Sample.PairCount(); i++)
                 {
-                    (ushort id, float value) = reader.GetPair(i);
-                    pairs.Add((reader.SampleTime, id, value));
+                    (ushort id, MetricValue value) = reader.Sample.Pair(i);
+                    pairs.Add((reader.Sample.Time, id, value.Number));
                 }
             }
         }
 
         Assert.Equal(["0:A.Value"], columns);
-        Assert.Equal([(s_day + 1000, (ushort)0, 1f)], pairs);
+        Assert.Equal([(s_day + 1000, (ushort)0, 1d)], pairs);
     }
 
     [Fact]
@@ -88,26 +83,21 @@ public sealed class HistoryWriterTests : IDisposable
     {
         using (HistoryWriter writer = new(_directory.FullPath))
         {
-            writer.Begin(s_day);
-            writer.Write("A.First", 1);
-            writer.End();
+            HistoryTestSupport.WriteSample(writer, s_day, ("A.First", 1));
         }
 
         using (HistoryWriter writer = new(_directory.FullPath))
         {
-            writer.Begin(s_day + 1000);
-            writer.Write("A.First", 1);
-            writer.Write("A.Second", 2);
-            writer.End();
+            HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A.First", 1), ("A.Second", 2));
         }
 
         List<string> columns = [];
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.ColumnRecord)
+            if (reader.Kind == HistoryFormat.ColumnTag)
             {
-                columns.Add(reader.ColumnId + ":" + reader.ColumnName);
+                columns.Add(reader.Column.Id + ":" + reader.Column.Name);
             }
         }
 
@@ -125,7 +115,7 @@ public sealed class HistoryWriterTests : IDisposable
         // A crash mid-write leaves the record tag and part of the timestamp of the next sample.
         using (FileStream file = new(_directory.DayFile(s_day), FileMode.Append))
         {
-            file.Write([HistoryFormat.SampleRecord, 0x10, 0x27, 0x00]);
+            file.Write([HistoryFormat.OldSampleTag, 0x10, 0x27, 0x00]);
         }
 
         using (HistoryWriter writer = new(_directory.FullPath))
@@ -133,17 +123,17 @@ public sealed class HistoryWriterTests : IDisposable
             HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A", 2));
         }
 
-        List<(long Time, float Value)> samples = [];
+        List<(long Time, double Value)> samples = [];
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.SampleRecord)
+            if (reader.IsSample())
             {
-                samples.Add((reader.SampleTime, reader.GetPair(0).Value));
+                samples.Add((reader.Sample.Time, reader.Sample.Pair(0).Value.Number));
             }
         }
 
-        Assert.Equal([(s_day, 1f), (s_day + 1000, 2f)], samples);
+        Assert.Equal([(s_day, 1d), (s_day + 1000, 2d)], samples);
     }
 
     [Fact]
@@ -159,17 +149,17 @@ public sealed class HistoryWriterTests : IDisposable
             HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A", 2));
         }
 
-        List<(long Time, float Value)> samples = [];
+        List<(long Time, double Value)> samples = [];
         using HistoryReader reader = new(_directory.DayFile(s_day));
         Assert.True(reader.IsValid);
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.SampleRecord)
+            if (reader.IsSample())
             {
-                samples.Add((reader.SampleTime, reader.GetPair(0).Value));
+                samples.Add((reader.Sample.Time, reader.Sample.Pair(0).Value.Number));
             }
         }
 
-        Assert.Equal([(s_day + 1000, 2f)], samples);
+        Assert.Equal([(s_day + 1000, 2d)], samples);
     }
 }
