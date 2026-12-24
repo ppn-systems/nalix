@@ -808,5 +808,15 @@ internal static class DiagnosticDescriptors
         description: "Without a custom Dispatcher, a subscription callback runs on the session's receive loop, and only that loop can read the response to a request. While the callback blocks on the request, the response cannot be read; with a custom Dispatcher the callback blocks that dispatcher instead.",
         helpLinkUri: HelpLink("NALIX122"));
 
+    public static readonly DiagnosticDescriptor MiddlewareCallsNextAgain = new(
+        id: "NALIX123",
+        title: "Middleware calls next more than once",
+        messageFormat: "'{0}' can be called again here, and the handler does not run a second time",
+        category: "Middleware",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Once the handler has run, the pipeline has moved on to its outbound stage, so a second call to next can complete without running the handler and hide its failure. Call next once, and let the client retry.",
+        helpLinkUri: HelpLink("NALIX123"));
+
     private static string HelpLink(string id) => HelpLinkBase + id.ToLowerInvariant();
 }

@@ -105,6 +105,7 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.DiscardedSubscription,
             DiagnosticDescriptors.NonConstantTimeSecretComparison,
             DiagnosticDescriptors.BlockingRequestInSubscription,
+            DiagnosticDescriptors.MiddlewareCallsNextAgain,
             DiagnosticDescriptors.ConfigurationValidationAttributeInvalid
         ];
 
@@ -260,6 +261,8 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzeOperationBlock(OperationBlockAnalysisContext context, SymbolSet symbols)
     {
+        MiddlewareNextRules.AnalyzeNextCalls(context, symbols);
+
         if (symbols.BufferLeaseType is not { } leaseType)
         {
             return;

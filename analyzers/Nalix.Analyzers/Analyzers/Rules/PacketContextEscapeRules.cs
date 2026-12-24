@@ -328,7 +328,7 @@ internal static class PacketContextEscapeRules
         => SymbolMatching.HasAttributeExact(method, symbols.PacketOpcodeAttribute)
            && SymbolMatching.HasAttributeExact(method.ContainingType, symbols.ControllerAttribute);
 
-    private static bool IsMiddlewareInvoke(IMethodSymbol method, SymbolSet symbols)
+    internal static bool IsMiddlewareInvoke(IMethodSymbol method, SymbolSet symbols)
     {
         if (symbols.PacketMiddlewareType is null || (method.Name != "InvokeAsync" && method.ExplicitInterfaceImplementations.IsEmpty))
         {
