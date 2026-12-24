@@ -2,7 +2,9 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Buffers;
 using System.Runtime.InteropServices;
+using System.Text.Unicode;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Serialization;
 using Nalix.Codec.Extensions;
@@ -55,19 +57,48 @@ internal sealed class StringFormatter : IFormatter<string>
             return;
         }
 
+        // Encode straight into the free space, so that a string that fits is walked only once. A char is at least one
+        // byte, so a string with more chars than there are free bytes cannot fit and is not tried. Utf8.FromUtf16 rather
+        // than Encoding.TryGetBytes: the latter allocates when the destination is too small.
+        Span<byte> freeBuffer = writer.FreeBuffer;
+        if (freeBuffer.Length - sizeof(int) >= value.Length)
+        {
+            Span<byte> payload = freeBuffer[sizeof(int)..];
+            bool fits = Utf8.FromUtf16(value, payload, out int charsRead, out int encoded) == OperationStatus.Done;
+
+            // Only what did not fit is left to count.
+            int total = fits ? encoded : encoded + s_utf8.GetByteCount(value.AsSpan(charsRead));
+            if (total > SerializationStaticOptions.Instance.MaxStringLength)
+            {
+                // Not counted as written yet, so the writer would not scrub it before its array goes back to the pool.
+                payload[..encoded].Clear();
+                THROW_TOO_LONG(total);
+            }
+
+            // Counted as written from here on: growing the writer keeps these bytes, and it scrubs them.
+            MemoryMarshal.Write(freeBuffer, in total);
+            writer.Advance(sizeof(int) + encoded);
+
+            if (!fits)
+            {
+                writer.Expand(total - encoded);
+                writer.Advance(s_utf8.GetBytes(value.AsSpan(charsRead), writer.FreeBuffer));
+            }
+
+            return;
+        }
+
         // Calculate exact UTF-8 byte count to avoid over-reserving on fixed-size buffers
         int byteCount = s_utf8.GetByteCount(value);
-
-        int limit = SerializationStaticOptions.Instance.MaxStringLength;
-        if (byteCount > limit)
+        if (byteCount > SerializationStaticOptions.Instance.MaxStringLength)
         {
-            throw new SerializationFailureException($"String encoded size {byteCount} exceeds the allowed limit of {limit} (Config: Serialization.MaxStringLength)");
+            THROW_TOO_LONG(byteCount);
         }
 
         // Expand the writer buffer to accommodate the length prefix (4 bytes) + exact bytes
         writer.Expand(sizeof(int) + byteCount);
 
-        Span<byte> freeBuffer = writer.FreeBuffer;
+        freeBuffer = writer.FreeBuffer;
 
         // Encode directly into the free buffer starting at offset 4
         int bytesWritten = s_utf8.GetBytes(value.AsSpan(), freeBuffer[sizeof(int)..]);
@@ -78,6 +109,10 @@ internal sealed class StringFormatter : IFormatter<string>
         // Advance by the length prefix (4 bytes) + the actual written bytes
         writer.Advance(sizeof(int) + bytesWritten);
     }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void THROW_TOO_LONG(int byteCount) => throw new SerializationFailureException(
+        $"String encoded size {byteCount} exceeds the allowed limit of {SerializationStaticOptions.Instance.MaxStringLength} (Config: Serialization.MaxStringLength)");
 
     /// <summary>
     /// Deserializes a string value from the provided reader.
