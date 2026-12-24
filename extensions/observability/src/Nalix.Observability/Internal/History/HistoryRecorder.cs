@@ -51,6 +51,9 @@ internal sealed class HistoryRecorder : IDisposable
     /// <summary>Gets the recorder started by <c>UseObservability</c>, or <see langword="null"/> when history is off.</summary>
     public static HistoryRecorder? Current { get; private set; }
 
+    /// <summary>Gets the index of the day files, which queries build and use; sampling does not touch it.</summary>
+    public HistoryIndex Index { get; } = new();
+
     /// <summary>Gets the directory holding the day files.</summary>
     public string Directory { get; }
 
