@@ -372,7 +372,9 @@ public sealed class RuntimeObservationHandlersTests
                 RuntimeObservationHandlers.HandleAsync(CreateContext(request)).GetAsyncEnumerator();
 
             Assert.True(await enumerator.MoveNextAsync());
-            using RuntimeObservation first = enumerator.Current;
+            // The test is the only owner of the first chunk. ResetForPool releases its lease even while no pool
+            // manager is configured, where Dispose does nothing; with one, Dispose returns the packet and must run once.
+            RuntimeObservation first = enumerator.Current;
             first.ResetForPool();
             first.Dispose();
 
