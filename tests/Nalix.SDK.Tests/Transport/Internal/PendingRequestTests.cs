@@ -172,6 +172,30 @@ public sealed class PendingRequestTests
     }
 
     [Fact]
+    public async Task OnTimeout_WhenTheRequestIsSettledButNotYetReturned_LeavesItsOutcome()
+    {
+        using RaisableFakeSession session = new();
+        session.EnsureRegistry();
+        using BufferLease lease = BufferLease.CopyFrom(new Control().Serialize());
+        MethodInfo onTimeout = typeof(PendingRequest<Control>).GetMethod("OnTimeout", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        PendingRequest<Control> request = PendingRequest<Control>.Rent(session, static _ => true);
+        request.Subscribe();
+        long deadline = System.Environment.TickCount64 + 250;
+        ValueTask<Control> task = request.WaitAsync(200, CancellationToken.None); // long enough for the reply to win
+        request.OnMessageReceived(lease);
+        Assert.True(task.IsCompletedSuccessfully);
+
+        // The reply leaves the timer armed until Return, so its callback can run after the deadline.
+        Assert.True(SpinWait.SpinUntil(() => System.Environment.TickCount64 > deadline, TimeSpan.FromSeconds(5)));
+        _ = onTimeout.Invoke(request, null);
+
+        using Control reply = await task;
+        Assert.NotNull(reply);
+        request.Return(wasAwaited: true);
+    }
+
+    [Fact]
     public void Settle_ForAPreviousUseOfThePooledInstance_DoesNotSettleTheCurrentUse()
     {
         using RaisableFakeSession session = new();
