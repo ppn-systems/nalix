@@ -12,6 +12,13 @@ public static class Program
             return;
         }
 
+        if (args.Length is 1 or 2 && args[0] == "--websocket-receive")
+        {
+            int milliseconds = args.Length == 2 ? int.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 1000;
+            Connections.WebSocketReceiveProbe.RunAsync(milliseconds).GetAwaiter().GetResult();
+            return;
+        }
+
         BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
     }
 }
