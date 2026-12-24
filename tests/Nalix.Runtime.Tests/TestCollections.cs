@@ -16,6 +16,9 @@ public static class TestCollections
 
     /// <summary>Tests that compare measured handler times, which a starved thread pool would distort.</summary>
     public const string HandlerTiming = "HandlerTimingTests";
+
+    /// <summary>Tests that load every processor for seconds, which would disturb timed tests.</summary>
+    public const string DispatchLoad = "DispatchLoadTests";
 }
 
 [CollectionDefinition(TestCollections.ProcessWideServices, DisableParallelization = true)]
@@ -23,3 +26,6 @@ public sealed class ProcessWideServicesCollection;
 
 [CollectionDefinition(TestCollections.HandlerTiming, DisableParallelization = true)]
 public sealed class HandlerTimingCollection;
+
+[CollectionDefinition(TestCollections.DispatchLoad, DisableParallelization = true)]
+public sealed class DispatchLoadCollection;
