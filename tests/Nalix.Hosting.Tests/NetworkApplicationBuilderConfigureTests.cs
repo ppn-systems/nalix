@@ -157,20 +157,20 @@ public sealed class NetworkApplicationBuilderConfigureTests : IDisposable
     }
 
     /// <summary>
-    /// Loading Nalix.Hosting writes server.ini, and the file watcher re-binds every option from it about
-    /// 300 ms later. Waits for that reload so it cannot reset the options in the middle of a test.
+    /// Loading Nalix.Hosting may write server.ini, and the file watcher handles that write about 300 ms later.
+    /// Waits until it has, so it cannot run in the middle of a test.
     /// </summary>
     private static void WaitForStartupConfigReload()
     {
         RuntimeHelpers.RunModuleConstructor(typeof(NetworkApplication).Module.ModuleHandle);
 
         string path = ConfigurationManager.Instance.ConfigFilePath;
-        ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();
         DateTime deadline = DateTime.UtcNow + TestUtils.Timeout;
 
-        // The watcher reload comes well over 100 ms after the write; the initial load comes before it.
+        // LastReloadTime is also set when the manager is created, before the write. Only the watcher's reload comes
+        // well over 100 ms after it; the margin also covers file times that lag behind the clock.
         while (File.Exists(path)
-            && quota.LastInitializationTime < File.GetLastWriteTimeUtc(path) + TimeSpan.FromMilliseconds(100)
+            && ConfigurationManager.Instance.LastReloadTime < File.GetLastWriteTimeUtc(path) + TimeSpan.FromMilliseconds(100)
             && DateTime.UtcNow < deadline)
         {
             Thread.Sleep(10);

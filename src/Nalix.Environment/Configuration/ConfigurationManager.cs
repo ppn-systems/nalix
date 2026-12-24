@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics.Contracts;
@@ -29,6 +30,15 @@ namespace Nalix.Environment.Configuration;
 ///   and makes callers WAIT instead of silently returning <see langword="false"/>.
 /// - <see cref="FileSystemWatcher"/> changes are debounced (300 ms) to absorb the
 ///   multiple rapid events that most OS file-writers emit for a single logical write.
+/// </para>
+/// <para>
+/// Precedence: a value set in code on a container stays until the container is bound again.
+/// <see cref="ReloadAll"/> and <see cref="SetConfigFilePath"/> with auto-reload bind every container again.
+/// The file watcher binds only the containers whose own section differs from the content they were last bound
+/// from. Default values that any binding wrote into a section, also one that then failed, are not a difference;
+/// containers that share a section are compared the same way whatever order they bound in. So writing the default template (for
+/// example by <see cref="Flush"/> on a first start) keeps values set in code, while an edit of a section,
+/// including <see cref="UpdateValue{TClass}"/> followed by <see cref="Flush"/>, replaces them for that section.
 /// </para>
 /// </remarks>
 [DebuggerNonUserCode]
@@ -133,7 +143,8 @@ public sealed class ConfigurationManager : IDisposable
     }
 
     /// <summary>
-    /// Gets the last reload timestamp.
+    /// Gets the last reload timestamp. It also advances when the file watcher read the file and found no
+    /// container to bind again.
     /// </summary>
     public DateTime LastReloadTime { get; private set; } = DateTime.UtcNow;
 
@@ -269,7 +280,7 @@ public sealed class ConfigurationManager : IDisposable
                         }
 
                         // Perform reload of the current context state
-                        this.ReloadCurrentContextInternal();
+                        this.ReloadCurrentContextInternal(onlyChangedSections: false);
                         pathToWatch = normalizedPath;
                     }
                     catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
@@ -365,7 +376,7 @@ public sealed class ConfigurationManager : IDisposable
         {
             // An ExecutionAndPublication Lazy caches its factory's exception. Drop this entry so the next call
             // retries (for example after the file was fixed) instead of rethrowing the same failure forever.
-            _ = context.ContainerDict.TryRemove(new System.Collections.Generic.KeyValuePair<Type, Lazy<ConfigurationLoader>>(typeof(TClass), lazy));
+            _ = context.ContainerDict.TryRemove(new KeyValuePair<Type, Lazy<ConfigurationLoader>>(typeof(TClass), lazy));
             throw;
         }
     }
@@ -432,7 +443,15 @@ public sealed class ConfigurationManager : IDisposable
     /// cause the manual call to return <see langword="false"/> immediately.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public void ReloadAll()
+    public void ReloadAll() => this.RELOAD(onlyChangedSections: false);
+
+    /// <summary>
+    /// Reads the active file again and binds containers from it.
+    /// </summary>
+    /// <param name="onlyChangedSections">
+    /// <see langword="true"/> to bind only the containers whose section differs from what they were bound from.
+    /// </param>
+    private void RELOAD(bool onlyChangedSections)
     {
         if (_isDisposed)
         {
@@ -461,7 +480,7 @@ public sealed class ConfigurationManager : IDisposable
             _configLock.EnterWriteLock();
             try
             {
-                this.ReloadCurrentContextInternal();
+                this.ReloadCurrentContextInternal(onlyChangedSections);
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
@@ -777,7 +796,7 @@ public sealed class ConfigurationManager : IDisposable
                                 return;
                             }
 
-                            this.ReloadAll();
+                            this.RELOAD(onlyChangedSections: true);
                         }
                         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                         {
@@ -924,36 +943,60 @@ public sealed class ConfigurationManager : IDisposable
         });
     }
 
-    private void ReloadCurrentContextInternal()
+    private static void REPORT_PARTIAL_ERROR(ConfigurationLoader container, Exception exception)
+    {
+        if (Listener.IsEnabled(DiagnosticsEvents.Configuration.Reload))
+        {
+            DiagnosticsEvents.Write(DiagnosticsEvents.Configuration.Reload, new DiagnosticLog("ENV.ConfigurationManager:Internal", $"reload-partial-error type={container.GetType().Name}", exception));
+        }
+    }
+
+    private void ReloadCurrentContextInternal(bool onlyChangedSections)
     {
         ConfigurationContext context = _currentContext;
         int successCount = 0;
         int failureCount = 0;
 
+        // Choose every container first: binding one writes its missing keys back into the data, which would hide a
+        // removed key from the containers of the same section that are compared after it.
+        List<ConfigurationLoader> selected = [];
         foreach (Lazy<ConfigurationLoader> lazy in context.ContainerDict.Values)
         {
             if (lazy.IsValueCreated)
             {
                 try
                 {
-                    lazy.Value.Initialize(context.IniFile.Value);
-                    successCount++;
-
-                    if (_manuallyConfiguredTypes.ContainsKey(lazy.Value.GetType()) &&
-                        Listener.IsEnabled(DiagnosticsEvents.Configuration.ManualOverrideOverwritten))
+                    if (!onlyChangedSections || lazy.Value.IsSectionChanged(context.IniFile.Value))
                     {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Configuration.ManualOverrideOverwritten,
-                            new DiagnosticLog("ENV.ConfigurationManager:Internal", $"manual-override-overwritten type={lazy.Value.GetType().Name}"));
+                        selected.Add(lazy.Value);
                     }
                 }
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                 {
                     failureCount++;
-                    if (Listener.IsEnabled(DiagnosticsEvents.Configuration.Reload))
-                    {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Configuration.Reload, new DiagnosticLog("ENV.ConfigurationManager:Internal", $"reload-partial-error type={lazy.Value.GetType().Name}", ex));
-                    }
+                    REPORT_PARTIAL_ERROR(lazy.Value, ex);
                 }
+            }
+        }
+
+        foreach (ConfigurationLoader container in selected)
+        {
+            try
+            {
+                container.Initialize(context.IniFile.Value);
+                successCount++;
+
+                if (_manuallyConfiguredTypes.ContainsKey(container.GetType()) &&
+                    Listener.IsEnabled(DiagnosticsEvents.Configuration.ManualOverrideOverwritten))
+                {
+                    DiagnosticsEvents.Write(DiagnosticsEvents.Configuration.ManualOverrideOverwritten,
+                        new DiagnosticLog("ENV.ConfigurationManager:Internal", $"manual-override-overwritten type={container.GetType().Name}"));
+                }
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                failureCount++;
+                REPORT_PARTIAL_ERROR(container, ex);
             }
         }
 
