@@ -24,7 +24,7 @@ public abstract partial class Protocol
     /// </summary>
     public bool IsAccepting
     {
-        get => Interlocked.CompareExchange(ref _accepting, 0, 0) == 1;
+        get => Volatile.Read(ref _accepting) == 1;
         protected set => Interlocked.Exchange(ref _accepting, value ? 1 : 0);
     }
 
@@ -136,7 +136,7 @@ public abstract partial class Protocol
     /// <param name="connection">The connection where the error occurred.</param>
     /// <param name="exception">The exception that was thrown.</param>
     protected virtual void OnConnectionError(IConnection connection, Exception exception)
-        => _ = Interlocked.Increment(ref _totalErrors);
+        => this.CountError();
 
     /// <summary>
     /// Validates the incoming connection before accepting it.

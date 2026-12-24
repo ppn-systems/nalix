@@ -31,6 +31,12 @@ internal sealed class ConnectionBacking : IPoolStateTracked
 
     public SocketConnection? Socket;
 
+    /// <summary>
+    /// The protocol whose counters this connection feeds, set by the listener that wired it. <see langword="null"/>
+    /// for a connection without one, which counts nowhere.
+    /// </summary>
+    public Protocols.Protocol? Owner;
+
     // Sequence counters are pooled with the backing so a connection that is not pooled itself
     // (Connection / WebSocketConnection) owns no per-connection counter objects.
     public readonly SequenceCounter SendSequence = new();
@@ -97,6 +103,7 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     {
         long windowTicks = (long)(options.ErrorWindow.TotalSeconds * Clock.TicksPerSecond);
         int count = this.RecordError(nowTicks, windowTicks);
+        Owner?.CountError();
 
         return options.MaxErrorThreshold > 0 && count >= options.MaxErrorThreshold;
     }
@@ -209,6 +216,7 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     public void ResetForPool()
     {
         Socket = null;
+        Owner = null;
 
         SendSequence.Reset(0);
         ReceiveSequence.Reset(0);

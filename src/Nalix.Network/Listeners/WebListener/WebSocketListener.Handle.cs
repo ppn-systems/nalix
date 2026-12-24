@@ -583,6 +583,7 @@ public abstract partial class WebSocketListenerBase
                 return;
             }
 
+            connection.AttachProtocol(_protocol);
             connection.MessageProcessed += _protocol.PostProcessMessage;
             connection.MessageProcessing += _protocol.FrameProcessor.ProcessFrame;
 

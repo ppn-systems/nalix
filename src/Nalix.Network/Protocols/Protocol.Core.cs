@@ -61,12 +61,14 @@ public abstract partial class Protocol : IProtocol
         {
             /*
              * [Post-Processing Lifecycle]
-             * 1. Invoke the derived protocol's post-processing hook.
-             * 2. Increment global message metrics.
+             * The transports raise this after a message was SENT, once per message.
+             * 1. Count the sent message (TotalMessagesSent), before the hook so one that throws does not lose it.
+             *    Received messages are counted where they are handed to the frame processor, not here.
+             * 2. Invoke the derived protocol's post-processing hook.
              * 3. Handle connection teardown if KeepConnectionOpen is false.
              */
+            _totalMessagesSent.Increment();
             this.OnPostProcess(args);
-            _ = Interlocked.Increment(ref _totalMessages);
 
             if (!this.KeepConnectionOpen)
             {
@@ -89,7 +91,7 @@ public abstract partial class Protocol : IProtocol
     {
         if (args.Connection == null)
         {
-            _ = Interlocked.Increment(ref _totalErrors);
+            this.CountError();
             return;
         }
 

@@ -28,6 +28,10 @@ internal static class ConnectionEventDispatch
     /// Raises <see cref="IConnection.MessageProcessing"/> and returns <paramref name="args"/>. A <see langword="null"/>
     /// <paramref name="backing"/> (closed connection) raises nothing.
     /// </summary>
+    /// <remarks>
+    /// Every transport hands a complete message to the frame processor through here, so this is where the protocol's
+    /// received messages, and the exceptions that leave the processor, are counted.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void RaiseMessageProcessing(ConnectionBacking? backing, object? sender, IConnectionEventArgs? args)
     {
@@ -38,7 +42,22 @@ internal static class ConnectionEventDispatch
 
         try
         {
-            backing?.MessageProcessing?.Invoke(sender, args);
+            if (backing?.MessageProcessing is { } processing)
+            {
+                // Read before the handler runs: it may close the connection, and the backing then serves another one.
+                Protocols.Protocol? owner = backing.Owner;
+                owner?.CountReceivedMessage();
+
+                try
+                {
+                    processing(sender, args);
+                }
+                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                {
+                    owner?.CountError();
+                    throw;
+                }
+            }
         }
         finally
         {

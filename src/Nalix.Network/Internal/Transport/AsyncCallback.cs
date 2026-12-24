@@ -13,6 +13,7 @@ using Nalix.Abstractions.Networking;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Time;
 using Nalix.Framework.Memory.Objects;
+using Nalix.Network.Internal.Metrics;
 using Nalix.Network.Internal.Pooling;
 using Nalix.Network.Options;
 
@@ -90,7 +91,7 @@ internal static class AsyncCallback
     /// </summary>
     private static int s_pendingProcess;
     private static int s_pendingPost;
-    private static long s_totalInvoked;
+    private static readonly StripedCounter s_totalInvoked = new();
     private static long s_droppedCallbacks;
 
     // Metrics
@@ -216,7 +217,7 @@ internal static class AsyncCallback
             LOG_THROTTLED_WARN_SAFE(ref s_highBackpressureTicks, ref s_highBackpressureSuppressed, "async.high_backpressure");
         }
 
-        _ = Interlocked.Increment(ref s_totalInvoked);
+        s_totalInvoked.Increment();
 
         Action<object> invoker = lane == CallbackLane.Process ? s_invokeProcess : s_invokePost;
         return QUEUE(invoker, callback, sender, args, endpoint, isHigh: false, releasePendingPacketOnCompletion, lane);
@@ -237,7 +238,7 @@ internal static class AsyncCallback
             return false;
         }
 
-        _ = Interlocked.Increment(ref s_totalInvoked);
+        s_totalInvoked.Increment();
 
         return QUEUE(s_invokeHigh, callback, sender, args, reservedEndpoint: null, isHigh: true, releasePendingPacketOnCompletion: false, CallbackLane.Process);
     }
@@ -318,7 +319,7 @@ internal static class AsyncCallback
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void InvokeInline(EventHandler<IConnectionEventArgs> callback, object? sender, IConnectionEventArgs args)
     {
-        _ = Interlocked.Increment(ref s_totalInvoked);
+        s_totalInvoked.Increment();
 
         try
         {
@@ -336,7 +337,7 @@ internal static class AsyncCallback
             Volatile.Read(ref s_pendingProcess),
             Volatile.Read(ref s_pendingPost),
             Volatile.Read(ref s_droppedCallbacks),
-            Volatile.Read(ref s_totalInvoked),
+            s_totalInvoked.Sum(),
             Volatile.Read(ref s_slowCallbacks),
             Volatile.Read(ref s_fairnessCollisions),
             Volatile.Read(ref s_fairnessEvictions));
@@ -345,7 +346,7 @@ internal static class AsyncCallback
     internal static void ResetStatistics()
     {
         _ = Interlocked.Exchange(ref s_droppedCallbacks, 0);
-        _ = Interlocked.Exchange(ref s_totalInvoked, 0);
+        s_totalInvoked.Reset();
         _ = Interlocked.Exchange(ref s_slowCallbacks, 0);
         _ = Interlocked.Exchange(ref s_fairnessCollisions, 0);
         _ = Interlocked.Exchange(ref s_fairnessEvictions, 0);
