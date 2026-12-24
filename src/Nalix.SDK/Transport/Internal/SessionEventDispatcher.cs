@@ -78,7 +78,7 @@ internal sealed class SessionEventDispatcher(TransportSession session)
 
         if (this.Target is { } dispatcher)
         {
-            this.PostRaise(dispatcher, handler, lease);
+            new PostedRaise(_session, handler).Post(dispatcher, lease);
         }
         else
         {
@@ -100,7 +100,7 @@ internal sealed class SessionEventDispatcher(TransportSession session)
 
         if (this.Target is { } dispatcher)
         {
-            this.PostHandlers(dispatcher, handler, lease, onError);
+            new PostedHandlers(this, handler, onError).Post(dispatcher, lease);
         }
         else
         {
@@ -114,41 +114,6 @@ internal sealed class SessionEventDispatcher(TransportSession session)
 
     private void Post<TEventArgs>(IThreadDispatcher dispatcher, EventHandler<TEventArgs> handler, TEventArgs args)
         => dispatcher.Post(() => handler.Invoke(_session, args));
-
-    private void PostRaise(IThreadDispatcher dispatcher, EventHandler<IBufferLease> handler, [Borrowed] IBufferLease lease)
-        => PostRetained(dispatcher, lease, () => handler.Invoke(_session, lease));
-
-    private void PostHandlers(IThreadDispatcher dispatcher, Func<ReadOnlyMemory<byte>, Task> handler, [Borrowed] IBufferLease lease, EventHandler<Exception>? onError)
-        => PostRetained(dispatcher, lease, () => this.InvokeEachHandler(handler, lease, onError));
-
-    /// <summary>Posts <paramref name="work"/> with a reference to <paramref name="lease"/> that is released once it has run.</summary>
-    private static void PostRetained(IThreadDispatcher dispatcher, [Borrowed] IBufferLease lease, Action work)
-    {
-        bool started = false;
-        lease.Retain();
-        try
-        {
-            dispatcher.Post(() =>
-            {
-                started = true;
-                try
-                {
-                    work();
-                }
-                finally
-                {
-                    lease.Dispose();
-                }
-            });
-        }
-        catch when (!started)
-        {
-            // The dispatcher refused the work item, so nothing will release the reference taken for it. An exception
-            // from work that did run (a dispatcher that runs it inside Post) has released it already.
-            lease.Dispose();
-            throw;
-        }
-    }
 
     private void InvokeEachHandler(Func<ReadOnlyMemory<byte>, Task> handler, [Borrowed] IBufferLease lease, EventHandler<Exception>? onError)
     {
@@ -190,5 +155,60 @@ internal sealed class SessionEventDispatcher(TransportSession session)
                 }
             }, (this, lease, onError), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
+    }
+
+    /// <summary>
+    /// A message posted to the dispatcher: holds a reference to its lease until it has run. It is the only object
+    /// a posted message needs besides the delegate, which closures would make two of each.
+    /// </summary>
+    private abstract class PostedMessage
+    {
+        // Null once the work has started (or was refused), so the reference is released exactly once.
+        private IBufferLease? _lease;
+
+        internal void Post(IThreadDispatcher dispatcher, [Borrowed] IBufferLease lease)
+        {
+            lease.Retain();
+            _lease = lease;
+            try
+            {
+                dispatcher.Post(this.Run);
+            }
+            catch when (_lease is { } refused)
+            {
+                // The dispatcher refused the work item, so nothing will release the reference taken for it. An
+                // exception from work that did run (a dispatcher that runs it inside Post) has released it already.
+                _lease = null;
+                refused.Dispose();
+                throw;
+            }
+        }
+
+        protected abstract void Invoke([Borrowed] IBufferLease lease);
+
+        private void Run()
+        {
+            IBufferLease lease = _lease!;
+            _lease = null;
+            try
+            {
+                this.Invoke(lease);
+            }
+            finally
+            {
+                lease.Dispose();
+            }
+        }
+    }
+
+    private sealed class PostedRaise(TransportSession session, EventHandler<IBufferLease> handler) : PostedMessage
+    {
+        protected override void Invoke([Borrowed] IBufferLease lease) => handler.Invoke(session, lease);
+    }
+
+    private sealed class PostedHandlers(SessionEventDispatcher owner, Func<ReadOnlyMemory<byte>, Task> handler, EventHandler<Exception>? onError)
+        : PostedMessage
+    {
+        protected override void Invoke([Borrowed] IBufferLease lease) => owner.InvokeEachHandler(handler, lease, onError);
     }
 }

@@ -136,8 +136,26 @@ internal static class TableBenchmarks
                 BufferLease frame = Reply(1);
                 return () => events.RunAsyncHandlers(three, frame, null);
             });
+
+            Posted("posted frame, OnMessageReceived", threads, (events, frame) => events.RaiseWithLease(received, frame));
+            Posted("posted frame, OnMessageAsync x1", threads, (events, frame) => events.RunAsyncHandlers(completed, frame, null));
         }
     }
+
+    /// <summary>The same with a dispatcher, which runs the work after the call that posted it, as a game loop does.</summary>
+    private static void Posted(string name, int threads, Action<SessionEventDispatcher, BufferLease> raise)
+        => Measure.Row(name, threads, _ =>
+        {
+            KeepingDispatcher dispatcher = new();
+            TcpSession session = new(new TransportOptions { Dispatcher = dispatcher });
+            SessionEventDispatcher events = new(session);
+            BufferLease frame = Reply(1);
+            return () =>
+            {
+                raise(events, frame);
+                dispatcher.Run();
+            };
+        });
 
     private static List<PendingRequest<Control>> Fill(TransportSession session, int count, bool numbered = true)
     {
@@ -158,5 +176,14 @@ internal static class TableBenchmarks
         byte[] frame = packet.Serialize();
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan((int)PacketHeaderOffset.SequenceId), sequence);
         return BufferLease.CopyFrom(frame);
+    }
+
+    private sealed class KeepingDispatcher : IThreadDispatcher
+    {
+        private Action? _work;
+
+        public void Post(Action action) => _work = action;
+
+        public void Run() => _work!();
     }
 }
