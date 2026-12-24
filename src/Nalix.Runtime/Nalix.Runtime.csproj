@@ -35,6 +35,10 @@ It serves as the foundation for building complex message-processing workflows, o
 	<Import Project="..\Package.Build.props" />
 
 	<ItemGroup>
+		<Compile Include="..\Shared\StripedCounter.cs" Link="Shared\StripedCounter.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<ProjectReference Include="..\Nalix.Codec\Nalix.Codec.csproj" />
 		<ProjectReference Include="..\Nalix.Framework\Nalix.Framework.csproj" />
 		<ProjectReference Include="..\Nalix.Abstractions\Nalix.Abstractions.csproj" />

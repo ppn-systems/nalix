@@ -10,6 +10,7 @@ using Nalix.Environment.Configuration;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
+using Nalix.Runtime.Internal.Statistics;
 using Nalix.Runtime.Middleware;
 using Nalix.Runtime.Options;
 
@@ -76,6 +77,16 @@ public sealed partial class PacketDispatchOptions<TPacket> : IPacketHandlerBuild
     /// Gets the metrics for each individual middleware instance in the pipeline.
     /// </summary>
     public ReadOnlySpan<PerMiddlewareMetrics> MiddlewareMetrics => _pipeline.MiddlewareMetrics;
+
+    /// <summary>Gets or sets the clock of the recent window of the reported percentiles.</summary>
+    internal TimeProvider StatisticsClock
+    {
+        get => _pipeline.Statistics.Clock;
+        set => _pipeline.Statistics.Clock = value;
+    }
+
+    /// <summary>Collects the per-handler figures of a report.</summary>
+    internal DispatchStatisticsReport CaptureStatistics() => _pipeline.Statistics.Capture();
 
     internal int RegisteredHandlerCount => Volatile.Read(ref _handlerCount);
 

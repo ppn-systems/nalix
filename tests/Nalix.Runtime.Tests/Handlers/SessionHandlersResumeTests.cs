@@ -36,6 +36,7 @@ using Xunit;
 namespace Nalix.Runtime.Tests.Handlers;
 
 [SuppressMessage("Reliability", "CA2007:Consider calling ConfigureAwait on the awaited task", Justification = "xUnit tests intentionally follow the test synchronization context.")]
+[Collection(TestCollections.ProcessWideServices)]
 public sealed class SessionHandlersResumeTests : IDisposable
 {
     private const uint SavedSendSequence = 7;

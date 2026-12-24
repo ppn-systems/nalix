@@ -11,6 +11,7 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Framework.Memory.Objects;
+using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.RateLimiting;
 
 namespace Nalix.Runtime.Middleware.Standard;
@@ -98,6 +99,8 @@ public sealed class TimeoutMiddleware : IPacketMiddleware<IPacket>
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested && !outer.IsCancellationRequested)
         {
+            (context as PacketContext<IPacket>)?.Statistics?.RecordTimeout();
+
             if (!DirectiveGuard.TryAcquire(context.Connection,
                 state => state.InboundDirectiveTimeoutLastSentAtMs,
                 (state, val) => state.InboundDirectiveTimeoutLastSentAtMs = val))

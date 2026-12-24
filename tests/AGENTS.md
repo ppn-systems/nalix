@@ -106,6 +106,7 @@ mutates or depends on them must:
    is declared there as a `const string` plus a `[CollectionDefinition]` (`DisableParallelization = true` when
    it needs exclusive use of the process). Never use string literals in `[Collection]`.
 2. Restore what it changed in a `finally`/`Dispose`, even when the assertion fails.
+3. A class that builds a host clears the registrations (`TestInstances.Clear()`) in its `Dispose`/`DisposeAsync`.
 
 A test that passes alone but fails in the full run has leaked state; fix the leak, do not retry or skip it.
 

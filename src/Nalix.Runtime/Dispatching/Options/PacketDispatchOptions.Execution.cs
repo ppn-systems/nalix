@@ -80,6 +80,7 @@ public sealed partial class PacketDispatchOptions<TPacket>
             // Cold path: denied — count it toward the connection's error budget so a peer that keeps
             // sending unauthorized opcodes is disconnected at MaxErrorThreshold, then send the directive.
             context.Connection.IncrementErrorCount();
+            context.Statistics?.RecordDenial();
             return SendDenyControlAsync(this, descriptor, context, denyReason);
         }
 
@@ -89,7 +90,18 @@ public sealed partial class PacketDispatchOptions<TPacket>
         context.CancellationToken = ct;
 
         // Handler execution — try sync fast-path.
-        ValueTask<object?> handlerResult = descriptor.ExecuteAsync(context);
+        ValueTask<object?> handlerResult;
+        try
+        {
+            handlerResult = descriptor.ExecuteAsync(context);
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            // A synchronous throw never reaches HandleDispatchExceptionAsync, so it is counted here. A faulted
+            // task does reach it and is counted there.
+            RecordSynchronousFailure(context, ex, ct);
+            throw;
+        }
 
         if (handlerResult.IsCompletedSuccessfully)
         {
@@ -106,6 +118,16 @@ public sealed partial class PacketDispatchOptions<TPacket>
 
         // Handler didn't complete synchronously — async slow-path.
         return AwaitHandlerAndRespondAsync(this, descriptor, context, handlerResult, ct);
+    }
+
+    private static void RecordSynchronousFailure(PacketContext<TPacket> context, Exception exception, CancellationToken ct)
+    {
+        bool cancelled = exception is OperationCanceledException && ct.IsCancellationRequested;
+        bool teardown = context.Connection.IsDisposed && IsConnectionTeardownException(exception);
+        if (!cancelled && !teardown)
+        {
+            context.Statistics?.RecordError();
+        }
     }
 
     #region Terminal Handler Async Slow-Paths
@@ -134,7 +156,8 @@ public sealed partial class PacketDispatchOptions<TPacket>
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            await owner.HandleDispatchExceptionAsync(descriptor, context, ex)
+            // The handler did not run: a failed denial reply is not a handler error.
+            await owner.HandleDispatchExceptionAsync(descriptor, context, ex, countAsHandlerError: false)
                        .ConfigureAwait(false);
         }
     }
@@ -484,7 +507,7 @@ public sealed partial class PacketDispatchOptions<TPacket>
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private async ValueTask HandleDispatchExceptionAsync(
         PacketHandler<TPacket> descriptor,
-        PacketContext<TPacket> context, Exception exception)
+        PacketContext<TPacket> context, Exception exception, bool countAsHandlerError = true)
     {
         // Connection teardown is expected during shutdown or remote disconnect, so do not
         // spam logs or send protocol failures for those paths. A cancelled dispatch token never
@@ -525,6 +548,11 @@ public sealed partial class PacketDispatchOptions<TPacket>
         if (teardownException)
         {
             return;
+        }
+
+        if (countAsHandlerError)
+        {
+            context.Statistics?.RecordError();
         }
 
         // Custom error hooks run before the control reply so an application can record

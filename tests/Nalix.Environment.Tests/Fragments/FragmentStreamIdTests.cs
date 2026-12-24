@@ -6,6 +6,7 @@ using Nalix.Environment.Fragments;
 
 namespace Nalix.Environment.Tests.Fragments;
 
+[Collection(Datagrams.FragmentStreamIdCollection.Name)]
 public sealed class FragmentStreamIdTests
 {
     private static readonly Lock s_gate = new();

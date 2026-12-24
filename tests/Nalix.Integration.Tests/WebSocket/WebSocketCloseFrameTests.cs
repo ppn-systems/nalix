@@ -45,6 +45,7 @@ public sealed class WebSocketCloseFrameTests : IDisposable
     {
         _configSnapshot.Dispose();
         try { File.Delete(_certificatePath); } catch (IOException) { }
+        TestInstances.Clear();
     }
 
     [Fact]
