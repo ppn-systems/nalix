@@ -1,12 +1,15 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 using Nalix.Analyzers.Analyzers.Internal;
 using Nalix.Analyzers.Diagnostics;
 
@@ -48,7 +51,8 @@ internal static class SubscriptionRules
         OperationAnalysisContext context,
         IInvocationOperation invocation,
         SymbolSet symbols,
-        PolicySymbols policy)
+        PolicySymbols policy,
+        ConcurrentDictionary<(SyntaxTree, TextSpan), bool> reported)
     {
         if (!IsSubscriptionMethod(invocation.TargetMethod, policy))
         {
@@ -73,7 +77,7 @@ internal static class SubscriptionRules
 
             if (body is not null)
             {
-                ReportBlockingWaits(context, body, invocation.TargetMethod.Name, symbols, policy);
+                ReportBlockingWaits(context, body, symbols, policy, reported);
             }
         }
     }
@@ -86,11 +90,19 @@ internal static class SubscriptionRules
                    || SymbolEqualityComparer.Default.Equals(container, policy.SubscriptionExtensions));
     }
 
-    /// <summary>Returns the body of a method or local function that is passed as a method group.</summary>
+    /// <summary>
+    /// Returns the body of a method or local function that is passed as a method group and declared in the same file
+    /// as the subscription. Another file would need its own semantic model.
+    /// </summary>
     private static IOperation? FindBody(OperationAnalysisContext context, IMethodSymbol method)
     {
         // An override can replace the body of a virtual method, so its code does not certainly run.
         if ((method.IsVirtual || method.IsAbstract || (method.IsOverride && !method.IsSealed)) && !method.ContainingType.IsSealed)
+        {
+            return null;
+        }
+
+        if (context.Operation.SemanticModel is not { } model)
         {
             return null;
         }
@@ -100,22 +112,12 @@ internal static class SubscriptionRules
 
         foreach (SyntaxReference reference in definition.DeclaringSyntaxReferences)
         {
-            SyntaxNode syntax = reference.GetSyntax(context.CancellationToken);
-            if (!context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
+            if (reference.SyntaxTree != model.SyntaxTree)
             {
                 continue;
             }
 
-            SemanticModel? model = context.Operation.SemanticModel;
-            if (model is null || model.SyntaxTree != syntax.SyntaxTree)
-            {
-                // The method can be declared in another file, which the operation's own model cannot read.
-#pragma warning disable RS1030
-                model = context.Compilation.GetSemanticModel(syntax.SyntaxTree);
-#pragma warning restore RS1030
-            }
-
-            switch (model.GetOperation(syntax, context.CancellationToken))
+            switch (model.GetOperation(reference.GetSyntax(context.CancellationToken), context.CancellationToken))
             {
                 case IMethodBodyOperation methodBody:
                     return methodBody;
@@ -131,33 +133,96 @@ internal static class SubscriptionRules
 
     private static void ReportBlockingWaits(
         OperationAnalysisContext context,
-        IOperation operation,
-        string subscription,
+        IOperation body,
         SymbolSet symbols,
-        PolicySymbols policy)
+        PolicySymbols policy,
+        ConcurrentDictionary<(SyntaxTree, TextSpan), bool> reported)
     {
-        foreach (IOperation child in operation.ChildOperations)
+        List<(IOperation Wait, IOperation Task)> waits = [];
+        Dictionary<ILocalSymbol, int> statusReads = new(SymbolEqualityComparer.Default);
+        int firstAwaitEnd = int.MaxValue;
+
+        // An explicit stack: a long chain of operators nests one level per term and would overflow the call stack.
+        Stack<IOperation> pending = new();
+        pending.Push(body);
+
+        while (pending.Count > 0)
         {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            IOperation operation = pending.Pop();
+
             // A nested lambda or local function may run elsewhere (Task.Run), and nameof runs nothing.
-            if (child is IAnonymousFunctionOperation or ILocalFunctionOperation or INameOfOperation)
+            if (operation is IAnonymousFunctionOperation or ILocalFunctionOperation or INameOfOperation)
             {
                 continue;
             }
 
-            if (GetBlockedTask(child, policy) is { } task
-                && GetPeerWait(task, symbols, policy, context.CancellationToken) is { } blocked)
+            if (IsAwait(operation) && operation.Syntax.Span.End < firstAwaitEnd)
             {
-                DiagnosticReporter.Report(
-                    context,
-                    DiagnosticDescriptors.BlockingRequestInSubscription,
-                    child.Syntax,
-                    subscription,
-                    blocked.Name);
+                firstAwaitEnd = operation.Syntax.Span.End;
             }
 
-            ReportBlockingWaits(context, child, subscription, symbols, policy);
+            if (GetStatusReadLocal(operation, policy) is { } local
+                && (!statusReads.TryGetValue(local, out int position) || operation.Syntax.SpanStart < position))
+            {
+                statusReads[local] = operation.Syntax.SpanStart;
+            }
+
+            if (GetBlockedTask(operation, policy) is { } task)
+            {
+                waits.Add((operation, task));
+            }
+
+            foreach (IOperation child in operation.ChildOperations)
+            {
+                pending.Push(child);
+            }
+        }
+
+        waits.Sort(static (x, y) => x.Wait.Syntax.SpanStart.CompareTo(y.Wait.Syntax.SpanStart));
+        HashSet<ILocalSymbol> blockedLocals = new(SymbolEqualityComparer.Default);
+
+        foreach ((IOperation wait, IOperation task) in waits)
+        {
+            int start = wait.Syntax.SpanStart;
+
+            // After an await the handler has normally left the receive loop, and the task may be complete.
+            if (firstAwaitEnd <= start || GetPeerWait(task, symbols, policy, context.CancellationToken) is not { } blocked)
+            {
+                continue;
+            }
+
+            if (UnwrapTask(task, policy) is ILocalReferenceOperation reference
+                && ((statusReads.TryGetValue(reference.Local, out int read) && read < start) || !blockedLocals.Add(reference.Local)))
+            {
+                continue;
+            }
+
+            // A handler that several subscriptions use is read once for each of them.
+            if (reported.TryAdd((wait.Syntax.SyntaxTree, wait.Syntax.Span), true))
+            {
+                DiagnosticReporter.Report(context, DiagnosticDescriptors.BlockingRequestInSubscription, wait.Syntax, blocked.Name);
+            }
         }
     }
+
+    private static bool IsAwait(IOperation operation)
+        => operation is IAwaitOperation
+            or IForEachLoopOperation { IsAsynchronous: true }
+            or IUsingOperation { IsAsynchronous: true }
+            or IUsingDeclarationOperation { IsAsynchronous: true };
+
+    /// <summary>Returns the local task whose completion state <paramref name="operation"/> reads.</summary>
+    private static ILocalSymbol? GetStatusReadLocal(IOperation operation, PolicySymbols policy)
+        => operation is IPropertyReferenceOperation
+        {
+            Property.Name: "IsCompleted" or "IsCompletedSuccessfully" or "IsFaulted" or "IsCanceled" or "Status",
+            Instance: { } instance
+        } property
+            && IsTaskType(property.Property.ContainingType, policy)
+            && UnwrapTask(instance, policy) is ILocalReferenceOperation reference
+                ? reference.Local
+                : null;
 
     /// <summary>Returns what <c>.Result</c>, <c>.Wait(...)</c> or <c>.GetAwaiter().GetResult()</c> blocks on.</summary>
     private static IOperation? GetBlockedTask(IOperation operation, PolicySymbols policy)
@@ -232,7 +297,10 @@ internal static class SubscriptionRules
 
         if (container.TypeKind == TypeKind.Interface)
         {
-            return SymbolMatching.HasAttributeExact(container.OriginalDefinition, symbols.RpcServiceAttribute) ? method : null;
+            return SymbolMatching.HasAttributeExact(container.OriginalDefinition, symbols.RpcServiceAttribute)
+                   && HasResponse(method.ReturnType, symbols, policy)
+                ? method
+                : null;
         }
 
         foreach ((INamedTypeSymbol type, string name) in policy.PeerWaits)
@@ -244,6 +312,18 @@ internal static class SubscriptionRules
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The generated RPC client only sends for <c>Task</c> and <c>ValueTask</c>; it waits for a response when there is
+    /// a result type.
+    /// </summary>
+    private static bool HasResponse(ITypeSymbol returnType, SymbolSet symbols, PolicySymbols policy)
+    {
+        ITypeSymbol definition = returnType.OriginalDefinition;
+        return SymbolEqualityComparer.Default.Equals(definition, policy.GenericTaskType)
+               || SymbolEqualityComparer.Default.Equals(definition, policy.GenericValueTaskType)
+               || SymbolEqualityComparer.Default.Equals(definition, symbols.RpcCallType);
     }
 
     private static IOperation? GetSingleValue(ILocalReferenceOperation reference, CancellationToken cancellationToken)

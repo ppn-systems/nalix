@@ -67,6 +67,10 @@ public interface IRpc
     ValueTask NotifyAsync(Ping request);
 
     RpcCall<Ping> CallAsync(Ping request);
+
+    ValueTask<Ping> FetchAsync(Ping request);
+
+    Task PublishAsync(Ping request);
 }
 
 public interface IPlain
@@ -92,6 +96,21 @@ public static class Usage
 """;
 
     private static string InCallback(string statement) => InMethod($$"""client.On<Ping>(p => { {{statement}} });""");
+
+    private static string InAsyncCallback(string statements) => InMethod(
+        $$"""client.On<Ping>(async p => { {{statements.Replace("BLOCK", Blocking, StringComparison.Ordinal)}} });""",
+        """
+    private static async IAsyncEnumerable<int> Stream()
+    {
+        await Task.Yield();
+        yield return 0;
+    }
+
+    private sealed class Resource : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => default;
+    }
+""");
 
     // ─── Blocking forms ──────────────────────────────────────────────────────
 
@@ -141,13 +160,13 @@ public static class Usage
     [InlineData("client.AwaitPacketAsync<Ping>(x => true, 100).AsTask()", "AwaitPacketAsync")]
     [InlineData("client.AwaitControlAsync(x => true, 100).AsTask()", "AwaitControlAsync")]
     [InlineData("rpc.QueryAsync(ping)", "QueryAsync")]
-    [InlineData("rpc.NotifyAsync(ping).AsTask()", "NotifyAsync")]
-    public async Task Analyze_PeerWaitInCallback_NamesSubscriptionAndBlockedMethod(string call, string method)
+    [InlineData("rpc.FetchAsync(ping).AsTask()", "FetchAsync")]
+    public async Task Analyze_PeerWaitInCallback_NamesBlockedMethod(string call, string method)
     {
         Diagnostic diagnostic = Assert.Single(await AnalyzeAsync(InCallback($"{call}.Wait();")));
 
         Assert.Equal(
-            $"The 'On' callback blocks on '{method}', so the response cannot be read while it blocks; " +
+            $"The subscription callback blocks on '{method}', so the response cannot be read while it blocks; " +
             "use the asynchronous handler overload (On<T>(async p => ...)) and await",
             diagnostic.GetMessage(CultureInfo.InvariantCulture));
     }
@@ -172,7 +191,6 @@ public static class Usage
     [InlineData("TransportSessionSubscriptions.On<Ping>(client, p => { _ = BLOCK; });")]
     [InlineData("client.On<Ping>(delegate (Ping p) { _ = BLOCK; });")]
     [InlineData("client.On<Ping>(new Action<Ping>(p => { _ = BLOCK; }));")]
-    [InlineData("client.On<Ping>(async p => { await Task.Yield(); _ = BLOCK; });")]
     [InlineData("client.On<Ping>(p => { _ = BLOCK; return Task.CompletedTask; });")]
     public async Task Analyze_SubscriptionHandlerBlocks_ReportsNalix122(string statement)
         => Assert.Equal([Blocking], await ReportedAsync(InMethod(statement.Replace("BLOCK", Blocking, StringComparison.Ordinal))));
@@ -180,7 +198,7 @@ public static class Usage
     [Theory]
     [InlineData("static void Handle(Ping p) { _ = s_client.RequestAsync<Ping>(p).Result; } client.On<Ping>(Handle);")]
     [InlineData("void Handle(Ping p) => _ = s_client.RequestAsync<Ping>(p).Result; client.On<Ping>(Handle);")]
-    [InlineData("async Task Handle(Ping p) { await Task.Yield(); _ = s_client.RequestAsync<Ping>(p).Result; } client.On<Ping>(Handle);")]
+    [InlineData("async Task Handle(Ping p) { _ = s_client.RequestAsync<Ping>(p).Result; await Task.Yield(); } client.On<Ping>(Handle);")]
     [InlineData("client.On<Ping>(OnPing);")]
     public async Task Analyze_MethodGroupOrLocalFunctionHandlerBlocks_ReportsNalix122(string body)
     {
@@ -197,7 +215,7 @@ public static class Usage
     }
 
     [Fact]
-    public async Task Analyze_MethodGroupDeclaredInAnotherFile_ReportsNalix122()
+    public async Task Analyze_MethodGroupDeclaredInAnotherFile_ReportsNoDiagnostic()
     {
         const string handlers = """
 using Nalix.SDK.Transport;
@@ -215,11 +233,11 @@ public sealed class Handlers
 
         string usage = InMethod("client.On<Ping>(new Handlers().OnPing);");
 
-        Assert.Equal(["_client.RequestAsync<Ping>(p).Result"], await ReportedAsync(usage, handlers));
+        Assert.Empty(await ReportedAsync(usage, handlers));
     }
 
     [Fact]
-    public async Task Analyze_PartialMethodHandlerImplementedInAnotherFile_ReportsNalix122()
+    public async Task Analyze_PartialMethodImplementedInAnotherFile_ReportsNoDiagnostic()
     {
         const string declaration = """
 namespace Demo;
@@ -245,18 +263,88 @@ public static partial class Handlers
 
         string usage = InMethod("client.On<Ping>(Handlers.OnPing);");
 
-        Assert.Equal(["s_client.RequestAsync<Ping>(p).Result"], await ReportedAsync(usage, declaration, implementation));
+        Assert.Empty(await ReportedAsync(usage, declaration, implementation));
     }
+
+    [Fact]
+    public async Task Analyze_PartialMethodImplementedInTheSameFile_ReportsNalix122()
+    {
+        const string handlers = """
+public static partial class Handlers
+{
+    private static ITransportSession s_client = null!;
+
+    public static partial void OnPing(Ping p);
+
+    public static partial void OnPing(Ping p) => _ = s_client.RequestAsync<Ping>(p).Result;
+}
+""";
+
+        Assert.Equal(["s_client.RequestAsync<Ping>(p).Result"], await ReportedAsync(InMethod("client.On<Ping>(Handlers.OnPing);") + handlers));
+    }
+
+    [Theory]
+    [InlineData("client.On<Ping>(Handle); client.OnExact<Ping>(Handle);")]
+    [InlineData("client.On<Ping>(Handle); client.On<Ping>(Handle);")]
+    [InlineData("client.On<Ping>(Handle); client.SubscribeTemp<Ping>(Handle);")]
+    public async Task Analyze_HandlerUsedByTwoSubscriptions_ReportsOnce(string subscriptions)
+    {
+        string body = "void Handle(Ping p) => _ = client.RequestAsync<Ping>(p).Result; " + subscriptions;
+
+        Assert.Single(await ReportedAsync(InMethod(body)));
+    }
+
+    [Fact]
+    public async Task Analyze_VeryDeepExpressionInHandler_ReportsNalix122()
+    {
+        string chain = string.Join(" + ", Enumerable.Repeat("p.ToString()", 20000));
+
+        Assert.Equal([Blocking], await ReportedAsync(InCallback($"_ = \"a\" + {chain}; _ = {Blocking};")));
+    }
+
+    // ─── After an await ──────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("await Task.Yield(); _ = BLOCK;")]
+    [InlineData("var a = client.RequestAsync<Ping>(p).AsTask(); var b = Task.Delay(1); await Task.WhenAll(a, b); _ = a.Result;")]
+    [InlineData("var t = client.RequestAsync<Ping>(p).AsTask(); await t; _ = t.Result;")]
+    [InlineData("await foreach (int i in Stream()) { } _ = BLOCK;")]
+    [InlineData("await using (new Resource()) { } _ = BLOCK;")]
+    [InlineData("await using Resource r = new(); _ = BLOCK;")]
+    public async Task Analyze_BlockingAfterAwait_ReportsNoDiagnostic(string statements)
+        => Assert.Empty(await ReportedAsync(InAsyncCallback(statements)));
+
+    [Theory]
+    [InlineData("_ = BLOCK; await Task.Yield();")]
+    [InlineData("await Task.FromResult(BLOCK);")]
+    [InlineData("_ = Task.Run(async () => await Task.Yield()); _ = BLOCK;")]
+    [InlineData("async Task Later() { await Task.Yield(); } _ = BLOCK; await Later();")]
+    [InlineData("await using (new Resource()) { _ = BLOCK; }")]
+    public async Task Analyze_BlockingBeforeAnyAwaitEnds_ReportsNalix122(string statements)
+        => Assert.Equal([Blocking], await ReportedAsync(InAsyncCallback(statements)));
 
     // ─── Locals ──────────────────────────────────────────────────────────────
 
     [Theory]
     [InlineData("Task<Ping> t = client.RequestAsync<Ping>(ping).AsTask(); _ = t.Result;")]
     [InlineData("ValueTask<Ping> t = client.RequestAsync<Ping>(ping); _ = t.AsTask().Result;")]
-    [InlineData("var t = rpc.QueryAsync(ping); t.Wait(); _ = t.Result.ToString();")]
-    [InlineData("Task<Ping> t = client.RequestAsync<Ping>(ping).AsTask(); if (t.IsCompleted) { _ = t.Result; }")]
+    [InlineData("var t = rpc.QueryAsync(ping); _ = t.Result; _ = t.IsCompleted;")]
+    [InlineData("var t = rpc.QueryAsync(ping); var u = rpc.QueryAsync(ping); if (u.IsCompleted) { _ = t.Result; }")]
     public async Task Analyze_LocalInitialisedOnceWithRequest_ReportsNalix122(string statements)
-        => Assert.NotEmpty(await ReportedAsync(InCallback(statements)));
+        => Assert.Single(await ReportedAsync(InCallback(statements)));
+
+    [Fact]
+    public async Task Analyze_LocalBlockedOnTwice_ReportsTheFirstWaitOnly()
+        => Assert.Equal(["t.Wait()"], await ReportedAsync(InCallback("var t = rpc.QueryAsync(ping); t.Wait(); _ = t.Result;")));
+
+    [Theory]
+    [InlineData("t.IsCompleted")]
+    [InlineData("t.IsCompletedSuccessfully")]
+    [InlineData("t.IsFaulted")]
+    [InlineData("t.IsCanceled")]
+    [InlineData("t.Status")]
+    public async Task Analyze_LocalWhoseStateWasRead_ReportsNoDiagnostic(string read)
+        => Assert.Empty(await ReportedAsync(InCallback($"var t = rpc.QueryAsync(ping); _ = {read}; _ = t.Result;")));
 
     [Fact]
     public async Task Analyze_LocalDeclaredOutsideTheCallback_ReportsNalix122()
@@ -302,6 +390,8 @@ public static partial class Handlers
     [InlineData("client.On<Ping>(p => { _ = plain.QueryAsync(p).Result; });")]
     [InlineData("client.On<Ping>(p => { Task.WhenAll(client.RequestAsync<Ping>(p).AsTask()).Wait(); });")]
     [InlineData("client.OnMessageReceived += (s, lease) => { _ = BLOCK; };")]
+    [InlineData("client.On<Ping>(p => { rpc.NotifyAsync(p).AsTask().Wait(); });")]
+    [InlineData("client.On<Ping>(p => { rpc.PublishAsync(p).Wait(); });")]
     public async Task Analyze_NoBlockingWaitInHandler_ReportsNoDiagnostic(string statement)
     {
         const string members = """
@@ -329,6 +419,26 @@ public class Handlers
 """;
 
         Assert.Empty(await ReportedAsync(InMethod("client.On<Ping>(new Handlers().OnPing);"), handlers));
+    }
+
+    [Fact]
+    public async Task Analyze_UnsealedOverrideHandler_ReportsNoDiagnostic()
+    {
+        const string handlers = """
+public abstract class Base
+{
+    public abstract void OnPing(Ping p);
+}
+
+public class Derived : Base
+{
+    private ITransportSession _client = null!;
+
+    public override void OnPing(Ping p) => _ = _client.RequestAsync<Ping>(p).Result;
+}
+""";
+
+        Assert.Empty(await ReportedAsync(InMethod("client.On<Ping>(new Derived().OnPing);") + handlers));
     }
 
     [Fact]

@@ -801,7 +801,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor BlockingRequestInSubscription = new(
         id: "NALIX122",
         title: "Subscription callback blocks on a request",
-        messageFormat: "The '{0}' callback blocks on '{1}', so the response cannot be read while it blocks; use the asynchronous handler overload (On<T>(async p => ...)) and await",
+        messageFormat: "The subscription callback blocks on '{0}', so the response cannot be read while it blocks; use the asynchronous handler overload (On<T>(async p => ...)) and await",
         category: "SDK",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
