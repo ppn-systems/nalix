@@ -81,6 +81,11 @@ public enum ProtocolOpCode : ushort
     #region Extensions
 
     /// <summary>
+    /// Identity access packet used to authenticate an external OIDC or OAuth device identity and grant a connection permission level.
+    /// </summary>
+    IDENTITY_ACCESS = 0x00F0,
+
+    /// <summary>
     /// Tunnel request packet.
     /// </summary>
     TUNNEL_REQUEST = 0x00F3,
