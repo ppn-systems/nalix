@@ -7,6 +7,7 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Sessions;
+using Nalix.Runtime.Internal.Sessions;
 
 namespace Nalix.Runtime.Sessions;
 
@@ -26,7 +27,7 @@ internal static class SessionSaving
         ValueTask save;
         try
         {
-            save = service.SaveSessionAsync(connection);
+            save = SessionLedger.SaveAsync(service, connection);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {

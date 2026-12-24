@@ -12,6 +12,8 @@ using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Tasks;
+using Nalix.Runtime.Extensions;
+using Nalix.Runtime.Internal;
 using Nalix.Runtime.Options;
 
 namespace Nalix.Runtime.Sessions;
@@ -73,7 +75,8 @@ public sealed class SessionService : ISessionService, IDisposable, IReportable
             return ValueTask.CompletedTask;
         }
 
-        if (!_policy.ShouldPersist(connection))
+        // A session a resume moved away belongs to the other connection now.
+        if ((connection.Attributes is not null && connection.GetRuntimeState().SessionOwner == SessionOwner.Moved) || !_policy.ShouldPersist(connection))
         {
             _ = Interlocked.Increment(ref _totalStoresRejectedByPolicy);
             return ValueTask.CompletedTask;

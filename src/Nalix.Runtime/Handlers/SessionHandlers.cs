@@ -65,7 +65,7 @@ public static partial class SessionHandlers
 
         SessionResume packet = context.Packet;
 
-        if (!packet.Validate(out string? reason))
+        if (!packet.Validate(out _))
         {
             await HandleFailureAsync(context, ProtocolReason.MALFORMED_PACKET).ConfigureAwait(false);
             return;
@@ -76,23 +76,57 @@ public static partial class SessionHandlers
             return;
         }
 
-        // SEC-33: Atomically consume the token only after SEC-16 proof validation succeeds.
-        // Two parallel valid requests with the same token: only one predicate-accepted remove wins.
-        // Invalid proofs must not remove the entry, otherwise an observer could burn a resume token.
-#pragma warning disable NALIX037 // One closure per session resume request, not per packet of an established session.
-        using SessionScope scope = await s_sessionService.ConsumeAsync(
-            packet.SessionToken,
-            session => SessionResumeProof.IsRequestValid(session.Snapshot, packet.SessionToken, packet.Proof)).ConfigureAwait(false);
-#pragma warning restore NALIX037
+        // What this process knows about the token: a connection that is still open or closing, or a save in flight.
+        SessionLedger.Entry? entry = SessionLedger.Find(packet.SessionToken);
+        (SessionScope consumed, int version, bool isFinal) = await ConsumeAsync(entry, packet.SessionToken, packet.Proof).ConfigureAwait(false);
+        using SessionScope scope = consumed;
         SessionEntry? session = scope.Value;
-        if (session == null)
+        if (session == null || (entry is not null && !entry.TryUse()))
         {
             await HandleFailureAsync(context, ProtocolReason.SESSION_EXPIRED).ConfigureAwait(false);
             return;
         }
 
-        // Token was already consumed atomically by ConsumeAsync — no separate RemoveAsync needed.
-        if (!secureSession.TryResume(session.Snapshot))
+        // ConsumeAsync removed the stored copy atomically; the ledger entry is retired once the session is restored.
+        ResumeOutcome outcome;
+        SessionScope closedScope = default;
+        try
+        {
+            if (isFinal)
+            {
+                // The consumed copy is the one saved as the original connection closed.
+                secureSession.ResumeClosed(session.Snapshot);
+                outcome = ResumeOutcome.Resumed;
+            }
+            else
+            {
+                outcome = secureSession.TryResume(session.Snapshot, s_sessionService, ref entry);
+            }
+
+            if (outcome == ResumeOutcome.Closing)
+            {
+                // The connection closed first: the copy saved as it closed replaces the older one consumed above.
+                _ = entry!.TryUse();
+                (closedScope, version, isFinal) = await ConsumeAsync(entry, packet.SessionToken, packet.Proof, used: true).ConfigureAwait(false);
+                session = isFinal ? closedScope.Value : null;
+                if (session is not null)
+                {
+                    secureSession.ResumeClosed(session.Snapshot);
+                    outcome = ResumeOutcome.Resumed;
+                }
+            }
+        }
+        finally
+        {
+            // The token is single-use whether the session was resumed or refused: nothing stays stored under it.
+            if (entry is not null)
+            {
+                await entry.RetireAsync(version).ConfigureAwait(false);
+            }
+        }
+
+        using SessionScope closedCopy = closedScope;
+        if (outcome != ResumeOutcome.Resumed || session is null)
         {
             await HandleFailureAsync(context, ProtocolReason.SESSION_EXPIRED).ConfigureAwait(false);
             return;
@@ -123,6 +157,65 @@ public static partial class SessionHandlers
         // The response proof is a MAC over the new token, so it must not be readable on the wire either.
         // The client already holds the restored session key and decrypts the response with it.
         await context.Sender.SendAsync(ack, forceEncrypt: true).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Consumes the stored session of a token once no save of it is in flight, if the proof matches it.
+    /// </summary>
+    /// <returns>
+    /// The consumed session, the number of the last save completed before it was read, and whether it was read after
+    /// the final save of its connection.
+    /// </returns>
+    private static async ValueTask<(SessionScope Scope, int Version, bool IsFinal)> ConsumeAsync(
+        SessionLedger.Entry? entry, ulong sessionToken, Bytes32 proof, bool used = false)
+    {
+        if (entry is not null && !used && entry.IsUsed)
+        {
+            return default;
+        }
+
+        bool idle = true;
+        bool reading = false;
+        bool isFinal = false;
+        if (entry is not null)
+        {
+            // A final save can start between the wait and the read; it is then waited for as well.
+            do
+            {
+                idle = await entry.WaitForSavesAsync().ConfigureAwait(false);
+                reading = entry.TryBeginRead(out isFinal);
+            }
+            while (idle && !reading);
+        }
+
+        int version = entry?.Version ?? 0;
+        SessionScope scope;
+        try
+        {
+            // SEC-33: Atomically consume the token only after SEC-16 proof validation succeeds.
+            // Two parallel valid requests with the same token: only one predicate-accepted remove wins.
+            // Invalid proofs must not remove the entry, otherwise an observer could burn a resume token.
+#pragma warning disable NALIX037 // One closure per session resume request, not per packet of an established session.
+            scope = await s_sessionService.ConsumeAsync(
+                sessionToken,
+                session => SessionResumeProof.IsRequestValid(session.Snapshot, sessionToken, proof)).ConfigureAwait(false);
+#pragma warning restore NALIX037
+        }
+        finally
+        {
+            if (reading)
+            {
+                entry!.EndRead();
+            }
+        }
+
+        // Giving up on a save in flight: a valid request still uses the token, so what that save stores is removed.
+        if (!scope.IsValid && !idle && entry!.IsProvenBy(proof))
+        {
+            await entry.RetireAsync(version).ConfigureAwait(false);
+        }
+
+        return (scope, version, isFinal && reading);
     }
 
     /// <summary>

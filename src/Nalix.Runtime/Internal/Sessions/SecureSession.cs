@@ -138,20 +138,34 @@ internal readonly struct SecureSession(IConnection connection)
     /// still open. The caller must have consumed the session's token.
     /// </summary>
     /// <param name="snapshot">The stored session.</param>
-    /// <returns>
-    /// <see langword="false"/> when the original connection closed during the takeover; this connection is unchanged.
-    /// </returns>
-    internal bool TryResume(SessionSnapshot snapshot)
+    /// <param name="service">The service the session is stored with.</param>
+    /// <param name="entry">
+    /// What this process knows about the token; set here when the original connection is only known to the hub.
+    /// </param>
+    /// <returns>This connection is changed only when the result is <see cref="ResumeOutcome.Resumed"/>.</returns>
+    internal ResumeOutcome TryResume(SessionSnapshot snapshot, ISessionService service, ref SessionLedger.Entry? entry)
     {
-        if (!this.TryTakeOverLiveConnection(snapshot.SessionToken, out uint liveSendSequence, out uint liveReceiveSequence, out LiveSessionState? live))
+        ResumeOutcome outcome = this.TryTakeOverLiveConnection(snapshot.SessionToken, service, ref entry, out SessionLedger.LiveState? live);
+        if (outcome == ResumeOutcome.Resumed)
         {
-            return false;
+            this.Resume(snapshot, live);
         }
 
+        return outcome;
+    }
+
+    /// <summary>
+    /// Continues a session from the copy saved as its original connection closed.
+    /// </summary>
+    /// <param name="snapshot">The stored session.</param>
+    internal void ResumeClosed(SessionSnapshot snapshot) => this.Resume(snapshot, live: null);
+
+    private void Resume(SessionSnapshot snapshot, SessionLedger.LiveState? live)
+    {
         this.RestoreSnapshot(snapshot);
-        if (live is { } liveState)
+        if (live is not null)
         {
-            this.ApplyLiveState(liveState);
+            this.ApplyLiveState(live);
         }
 
         _connection.RestoreIdleTimeoutAfterHandshake();
@@ -159,9 +173,8 @@ internal readonly struct SecureSession(IConnection connection)
         // The session key is restored from the snapshot, so the sequence state must be restored with it.
         // Restarting at 0 would let frames recorded before the resume pass the receive check again.
         ConnectionSequenceState seqState = _connection.GetSequenceState();
-        _connection.Transport.SendSequence.Reset(Math.Max(seqState.TcpSendSequence, liveSendSequence));
-        RestoreReceiveSequence(_connection.Transport.ReceiveSequence, Math.Max(seqState.TcpReceiveSequence, liveReceiveSequence));
-        return true;
+        _connection.Transport.SendSequence.Reset(Math.Max(seqState.TcpSendSequence, live?.SendSequence ?? 0));
+        RestoreReceiveSequence(_connection.Transport.ReceiveSequence, Math.Max(seqState.TcpReceiveSequence, live?.ReceiveSequence ?? 0));
     }
 
     /// <summary>
@@ -171,53 +184,80 @@ internal readonly struct SecureSession(IConnection connection)
     /// The stored snapshot is only as new as its last save (for example the one made at handshake), while the original
     /// connection keeps exchanging frames under the same key. Its live counters are newer and the resume must continue
     /// from them, or frames it already accepted would pass the receive check again; it is then closed so the key is
-    /// used by one connection only.
+    /// used by one connection only. A connection that is already closing carries its state over through its final save
+    /// instead (<see cref="ResumeOutcome.Closing"/>).
     /// </remarks>
-    /// <returns><see langword="false"/> when the original connection closed while its counters were read.</returns>
-    private bool TryTakeOverLiveConnection(
-        ulong sessionToken, out uint sendSequence, out uint receiveSequence, out LiveSessionState? live)
+    private ResumeOutcome TryTakeOverLiveConnection(
+        ulong sessionToken, ISessionService service, ref SessionLedger.Entry? entry, out SessionLedger.LiveState? live)
     {
-        sendSequence = 0;
-        receiveSequence = 0;
         live = null;
 
-        IConnection? original = _connection.GetHub()?.GetConnection(sessionToken);
-        if (original is null || ReferenceEquals(original, _connection) || original.IsDisposed)
+        // The entry finds a connection the hub has already dropped but that has not finished closing.
+        IConnection? original = entry is null ? _connection.GetHub()?.GetConnection(sessionToken) : entry.Connection;
+        if (original is null)
         {
-            return true;
-        }
-
-        try
-        {
-            sendSequence = original.Transport.SendSequence.Current();
-            receiveSequence = original.Transport.ReceiveSequence.Current();
-
-            // The same holds for what the application set on it since that save: a login (Level, UserId) or its
-            // attributes. Without them the resumed connection would fall back to the handshake-time state.
-            List<KeyValuePair<AttributeKey, object>> attributes = [];
-            foreach (KeyValuePair<AttributeKey, object> attribute in original.Attributes)
+            // No connection in this process: the stored copy is all there is.
+            if (entry is null)
             {
-                if (attribute.Key != ConnectionAttributes.SequenceState &&
-                    attribute.Key != ConnectionAttributes.RuntimeState &&
-                    attribute.Key != ConnectionAttributes.OwnerHub)
-                {
-                    attributes.Add(attribute);
-                }
+                return ResumeOutcome.Resumed;
             }
 
-            live = new LiveSessionState(original.Level, original.UserId, attributes);
+            return entry.State.SessionOwner == SessionOwner.Closing ? ResumeOutcome.Closing : ResumeOutcome.Refused;
+        }
+
+        if (ReferenceEquals(original, _connection) || (entry is null && original.IsDisposed))
+        {
+            return ResumeOutcome.Resumed;
+        }
+
+        bool gone = false;
+        try
+        {
+            entry ??= SessionLedger.GetOrAdd(original, service);
+            SessionOwner owner = entry.ClaimMoved();
+            if (owner != SessionOwner.Moved)
+            {
+                return owner == SessionOwner.Closing ? ResumeOutcome.Closing : ResumeOutcome.Refused;
+            }
 
             // The session moved: closing the original must not save it again under its old token.
-            original.GetRuntimeState().HandshakeEstablished = false;
+            entry.State.HandshakeEstablished = false;
+
+            // What the application set on it since the last save (a login, its attributes) moves with the counters.
+            live = SessionLedger.LiveState.Capture(original);
+
+            // A connection that was destroyed while it was read may have read as empty.
+            if (original.IsDisposed)
+            {
+                live = null;
+            }
         }
         catch (ObjectDisposedException)
         {
-            // It closed meanwhile and its newest counters went with it; the snapshot alone may be stale.
-            return false;
+            // It closed meanwhile; what its close captured is all that is left of it.
+            live = null;
+            gone = true;
         }
 
-        original.Disconnect("Session resumed on another connection.");
-        return true;
+        if (!gone)
+        {
+            original.Disconnect("Session resumed on another connection.");
+        }
+
+        // Closing it captured its state once more, with whatever it exchanged since the read above.
+        if (entry?.StateAtClose is { } last)
+        {
+            live = live is null
+                ? last
+                : last with
+                {
+                    SendSequence = Math.Max(last.SendSequence, live.SendSequence),
+                    ReceiveSequence = Math.Max(last.ReceiveSequence, live.ReceiveSequence),
+                };
+        }
+
+        // Without it the newest counters are gone, and the snapshot alone may be stale.
+        return live is null ? ResumeOutcome.Refused : ResumeOutcome.Resumed;
     }
 
     /// <summary>
@@ -244,7 +284,7 @@ internal readonly struct SecureSession(IConnection connection)
     /// <summary>
     /// Applies the state taken from a still-open original connection over the restored snapshot.
     /// </summary>
-    private void ApplyLiveState(LiveSessionState live)
+    private void ApplyLiveState(SessionLedger.LiveState live)
     {
         _connection.Level = live.Level;
         _connection.UserId = live.UserId;
@@ -271,8 +311,18 @@ internal readonly struct SecureSession(IConnection connection)
         }
     }
 
-    /// <summary>The application state of a still-open original connection at the moment the resume takes it over.</summary>
-    private readonly record struct LiveSessionState(PermissionLevel Level, string? UserId, List<KeyValuePair<AttributeKey, object>> Attributes);
-
     #endregion Resume
+}
+
+/// <summary>The result of an attempt to continue a session on a connection.</summary>
+internal enum ResumeOutcome
+{
+    /// <summary>The session continues on this connection.</summary>
+    Resumed,
+
+    /// <summary>The original connection is closing: its final save holds the session.</summary>
+    Closing,
+
+    /// <summary>The newest state of the session cannot be had.</summary>
+    Refused,
 }

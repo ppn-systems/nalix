@@ -16,6 +16,7 @@ using Nalix.Abstractions.Security;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Extensions;
 using Nalix.Runtime.Internal;
+using Nalix.Runtime.Internal.Sessions;
 
 namespace Nalix.Runtime.Sessions;
 
@@ -48,7 +49,6 @@ public sealed class SessionPersistenceObserver : IDisposable
             return;
         }
 
-        SnapshotConnection? snapshot = null;
         try
         {
             if (connection.IsDatagramSession())
@@ -58,21 +58,39 @@ public sealed class SessionPersistenceObserver : IDisposable
                 return;
             }
 
-            snapshot = new(connection);
-            _ = PersistBackgroundAsync(_sessionService, snapshot);
-            snapshot = null;
+            SnapshotConnection? snapshot = null;
+
+            if (connection.Attributes is null)
+            {
+                // Without attributes there is nowhere to claim the session, and no resume can be taking it over.
+                _ = SaveSnapshotAsync(_sessionService, new SnapshotConnection(connection));
+                return;
+            }
+
+            // Claimed before the state is read: a resume that moved the session leaves nothing to save.
+            SessionLedger.Entry entry = SessionLedger.GetOrAdd(connection, _sessionService);
+            if (!entry.TryBeginFinalSave())
+            {
+                return;
+            }
+
+            try
+            {
+                snapshot = new(connection);
+            }
+            finally
+            {
+                // Without a snapshot this still removes the older stored copy.
+                _ = entry.SaveFinalAsync(_sessionService, snapshot);
+            }
         }
         catch (ObjectDisposedException)
         {
             // Connection was disposed concurrently before the snapshot completed.
         }
-        finally
-        {
-            snapshot?.Dispose();
-        }
     }
 
-    private static async Task PersistBackgroundAsync(ISessionService service, SnapshotConnection snapshot)
+    private static async Task SaveSnapshotAsync(ISessionService service, SnapshotConnection snapshot)
     {
         try
         {
