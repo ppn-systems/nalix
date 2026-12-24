@@ -68,7 +68,7 @@ public static class LiteSerializer
         if (TypeMetadata.IsUnmanaged<T>())
         {
             byte[] array = GC.AllocateUninitializedArray<byte>(TypeMetadata.SizeOf<T>());
-            DataWriter.WriteZeroPadded(
+            DataWriter.Overwrite(
                 ref MemoryMarshal.GetArrayDataReference(array), value);
 
             return array;
@@ -130,7 +130,7 @@ public static class LiteSerializer
                 Throw.BufferTooSmall();
             }
 
-            DataWriter.WriteZeroPadded(
+            DataWriter.Overwrite(
                 ref MemoryMarshal.GetArrayDataReference(buffer), value);
 
             return size;
@@ -174,7 +174,7 @@ public static class LiteSerializer
                 Throw.BufferTooSmall();
             }
 
-            DataWriter.WriteZeroPadded(
+            DataWriter.Overwrite(
                 ref MemoryMarshal.GetReference(buffer), value);
 
             return size;

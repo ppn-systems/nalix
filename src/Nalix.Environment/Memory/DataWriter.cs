@@ -290,13 +290,13 @@ public ref struct DataWriter
         }
 
         ref byte ptr = ref Unsafe.Add(ref MemoryMarshal.GetReference(_span), this.WrittenCount);
-        WriteZeroPadded(ref ptr, value);
+        Overwrite(ref ptr, value);
         this.WrittenCount = needed;
     }
 
     /// <summary>
-    /// Stores the in-memory image of <paramref name="value"/> at <paramref name="destination"/>, without
-    /// letting the earlier content of the destination show through the padding of a struct.
+    /// Stores the in-memory image of <paramref name="value"/> at <paramref name="destination"/> and replaces all bytes
+    /// of the range, those under the padding of a struct included, so that nothing of the earlier content stays.
     /// </summary>
     /// <typeparam name="T">A type that holds no references.</typeparam>
     /// <param name="destination">The first of at least <c>Unsafe.SizeOf&lt;T&gt;()</c> writable bytes. It is not bounds-checked.</param>
@@ -307,7 +307,7 @@ public ref struct DataWriter
     /// </remarks>
     [EditorBrowsable(EditorBrowsableState.Never)]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void WriteZeroPadded<T>(ref byte destination, T value)
+    public static void Overwrite<T>(ref byte destination, T value)
     {
         Debug.Assert(!RuntimeHelpers.IsReferenceOrContainsReferences<T>(), "T must not hold references.");
 

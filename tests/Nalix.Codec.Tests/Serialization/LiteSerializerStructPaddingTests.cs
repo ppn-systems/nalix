@@ -16,12 +16,12 @@ using Nalix.Environment.Memory;
 namespace Nalix.Codec.Tests.Serialization;
 
 /// <summary>
-/// What the target buffer held before does not show in the bytes of a struct that belong to no field: they are zero.
+/// What the target buffer held before does not show in the bytes of a struct that belong to no field.
 /// </summary>
 /// <remarks>
-/// Every field value used here consists of non-zero bytes only, so a struct image is correct when exactly as many
-/// bytes as its fields occupy are non-zero, and none of them is the filler of the target buffer. Each write starts
-/// from a cleared stack, so the result does not depend on what ran before.
+/// Every field value used here consists of non-zero bytes only, none of them the filler of the target buffer, so a
+/// struct image can be checked by counting its bytes. Each write starts from a cleared stack, so the result does not
+/// depend on what ran before.
 /// </remarks>
 [Collection(TestCollections.PooledBufferScrub)]
 public sealed partial class LiteSerializerStructPaddingTests : IDisposable
@@ -38,43 +38,43 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Serialize_WhenStructHasTrailingHole_WritesZeroThere(bool grows)
+    public void Serialize_WhenStructHasTrailingHole_LeavesNothingOfTheBufferThere(bool grows)
         => AssertEveryPosition(Tail(), fieldBytes: 9, grows);
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Serialize_WhenStructHasInnerHoles_WritesZeroThere(bool grows)
+    public void Serialize_WhenStructHasInnerHoles_LeavesNothingOfTheBufferThere(bool grows)
         => AssertEveryPosition(new Spread { A = Byte, B = Long, C = Byte }, fieldBytes: 10, grows);
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Serialize_WhenStructHoldsStructWithHoles_WritesZeroThere(bool grows)
+    public void Serialize_WhenStructHoldsStructWithHoles_LeavesNothingOfTheBufferThere(bool grows)
         => AssertEveryPosition(new Nested { Inner = new Spread { A = Byte, B = Long, C = Byte }, D = Byte }, fieldBytes: 11, grows);
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Serialize_WhenStructHasMoreThanFourFields_WritesZeroInHoles(bool grows)
+    public void Serialize_WhenStructHasMoreThanFourFields_LeavesNothingOfTheBufferThere(bool grows)
         => AssertEveryPosition(new Many { A = Byte, B = Int, C = Byte, D = Int, E = Byte }, fieldBytes: 11, grows);
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Serialize_WhenGenericPairHasHole_WritesZeroThere(bool grows)
+    public void Serialize_WhenGenericPairHasHole_LeavesNothingOfTheBufferThere(bool grows)
         => AssertEveryPosition(new KeyValuePair<byte, int>(Byte, Int), fieldBytes: 5, grows);
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Serialize_WhenStructWithHolesExceeds2047Bytes_WritesZeroThere(bool grows)
+    public void Serialize_WhenStructWithHolesExceeds2047Bytes_LeavesNothingOfTheBufferThere(bool grows)
         => AssertEveryPosition(Big(), fieldBytes: 128 * 9, grows, new BigComparer());
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Serialize_WhenPacketMemberHasHoles_WritesZeroThere(bool grows)
+    public void Serialize_WhenPacketMemberHasHoles_LeavesNothingOfTheBufferThere(bool grows)
     {
         AssertMember<TailHolder, Padded>(new TailHolder { Value = Tail() }, fieldBytes: 9, grows);
         AssertMember<SpreadHolder, Spread>(new SpreadHolder { Value = new Spread { A = Byte, B = Long, C = Byte } }, fieldBytes: 10, grows);
@@ -111,7 +111,7 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
     }
 
     [Fact]
-    public void Serialize_WhenTopLevelStructGoesIntoNewArray_WritesZeroInHoles()
+    public void Serialize_WhenTopLevelStructGoesIntoNewArray_LeavesNothingOfTheBufferThere()
     {
         AssertNewArray(Tail(), fieldBytes: 9);
         AssertNewArray(new Spread { A = Byte, B = Long, C = Byte }, fieldBytes: 10);
@@ -120,7 +120,7 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
     }
 
     [Fact]
-    public void Serialize_WhenTopLevelStructGoesIntoUnclearedHeapMemory_WritesZeroInHoles()
+    public void Serialize_WhenTopLevelStructGoesIntoUnclearedHeapMemory_LeavesNothingOfTheBufferThere()
     {
         // The runtime leaves arrays of 2,048 bytes and more uncleared, so fill the heap with the filler first.
         for (int round = 0; round < 4; round++)
@@ -136,7 +136,7 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Serialize_WhenTopLevelStructGoesIntoCallerBuffer_WritesZeroInHoles(bool asSpan)
+    public void Serialize_WhenTopLevelStructGoesIntoCallerBuffer_LeavesNothingOfTheBufferThere(bool asSpan)
     {
         AssertCallerBuffer(Tail(), fieldBytes: 9, asSpan);
         AssertCallerBuffer(new Spread { A = Byte, B = Long, C = Byte }, fieldBytes: 10, asSpan);
@@ -172,7 +172,7 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
     }
 
     [Fact]
-    public void Serialize_WhenStructIsStoredFieldByField_WritesZeroInHoles()
+    public void Serialize_WhenStructIsStoredFieldByField_LeavesNothingOfTheBufferThere()
     {
         byte[] formatted = Enumerable.Repeat(Filler, Unsafe.SizeOf<Spread>()).ToArray();
         byte[] intoArray = [.. formatted];
