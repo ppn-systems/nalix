@@ -193,20 +193,20 @@ public sealed partial class ObjectPoolManager
 
                 if (manager._metricsDict.TryGetValue(kvp.Key, out PoolMetrics? metrics))
                 {
-                    TypeCounts counts = metrics.ReadCounts();
-                    long outstanding = metrics.OutstandingOf(counts);
-                    metrics.ObserveActivity(counts);
+                    PoolCounts counts = metrics.ReadCounts();
+                    long outstanding = counts.Outstanding;
+                    metrics.ObserveActivity(counts.Traffic);
                     metrics.RaisePeak(outstanding);
 
                     row = row with
                     {
                         Lifetime = diagnosed ? Volatile.Read(ref metrics.Lifetimes).Read() : null,
-                        Counts = counts,
+                        Counts = counts.Traffic,
                         Health = metrics.Health,
                         Outstanding = outstanding,
                         PeakOutstanding = Interlocked.Read(ref metrics.PeakOutstanding),
-                        Trimmed = Interlocked.Read(ref metrics.TrimCount),
-                        Dropped = Interlocked.Read(ref metrics.TotalDropped),
+                        Trimmed = Volatile.Read(ref metrics.TrimCount),
+                        Dropped = counts.Dropped,
                         LastAccessUtc = metrics.LastAccessUtc,
                         LastAccessType = metrics.LastAccessType ?? "None",
                     };
