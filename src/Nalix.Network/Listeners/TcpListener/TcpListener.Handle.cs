@@ -178,13 +178,8 @@ public abstract partial class TcpListenerBase
             connection.ConnectionClosed += _limiter.OnConnectionClosed;
             eventsHooked = true;
 
-            // Keep post-process as you already have (optional).
-            // If your PostProcessMessage should run after app protocol, leaving it subscribed is OK
-            // as long as it depends on the same args lifecycle rules.
-            connection.MessageProcessed += _protocol.PostProcessMessage;
-
-            // Wire the internal listener method to handle the shared pipeline before routing.
-            connection.MessageProcessing += _protocol.FrameProcessor.ProcessFrame;
+            // Post-processing and the frame processor, before the connection can receive.
+            connection.AttachProtocol(_protocol);
 
             if (_config.EnableTimeout)
             {
@@ -274,8 +269,7 @@ public abstract partial class TcpListenerBase
             connection.ConnectionClosed += _limiter.OnConnectionClosed;
             eventsHooked = true;
 
-            connection.MessageProcessed += _protocol.PostProcessMessage;
-            connection.MessageProcessing += _protocol.FrameProcessor.ProcessFrame;
+            connection.AttachProtocol(_protocol);
 
             if (_config.EnableTimeout)
             {

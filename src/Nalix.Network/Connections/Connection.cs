@@ -308,6 +308,9 @@ public sealed partial class Connection :
         }
     }
 
+    /// <inheritdoc cref="ConnectionBacking.AttachProtocol"/>
+    internal void AttachProtocol(IProtocol protocol) => Volatile.Read(ref _backing)?.AttachProtocol(protocol);
+
     internal void InjectPreReadBytes(ReadOnlySpan<byte> preReadData) => Volatile.Read(ref _backing)?.Socket?.InjectPreReadBytes(preReadData);
 
     #endregion Internal

@@ -285,6 +285,9 @@ public sealed partial class WebSocketConnection :
 
     #region Internal Helpers
 
+    /// <inheritdoc cref="ConnectionBacking.AttachProtocol"/>
+    internal void AttachProtocol(IProtocol protocol) => Volatile.Read(ref _backing)?.AttachProtocol(protocol);
+
     internal void AddBytesSent(long count) => Volatile.Read(ref _backing)?.AddBytesSent(count);
 
     internal void AddBytesReceived(long count) => Volatile.Read(ref _backing)?.AddBytesReceived(count);

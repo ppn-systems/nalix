@@ -219,6 +219,9 @@ public sealed partial class DatagramConnection :
 
     #region Metrics
 
+    /// <inheritdoc cref="ConnectionBacking.AttachProtocol"/>
+    internal void AttachProtocol(IProtocol protocol) => Volatile.Read(ref _backing)?.AttachProtocol(protocol);
+
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void IncrementBytesSent(int bytes) => Volatile.Read(ref _backing)?.AddBytesSent(bytes);

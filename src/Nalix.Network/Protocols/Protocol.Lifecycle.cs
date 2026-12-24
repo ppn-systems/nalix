@@ -46,7 +46,7 @@ public abstract partial class Protocol
     {
         [DebuggerStepThrough]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => Interlocked.CompareExchange(ref _keepConnectionOpen, 0, 0) == 1;
+        get => Volatile.Read(ref _keepConnectionOpen) == 1;
 
         [DebuggerStepThrough]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
