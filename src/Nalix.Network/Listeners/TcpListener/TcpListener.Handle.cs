@@ -14,6 +14,7 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Network.Connections;
+using Nalix.Network.Internal;
 using Nalix.Network.Internal.Pooling;
 using Nalix.Network.Internal.Tcp;
 using Nalix.Network.Internal.Time;
@@ -368,13 +369,14 @@ public abstract partial class TcpListenerBase
     ///     the loop continues without pausing.
     ///   </item>
     ///   <item>
-    ///     <see cref="SocketException"/> with an ignorable error code
-    ///     (see <c>IsIgnorableAcceptError</c>) — transient OS-level accept failure; the loop
-    ///     pauses for 50 ms and continues.
+    ///     The accept call itself fails (<see cref="AcceptConnectionResult.AcceptFailed"/>), or any other
+    ///     <see cref="Exception"/> escapes while not cancelled — the error is counted and the loop pauses,
+    ///     10 ms longer per failure in a row up to one second. Events are written for the 1st, 2nd, 4th, …
+    ///     failure in a row, and one when accepting works again.
     ///   </item>
     ///   <item>
-    ///     Any other <see cref="Exception"/> (when not cancelled) — unexpected failure;
-    ///     metrics are incremented, the error is logged, and the loop pauses for 50 ms.
+    ///     The accept call reports an error about the one connection it was about to hand over
+    ///     (<see cref="IsAboutOneConnection"/>) — the error is counted and the loop continues without pausing.
     ///   </item>
     /// </list>
     /// </para>
@@ -387,7 +389,8 @@ public abstract partial class TcpListenerBase
     protected async Task AcceptConnectionsAsync(IWorkerContext ctx, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(ctx);
-        _ = TimeSpan.FromSeconds(2);
+        // One per accept worker.
+        ErrorBackoff backoff = new();
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -415,16 +418,23 @@ public abstract partial class TcpListenerBase
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
 #pragma warning restore NALIX073
             {
-                this.Metrics.RECORD_ERROR();
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
+                acceptResult = new AcceptResult(AcceptConnectionResult.AcceptFailed, null, ex);
+            }
+
+            // Every other result means the listener took a connection from its queue, whatever became of it,
+            // so a running series of failures ends here.
+            if (backoff.Failures != 0 &&
+                acceptResult.Result is not (AcceptConnectionResult.ListenerClosed or
+                    AcceptConnectionResult.SocketAborted or AcceptConnectionResult.AcceptFailed))
+            {
+                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Information))
                 {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Internal.LoopFaulted,
-                        new DiagnosticLog("NW.TcpListenerBase:AcceptConnectionsAsync", "accept-error port=" + _port, ex));
+                    DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Information,
+                        new DiagnosticLog("NW.TcpListenerBase:AcceptConnectionsAsync",
+                            $"accept-recovered port={_port} failures={backoff.Failures}"));
                 }
 
-                // Unexpected error -> record + log + delay 50ms to avoid CPU spin.
-                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
-                continue;
+                backoff.Reset();
             }
 
             switch (acceptResult.Result)
@@ -461,13 +471,14 @@ public abstract partial class TcpListenerBase
 
                 case AcceptConnectionResult.InvalidSocket:
                 case AcceptConnectionResult.Failed:
-                    if (cancellationToken.IsCancellationRequested || this.State != ListenerState.RUNNING)
-                    {
-                        break;
-                    }
-                    // Transient accept failures. We shouldn't sleep 50ms on expected accept pressure.
-                    // No delay is needed for transient / expected pressure failures.
+                    // No pause: this is about one connection, not about the listener.
+                    // Pausing here would let one client slow accepts for every other client.
                     break;
+
+                case AcceptConnectionResult.AcceptFailed:
+                    await this.HandleAcceptFailureAsync(backoff, acceptResult.Error!, cancellationToken).ConfigureAwait(false);
+                    break;
+
                 case AcceptConnectionResult.Pending:
                     // Ownership of the context was already transferred (async completion in flight);
                     // nothing to do here, wait for the next loop iteration.
@@ -486,9 +497,10 @@ public abstract partial class TcpListenerBase
 
             // ListenerClosed/SocketAborted are only fatal when we actually asked to stop
             // (cancellation requested). Both results can also occur transiently -- e.g. a
-            // momentarily disposed-looking socket handle, or an aborted in-flight accept
-            // caused by an abrupt client/proxy disconnect (observed in prod behind Cloudflare
-            // Tunnel) -- without the listener's CancellationToken ever being signaled. Treating
+            // momentarily disposed-looking socket handle, or an interrupted in-flight accept
+            // -- without the listener's CancellationToken ever being signaled. (An accept aborted
+            // by an abrupt client/proxy disconnect, observed in prod behind Cloudflare Tunnel, is
+            // reported as Failed, which does not end the loop either.) Treating
             // them as unconditionally fatal breaks out of this loop for good; since MaxParallel
             // defaults to 1, that silently kills the only accept-worker and the listener stops
             // accepting new connections forever while the process keeps running (bug: listener
@@ -520,6 +532,43 @@ public abstract partial class TcpListenerBase
     }
 
     /// <summary>
+    /// Whether an error of the accept call is about the one connection it was about to hand over, not about
+    /// the listener. No pause is safe for these: each one uses up a waiting connection, so the accept loop
+    /// cannot spin on them, and a pause would let one peer slow accepts for every other client.
+    /// </summary>
+    private static bool IsAboutOneConnection(SocketError error) => error is
+        SocketError.ConnectionReset or
+        SocketError.ConnectionAborted or
+        SocketError.HostUnreachable or
+        SocketError.NetworkUnreachable;
+
+    /// <summary>
+    /// The accept call itself. Tests override it to report errors a real socket cannot produce on demand.
+    /// </summary>
+    internal virtual ValueTask<Socket> BeginAcceptAsync(PooledAcceptContext context, Socket listener, CancellationToken cancellationToken)
+        => context.BeginAcceptAsync(listener, cancellationToken);
+
+    /// <summary>
+    /// Counts and reports a failed accept, then waits before the next attempt. Cancellation ends the wait
+    /// without throwing, so the accept loop leaves through its own condition.
+    /// </summary>
+    private async Task HandleAcceptFailureAsync(ErrorBackoff backoff, Exception error, CancellationToken cancellationToken)
+    {
+        this.Metrics.RECORD_ERROR();
+        int delay = backoff.RecordFailure();
+
+        if (backoff.IsReportDue && DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.LoopFaulted))
+        {
+            string code = error is SocketException socketError ? socketError.SocketErrorCode.ToString() : error.GetType().Name;
+            DiagnosticsEvents.Write(DiagnosticsEvents.Internal.LoopFaulted,
+                new DiagnosticLog("NW.TcpListenerBase:AcceptConnectionsAsync",
+                    $"accept-failed port={_port} error={code} failures={backoff.Failures} next-delay-ms={delay}", error));
+        }
+
+        await Task.Delay(delay, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
+    /// <summary>
     /// Asynchronously accepts a single TCP connection from the listener socket,
     /// validates it against the connection limiter, and returns a fully initialized
     /// <see cref="IConnection"/>.
@@ -536,14 +585,6 @@ public abstract partial class TcpListenerBase
     /// <exception cref="InternalErrorException">
     /// Thrown when the listener socket has not been initialized (i.e. <c>_listener</c> is
     /// <see langword="null"/>).
-    /// </exception>
-    /// <exception cref="NetworkException">
-    /// Thrown in the following cases:
-    /// <list type="bullet">
-    ///   <item>The remote endpoint was rejected by the connection limiter.</item>
-    ///   <item>A <see cref="SocketException"/> occurred during accept.</item>
-    ///   <item>Any other unexpected exception occurred during accept.</item>
-    /// </list>
     /// </exception>
     /// <exception cref="OperationCanceledException">
     /// Propagated when <paramref name="cancellationToken"/> is cancelled during the
@@ -592,24 +633,36 @@ public abstract partial class TcpListenerBase
             // Wait async accept:
             try
             {
-                socket = await context.BeginAcceptAsync(_listener, cancellationToken)
-                                      .ConfigureAwait(false);
+                socket = await this.BeginAcceptAsync(context, _listener, cancellationToken)
+                                   .ConfigureAwait(false);
             }
             catch (ObjectDisposedException)
             {
                 return new AcceptResult(AcceptConnectionResult.ListenerClosed, null);
             }
+            catch (SocketException ex) when (IsAboutOneConnection(ex.SocketErrorCode))
+            {
+                this.Metrics.RECORD_ERROR();
+                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Trace))
+                {
+                    DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Trace,
+                        new DiagnosticLog("NW.TcpListenerBase:CreateConnectionAsync",
+                            $"accept-connection-error port={_port} error={ex.SocketErrorCode}", ex));
+                }
+
+                return new AcceptResult(AcceptConnectionResult.Failed, null);
+            }
             catch (SocketException ex) when (ex.SocketErrorCode is
                    SocketError.Interrupted or
                    SocketError.OperationAborted or
-                   SocketError.ConnectionAborted or
                    SocketError.Shutdown)
             {
                 return new AcceptResult(AcceptConnectionResult.SocketAborted, null);
             }
-            catch (SocketException)
+            catch (Exception ex) when (ex is not OperationCanceledException && ExceptionClassifier.IsNonFatal(ex))
             {
-                return new AcceptResult(AcceptConnectionResult.Failed, null);
+                // The loop counts, reports and backs off.
+                return new AcceptResult(AcceptConnectionResult.AcceptFailed, null, ex);
             }
 
             if (_processQueue.IsFull)

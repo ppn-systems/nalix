@@ -13,6 +13,7 @@ using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Environment.Datagrams;
 using Nalix.Network.Connections;
+using Nalix.Network.Internal;
 using Nalix.Network.Internal.Datagram;
 
 namespace Nalix.Network.Listeners.Datagram;
@@ -30,7 +31,7 @@ public sealed partial class DatagramListener
         // One byte more than the largest valid datagram, so an oversized one is detected instead of truncated.
         byte[] buffer = GC.AllocateUninitializedArray<byte>(DatagramEngine.MaxDatagramSize + 1, pinned: true);
         SocketAddress from = new(socket.AddressFamily);
-        int consecutiveErrors = 0;
+        ErrorBackoff backoff = new();
         DatagramBatchReceiver? batch = DatagramBatchReceiver.TryCreate(socket);
 
         while (!cancellationToken.IsCancellationRequested)
@@ -67,7 +68,7 @@ public sealed partial class DatagramListener
                 // instead of spinning, up to one second between attempts.
                 try
                 {
-                    await Task.Delay(Math.Min(1000, 10 * ++consecutiveErrors), cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(backoff.RecordFailure(), cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -77,7 +78,7 @@ public sealed partial class DatagramListener
                 continue;
             }
 
-            consecutiveErrors = 0;
+            backoff.Reset();
             ctx.Beat();
             this.ProcessReceived(buffer.AsSpan(0, received), from);
 
