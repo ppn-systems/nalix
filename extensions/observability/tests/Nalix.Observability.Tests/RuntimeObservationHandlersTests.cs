@@ -320,6 +320,144 @@ public sealed class RuntimeObservationHandlersTests
         }
     }
 
+    [Fact]
+    public async Task HandleAsync_WhileAnotherHistoryQuestionHasTheTurn_AnswersAfterItIsPassedOn()
+    {
+        using TempHistoryDirectory directory = StartHistory();
+        try
+        {
+            using RuntimeObservation request = HistoryRequest(Series);
+            await using IAsyncEnumerator<RuntimeObservation> answers =
+                RuntimeObservationHandlers.HandleAsync(CreateContext(request)).GetAsyncEnumerator();
+            Task<bool> answer;
+            using (await TakeTurn())
+            {
+                answer = answers.MoveNextAsync().AsTask();
+
+                Assert.False(answer.IsCompleted);
+                Assert.Equal(0, HistoryRecorder.Current!.Index.SamplesDecoded);
+            }
+
+            Assert.True(await answer.WaitAsync(Patience));
+            using RuntimeObservation response = answers.Current;
+            Assert.Equal(ProtocolReason.NONE, response.Reason);
+            Assert.False(response.ObservationData.IsEmpty);
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenAWaitingHistoryQuestionIsCancelled_RunsNothingAndPassesTheTurnOn()
+    {
+        using TempHistoryDirectory directory = StartHistory();
+        try
+        {
+            using CancellationTokenSource cancellation = new();
+            using RuntimeObservation request = HistoryRequest(Series);
+            using (await TakeTurn())
+            {
+                Task<List<RuntimeObservation>> cancelled = ObservationChunks.CollectAsync(
+                    RuntimeObservationHandlers.HandleAsync(CreateContext(request, cancellation.Token)));
+                await cancellation.CancelAsync();
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled.WaitAsync(Patience));
+            }
+
+            Assert.Equal(0, HistoryRecorder.Current!.Index.SamplesDecoded);
+            await AssertAnswered(request);
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenTheConnectionOfAHistoryQuestionIsGone_RunsNothing()
+    {
+        using TempHistoryDirectory directory = StartHistory();
+        try
+        {
+            using RuntimeObservation request = HistoryRequest(Series);
+            IPacketContext<RuntimeObservation> context = CreateContext(request);
+            context.Connection.IsDisposed.Returns(true);
+
+            List<RuntimeObservation> chunks = await ObservationChunks.CollectAsync(RuntimeObservationHandlers.HandleAsync(context));
+
+            Assert.Empty(chunks);
+            Assert.Equal(0, HistoryRecorder.Current!.Index.SamplesDecoded);
+            await AssertAnswered(request);
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenAHistoryQuestionFails_PassesTheTurnOn()
+    {
+        using TempHistoryDirectory directory = StartHistory();
+        try
+        {
+            using RuntimeObservation request = HistoryRequest(Series);
+            using (FileStream exclusive = new(directory.DayFile(HistoryTestSupport.Day), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                await Assert.ThrowsAsync<IOException>(() => ObservationChunks.CollectAsync(
+                    RuntimeObservationHandlers.HandleAsync(CreateContext(request))).WaitAsync(Patience));
+            }
+
+            await AssertAnswered(request);
+        }
+        finally
+        {
+            HistoryRecorder.Current?.Dispose();
+        }
+    }
+
+    // Fails instead of hanging when an earlier question kept the turn.
+    private static Task<HistoryTurn.Holder> TakeTurn() => HistoryTurn.TakeAsync(CancellationToken.None).AsTask().WaitAsync(Patience);
+
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+
+    private static readonly string Series =
+        $$"""{"from":{{HistoryTestSupport.Day}},"to":{{HistoryTestSupport.Day + 60_000}},"metrics":["A.Value"]}""";
+
+    // A current recorder whose directory holds one sample.
+    private static TempHistoryDirectory StartHistory()
+    {
+        TempHistoryDirectory directory = new();
+        using (HistoryWriter writer = new(directory.FullPath))
+        {
+            HistoryTestSupport.WriteSample(writer, HistoryTestSupport.Day, ("A.Value", 1));
+        }
+
+        HistoryRecorder.Start(new ObservabilityOptions
+        {
+            HistoryDirectory = directory.FullPath,
+            HistoryTargets = RuntimeObservationTargets.PROCESS,
+            HistoryRetentionDays = 100_000,
+        });
+        return directory;
+    }
+
+    private static async Task AssertAnswered(RuntimeObservation request)
+    {
+        List<RuntimeObservation> chunks = await ObservationChunks
+            .CollectAsync(RuntimeObservationHandlers.HandleAsync(CreateContext(request))).WaitAsync(Patience);
+        try
+        {
+            Assert.Equal(ProtocolReason.NONE, Assert.Single(chunks).Reason);
+        }
+        finally
+        {
+            ObservationChunks.DisposeAll(chunks);
+        }
+    }
+
     private static RuntimeObservation HistoryRequest(string json)
     {
         RuntimeObservation request = PacketBase<RuntimeObservation>.Create();
@@ -419,7 +557,7 @@ public sealed class RuntimeObservationHandlersTests
         }
     }
 
-    private static IPacketContext<RuntimeObservation> CreateContext(RuntimeObservation packet)
+    private static IPacketContext<RuntimeObservation> CreateContext(RuntimeObservation packet, CancellationToken cancellationToken = default)
     {
         IConnection connection = Substitute.For<IConnection>();
         connection.Level.Returns(PermissionLevel.OBSERVER);
@@ -427,6 +565,7 @@ public sealed class RuntimeObservationHandlersTests
         IPacketContext<RuntimeObservation> context = Substitute.For<IPacketContext<RuntimeObservation>>();
         context.Packet.Returns(packet);
         context.Connection.Returns(connection);
+        context.CancellationToken.Returns(cancellationToken);
         return context;
     }
 }

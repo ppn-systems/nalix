@@ -48,7 +48,37 @@ public sealed class RuntimeObservationHandlers
 
         if (stage == RuntimeObservationStage.HISTORY_REQUEST)
         {
-            yield return STAMP(HISTORY(request, PacketFactory<RuntimeObservation>.Acquire().Value), sequenceId);
+            HistoryRecorder? recorder = HistoryRecorder.Current;
+            if (recorder is null)
+            {
+                yield return STAMP(HISTORY_REPLY(ProtocolReason.OPERATION_UNSUPPORTED), sequenceId);
+                yield break;
+            }
+
+            if (!valid ||
+                !HistoryQuery.TryParse(request.ObservationData.Span, out long from, out long to, out int points, out List<string> metrics))
+            {
+                yield return STAMP(HISTORY_REPLY(ProtocolReason.MALFORMED_PACKET), sequenceId);
+                yield break;
+            }
+
+            // Reading files takes long: leave the dispatch worker first, also when the turn is free.
+            CancellationToken cancellationToken = context.CancellationToken;
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+            RuntimeObservation answer;
+            using (await HistoryTurn.TakeAsync(cancellationToken).ConfigureAwait(false))
+            {
+                // Nobody is left to read the answer.
+                if (context.Connection.IsDisposed)
+                {
+                    yield break;
+                }
+
+                answer = ANSWER(recorder, from, to, points, metrics, cancellationToken);
+            }
+
+            yield return STAMP(answer, sequenceId);
             yield break;
         }
 
@@ -102,29 +132,25 @@ public sealed class RuntimeObservationHandlers
         return response;
     }
 
-    // Recorded history: an empty metric list returns the catalog, otherwise the bucketed series.
-    private static RuntimeObservation HISTORY(RuntimeObservation request, RuntimeObservation response)
+    // A history response without data.
+    private static RuntimeObservation HISTORY_REPLY(ProtocolReason reason)
     {
-        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        HistoryRecorder? recorder = HistoryRecorder.Current;
-        if (recorder is null)
-        {
-            response.Initialize(RuntimeObservationStage.HISTORY_RESPONSE, RuntimeObservationTargets.NONE, ProtocolReason.OPERATION_UNSUPPORTED, now);
-            return response;
-        }
+        RuntimeObservation response = PacketFactory<RuntimeObservation>.Acquire().Value;
+        response.Initialize(
+            RuntimeObservationStage.HISTORY_RESPONSE, RuntimeObservationTargets.NONE, reason, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        return response;
+    }
 
-        if (!request.Validate(out _) ||
-            !HistoryQuery.TryParse(request.ObservationData.Span, out long from, out long to, out int points, out List<string> metrics))
-        {
-            response.Initialize(RuntimeObservationStage.HISTORY_RESPONSE, RuntimeObservationTargets.NONE, ProtocolReason.MALFORMED_PACKET, now);
-            return response;
-        }
-
+    // Recorded history: an empty metric list returns the catalog, otherwise the bucketed series.
+    private static RuntimeObservation ANSWER(
+        HistoryRecorder recorder, long from, long to, int points, List<string> metrics, CancellationToken cancellationToken)
+    {
         BufferLease payload = metrics.Count == 0
-            ? HistoryQuery.Catalog(recorder, from, to, ObservabilityLimits.PayloadBudget)
-            : HistoryQuery.Series(recorder, from, to, HistoryQuery.FitPoints(points, metrics, ObservabilityLimits.PayloadBudget), metrics);
+            ? HistoryQuery.Catalog(recorder, from, to, ObservabilityLimits.PayloadBudget, cancellationToken)
+            : HistoryQuery.Series(
+                recorder, from, to, HistoryQuery.FitPoints(points, metrics, ObservabilityLimits.PayloadBudget), metrics, cancellationToken);
 
-        response.Initialize(RuntimeObservationStage.HISTORY_RESPONSE, RuntimeObservationTargets.NONE, ProtocolReason.NONE, now);
+        RuntimeObservation response = HISTORY_REPLY(ProtocolReason.NONE);
         response.AssociateLease(payload);
         return response;
     }

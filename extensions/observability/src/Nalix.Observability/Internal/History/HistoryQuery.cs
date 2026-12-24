@@ -8,12 +8,13 @@ using Nalix.Observability.Contracts;
 namespace Nalix.Observability.Internal.History;
 
 /// <summary>
-/// Answers recorded-history queries straight from the day files.
+/// Answers recorded-history queries from the day files.
 /// </summary>
 /// <remarks>
-/// Files are streamed once, front to back, through <see cref="HistoryReader"/>; samples are folded into at most
-/// <see cref="MaxPoints"/> buckets per metric as they are read. Memory is O(metrics × points), independent of
-/// how much history is on disk, and nothing is cached between queries.
+/// The catalog is answered from the <see cref="HistoryIndex"/>. A series reads, through <see cref="HistoryReader"/>,
+/// only the blocks whose times overlap the range and folds their samples into at most <see cref="MaxPoints"/>
+/// buckets per metric as they are read. Between queries only the index is kept (positions and names, no values and
+/// no answers); a query's own memory is O(metrics × points). One file is open at a time.
 /// </remarks>
 internal static class HistoryQuery
 {
@@ -159,7 +160,8 @@ internal static class HistoryQuery
     /// not fit in <paramref name="budget"/>, only the most recent that fit are listed; metric names are then listed
     /// until the budget would be exceeded. Either cut adds <c>"truncated": true</c> to the response.
     /// </summary>
-    public static BufferLease Catalog(HistoryRecorder recorder, long from, long to, int budget = int.MaxValue)
+    public static BufferLease Catalog(
+        HistoryRecorder recorder, long from, long to, int budget = int.MaxValue, CancellationToken cancellationToken = default)
     {
         using BufferWriter buffer = new(4 * 1024);
         using Utf8JsonWriter writer = new(buffer, s_options);
@@ -172,7 +174,7 @@ internal static class HistoryQuery
         // Every overlapping day used to be listed and only the names were cut, so a long retention made the catalog
         // outgrow the budget (and, past about 1,300 days, the frame). Keep the most recent days that fit, leaving room
         // for the header, the closing tokens and the flag.
-        List<(DateOnly Day, string Path)> days = DAYS(recorder.Directory, from, to);
+        List<(DateOnly Day, string Path)> days = DAYS(recorder, from, to);
         long dayRoom = Math.Max(0, ((long)budget - 256) / MaxDayBytes);
         bool truncated = false;
         if (days.Count > dayRoom)
@@ -183,32 +185,24 @@ internal static class HistoryQuery
 
         foreach ((DateOnly day, string path) in days)
         {
-            long first = 0;
-            long last = 0;
-            int samples = 0;
-            using (HistoryReader reader = new(path))
+            cancellationToken.ThrowIfCancellationRequested();
+            using HistoryReader? reader = recorder.Index.Open(path, out HistoryFileIndex file);
+            if (reader is null)
             {
-                while (reader.Next())
-                {
-                    if (reader.Kind == HistoryFormat.ColumnTag)
-                    {
-                        _ = metrics.Add(reader.Column.Name);
-                    }
-                    else
-                    {
-                        first = samples == 0 ? reader.Sample.Time : first;
-                        last = reader.Sample.Time;
-                        samples++;
-                    }
-                }
+                continue;
+            }
+
+            foreach (HistoryFileIndex.Column column in file.Columns)
+            {
+                _ = metrics.Add(column.Name);
             }
 
             writer.WriteStartObject();
             writer.WriteString("date", day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
-            writer.WriteNumber(RuntimeObservationHistory.From, first);
-            writer.WriteNumber(RuntimeObservationHistory.To, last);
-            writer.WriteNumber("samples", samples);
-            writer.WriteNumber("bytes", new FileInfo(path).Length);
+            writer.WriteNumber(RuntimeObservationHistory.From, file.First);
+            writer.WriteNumber(RuntimeObservationHistory.To, file.Last);
+            writer.WriteNumber("samples", file.Samples);
+            writer.WriteNumber("bytes", reader.Length);
             writer.WriteEndObject();
         }
 
@@ -245,7 +239,8 @@ internal static class HistoryQuery
     }
 
     /// <summary>Writes the requested metrics folded into buckets (average and maximum per bucket).</summary>
-    public static BufferLease Series(HistoryRecorder recorder, long from, long to, int points, List<string> metrics)
+    public static BufferLease Series(
+        HistoryRecorder recorder, long from, long to, int points, List<string> metrics, CancellationToken cancellationToken = default)
     {
         // A name asked for twice would map only its last slot to the column (leaving the first all nulls) and
         // write the same JSON key twice, so each metric is answered once.
@@ -266,49 +261,74 @@ internal static class HistoryQuery
         }
 
         int[] map = new int[HistoryFormat.MaxColumns];
-        foreach ((_, string path) in DAYS(recorder.Directory, from, to))
+        foreach ((_, string path) in DAYS(recorder, from, to))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            using HistoryReader? reader = recorder.Index.Open(path, out HistoryFileIndex file);
+            if (reader is null)
+            {
+                continue;
+            }
+
             // Column ids and carried values are per file: every day starts from an empty state.
             Array.Fill(map, -1);
             current.Clear();
+            int columns = 0;
 
-            using HistoryReader reader = new(path);
-            while (reader.Next())
+            for (int b = 0; b < file.Blocks.Length; b++)
             {
-                if (reader.Kind == HistoryFormat.ColumnTag)
+                HistoryBlock block = file.Blocks[b];
+                if (!block.Overlaps(from, to))
                 {
-                    ColumnRecord column = reader.Column;
-                    if (wanted.TryGetValue(column.Name, out int metric) && column.Id < map.Length)
+                    continue;
+                }
+
+                // The names defined in the blocks passed over still hold. Values do not need them: the block starts
+                // with a FULL sample, or is the first of the file.
+                while (columns < block.Columns)
+                {
+                    MAP(file.Columns[columns++], wanted, map);
+                }
+
+                if (reader.Position != block.Offset)
+                {
+                    reader.Seek(block.Offset);
+                }
+
+                long end = file.EndOf(b);
+                while (reader.Position < end && reader.Next())
+                {
+                    if (reader.Kind == HistoryFormat.ColumnTag)
                     {
-                        map[column.Id] = metric;
+                        MAP(file.Columns[columns++], wanted, map);
+                        continue;
                     }
 
-                    continue;
-                }
+                    recorder.Index.SamplesDecoded++;
+                    SampleRecord sample = reader.Sample;
+                    current.Apply(in sample, map);
 
-                SampleRecord sample = reader.Sample;
-                current.Apply(in sample, map);
-
-                long time = sample.Time;
-                if (time < from || time > to)
-                {
-                    continue;
-                }
-
-                int bucket = (int)Math.Min(buckets - 1, (time - from) / step);
-                ReadOnlySpan<MetricValue> known = current.Values;
-                for (int m = 0; m < metricCount; m++)
-                {
-                    double value = known[m].Number;
-                    if (!known[m].IsKnown)
+                    long time = sample.Time;
+                    if (time < from || time > to)
                     {
                         continue;
                     }
 
-                    int index = (m * buckets) + bucket;
-                    sum[index] += value;
-                    max[index] = count[index] == 0 ? value : Math.Max(max[index], value);
-                    count[index]++;
+                    int bucket = (int)Math.Min(buckets - 1, (time - from) / step);
+                    ReadOnlySpan<MetricValue> known = current.Values;
+                    for (int m = 0; m < metricCount; m++)
+                    {
+                        double value = known[m].Number;
+                        if (!known[m].IsKnown)
+                        {
+                            continue;
+                        }
+
+                        int index = (m * buckets) + bucket;
+                        sum[index] += value;
+                        max[index] = count[index] == 0 ? value : Math.Max(max[index], value);
+                        count[index]++;
+                    }
                 }
             }
         }
@@ -369,6 +389,15 @@ internal static class HistoryQuery
         return buffer.ExtractLease();
     }
 
+    // Points the column of the file at the slot of its metric, when that metric is wanted.
+    private static void MAP(HistoryFileIndex.Column column, Dictionary<string, int> wanted, int[] map)
+    {
+        if (wanted.TryGetValue(column.Name, out int metric) && column.Id < map.Length)
+        {
+            map[column.Id] = metric;
+        }
+    }
+
     private static void WRITE_VALUE(Utf8JsonWriter writer, double value)
     {
         if (value is (>= MetricValue.WideFrom and <= MaxWhole) or (>= MinWhole and <= -MetricValue.WideFrom))
@@ -383,11 +412,14 @@ internal static class HistoryQuery
 
     // Day files whose UTC date overlaps [from, to], oldest first. Enumerates what exists rather than walking
     // the calendar, so an unbounded range costs one directory listing.
-    private static List<(DateOnly Day, string Path)> DAYS(string directory, long from, long to)
+    private static List<(DateOnly Day, string Path)> DAYS(HistoryRecorder recorder, long from, long to)
     {
         List<(DateOnly Day, string Path)> days = [];
+        HashSet<string> present = new(StringComparer.Ordinal);
+        string directory = recorder.Directory;
         if (!Directory.Exists(directory))
         {
+            recorder.Index.Retain(present);
             return days;
         }
 
@@ -395,12 +427,14 @@ internal static class HistoryQuery
         DateOnly last = HistoryFormat.DayOf(Math.Max(to, 0));
         foreach (string path in Directory.EnumerateFiles(directory, "*" + HistoryFormat.Extension))
         {
+            _ = present.Add(path);
             if (HistoryFormat.TryParseDay(path, out DateOnly day) && day >= first && day <= last)
             {
                 days.Add((day, path));
             }
         }
 
+        recorder.Index.Retain(present);
         days.Sort(static (a, b) => a.Day.CompareTo(b.Day));
         return days;
     }

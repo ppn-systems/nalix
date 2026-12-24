@@ -49,8 +49,12 @@ Unless disabled, `UseObservability` also records numeric metrics to disk so a da
 - Sampling runs as a non-reentrant `TaskManager` recurring job (`HistoryInterval`, 10 s by default, never below 1 s):
   one `ObservationWriter` pass into a pooled buffer, one forward-only JSON walk (object fields only, per-item arrays
   skipped) and one file append.
-- Samples are not kept in memory. A query streams the day files once and folds samples into at most 2 000 buckets
-  (average and maximum), so the query's memory use is bounded by the number of metrics times the bucket count.
+- Samples are not kept in memory. The first query that needs a day file indexes it (where each run of at most 64
+  samples that starts with all values lies, which times it holds, and the metric names); the index is extended as
+  the file grows and rebuilt when the file was cut or replaced. The catalog is answered from the index, and a
+  series reads only the parts of the files that overlap the range, folding samples into at most 2 000 buckets
+  (average and maximum). A query's own memory use is bounded by the number of metrics times the bucket count.
+- History queries run on the thread pool, one at a time, so they do not hold up packet dispatch.
 - Derived rates are recorded too: `Process.CpuPercent`, `Process.AllocationBytesPerSecond`, `Process.GcPerSecond`,
   `Buffers.RentsPerSecond`, `Buffers.BytesRentedPerSecond`, `Dispatch.ExecutionsPerSecond` and
   `Dispatch.ErrorsPerSecond`. Their interval is measured with a monotonic clock, so a correction of the wall clock
