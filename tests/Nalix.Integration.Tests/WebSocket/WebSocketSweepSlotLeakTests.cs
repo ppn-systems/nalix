@@ -7,6 +7,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
@@ -23,24 +24,23 @@ using Nalix.Tests.Shared;
 namespace Nalix.Integration.Tests.WebSocket;
 
 /// <summary>
-/// Reproduces the ConnectionGuard per-IP slot leak for stalled WebSocket handshakes that get
-/// closed by <c>SWEEP_WS_HANDSHAKE_TIMEOUTS</c> / <c>CloseChainOutsideLock</c>
-/// (WebSocketListener.Handle.cs). PR #325 added <c>RELEASE_LIMITER_SLOT</c>/<c>RELEASE_PHYSICAL_SLOT</c>
-/// calls only to the DevOps static-response close paths (WebSocketListener.Http.cs). The
-/// handshake-timeout sweep path closes sockets via <c>CloseChainOutsideLock</c> without ever
-/// calling <c>_limiter.Release(...)</c> for them, even though <c>ProcessAcceptedSocket</c> already
-/// consumed a per-IP slot via <c>TryAccept(ip)</c> at accept time. If this is fixed, slots must be
-/// released after sweep and a real handshake from the same IP right after must succeed.
+/// A stalled WebSocket handshake takes a ConnectionGuard per-IP slot at accept time and never reaches the point
+/// where a connection object would release it. The handshake-timeout sweep
+/// (<c>SWEEP_WS_HANDSHAKE_TIMEOUTS</c>, WebSocketListener.Handle.cs) must therefore release the slot itself,
+/// in <c>CloseChainOutsideLock</c>, so that the same IP can connect again.
 /// </summary>
 [Collection(TestCollections.NetworkConfig)]
-public sealed class WebSocketSweepSlotLeakTests : IDisposable
+public sealed class WebSocketSweepSlotLeakTests : IAsyncLifetime
 {
-    private readonly NetworkConfigSnapshot _configSnapshot = new();
+    private NetworkConfigSnapshot? _configSnapshot;
 
     private readonly string _certificatePath = Path.Combine(Path.GetTempPath(), $"nalix-ws-leak-{Guid.NewGuid():N}.private");
 
     public WebSocketSweepSlotLeakTests()
         => File.WriteAllText(_certificatePath, "0000000000000000000000000000000000000000000000000000000000000001");
+
+    public async ValueTask InitializeAsync()
+        => _configSnapshot = await NetworkConfigSnapshot.CaptureAfterHostingBootstrapAsync();
 
     private static ushort GetFreePort() => (ushort)TestPorts.Next();
 
@@ -118,6 +118,18 @@ public sealed class WebSocketSweepSlotLeakTests : IDisposable
         }
     }
 
+    private static async Task AssertClosedByServerAsync(Socket socket, CancellationToken cancellationToken)
+    {
+        try
+        {
+            Assert.Equal(0, await socket.ReceiveAsync(new byte[1], SocketFlags.None, cancellationToken));
+        }
+        catch (SocketException)
+        {
+            // A reset is also a close by the server.
+        }
+    }
+
     /// <summary>
     /// A handful of stalled handshakes from loopback consume the (tight) per-IP quota, then get
     /// swept/closed on handshake timeout. A subsequent, fully legitimate handshake from the SAME
@@ -132,19 +144,22 @@ public sealed class WebSocketSweepSlotLeakTests : IDisposable
         // Tight enough that leaked slots from the stalled batch are provably exhausting the quota,
         // but generous enough that legitimate concurrent traffic in a healthy build still fits.
         const int maxPerIp = 3;
-        ConfigurationManager.Instance.Get<ConnectionQuotaOptions>().MaxConnectionsPerIpAddress = maxPerIp;
+        ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();
+        quota.MaxConnectionsPerIpAddress = maxPerIp;
         // The test clients are on loopback, which is exempt from per-IP quotas by default.
-        ConfigurationManager.Instance.Get<ConnectionQuotaOptions>().ExemptLoopback = false;
-        ConfigurationManager.Instance.Get<ConnectionQuotaOptions>().MaxConnectionsPerWindow = 2000;
-        ConfigurationManager.Instance.Get<ConnectionQuotaOptions>().MaxConnectionsPerSubnet = 2000;
-        ConfigurationManager.Instance.Get<ConnectionQuotaOptions>().MaxSubnetConnectionsPerWindow = 2000;
-        ConfigurationManager.Instance.UpdateValue<ConnectionGuardOptions>("MaxConnections", 2000);
-        ConfigurationManager.Instance.UpdateValue<ConnectionGuardOptions>("MaxErrorThreshold", 2000);
-        ConfigurationManager.Instance.UpdateValue<ConnectionGuardOptions>("MaxPacketPerSecond", 20000);
-        ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().Host = "127.0.0.1";
+        quota.ExemptLoopback = false;
+        quota.MaxConnectionsPerWindow = 2000;
+        quota.MaxConnectionsPerSubnet = 2000;
+        quota.MaxSubnetConnectionsPerWindow = 2000;
 
-        int oldHandshakeTimeout = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().HandshakeTimeoutMs;
-        ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().HandshakeTimeoutMs = 500;
+        ConnectionGuardOptions guard = ConfigurationManager.Instance.Get<ConnectionGuardOptions>();
+        guard.MaxConnections = 2000;
+        guard.MaxErrorThreshold = 2000;
+        guard.MaxPacketPerSecond = 20000;
+
+        NetworkWebSocketOptions webSocket = ConfigurationManager.Instance.Get<NetworkWebSocketOptions>();
+        webSocket.Host = "127.0.0.1";
+        webSocket.HandshakeTimeoutMs = 500;
 
         ConnectionHub hub = new();
         NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
@@ -157,7 +172,6 @@ public sealed class WebSocketSweepSlotLeakTests : IDisposable
 
         using NetworkApplication app = builder.Build();
         await app.ActivateAsync();
-        await Task.Delay(300);
 
         List<Socket> stalledClients = new();
         try
@@ -175,16 +189,16 @@ public sealed class WebSocketSweepSlotLeakTests : IDisposable
             Assert.True(rejectedWhileSaturated,
                 "Test setup issue: per-IP quota should already be saturated by the stalled batch.");
 
-            // 2. Wait past the handshake timeout so SWEEP_WS_HANDSHAKE_TIMEOUTS closes all of them.
-            await Task.Delay(1500);
-
+            // 2. Wait until SWEEP_WS_HANDSHAKE_TIMEOUTS has closed all of them. The sweep releases a slot before
+            // it closes the socket, so once every client sees the close, the releases have happened.
+            using CancellationTokenSource sweepDeadline = new(TimeSpan.FromSeconds(10));
             foreach (Socket s in stalledClients)
             {
-                try { s.Close(); } catch { /* already closed by sweep, best-effort */ }
+                await AssertClosedByServerAsync(s, sweepDeadline.Token);
             }
 
-            // 3. The stalled sockets are gone now -- their per-IP slots should have been released
-            // by the sweep. A real handshake from the same IP must now succeed.
+            // 3. Their per-IP slots should have been released by the sweep. A real handshake from the same IP
+            // must now succeed.
             bool ok = await TryRealHandshakeAsync(port);
 
             Assert.True(ok,
@@ -200,20 +214,19 @@ public sealed class WebSocketSweepSlotLeakTests : IDisposable
             {
                 try { s.Close(); } catch { /* best-effort cleanup */ }
             }
-            ConfigurationManager.Instance.Get<NetworkWebSocketOptions>().HandshakeTimeoutMs = oldHandshakeTimeout;
-            ConfigurationManager.Instance.Get<ConnectionQuotaOptions>().ExemptLoopback = true;
             await app.DeactivateAsync();
         }
     }
 
-    public void Dispose()
+    public ValueTask DisposeAsync()
     {
-        _configSnapshot.Dispose();
+        _configSnapshot?.Dispose();
         try
         {
             if (File.Exists(_certificatePath)) File.Delete(_certificatePath);
         }
         catch { /* best-effort cleanup */ }
         InstanceManager.Instance.Clear(dispose: false);
+        return ValueTask.CompletedTask;
     }
 }

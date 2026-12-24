@@ -25,9 +25,9 @@ using Nalix.Tests.Shared;
 namespace Nalix.Integration.Tests.WebSocket;
 
 [Collection(TestCollections.NetworkConfig)]
-public sealed class WebSocketEdgeCaseTests : IDisposable
+public sealed class WebSocketEdgeCaseTests : IAsyncLifetime
 {
-    private readonly NetworkConfigSnapshot _configSnapshot = new();
+    private NetworkConfigSnapshot? _configSnapshot;
 
     private readonly string _certificatePath = Path.Combine(Path.GetTempPath(), $"nalix-ws-adv-{Guid.NewGuid():N}.private");
 
@@ -35,6 +35,9 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
     {
         File.WriteAllText(_certificatePath, "0000000000000000000000000000000000000000000000000000000000000001");
     }
+
+    public async ValueTask InitializeAsync()
+        => _configSnapshot = await NetworkConfigSnapshot.CaptureAfterHostingBootstrapAsync();
 
     private static ushort GetFreePort() => (ushort)TestPorts.Next();
 
@@ -219,14 +222,15 @@ public sealed class WebSocketEdgeCaseTests : IDisposable
         }
     }
 
-    public void Dispose()
+    public ValueTask DisposeAsync()
     {
-        _configSnapshot.Dispose();
+        _configSnapshot?.Dispose();
         try
         {
             if (File.Exists(_certificatePath)) File.Delete(_certificatePath);
         }
         catch { }
         InstanceManager.Instance.Clear(dispose: false);
+        return ValueTask.CompletedTask;
     }
 }
