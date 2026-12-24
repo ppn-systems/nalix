@@ -268,7 +268,9 @@ Reported on a packet type that has `public static Deserialize` methods, inherite
 
 Title: `PacketHandler name is duplicated` · Severity: `Info` · Category: `Usage`
 
-Reported when two `[PacketHandler]` types of one namespace have the same name, compared without case. A handler without an explicit name has the name `None`, so two unnamed handlers in one namespace are reported, whatever their class names. Give each handler its own name.
+Reported on a concrete `[PacketHandler]` type whose name another one of the same namespace already uses, compared without case.
+
+A handler has an explicit name only when its `name` argument differs from the attribute's default, `None`. So `[PacketHandler]`, `[PacketHandler(version: "2.0")]`, `[PacketHandler(isActive: false)]` and `[PacketHandler("None")]` are all unnamed. An unnamed handler is known by its type: it is reported only against a handler with that name in the same namespace, or, when nested, in the same containing type. `Foo` and `Foo<T>` are different types. Give each handler its own name.
 
 ### NALIX055
 
@@ -417,7 +419,14 @@ Reported on a member of an `[RpcService]` interface that is not a method, such a
 
 Title: `RpcService interface is missing attribute` · Severity: `Info` · Category: `Usage`
 
-Declared but never reported: no analysis raises this diagnostic.
+Reported once, on the name of an interface without `[RpcService]` for which all of these hold:
+
+- it is not generic and not nested in a generic type ([NALIX069](#nalix069));
+- it declares at least one member, and every member it declares or inherits is an ordinary, non-static method;
+- every such method has a return type and parameters that pass the checks of [NALIX100](#nalix100) and [NALIX101](#nalix101);
+- at least one method it declares returns `RpcCall<T>` or `RpcStream<T>`, so interfaces that only return `Task` or `ValueTask` are not reported.
+
+Nothing is reported when the `Nalix.SDK` types cannot be resolved. Add `[RpcService]` to have a client generated.
 
 ### NALIX104
 

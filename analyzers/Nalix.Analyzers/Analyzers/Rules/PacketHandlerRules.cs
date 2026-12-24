@@ -32,9 +32,10 @@ internal sealed class PacketHandlerRules
         string controllerName = explicitName ?? typeSymbol.Name;
 
         // A controller without an explicit name is known by its type, so nested controllers that share a simple
-        // name inside different containing types are distinct, not duplicates.
+        // name inside different containing types are distinct, not duplicates. So are Foo and Foo<T>, which is why
+        // the key uses the metadata name (Foo`1).
         string scope = explicitName is null ? typeSymbol.ContainingType?.ToDisplayString() ?? ns : ns;
-        string controllerKey = $"{scope}.{controllerName}";
+        string controllerKey = $"{scope}.{explicitName ?? typeSymbol.MetadataName}";
 
         INamedTypeSymbol existing = _controllerNames.GetOrAdd(controllerKey, typeSymbol);
         if (!SymbolMatching.IsSymbol(existing, typeSymbol))
