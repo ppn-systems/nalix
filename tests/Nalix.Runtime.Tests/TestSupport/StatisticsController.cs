@@ -56,3 +56,16 @@ public sealed class StatisticsController
     {
     }
 }
+
+/// <summary>A controller without an instance.</summary>
+[PacketHandler]
+public static class StaticStatisticsController
+{
+    public const ushort OpCode = 0x2207;
+
+    [PacketPermission(PermissionLevel.NONE)]
+    [PacketOpcode(OpCode)]
+    public static void Run(IPacketContext<EchoPacket> context)
+    {
+    }
+}

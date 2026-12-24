@@ -14,7 +14,7 @@ public sealed class HandlerStatisticsTests
     {
         const int Threads = 8;
         const int PerThread = 20_000;
-        HandlerStatistics statistics = new(1, "Controller", "Method");
+        HandlerStatistics statistics = new(1, "Controller.Method");
 
         _ = Parallel.For(0, Threads, new ParallelOptions { MaxDegreeOfParallelism = Threads }, t =>
         {

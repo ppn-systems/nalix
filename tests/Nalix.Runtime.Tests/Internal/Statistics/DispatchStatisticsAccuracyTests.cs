@@ -20,7 +20,7 @@ public sealed class DispatchStatisticsAccuracyTests
     {
         long[] durations = Create(distribution);
         DispatchStatistics statistics = new();
-        HandlerStatistics handler = new(1, "Controller", "Method");
+        HandlerStatistics handler = new(1, "Controller.Method");
         statistics.Track(handler);
 
         foreach (long duration in durations)

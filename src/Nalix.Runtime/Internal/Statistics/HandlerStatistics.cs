@@ -12,9 +12,8 @@ namespace Nalix.Runtime.Internal.Statistics;
 /// one to the handler's total time and one to a histogram bucket. The number of executions is the sum of the buckets.
 /// </summary>
 /// <param name="opCode">The opcode of the handler.</param>
-/// <param name="controllerName">The name of the controller type.</param>
-/// <param name="methodName">The name of the handler method.</param>
-internal sealed class HandlerStatistics(ushort opCode, string controllerName, string methodName)
+/// <param name="name">The name a report gives the handler.</param>
+internal sealed class HandlerStatistics(ushort opCode, string name)
 {
     // The hot counters live in one array, padded at both ends so that two handlers never share a cache line.
     private const int Padding = 8;
@@ -31,11 +30,8 @@ internal sealed class HandlerStatistics(ushort opCode, string controllerName, st
     /// <summary>Gets the opcode of the handler.</summary>
     public ushort OpCode { get; } = opCode;
 
-    /// <summary>Gets or sets the name of the controller type.</summary>
-    public string ControllerName { get; set; } = controllerName;
-
-    /// <summary>Gets the name of the handler method.</summary>
-    public string MethodName { get; } = methodName;
+    /// <summary>Gets the name a report gives the handler.</summary>
+    public string Name { get; } = name;
 
     /// <summary>Gets the summed execution time in ticks.</summary>
     public long TotalTicks => Volatile.Read(ref _data[TotalTicksSlot]);

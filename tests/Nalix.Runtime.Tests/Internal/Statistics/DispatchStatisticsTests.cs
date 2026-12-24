@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.IO;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Nalix.Runtime.Internal.Statistics;
 using Xunit;
@@ -18,7 +20,7 @@ public sealed class DispatchStatisticsTests
     {
         ManualClock clock = new();
         DispatchStatistics statistics = new() { Clock = clock };
-        HandlerStatistics handler = new(1, "Controller", "Method");
+        HandlerStatistics handler = new(1, "Controller.Method");
         statistics.Track(handler);
 
         Record(handler, Slow, 100);
@@ -60,7 +62,7 @@ public sealed class DispatchStatisticsTests
     public async Task Capture_FromTwoThreadsWhileRecording_ReportsEveryExecutionAtTheEnd()
     {
         DispatchStatistics statistics = new();
-        HandlerStatistics handler = new(1, "Controller", "Method");
+        HandlerStatistics handler = new(1, "Controller.Method");
         statistics.Track(handler);
 
         Task writer = Task.Run(() => Record(handler, Fast, 100_000));
@@ -75,6 +77,50 @@ public sealed class DispatchStatisticsTests
         await Task.WhenAll(writer, Read(), Read()).WaitAsync(TimeSpan.FromSeconds(60));
 
         Assert.Equal(100_000, statistics.Capture().Handlers[0].TotalExecutions);
+    }
+
+    [Fact]
+    public void Clock_WhenSet_StartsTheWindowAgain()
+    {
+        ManualClock clock = new();
+        DispatchStatistics statistics = new() { Clock = clock };
+        HandlerStatistics handler = new(1, "Controller.Method");
+        statistics.Track(handler);
+        Record(handler, Slow, 100);
+        clock.Advance(TimeSpan.FromSeconds(61));
+        _ = statistics.Capture();
+        clock.Advance(TimeSpan.FromSeconds(61));
+        _ = statistics.Capture();
+
+        statistics.Clock = new ManualClock();
+        DispatchStatisticsReport report = statistics.Capture();
+
+        Assert.Equal(0, report.WindowSeconds);
+        Assert.InRange(report.P50Ticks, Slow * 3 / 4, Slow * 5 / 4);
+    }
+
+    /// <summary>19 ticks over 10 runs average 1.9 ticks, which whole ticks would cut to 1.</summary>
+    [Fact]
+    public void Capture_AverageTime_KeepsFractionsOfATick()
+    {
+        DispatchStatistics statistics = new();
+        HandlerStatistics handler = new(1, "Controller.Method");
+        statistics.Track(handler);
+        Record(handler, 1, 1);
+        Record(handler, 2, 9);
+        DispatchStatisticsReport report = statistics.Capture();
+
+        using MemoryStream stream = new();
+        using (Utf8JsonWriter writer = new(stream))
+        {
+            writer.WriteStartObject();
+            report.WriteHandlers(writer);
+            writer.WriteEndObject();
+        }
+
+        using JsonDocument json = JsonDocument.Parse(stream.ToArray());
+        double average = json.RootElement.GetProperty("Handlers")[0].GetProperty("AverageTimeMs").GetDouble();
+        Assert.Equal(0.00019, average, precision: 10);
     }
 
     private static void Record(HandlerStatistics handler, long ticks, int count)

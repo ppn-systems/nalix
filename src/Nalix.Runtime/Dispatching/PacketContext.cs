@@ -47,6 +47,12 @@ public sealed class PacketContext<TPacket> : IPacketContext<TPacket>, IPoolable,
     internal Task? PendingHandler { get; set; }
 
     /// <summary>Gets or sets the counters of the handler this packet is being dispatched to.</summary>
+    /// <remarks>
+    /// Built-in middleware reaches them by casting its <see cref="IPacketContext{TPacket}"/>. In the pipeline the cast
+    /// cannot miss: <see cref="IPacketContext{TPacket}"/> is invariant and <c>next</c> takes no context, so every
+    /// middleware gets this object. It misses, and the denial or timeout goes uncounted, only when code calls a
+    /// middleware itself with its own implementation of the interface.
+    /// </remarks>
     internal HandlerStatistics? Statistics { get; set; }
 
     /// <inheritdoc/>

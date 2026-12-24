@@ -80,17 +80,19 @@ internal readonly struct PacketHandler<TPacket>(
     public readonly Type? ExpectedPacketType = expectedPacketType;
 
     /// <summary>
+    /// The name of the controller type the handler was registered from, or <see langword="null"/> when it was not
+    /// registered from one.
+    /// </summary>
+    public string? ControllerName { get; init; }
+
+    /// <summary>
     /// The counters of the handler slot, or <see langword="null"/> before the handler has one.
     /// </summary>
-    public HandlerStatistics? Statistics { get; private init; }
+    public HandlerStatistics? Statistics { get; init; }
 
     #endregion Fields
 
     #region Methods
-
-    /// <summary>Returns this record with the counters of its handler slot.</summary>
-    public PacketHandler<TPacket> WithStatistics(HandlerStatistics value)
-        => this with { Statistics = value };
 
     /// <summary>
     /// Executes the handler using the compiled delegate for maximum performance.

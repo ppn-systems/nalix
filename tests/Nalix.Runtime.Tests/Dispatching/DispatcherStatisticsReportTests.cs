@@ -10,6 +10,8 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nalix.Abstractions.Diagnostics;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Middleware;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Security;
@@ -203,6 +205,54 @@ public sealed class DispatcherStatisticsReportTests
         Assert.Equal(["Same (0x2301)", "Same (0x2302)"], names);
     }
 
+    /// <summary>A static controller has no instance to take its name from.</summary>
+    [Fact]
+    public async Task CaptureStatistics_OfAStaticController_NamesItByItsType()
+    {
+        PacketDispatchOptions<IPacket> options = new();
+        _ = options.WithHandler(typeof(StaticStatisticsController));
+        using FakeConnection connection = new();
+        _ = options.TryResolveHandler(StaticStatisticsController.OpCode, out PacketHandler<IPacket> handler);
+        EchoPacket packet = new() { Header = new PacketHeader { OpCode = StaticStatisticsController.OpCode } };
+
+        await options.ExecuteResolvedHandlerAsync(handler, packet, connection, encryptedOnWire: false);
+
+        Assert.Equal("StaticStatisticsController.Run", options.CaptureStatistics().Handlers[0].Name);
+    }
+
+    /// <summary>
+    /// A packet can run on a handler of a controller whose registration then fails on a later opcode. It has started,
+    /// so it must also stay among the finished ones, or the active count never returns to zero.
+    /// </summary>
+    [Fact]
+    public void Metrics_WhenRegistrationIsRolledBackAfterAHandlerRan_HasNoActiveExecution()
+    {
+        PacketDispatchOptions<IPacket> options = new();
+        ((IPacketHandlerBuilder<IPacket>)options).RegisterHandler(
+            StatisticsController.DeniedOpCode,
+            new PacketMetadata(new PacketOpcodeAttribute(StatisticsController.DeniedOpCode), null, null, null, null),
+            "Taken",
+            instance: null,
+            typeof(void),
+            expectedPacketType: null,
+            static (_, _) => default);
+        using FakeConnection connection = new();
+
+        // Registration reports the packet type of each handler right after adding it, before the next one.
+        using RegistrationHook hook = new($"type-map opcode=0x{StatisticsController.FastOpCode:X4} ", () =>
+        {
+            _ = options.TryResolveHandler(StatisticsController.FastOpCode, out PacketHandler<IPacket> handler);
+            EchoPacket packet = new() { Header = new PacketHeader { OpCode = StatisticsController.FastOpCode } };
+            Assert.True(options.ExecuteResolvedHandlerAsync(handler, packet, connection, encryptedOnWire: false).IsCompletedSuccessfully);
+        });
+
+        _ = Assert.Throws<InternalErrorException>(() => options.WithHandler(new StatisticsController()));
+
+        Assert.False(options.TryResolveHandler(StatisticsController.FastOpCode, out _));
+        Assert.Equal(1, options.Metrics.TotalExecutions);
+        Assert.Equal(0, options.Metrics.ActiveExecutions);
+    }
+
     [Fact]
     public void ExecuteResolvedHandlerAsync_AfterWarmUp_DoesNotAllocatePerPacket()
     {
@@ -237,6 +287,39 @@ public sealed class DispatcherStatisticsReportTests
 
     private static JsonElement Handler(JsonElement[] handlers, ushort opCode)
         => handlers.Single(h => h.GetProperty("OpCode").GetInt32() == opCode);
+
+    /// <summary>Runs an action once, when a diagnostic entry that starts with a text is written.</summary>
+    private sealed class RegistrationHook : IObserver<KeyValuePair<string, object?>>, IDisposable
+    {
+        private readonly string _prefix;
+        private readonly IDisposable _subscription;
+        private Action? _action;
+
+        public RegistrationHook(string prefix, Action action)
+        {
+            _prefix = prefix;
+            _action = action;
+            _subscription = DiagnosticsEvents.Source.Subscribe(this);
+        }
+
+        public void OnNext(KeyValuePair<string, object?> value)
+        {
+            if (value.Value is DiagnosticLog log && log.Message.StartsWith(_prefix, StringComparison.Ordinal))
+            {
+                Interlocked.Exchange(ref _action, null)?.Invoke();
+            }
+        }
+
+        public void OnCompleted()
+        {
+        }
+
+        public void OnError(Exception error)
+        {
+        }
+
+        public void Dispose() => _subscription.Dispose();
+    }
 
     [MiddlewareOrder(0)]
     [MiddlewareStage(MiddlewareStage.Inbound)]
