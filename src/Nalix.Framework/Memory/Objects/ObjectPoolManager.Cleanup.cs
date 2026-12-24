@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
+using Nalix.Framework.Memory.Internal.PoolTypes;
 using Nalix.Framework.Memory.Pools;
 
 namespace Nalix.Framework.Memory.Objects;
@@ -39,7 +40,7 @@ public sealed partial class ObjectPoolManager
                 continue;
             }
 
-            TypeCounts counts = metrics.ReadCounts();
+            TypeCounts counts = metrics.ReadCounts().Traffic;
             int trimPercentage = this.CALCULATE_PER_TYPE_TRIM_PERCENTAGE(type, metrics, counts, isDeepTrim);
 
             try

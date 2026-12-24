@@ -1,8 +1,10 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
 using Nalix.Framework.Memory.Internal.PoolTypes;
@@ -651,5 +653,147 @@ public sealed class TypePoolTests
                 Assert.True(distinct.Add(obj), $"TypePool.GrowSlots duplicated pooled instance in round {round}.");
             }
         }
+    }
+
+    /// <summary>
+    /// Behind the run of a processor, in another processor's run, in the last slot: wherever the one pooled object
+    /// lies, and wherever the previous one was found, it is found.
+    /// </summary>
+    [Fact]
+    public void TryPop_WithTheObjectInAnySlot_FindsIt()
+    {
+        TypePool pool = new(maxCapacity: 256);
+        System.Reflection.FieldInfo field = typeof(TypePool).GetField("_slots", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        IPoolable?[] slots = (IPoolable?[])field.GetValue(pool)!;
+        TestPoolable obj = new();
+
+        for (int target = 0; target < slots.Length; target++)
+        {
+            Assert.True(pool.TryPush(obj));
+            slots[Array.IndexOf(slots, obj)] = null;
+            slots[target] = obj;
+
+            Assert.True(pool.TryPop(out IPoolable? popped), $"The object in slot {target} was not found.");
+            Assert.Same(obj, popped);
+            Assert.Equal(0, pool.AvailableCount);
+        }
+    }
+
+    /// <summary>Where an object was last found can lie beyond a slot array that has shrunk since.</summary>
+    [Fact]
+    public void TryPop_WhenTheCapacityShrankSinceAnObjectWasFound_StillFindsObjects()
+    {
+        TypePool pool = new(maxCapacity: 256);
+        System.Reflection.FieldInfo field = typeof(TypePool).GetField("_slots", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        TestPoolable obj = new();
+
+        foreach ((int capacity, int target) in new[] { (256, 200), (32, 31) })
+        {
+            pool.SetMaxCapacity(capacity);
+            Assert.True(pool.TryPush(obj));
+            IPoolable?[] slots = (IPoolable?[])field.GetValue(pool)!;
+            slots[Array.IndexOf(slots, obj)] = null;
+            slots[target] = obj;
+
+            Assert.True(pool.TryPop(out IPoolable? popped));
+            Assert.Same(obj, popped);
+        }
+    }
+
+    /// <summary>
+    /// A thread can move to another processor between reading its number and counting, so two processors can write
+    /// one slot at once: a count raised without the locked instruction loses some of those. The pool gets a single
+    /// slot here, so that every processor writes it.
+    /// </summary>
+    [Fact]
+    public void TryPop_WhenProcessorsShareACountSlot_CountsEveryPopAndPush()
+    {
+        const int PerThread = 200_000;
+        TypePool pool = new(maxCapacity: 256);
+        System.Reflection.FieldInfo field = typeof(TypePool).GetField("_counts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        // Slot 0 is never used, so two elements are one slot.
+        field.SetValue(pool, Array.CreateInstance(field.FieldType.GetElementType()!, 2));
+        for (int i = 0; i < 64; i++)
+        {
+            Assert.True(pool.TryAdd(new TestPoolable()));
+        }
+
+        long popped = 0;
+        Thread[] workers = new Thread[Math.Max(4, System.Environment.ProcessorCount)];
+        for (int t = 0; t < workers.Length; t++)
+        {
+            workers[t] = new Thread(() =>
+            {
+                long mine = 0;
+                for (int i = 0; i < PerThread; i++)
+                {
+                    if (pool.TryPop(out IPoolable? obj))
+                    {
+                        mine++;
+                        _ = pool.TryPush(obj!);
+                    }
+                }
+
+                _ = Interlocked.Add(ref popped, mine);
+            });
+            workers[t].Start();
+        }
+
+        foreach (Thread worker in workers)
+        {
+            worker.Join();
+        }
+
+        TypeCounts counts = pool.ReadCounts().Traffic;
+        Assert.Equal(popped, counts.Hits);
+        Assert.Equal(popped, counts.Returns);
+    }
+
+    /// <summary>"Is it empty" reads what was taken before what was put in, so a pool that holds objects never is.</summary>
+    [Fact]
+    public void TryPop_WhileThreadsPopAndPush_NeverTakesTheHoldingPoolForEmpty()
+    {
+        const int Pooled = 256;
+        TypePool pool = new(maxCapacity: 1024);
+        Func<long> check = typeof(TypePool)
+            .GetMethod("HeldForEmptyAndFullChecks", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .CreateDelegate<Func<long>>(pool);
+        for (int i = 0; i < Pooled; i++)
+        {
+            Assert.True(pool.TryAdd(new TestPoolable()));
+        }
+
+        int running = Math.Max(4, System.Environment.ProcessorCount);
+        Thread[] workers = new Thread[running];
+        for (int t = 0; t < workers.Length; t++)
+        {
+            workers[t] = new Thread(() =>
+            {
+                for (int i = 0; i < 500_000; i++)
+                {
+                    if (pool.TryPop(out IPoolable? obj))
+                    {
+                        _ = pool.TryPush(obj!);
+                    }
+                }
+
+                _ = Interlocked.Decrement(ref running);
+            });
+            workers[t].Start();
+        }
+
+        long lowest = long.MaxValue;
+        while (Volatile.Read(ref running) > 0)
+        {
+            lowest = Math.Min(lowest, check());
+        }
+
+        foreach (Thread worker in workers)
+        {
+            worker.Join();
+        }
+
+        Assert.True(lowest >= Pooled - (2 * workers.Length), $"A pool that held {Pooled} objects read {lowest}.");
     }
 }
