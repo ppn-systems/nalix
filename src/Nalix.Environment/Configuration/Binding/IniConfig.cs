@@ -51,6 +51,16 @@ public sealed class IniConfig : IDisposable
 
     private DateTime _lastFileReadTime;
 
+    // The default template that bindings wrote and that is not on disk yet, with its comments. A load puts it back:
+    // otherwise re-reading the file would make those keys look as if a person had removed them.
+    private readonly Dictionary<(string Section, string Key), string> _pendingDefaults;
+    private readonly Dictionary<string, string> _pendingComments;
+
+    // The binding that runs on this thread, so its writes can be told apart from any other write.
+    [ThreadStatic]
+    [SuppressMessage("Style", "IDE1006:Naming Styles", Justification = "Thread-static fields are prefixed t_.")]
+    private static SectionSnapshot? t_binding;
+
     #endregion Fields
 
     #region Properties
@@ -120,6 +130,8 @@ public sealed class IniConfig : IDisposable
         _iniData = new(StringComparer.Ordinal);
         _valueCache = new(StringComparer.Ordinal);
         _comments = new(StringComparer.Ordinal);
+        _pendingDefaults = [];
+        _pendingComments = new(StringComparer.Ordinal);
         _fileLock = new(LockRecursionPolicy.NoRecursion);
 
         // Load the file if it exists
@@ -134,7 +146,8 @@ public sealed class IniConfig : IDisposable
     #region Public API
 
     /// <summary>
-    /// Reloads the INI file from disk, discarding any unsaved changes.
+    /// Reloads the INI file from disk, discarding any unsaved changes. Default values that configuration binding
+    /// wrote and that were not flushed yet are kept, for the keys the file does not have.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public void Reload() => this.Load();
@@ -206,6 +219,16 @@ public sealed class IniConfig : IDisposable
                 }
 
                 sectionData[key] = stringValue;
+
+                if (t_binding is SectionSnapshot binding && ReferenceEquals(binding.Source, this))
+                {
+                    _pendingDefaults[(section, key)] = stringValue;
+
+                    if (string.Equals(binding.Section, section, StringComparison.Ordinal))
+                    {
+                        binding.RecordWrite(key, stringValue);
+                    }
+                }
 
                 // Dispose any cached values for this key.
                 // Typed getters use "section:key:typeSuffix", so we must clear all keys starting with "section:key:".
@@ -303,6 +326,11 @@ public sealed class IniConfig : IDisposable
                 {
                     _comments[commentKey] = comment;
                     _isDirty = true;
+
+                    if (t_binding is SectionSnapshot binding && ReferenceEquals(binding.Source, this))
+                    {
+                        _pendingComments[commentKey] = comment;
+                    }
                 }
                 finally
                 {
@@ -595,6 +623,60 @@ public sealed class IniConfig : IDisposable
 
     #endregion Public API
 
+    #region Binding
+
+    /// <summary>
+    /// Takes a snapshot of <paramref name="section"/> and records, into it, what this thread writes until
+    /// <see cref="EndBinding"/>.
+    /// </summary>
+    /// <param name="section">The section that is about to be bound.</param>
+    /// <param name="outer">The binding this one is nested in, to hand back to <see cref="EndBinding"/>.</param>
+    internal SectionSnapshot BeginBinding(string section, out SectionSnapshot? outer)
+    {
+        this.CheckFileChanges();
+
+        Dictionary<string, string> read;
+        _fileLock.EnterReadLock();
+        try
+        {
+            read = _iniData.TryGetValue(section, out Dictionary<string, string>? data)
+                ? new(data, StringComparer.Ordinal)
+                : new(StringComparer.Ordinal);
+        }
+        finally
+        {
+            _fileLock.ExitReadLock();
+        }
+
+        SectionSnapshot snapshot = new(this, section, read);
+        outer = t_binding;
+        t_binding = snapshot;
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Ends the binding started by the matching <see cref="BeginBinding"/>.
+    /// </summary>
+    internal static void EndBinding(SectionSnapshot? outer) => t_binding = outer;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the section still holds what <paramref name="snapshot"/> was bound from.
+    /// </summary>
+    internal bool IsUnchanged(SectionSnapshot snapshot)
+    {
+        _fileLock.EnterReadLock();
+        try
+        {
+            return snapshot.Matches(_iniData.GetValueOrDefault(snapshot.Section));
+        }
+        finally
+        {
+            _fileLock.ExitReadLock();
+        }
+    }
+
+    #endregion Binding
+
     #region Private Methods
 
     /// <summary>
@@ -739,12 +821,53 @@ public sealed class IniConfig : IDisposable
 
             // Store the last read time for file change detection
             _lastFileReadTime = lastWriteTime;
-            _isDirty = false;
+            _isDirty = this.RestorePendingDefaults();
         }
         finally
         {
             _fileLock.ExitWriteLock();
         }
+    }
+
+    /// <summary>
+    /// Puts back the unflushed default template after a load. Values the file has are left as they are.
+    /// </summary>
+    /// <returns><see langword="true"/> if anything was put back, so it still has to be written.</returns>
+    private bool RestorePendingDefaults()
+    {
+        bool restored = false;
+
+        foreach (KeyValuePair<(string Section, string Key), string> entry in _pendingDefaults)
+        {
+            (string section, string key) = entry.Key;
+
+            if (!_iniData.TryGetValue(section, out Dictionary<string, string>? data))
+            {
+                _iniData[section] = data = new(StringComparer.Ordinal);
+            }
+
+            if (data.TryAdd(key, entry.Value))
+            {
+                string commentKey = IniFormat.CommentKey(section, key);
+                if (_pendingComments.TryGetValue(commentKey, out string? comment))
+                {
+                    _ = _comments.TryAdd(commentKey, comment);
+                }
+
+                restored = true;
+            }
+        }
+
+        foreach (KeyValuePair<string, string> comment in _pendingComments)
+        {
+            // Section comments only: a key's comment goes back together with its key, above.
+            if (!comment.Key.Contains(':', StringComparison.Ordinal) && _comments.TryAdd(comment.Key, comment.Value))
+            {
+                restored = true;
+            }
+        }
+
+        return restored;
     }
 
     /// <summary>
@@ -795,6 +918,8 @@ public sealed class IniConfig : IDisposable
             // Remember the time of our own modification, so it is not taken for an external change
             _lastFileReadTime = _file.Write(_iniData, _comments);
             _isDirty = false;
+            _pendingDefaults.Clear();
+            _pendingComments.Clear();
         }
         finally
         {

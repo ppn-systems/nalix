@@ -45,6 +45,7 @@ public abstract partial class ConfigurationLoader
     ];
 
     private int _isInitialized;
+    private volatile SectionSnapshot? _boundSection;
 
     #endregion Fields
 
@@ -147,9 +148,18 @@ public abstract partial class ConfigurationLoader
         // A reload binds into the instance that is already in use. Keep a copy of the current values so a file that
         // binds but fails validation does not leave those values behind in the live object.
         ConfigurationLoader previous = (ConfigurationLoader)this.MemberwiseClone();
+        SectionSnapshot snapshot;
         try
         {
-            this.BindProperties(configFile, section);
+            snapshot = configFile.BeginBinding(section, out SectionSnapshot? outer);
+            try
+            {
+                this.BindProperties(configFile, section);
+            }
+            finally
+            {
+                IniConfig.EndBinding(outer);
+            }
 
             if (this is IValidatableConfiguration validatable)
             {
@@ -162,8 +172,27 @@ public abstract partial class ConfigurationLoader
             throw;
         }
 
+        _boundSection = snapshot;
         _ = Interlocked.Exchange(ref _isInitialized, 1);
         this.LastInitializationTime = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the section of this instance in <paramref name="configFile"/> differs from
+    /// the content the instance was last successfully bound from.
+    /// </summary>
+    internal bool IsSectionChanged(IniConfig configFile)
+        => _boundSection is not SectionSnapshot snapshot || !configFile.IsUnchanged(snapshot);
+
+    /// <summary>
+    /// Counts the default template <paramref name="other"/> wrote into a section shared with this instance as bound.
+    /// </summary>
+    internal void AddTemplateOf(ConfigurationLoader other)
+    {
+        if (other._boundSection is SectionSnapshot written)
+        {
+            _boundSection?.AddTemplateOf(written);
+        }
     }
 
     #endregion Private Methods

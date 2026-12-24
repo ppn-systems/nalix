@@ -30,6 +30,14 @@ namespace Nalix.Environment.Configuration;
 /// - <see cref="FileSystemWatcher"/> changes are debounced (300 ms) to absorb the
 ///   multiple rapid events that most OS file-writers emit for a single logical write.
 /// </para>
+/// <para>
+/// Precedence: a value set in code on a container stays until the container is bound again.
+/// <see cref="ReloadAll"/> and <see cref="SetConfigFilePath"/> with auto-reload bind every container again.
+/// The file watcher binds only the containers whose own section differs from the content they were last bound
+/// from, counting the default values the binding itself wrote as bound. So writing the default template (for
+/// example by <see cref="Flush"/> on a first start) keeps values set in code, while an edit of a section,
+/// including <see cref="UpdateValue{TClass}"/> followed by <see cref="Flush"/>, replaces them for that section.
+/// </para>
 /// </remarks>
 [DebuggerNonUserCode]
 [SkipLocalsInit]
@@ -133,7 +141,8 @@ public sealed class ConfigurationManager : IDisposable
     }
 
     /// <summary>
-    /// Gets the last reload timestamp.
+    /// Gets the last reload timestamp. It also advances when the file watcher read the file and found no
+    /// container to bind again.
     /// </summary>
     public DateTime LastReloadTime { get; private set; } = DateTime.UtcNow;
 
@@ -269,7 +278,7 @@ public sealed class ConfigurationManager : IDisposable
                         }
 
                         // Perform reload of the current context state
-                        this.ReloadCurrentContextInternal();
+                        this.ReloadCurrentContextInternal(onlyChangedSections: false);
                         pathToWatch = normalizedPath;
                     }
                     catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
@@ -347,6 +356,7 @@ public sealed class ConfigurationManager : IDisposable
             {
                 TClass container = new();
                 container.Initialize(context.IniFile.Value);
+                SHARE_TEMPLATE(context, container);
 
                 if (Listener.IsEnabled(DiagnosticsEvents.Configuration.Container))
                 {
@@ -432,7 +442,15 @@ public sealed class ConfigurationManager : IDisposable
     /// cause the manual call to return <see langword="false"/> immediately.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public void ReloadAll()
+    public void ReloadAll() => this.RELOAD(onlyChangedSections: false);
+
+    /// <summary>
+    /// Reads the active file again and binds containers from it.
+    /// </summary>
+    /// <param name="onlyChangedSections">
+    /// <see langword="true"/> to bind only the containers whose section differs from what they were bound from.
+    /// </param>
+    private void RELOAD(bool onlyChangedSections)
     {
         if (_isDisposed)
         {
@@ -461,7 +479,7 @@ public sealed class ConfigurationManager : IDisposable
             _configLock.EnterWriteLock();
             try
             {
-                this.ReloadCurrentContextInternal();
+                this.ReloadCurrentContextInternal(onlyChangedSections);
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
@@ -777,7 +795,7 @@ public sealed class ConfigurationManager : IDisposable
                                 return;
                             }
 
-                            this.ReloadAll();
+                            this.RELOAD(onlyChangedSections: true);
                         }
                         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                         {
@@ -924,7 +942,18 @@ public sealed class ConfigurationManager : IDisposable
         });
     }
 
-    private void ReloadCurrentContextInternal()
+    private static void SHARE_TEMPLATE(ConfigurationContext context, ConfigurationLoader bound)
+    {
+        foreach (Lazy<ConfigurationLoader> other in context.ContainerDict.Values)
+        {
+            if (other.IsValueCreated && !ReferenceEquals(other.Value, bound))
+            {
+                other.Value.AddTemplateOf(bound);
+            }
+        }
+    }
+
+    private void ReloadCurrentContextInternal(bool onlyChangedSections)
     {
         ConfigurationContext context = _currentContext;
         int successCount = 0;
@@ -936,7 +965,13 @@ public sealed class ConfigurationManager : IDisposable
             {
                 try
                 {
+                    if (onlyChangedSections && !lazy.Value.IsSectionChanged(context.IniFile.Value))
+                    {
+                        continue;
+                    }
+
                     lazy.Value.Initialize(context.IniFile.Value);
+                    SHARE_TEMPLATE(context, lazy.Value);
                     successCount++;
 
                     if (_manuallyConfiguredTypes.ContainsKey(lazy.Value.GetType()) &&
