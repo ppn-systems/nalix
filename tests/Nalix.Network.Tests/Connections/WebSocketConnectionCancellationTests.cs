@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Network.Connections;
+using Nalix.Network.Options;
 using Nalix.Network.Tests.TestSupport;
 using NSubstitute;
 using Xunit;
@@ -55,6 +56,8 @@ public sealed class WebSocketConnectionCancellationTests
     [InlineData(40_000)] // Larger than the receive buffer: several reads.
     public async Task BeginReceive_WhenTokenIsCancelledInsideAnInlineHandler_SendsNormalClosure(int size)
     {
+        using ConfigurationOptionsScope<NetworkWebSocketOptions> scope = new();
+        scope.Options.MaxMessageSize = 1024 * 1024;
         using Socket accept = WebSocketPair.Listen();
         using CancellationTokenSource listener = new();
         using CancellationTokenSource deadline = new(s_timeout);
