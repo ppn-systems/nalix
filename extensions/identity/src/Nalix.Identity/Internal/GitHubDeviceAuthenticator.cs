@@ -3,12 +3,12 @@
 
 using System.Buffers;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
+using Nalix.Codec.Security.Primitives;
 using Nalix.Identity.Contracts;
 
 namespace Nalix.Identity.Internal;
@@ -198,7 +198,7 @@ internal sealed class GitHubDeviceAuthenticator
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(pollBuffer);
+            MemorySecurity.ZeroMemory(pollBuffer);
             ArrayPool<byte>.Shared.Return(pollBuffer);
         }
 

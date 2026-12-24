@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers;
-using System.Security.Cryptography;
+using Nalix.Codec.Security.Primitives;
 
 namespace Nalix.Identity.Internal;
 
@@ -33,7 +33,7 @@ internal readonly struct PooledPayload : IDisposable
 
         if (_zeroOnDispose && this.Length > 0)
         {
-            CryptographicOperations.ZeroMemory(_buffer.AsSpan(0, this.Length));
+            MemorySecurity.ZeroMemory(_buffer.AsSpan(0, this.Length));
         }
 
         ArrayPool<byte>.Shared.Return(_buffer);
@@ -113,7 +113,7 @@ internal static class HttpPayloadBuffer
     {
         if (zeroOnDispose && length > 0)
         {
-            CryptographicOperations.ZeroMemory(buffer.AsSpan(0, length));
+            MemorySecurity.ZeroMemory(buffer.AsSpan(0, length));
         }
 
         ArrayPool<byte>.Shared.Return(buffer);
