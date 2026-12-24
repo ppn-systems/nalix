@@ -264,7 +264,7 @@ public sealed class LocalPoolTests
 
         // Until Destroy has either returned or gone to sleep waiting.
         _ = SpinWait.SpinUntil(
-            () => !destroyer.IsAlive || (destroyer.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(10))
+            () => !destroyer.IsAlive || (destroyer.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(10))
             .Should().BeTrue();
         bool waits = destroyer.IsAlive;
         release.Set();
