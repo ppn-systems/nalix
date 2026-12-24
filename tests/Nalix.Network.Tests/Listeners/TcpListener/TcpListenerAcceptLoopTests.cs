@@ -43,6 +43,23 @@ public sealed class TcpListenerAcceptLoopTests
         /// <summary>When set, every accepted socket is closed and reported as <c>Failed</c>.</summary>
         public Action? OnSetUpFailed { get; set; }
 
+        /// <summary>Errors the next accept calls report, one per call, before the real socket is asked.</summary>
+        public ConcurrentQueue<SocketError> AcceptErrors { get; } = new();
+
+        /// <summary>Runs when an accept call reports one of <see cref="AcceptErrors"/>.</summary>
+        public Action? OnAcceptError { get; set; }
+
+        internal override ValueTask<Socket> BeginAcceptAsync(PooledAcceptContext context, Socket listener, CancellationToken cancellationToken)
+        {
+            if (!this.AcceptErrors.TryDequeue(out SocketError error))
+            {
+                return base.BeginAcceptAsync(context, listener, cancellationToken);
+            }
+
+            this.OnAcceptError?.Invoke();
+            return ValueTask.FromException<Socket>(new SocketException((int)error));
+        }
+
         internal override AcceptResult ProcessAcceptedSocket(Socket socket, PooledAcceptContext context)
         {
             if (this.OnSetUpFailed is null)
@@ -318,6 +335,135 @@ public sealed class TcpListenerAcceptLoopTests
                 client?.Dispose();
             }
         }
+    }
+
+    [Theory]
+    [InlineData(SocketError.ConnectionReset)]
+    [InlineData(SocketError.ConnectionAborted)]
+    [InlineData(SocketError.HostUnreachable)]
+    [InlineData(SocketError.NetworkUnreachable)]
+    public async Task AcceptConnectionsAsync_WhenErrorIsAboutOneConnection_CountsItAndAcceptsWithoutPause(SocketError error)
+    {
+        const int Errors = 100;
+        ushort port = (ushort)(12400 + (int)error % 100);
+
+        // With the shortest pause per error these would hold the loop for at least 1 s, with a growing one for 50 s.
+        (TimeSpan elapsed, long counted, EventLog events) = await AcceptAfterErrors(port, error, Errors);
+        using (events)
+        {
+            elapsed.Should().BeLessThan(TimeSpan.FromMilliseconds(900));
+            counted.Should().Be(Errors);
+            events.Of(DiagnosticsEvents.Internal.LoopFaulted).Should().BeEmpty();
+            events.Of(DiagnosticsEvents.Internal.Critical).Should().BeEmpty();
+        }
+    }
+
+    [Theory]
+    [InlineData(SocketError.TooManyOpenSockets)]
+    [InlineData(SocketError.NetworkDown)]
+    public async Task AcceptConnectionsAsync_WhenErrorIsAboutTheListener_PausesAndReports(SocketError error)
+    {
+        const int Errors = 5;
+        ushort port = (ushort)(12500 + (int)error % 100);
+
+        (TimeSpan elapsed, long counted, EventLog events) = await AcceptAfterErrors(port, error, Errors);
+        using (events)
+        {
+            elapsed.Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(90));
+            counted.Should().Be(Errors);
+            events.Of(DiagnosticsEvents.Internal.LoopFaulted).Should().HaveCount(3)
+                  .And.OnlyContain(m => m.Contains($"error={error} "));
+        }
+    }
+
+    [Fact]
+    public async Task AcceptConnectionsAsync_WhenErrorIsAboutOneConnectionDuringFailures_EndsTheSeries()
+    {
+        const ushort Port = 12354;
+        using Socket acceptor = CreateListeningSocket();
+        using StubTcpListener listener = CreateListener(Port);
+        listener.UseListenerSocket(acceptor);
+        listener.MarkRunning();
+        SocketError[] errors =
+        [
+            SocketError.TooManyOpenSockets, SocketError.TooManyOpenSockets, SocketError.TooManyOpenSockets,
+            SocketError.ConnectionReset, SocketError.TooManyOpenSockets
+        ];
+        foreach (SocketError error in errors)
+        {
+            listener.AcceptErrors.Enqueue(error);
+        }
+
+        using EventLog events = new(Port);
+        using CancellationTokenSource cts = new();
+        Task loopTask = Task.Run(() => listener.RunAcceptLoop(new CountingWorkerContext(cts.Token), cts.Token));
+        try
+        {
+            await WaitUntil(() => events.Of(DiagnosticsEvents.Internal.LoopFaulted).Length == 3);
+
+            events.Of(DiagnosticsEvents.Internal.LoopFaulted)[2].Should().Contain("failures=1 next-delay-ms=10");
+            events.Of(DiagnosticsEvents.Internal.Information).Should().ContainSingle().Which.Should().Contain("failures=3");
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            acceptor.Close();
+            await loopTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task AcceptConnectionsAsync_WhenCancelledAsAConnectionIsAborted_EndsTheLoop()
+    {
+        using Socket acceptor = CreateListeningSocket();
+        using StubTcpListener listener = CreateListener(12355);
+        using CancellationTokenSource cts = new();
+        listener.UseListenerSocket(acceptor);
+        listener.MarkRunning();
+        listener.AcceptErrors.Enqueue(SocketError.ConnectionAborted);
+        listener.OnAcceptError = cts.Cancel;
+
+        Task loopTask = Task.Run(() => listener.RunAcceptLoop(new CountingWorkerContext(cts.Token), cts.Token));
+
+        await loopTask.WaitAsync(TimeSpan.FromSeconds(5));
+        listener.Metrics.TotalErrors.Should().Be(1);
+    }
+
+    /// <summary>Runs the loop until it accepts a waiting client after <paramref name="count"/> failed calls.</summary>
+    private static async Task<(TimeSpan Elapsed, long Counted, EventLog Events)> AcceptAfterErrors(
+        ushort port, SocketError error, int count)
+    {
+        using Socket acceptor = CreateListeningSocket();
+        using StubTcpListener listener = CreateListener(port);
+        TaskCompletionSource accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        listener.OnSetUpFailed = () => accepted.TrySetResult();
+        listener.UseListenerSocket(acceptor);
+        listener.MarkRunning();
+        for (int i = 0; i < count; i++)
+        {
+            listener.AcceptErrors.Enqueue(error);
+        }
+
+        using Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await client.ConnectAsync(acceptor.LocalEndPoint!);
+
+        EventLog events = new(port);
+        using CancellationTokenSource cts = new();
+        Stopwatch elapsed = Stopwatch.StartNew();
+        Task loopTask = Task.Run(() => listener.RunAcceptLoop(new CountingWorkerContext(cts.Token), cts.Token));
+        try
+        {
+            await accepted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            elapsed.Stop();
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            acceptor.Close();
+            await loopTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        return (elapsed.Elapsed, listener.Metrics.TotalErrors, events);
     }
 
     private static async Task AssertBacksOffCountsAndReports(Socket broken, ushort port, string error)

@@ -39,7 +39,8 @@ internal enum AcceptConnectionResult
     SocketAborted,
 
     /// <summary>
-    /// One accepted connection could not be set up. It says nothing about the listener.
+    /// One connection could not be set up, or the accept call reported an error about the one connection it was
+    /// about to hand over. It says nothing about the listener.
     /// </summary>
     Failed,
 
