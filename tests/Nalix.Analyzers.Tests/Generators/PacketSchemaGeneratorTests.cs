@@ -641,6 +641,88 @@ public sealed class PacketSchemaGeneratorTests
         Assert.Contains("for (int _i0 = 0; _i0 < _c0.Count; _i0++)", text, System.StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("MapPacket", false)]
+    [InlineData("NestedClassPacket", false)]
+    [InlineData("NullableStructPacket", false)]
+    [InlineData("TuplePacket", false)]
+    [InlineData("FlatPacket", true)]
+    public void Generate_LengthGetter_IsInlinedOnlyWithoutLoop(string packet, bool inlined)
+    {
+        const string source = """
+            #nullable enable
+            using System.Collections.Generic;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            public sealed class Inner
+            {
+                public List<string>? Tags { get; set; }
+            }
+
+            public struct Holder
+            {
+                public string[]? Names { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class MapPacket : PacketBase<MapPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6014;
+
+                [SerializeOrder(0)] public Dictionary<string, int>? Map { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class NestedClassPacket : PacketBase<NestedClassPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6015;
+
+                [SerializeOrder(0)] public Inner? Child { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class NullableStructPacket : PacketBase<NullableStructPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6016;
+
+                [SerializeOrder(0)] public Holder? Maybe { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class TuplePacket : PacketBase<TuplePacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6017;
+
+                [SerializeOrder(0)] public (string[]?, int) Pair { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class FlatPacket : PacketBase<FlatPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6018;
+
+                [SerializeOrder(0)] public int Number { get; set; }
+                [SerializeOrder(1)] public string? Text { get; set; }
+                [SerializeOrder(2)] public int? Maybe { get; set; }
+                [SerializeOrder(3)] public int[]? Numbers { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+
+        (string _, string text) = result.GeneratedSources.Single(s => s.HintName.Contains(packet));
+        string getter = text[text.IndexOf("public override int Length", System.StringComparison.Ordinal)..];
+        getter = getter[..getter.IndexOf("return size;", System.StringComparison.Ordinal)];
+        Assert.Equal(inlined, getter.Contains("AggressiveInlining", System.StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Generate_RawUnmanagedStructMembersWithoutStaticLayout_EmitsUnsafeSizeOf()
     {

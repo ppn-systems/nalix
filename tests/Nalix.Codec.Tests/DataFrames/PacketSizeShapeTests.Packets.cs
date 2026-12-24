@@ -221,4 +221,17 @@ public sealed partial class PacketSizeShapeTests
 
         [SerializeOrder(0)] public Memory<(int, byte)> Items { get; set; }
     }
+
+    [Packet]
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Explicit)]
+    public sealed partial class GridPacket : PacketBase<GridPacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 7115;
+
+        [SerializeOrder(0)] public string[,]? Grid { get; set; }
+
+        // The generated reset does not compile for a multidimensional array.
+        public override void ResetForPool() => base.ResetForPool();
+    }
 }

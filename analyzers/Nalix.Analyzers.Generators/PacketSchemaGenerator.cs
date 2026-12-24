@@ -315,10 +315,13 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
             _ = sb.AppendLine($"    [global::{KnownNames.SerializationAbstractionsNamespace}.{KnownNames.SerializeIgnoreShortName}]");
             _ = sb.AppendLine("    public override int Length");
             _ = sb.AppendLine("    {");
+            int attributeStart = sb.Length;
             _ = sb.AppendLine("        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+            int attributeLength = sb.Length - attributeStart;
             _ = sb.AppendLine("        get");
             _ = sb.AppendLine("        {");
             _ = sb.AppendLine("            int size = 0;");
+            bool hasLoop = false;
 
             foreach (ISymbol member in members)
             {
@@ -333,9 +336,15 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
                 }
                 else
                 {
-                    EMIT_SIZE(sb, memberType, $"this.{memberName}", "            ");
+                    hasLoop |= EMIT_SIZE(sb, memberType, $"this.{memberName}", "            ");
                     staticSize += GET_MIN_SIZE(memberType);
                 }
+            }
+
+            // A getter with a loop is left to the JIT: inlined into a caller, the loop compiles worse.
+            if (hasLoop)
+            {
+                _ = sb.Remove(attributeStart, attributeLength);
             }
 
             _ = sb.AppendLine("            return size;");

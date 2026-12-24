@@ -108,7 +108,8 @@ public sealed partial class PacketSizeShapeTests
         ["tuple-values"] = static () => new TuplePacket { Pairs = [("a", 1), (null, 2)], Maybe = (3, "c") },
         ["wide-tuple-default"] = static () => new WideTuplePacket(),
         ["wide-tuple-values"] = static () => new WideTuplePacket { Wide = (1, 2, 3, 4, 5, "six") },
-        ["memory-tuple"] = static () => new MemoryOfTuplePacket { Items = new[] { (1, (byte)2) } }
+        ["memory-tuple"] = static () => new MemoryOfTuplePacket { Items = new[] { (1, (byte)2) } },
+        ["grid-values"] = static () => new GridPacket { Grid = new[,] { { "a", null! }, { "", "\u00e9\u4f60" } } }
     };
 
     // Types that contain themselves are measured by serializing them, which allocates, and Encoding.UTF8 allocates
@@ -228,6 +229,7 @@ public sealed partial class PacketSizeShapeTests
         ["tuple-values"] = "length=37 span=37:142E9865BD1CE2D1 array=142E9865BD1CE2D1 short=ArgumentException",
         ["wide-tuple-default"] = "length=6 span=SerializationFailureException array=SerializationFailureException short=ArgumentException",
         ["wide-tuple-values"] = "length=6 span=SerializationFailureException array=SerializationFailureException short=ArgumentException",
-        ["memory-tuple"] = "length=10 span=SerializationFailureException array=SerializationFailureException short=ArgumentException"
+        ["memory-tuple"] = "length=10 span=SerializationFailureException array=SerializationFailureException short=ArgumentException",
+        ["grid-values"] = "length=32 span=SerializationFailureException array=SerializationFailureException short=ArgumentException"
     };
 }

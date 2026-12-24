@@ -163,7 +163,8 @@ public sealed partial class PacketSchemaGenerator
     // isMember is true only where the generated formatter writes the value itself. Anywhere else
     // (inside T?, a collection, a dictionary or another tuple) a tuple goes through ValueTupleFormatter,
     // which writes item by item with no padding.
-    private static void EMIT_SIZE(
+    // Returns true when a loop was written, for the value itself or for something inside it.
+    private static bool EMIT_SIZE(
         StringBuilder sb, ITypeSymbol type, string accessor, string indent,
         int depth = 0, bool isMember = true, HashSet<ITypeSymbol>? expanding = null)
     {
@@ -174,21 +175,21 @@ public sealed partial class PacketSchemaGenerator
         if (fixedSize > 0)
         {
             Add(fixedSize.ToString());
-            return;
+            return false;
         }
 
         // ---- string ----
         if (type.SpecialType == SpecialType.System_String)
         {
             Add($"({accessor} is null ? 4 : 4 + global::System.Text.Encoding.UTF8.GetByteCount({accessor}))");
-            return;
+            return false;
         }
 
         // ---- BufferLease (length prefix + pooled bytes) ----
         if (IS_BUFFER_LEASE(type))
         {
             Add($"({accessor} is null ? 4 : 4 + {accessor}.Length)");
-            return;
+            return false;
         }
 
         // ---- Nullable<T> ----
@@ -199,14 +200,14 @@ public sealed partial class PacketSchemaGenerator
             if (innerFixed > 0)
             {
                 Add($"({accessor}.HasValue ? 1 + {innerFixed} : 1)");
-                return;
+                return false;
             }
 
             Add("1");
             _ = sb.Append(indent).AppendLine($"if ({accessor}.HasValue)").Append(indent).AppendLine("{");
-            EMIT_SIZE(sb, inner, $"{accessor}.Value", indent + "    ", depth, isMember: false, expanding);
+            bool innerLoops = EMIT_SIZE(sb, inner, $"{accessor}.Value", indent + "    ", depth, isMember: false, expanding);
             _ = sb.Append(indent).AppendLine("}");
-            return;
+            return innerLoops;
         }
 
         // ---- Arrays ----
@@ -216,12 +217,12 @@ public sealed partial class PacketSchemaGenerator
             if (elemFixed > 0)
             {
                 Add($"({accessor} is null ? 4 : 4 + ({accessor}.Length * {elemFixed}))");
-                return;
+                return false;
             }
 
             // A multidimensional array has no single index.
             EMIT_SIZE_LOOP(sb, [arrayType.ElementType], accessor, indent, depth, arrayType.Rank == 1 ? "Length" : null, expanding);
-            return;
+            return true;
         }
 
         if (type is INamedTypeSymbol named)
@@ -233,14 +234,15 @@ public sealed partial class PacketSchemaGenerator
                 if (named.IsUnmanagedType && isMember)
                 {
                     Add($"global::System.Runtime.CompilerServices.Unsafe.SizeOf<{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()");
-                    return;
+                    return false;
                 }
 
+                bool itemLoops = false;
                 for (int i = 0; i < named.TypeArguments.Length; i++)
                 {
-                    EMIT_SIZE(sb, named.TypeArguments[i], $"{accessor}.Item{i + 1}", indent, depth, isMember: false, expanding);
+                    itemLoops |= EMIT_SIZE(sb, named.TypeArguments[i], $"{accessor}.Item{i + 1}", indent, depth, isMember: false, expanding);
                 }
-                return;
+                return itemLoops;
             }
 
             if (named.IsGenericType)
@@ -255,12 +257,12 @@ public sealed partial class PacketSchemaGenerator
                     if (elemFixed > 0)
                     {
                         Add($"({accessor} is null ? 4 : 4 + ({accessor}.Count * {elemFixed}))");
-                        return;
+                        return false;
                     }
 
                     bool indexed = def is "System.Collections.Generic.List<T>" or "System.Collections.Generic.IReadOnlyList<T>";
                     EMIT_SIZE_LOOP(sb, args, accessor, indent, depth, indexed ? "Count" : null, expanding);
-                    return;
+                    return true;
                 }
 
                 // ImmutableArray<T>
@@ -270,11 +272,11 @@ public sealed partial class PacketSchemaGenerator
                     if (elemFixed > 0)
                     {
                         Add($"({accessor}.IsDefault ? 4 : 4 + ({accessor}.Length * {elemFixed}))");
-                        return;
+                        return false;
                     }
 
                     EMIT_SIZE_LOOP(sb, args, accessor, indent, depth, "Length", expanding, present: "!{0}.IsDefault");
-                    return;
+                    return true;
                 }
 
                 // Dictionary<TKey, TValue>
@@ -285,11 +287,11 @@ public sealed partial class PacketSchemaGenerator
                     if (keyFixed > 0 && valFixed > 0)
                     {
                         Add($"({accessor} is null ? 4 : 4 + ({accessor}.Count * ({keyFixed} + {valFixed})))");
-                        return;
+                        return false;
                     }
 
                     EMIT_SIZE_LOOP(sb, args, accessor, indent, depth, countProperty: null, expanding);
-                    return;
+                    return true;
                 }
 
                 // Memory<T> / ReadOnlyMemory<T>  (T must be unmanaged)
@@ -299,7 +301,7 @@ public sealed partial class PacketSchemaGenerator
 
                     // Unsupported element type — emit 4 (length-prefix only)
                     Add(elemFixed > 0 ? $"(4 + ({accessor}.Length * {elemFixed}))" : "4");
-                    return;
+                    return false;
                 }
             }
 
@@ -307,21 +309,21 @@ public sealed partial class PacketSchemaGenerator
             if (IMPLEMENTSI_PACKET(named))
             {
                 Add($"({accessor} is null ? 0 : {accessor}.Length)");
-                return;
+                return false;
             }
 
             // ---- Unmanaged struct written raw (padding included) ----
             if (isMember && IS_RAW_UNMANAGED_STRUCT(named))
             {
                 Add($"global::System.Runtime.CompilerServices.Unsafe.SizeOf<{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()");
-                return;
+                return false;
             }
         }
 
         // ---- Custom Classes / Structs (Fallback) ----
         if (type.TypeKind is not (TypeKind.Class or TypeKind.Struct))
         {
-            return;
+            return false;
         }
 
         // Size the same members, in the same way, that the generated formatter serializes
@@ -330,7 +332,7 @@ public sealed partial class PacketSchemaGenerator
 
         if (members.Count == 0)
         {
-            return;
+            return false;
         }
 
         if (type.IsTupleType)
@@ -338,11 +340,12 @@ public sealed partial class PacketSchemaGenerator
             // ValueTuples have both named elements and Item1, Item2 aliases.
             // We use the underlying elements to ensure we only count each logical field once.
             INamedTypeSymbol tuple = (INamedTypeSymbol)type;
+            bool elementLoops = false;
             for (int i = 0; i < tuple.TupleElements.Length; i++)
             {
-                EMIT_SIZE(sb, tuple.TupleElements[i].Type, $"{accessor}.Item{i + 1}", indent, depth, expanding: expanding);
+                elementLoops |= EMIT_SIZE(sb, tuple.TupleElements[i].Type, $"{accessor}.Item{i + 1}", indent, depth, expanding: expanding);
             }
-            return;
+            return elementLoops;
         }
 
         expanding ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
@@ -352,7 +355,7 @@ public sealed partial class PacketSchemaGenerator
             // never end, so measure this value at run time with the formatter that writes it.
             string measured = $"global::{KnownNames.LiteSerializerNamespace}.{KnownNames.LiteSerializerName}.Serialize({accessor}).Length";
             Add(type.IsReferenceType ? $"({accessor} is null ? 0 : {measured})" : measured);
-            return;
+            return false;
         }
 
         string memberIndent = indent;
@@ -362,9 +365,10 @@ public sealed partial class PacketSchemaGenerator
             memberIndent += "    ";
         }
 
+        bool memberLoops = false;
         foreach (ISymbol member in members)
         {
-            EMIT_SIZE(sb, GET_MEMBER_TYPE(member), $"{accessor}.{SerializationMember.AccessName(member)}", memberIndent, depth, expanding: expanding);
+            memberLoops |= EMIT_SIZE(sb, GET_MEMBER_TYPE(member), $"{accessor}.{SerializationMember.AccessName(member)}", memberIndent, depth, expanding: expanding);
         }
 
         if (type.IsReferenceType)
@@ -373,6 +377,7 @@ public sealed partial class PacketSchemaGenerator
         }
 
         _ = expanding.Remove(type);
+        return memberLoops;
     }
 
     // Emits the 4-byte count and, when the collection is there, a loop over it: by index through countProperty, so
