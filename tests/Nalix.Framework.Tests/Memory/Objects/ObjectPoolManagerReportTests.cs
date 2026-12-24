@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -86,6 +87,86 @@ public sealed class ObjectPoolManagerReportTests
         Assert.Equal(rented[2], Row<GenericPoolable<byte>>(root).GetProperty("Gets").GetInt64());
         AssertEveryObjectAccountedFor(root);
         Assert.Equal(JsonValueKind.Number, Row<GenericPoolable<int>>(root).GetProperty("LifetimeAvgMs").ValueKind);
+    }
+
+    [Fact]
+    public async Task GetTypeInfo_WhileObjectsAreReturnedByOtherThreads_NeverRecordsAPeakAboveWhatWasOut()
+    {
+        const int Pairs = 2;
+        const int MostOut = 2;
+
+        using ObjectPoolManager manager = CreateManager();
+        ConcurrentQueue<GenericPoolable<int>> queue = new();
+        using SemaphoreSlim free = new(MostOut);
+        Stopwatch running = Stopwatch.StartNew();
+        TimeSpan duration = TimeSpan.FromSeconds(3);
+
+        // Some threads only rent and others only return, so gets and returns land on different processors' counts.
+        Task[] renters = StartThreads(Pairs, () =>
+        {
+            while (running.Elapsed < duration)
+            {
+                if (free.Wait(1))
+                {
+                    queue.Enqueue(manager.Get<GenericPoolable<int>>());
+                }
+            }
+        });
+        Task[] returners = StartThreads(Pairs, () =>
+        {
+            while (running.Elapsed < duration)
+            {
+                if (queue.TryDequeue(out GenericPoolable<int>? item))
+                {
+                    manager.Return(item);
+                    _ = free.Release();
+                }
+            }
+        });
+
+        long peak = 0;
+        while (running.Elapsed < duration && peak <= MostOut)
+        {
+            using JsonDocument report = PoolReportJson.Read(manager);
+            // The first reports can come before the pool, or before its counts.
+            if (report.RootElement.GetProperty("Pools").GetArrayLength() > 0
+                && Row<GenericPoolable<int>>(report.RootElement).TryGetProperty("PeakOutstanding", out JsonElement value))
+            {
+                peak = value.GetInt64();
+            }
+        }
+
+        await Task.WhenAll([.. renters, .. returners]);
+
+        Assert.True(peak <= MostOut, $"PeakOutstanding {peak} with at most {MostOut} out.");
+    }
+
+    [Fact]
+    public async Task GetTypeInfo_WhileMetricsAreReset_NeverShowsAFigureAboveTheMaximum()
+    {
+        using ObjectPoolManager manager = new(new ObjectPoolOptions { EnableObjectTrimming = false, EnableDiagnostics = true });
+        Stopwatch running = Stopwatch.StartNew();
+        TimeSpan duration = TimeSpan.FromSeconds(3);
+
+        Task[] workers = StartThreads(3, () =>
+        {
+            while (running.Elapsed < duration)
+            {
+                _ = RentAndReturn<GenericPoolable<int>>(manager, 4);
+            }
+        });
+
+        string? violation = null;
+        while (running.Elapsed < duration && violation is null)
+        {
+            manager.ResetMetrics();
+            violation = AboveTheMaximum(manager);
+        }
+
+        await Task.WhenAll(workers);
+
+        Assert.Null(violation);
+        Assert.Null(AboveTheMaximum(manager)); // At rest.
     }
 
     [Fact]
@@ -320,6 +401,24 @@ public sealed class ObjectPoolManagerReportTests
         manager.ResetStatistics();
 
         Assert.True(manager.Uptime < TimeSpan.FromMinutes(1), $"Uptime after reset: {manager.Uptime}");
+    }
+
+    private static Task[] StartThreads(int count, Action body)
+        => [.. Enumerable.Range(0, count).Select(_ => Task.Factory.StartNew(
+            body, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default))];
+
+    private static string? AboveTheMaximum(ObjectPoolManager manager)
+    {
+        Dictionary<string, object> info = manager.GetTypeInfo<GenericPoolable<int>>();
+        if (!info.TryGetValue("MaxLifetimeMs", out object? value))
+        {
+            return null; // Not rented yet.
+        }
+
+        double max = (double)value;
+        double average = (double)info["AvgLifetimeMs"];
+        double p95 = (double)info["p95LifetimeMs"];
+        return average > max || p95 > max ? $"avg={average} p95={p95} max={max}" : null;
     }
 
     private static ObjectPoolManager CreateManager()

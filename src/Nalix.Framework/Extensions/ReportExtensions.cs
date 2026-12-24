@@ -156,23 +156,6 @@ public static class ReportExtensions
 
     #endregion Report Data
 
-    private static readonly string s_reportDir;
-
-    static ReportExtensions()
-    {
-        try
-        {
-            s_reportDir = Path.GetFullPath(Path
-                              .Combine(Directories.DataDirectory, "reports"));
-
-            _ = Directory.CreateDirectory(s_reportDir);
-        }
-        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-        {
-            s_reportDir = Path.Combine(AppContext.BaseDirectory, "reports");
-        }
-    }
-
     /// <summary>
     /// Saves the generated report of the manager to a file inside DataDirectory/reports.
     /// </summary>
@@ -190,13 +173,13 @@ public static class ReportExtensions
         string report = @this.GenerateReport();
         string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
 
-        _ = Directory.CreateDirectory(s_reportDir);
+        _ = Directory.CreateDirectory(ReportDirectory.FullPath);
 
-        string filePath = Path.Combine(s_reportDir, $"{safePrefix}-report-{stamp}.txt");
+        string filePath = Path.Combine(ReportDirectory.FullPath, $"{safePrefix}-report-{stamp}.txt");
         int suffix = 1;
         while (File.Exists(filePath))
         {
-            filePath = Path.Combine(s_reportDir, $"{safePrefix}-report-{stamp}-{suffix++}.txt");
+            filePath = Path.Combine(ReportDirectory.FullPath, $"{safePrefix}-report-{stamp}-{suffix++}.txt");
         }
 
         File.WriteAllText(filePath, report);
@@ -221,5 +204,27 @@ public static class ReportExtensions
         }
 
         return new string(result);
+    }
+
+    /// <summary>
+    /// Where reports are saved. A type of its own, so that the directory is looked up and created when a report is
+    /// first saved, not when a figure is first formatted or written.
+    /// </summary>
+    private static class ReportDirectory
+    {
+        public static string FullPath { get; }
+
+        static ReportDirectory()
+        {
+            try
+            {
+                FullPath = Path.GetFullPath(Path.Combine(Directories.DataDirectory, "reports"));
+                _ = Directory.CreateDirectory(FullPath);
+            }
+            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+            {
+                FullPath = Path.Combine(AppContext.BaseDirectory, "reports");
+            }
+        }
     }
 }

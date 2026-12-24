@@ -21,26 +21,27 @@ public sealed partial class ObjectPoolManager
         /// </summary>
         private readonly StatSlot[] _stats = new StatSlot[StatSlotCount() + 1];
 
-        /// <summary>Gets the number of gets: every get is a hit or a miss, so it is not counted on its own.</summary>
-        public long TotalGets => this.ReadCounts().Gets;
-
         /// <summary>
-        /// Got from pool successfully
+        /// Sums the per-processor counts: the hits and misses of all slots first, then the returns of all slots.
         /// </summary>
-        public long CacheHits => this.ReadCounts().Hits;
-
-        /// <summary>
-        /// Reads each processor's slot once, its three counts together: they share a cache line, which the core
-        /// writing them has to fetch back after every read.
-        /// </summary>
+        /// <remarks>
+        /// The two passes must stay apart: read together slot by slot, a return counted on one processor could be
+        /// missed while the get on another was seen, and <see cref="Outstanding"/> read far above what is out; this way it
+        /// may read low under load, never high. The second pass reads each slot's cache line again, which figures
+        /// read this rarely can afford.
+        /// </remarks>
         public TypeCounts ReadCounts()
         {
             long returns = 0, hits = 0, misses = 0;
             for (int i = 0; i < _stats.Length; i++)
             {
-                returns += System.Threading.Volatile.Read(ref _stats[i].Returns);
                 hits += System.Threading.Volatile.Read(ref _stats[i].Hits);
                 misses += System.Threading.Volatile.Read(ref _stats[i].Misses);
+            }
+
+            for (int i = 0; i < _stats.Length; i++)
+            {
+                returns += System.Threading.Volatile.Read(ref _stats[i].Returns);
             }
 
             return new TypeCounts(returns, hits, misses);
@@ -206,66 +207,10 @@ public sealed partial class ObjectPoolManager
             _ = System.Threading.Interlocked.Exchange(ref _observedReturns, 0);
         }
 
-        // Diagnostic Metrics (Only populated when diagnostics enabled)
-        public long TotalLifetimeTicks;
-
-        /// <summary>The returns <see cref="TotalLifetimeTicks"/> covers: only objects that had a sentinel.</summary>
-        public long MeasuredReturns;
-
         /// <summary>
-        /// Gets the lifetimes of the measured returns, or <see langword="null"/> when none was measured.
+        /// The lifetimes measured when diagnostics are on. <c>ResetMetrics</c> puts a new object here.
         /// </summary>
-        /// <remarks>
-        /// The average and the p95 never exceed the maximum, because of the order: a return raises the maximum, then
-        /// counts itself, then adds its ticks and its sample (see <c>ReturnCore</c>); here the ticks are read first,
-        /// then the count, then the samples, and the maximum last.
-        /// </remarks>
-        public LifetimeStats? ReadLifetime()
-        {
-            long ticks = System.Threading.Interlocked.Read(ref this.TotalLifetimeTicks);
-            long measured = System.Threading.Interlocked.Read(ref this.MeasuredReturns);
-            if (measured == 0)
-            {
-                return null;
-            }
-
-            long p95 = this.ReadP95Ticks();
-            long max = System.Threading.Interlocked.Read(ref this.MaxLifetimeTicks);
-            return new LifetimeStats(Milliseconds(ticks / (double)measured), Milliseconds(p95), Milliseconds(max));
-
-            static double Milliseconds(double timestampTicks) => timestampTicks / System.Diagnostics.Stopwatch.Frequency * 1000.0;
-        }
-
-        private long ReadP95Ticks()
-        {
-            long[]? reservoir = this.LifetimeReservoir;
-            if (reservoir == null)
-            {
-                return 0;
-            }
-
-            // Only the slots written so far hold samples: until the reservoir wraps, the rest are still zero and
-            // would drag the percentile down. Each sample increments ReservoirIndex once, starting from 0.
-            uint written = (uint)System.Threading.Volatile.Read(ref this.ReservoirIndex);
-            int count = written >= (uint)reservoir.Length ? reservoir.Length : (int)written;
-            if (count == 0)
-            {
-                return 0;
-            }
-
-            // Copy and sort for percentile calculation (diagnostic only, so allocation is OK)
-            long[] samples = new long[count];
-            System.Array.Copy(reservoir, samples, count);
-            System.Array.Sort(samples);
-
-            // Find the 95th percentile
-            int index = (int)(samples.Length * 0.95);
-            return samples[index];
-        }
-
-        public long MaxLifetimeTicks;
-        public long[]? LifetimeReservoir;
-        public int ReservoirIndex;
+        public LifetimeRecorder Lifetimes = new();
 
         public long LastHealthGets;
         public long LastHealthHits;
@@ -300,7 +245,88 @@ public sealed partial class ObjectPoolManager
     }
 
     /// <summary>How long the measured returns of a type were out, in milliseconds.</summary>
-    private readonly record struct LifetimeStats(double AvgMs, double P95Ms, double MaxMs);
+    private sealed record LifetimeStats(double AvgMs, double P95Ms, double MaxMs);
+
+    /// <summary>The lifetimes of one type's measured returns: only objects that had a sentinel.</summary>
+    /// <remarks>
+    /// The average and the p95 never exceed the maximum, because of the order: a return raises the maximum, then
+    /// counts itself, then adds its ticks and its sample; a read takes the ticks first, then the count, then the
+    /// samples, and the maximum last. The figures are never zeroed: a reset replaces the whole object, so a return
+    /// that overlaps it lands in one object or the other.
+    /// </remarks>
+    private sealed class LifetimeRecorder
+    {
+        private long _totalTicks;
+        private long _measured;
+        private long _maxTicks;
+        private long[]? _reservoir;
+        private int _reservoirIndex;
+
+        public void Record(long elapsedTicks, int reservoirSize)
+        {
+            long currentMax;
+            while (elapsedTicks > (currentMax = System.Threading.Interlocked.Read(ref _maxTicks)))
+            {
+                if (System.Threading.Interlocked.CompareExchange(ref _maxTicks, elapsedTicks, currentMax) == currentMax)
+                {
+                    break;
+                }
+            }
+
+            _ = System.Threading.Interlocked.Increment(ref _measured);
+            _ = System.Threading.Interlocked.Add(ref _totalTicks, elapsedTicks);
+
+            long[] reservoir = System.Threading.Volatile.Read(ref _reservoir)
+                ?? System.Threading.Interlocked.CompareExchange(ref _reservoir, new long[reservoirSize], null)
+                ?? _reservoir;
+            int index = (int)((uint)(System.Threading.Interlocked.Increment(ref _reservoirIndex) - 1) % (uint)reservoir.Length);
+            System.Threading.Volatile.Write(ref reservoir[index], elapsedTicks);
+        }
+
+        /// <summary>Gets the figures, or <see langword="null"/> when no return was measured.</summary>
+        public LifetimeStats? Read()
+        {
+            long ticks = System.Threading.Interlocked.Read(ref _totalTicks);
+            long measured = System.Threading.Interlocked.Read(ref _measured);
+            if (measured == 0)
+            {
+                return null;
+            }
+
+            long p95 = this.ReadP95Ticks();
+            long max = System.Threading.Interlocked.Read(ref _maxTicks);
+            return new LifetimeStats(Milliseconds(ticks / (double)measured), Milliseconds(p95), Milliseconds(max));
+
+            static double Milliseconds(double timestampTicks) => timestampTicks / System.Diagnostics.Stopwatch.Frequency * 1000.0;
+        }
+
+        private long ReadP95Ticks()
+        {
+            long[]? reservoir = System.Threading.Volatile.Read(ref _reservoir);
+            if (reservoir == null)
+            {
+                return 0;
+            }
+
+            // Only the slots written so far hold samples: until the reservoir wraps, the rest are still zero and
+            // would drag the percentile down. Each sample increments the index once, starting from 0.
+            uint written = (uint)System.Threading.Volatile.Read(ref _reservoirIndex);
+            int count = written >= (uint)reservoir.Length ? reservoir.Length : (int)written;
+            if (count == 0)
+            {
+                return 0;
+            }
+
+            // Copy and sort for percentile calculation (diagnostic only, so allocation is OK)
+            long[] samples = new long[count];
+            System.Array.Copy(reservoir, samples, count);
+            System.Array.Sort(samples);
+
+            // Find the 95th percentile
+            int index = (int)(samples.Length * 0.95);
+            return samples[index];
+        }
+    }
 
     /// <summary>The counts of one type, or their sum over the types.</summary>
     private readonly record struct TypeCounts(long Returns, long Hits, long Misses)

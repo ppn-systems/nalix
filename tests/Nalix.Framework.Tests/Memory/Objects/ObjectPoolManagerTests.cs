@@ -460,7 +460,8 @@ public sealed class ObjectPoolManagerTests
             .GetField("_metricsDict", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(manager)!;
         object metrics = ((IDictionary)metricsDict)[typeof(TestPoolable)]!;
-        metrics.GetType().GetField("ReservoirIndex")!.SetValue(metrics, int.MinValue);
+        object lifetimes = metrics.GetType().GetField("Lifetimes")!.GetValue(metrics)!;
+        lifetimes.GetType().GetField("_reservoirIndex", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(lifetimes, int.MinValue);
 
         Exception? ex = Record.Exception(() => manager.Return(first));
 

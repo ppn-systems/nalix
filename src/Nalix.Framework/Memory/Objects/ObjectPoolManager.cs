@@ -386,30 +386,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
 
                 long elapsedTicks = Stopwatch.GetTimestamp() - sentinel.RentTimestamp;
 
-                // Maximum, count, ticks, sample, in this order: see PoolMetrics.ReadLifetime.
-                long currentMax;
-                while (elapsedTicks > (currentMax = Interlocked.Read(ref metrics.MaxLifetimeTicks)))
-                {
-                    if (Interlocked.CompareExchange(ref metrics.MaxLifetimeTicks, elapsedTicks, currentMax) == currentMax)
-                    {
-                        break;
-                    }
-                }
-
-                _ = Interlocked.Increment(ref metrics.MeasuredReturns);
-                _ = Interlocked.Add(ref metrics.TotalLifetimeTicks, elapsedTicks);
-
-                // Update reservoir for p95
-                if (metrics.LifetimeReservoir == null)
-                {
-                    _ = Interlocked.CompareExchange(ref metrics.LifetimeReservoir, new long[_config.LifetimeReservoirSize], null);
-                }
-
-                if (metrics.LifetimeReservoir != null)
-                {
-                    int index = (int)((uint)(Interlocked.Increment(ref metrics.ReservoirIndex) - 1) % (uint)metrics.LifetimeReservoir.Length);
-                    Volatile.Write(ref metrics.LifetimeReservoir[index], elapsedTicks);
-                }
+                Volatile.Read(ref metrics.Lifetimes).Record(elapsedTicks, _config.LifetimeReservoirSize);
             }
         }
 
@@ -514,7 +491,6 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             metrics.ResetObservation();
             metrics.ResetHealth();
             _ = Interlocked.Exchange(ref metrics.Preallocated, 0);
-            _ = Interlocked.Exchange(ref metrics.MeasuredReturns, 0);
             _ = Interlocked.Exchange(ref metrics.TotalDisposed, 0);
             _ = Interlocked.Exchange(ref metrics.TotalDropped, 0);
             _ = Interlocked.Exchange(ref metrics.LastHealthGets, 0);
@@ -527,13 +503,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             _ = Interlocked.Exchange(ref metrics.TrimCount, 0);
             _ = Interlocked.Exchange(ref metrics.LastTrimGets, 0);
             _ = Interlocked.Exchange(ref metrics.LastTrimHits, 0);
-            _ = Interlocked.Exchange(ref metrics.TotalLifetimeTicks, 0);
-            _ = Interlocked.Exchange(ref metrics.MaxLifetimeTicks, 0);
-            _ = Interlocked.Exchange(ref metrics.ReservoirIndex, 0);
-            if (metrics.LifetimeReservoir is long[] reservoir)
-            {
-                Array.Clear(reservoir);
-            }
+            Volatile.Write(ref metrics.Lifetimes, new LifetimeRecorder());
         }
 
         // The per-type counts are zero now, so are the manager-wide totals.
@@ -608,10 +578,10 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
 
             if (_config.EnableDiagnostics)
             {
-                LifetimeStats lifetime = metrics.ReadLifetime() ?? default;
-                info["AvgLifetimeMs"] = lifetime.AvgMs;
-                info["MaxLifetimeMs"] = lifetime.MaxMs;
-                info["p95LifetimeMs"] = lifetime.P95Ms;
+                LifetimeStats? lifetime = Volatile.Read(ref metrics.Lifetimes).Read();
+                info["AvgLifetimeMs"] = lifetime?.AvgMs ?? 0.0;
+                info["MaxLifetimeMs"] = lifetime?.MaxMs ?? 0.0;
+                info["p95LifetimeMs"] = lifetime?.P95Ms ?? 0.0;
             }
         }
 

@@ -130,15 +130,6 @@ public sealed partial class ObjectPoolManager
     private readonly record struct PoolRow
     {
         public Type Type { get; init; }
-        /// <summary>Whether the type had its counts when the row was read.</summary>
-        public bool IsCounted { get; init; }
-
-        /// <summary>Whether the row says how long objects were out: diagnostics are on and the type has returns.</summary>
-        public bool IsDiagnosed { get; init; }
-
-        /// <summary><see langword="null"/> when nothing was measured.</summary>
-        public LifetimeStats? Lifetime { get; init; }
-
         public int Available { get; init; }
         public int MaxCapacity { get; init; }
         public bool IsActive { get; init; }
@@ -149,7 +140,12 @@ public sealed partial class ObjectPoolManager
         public long Trimmed { get; init; }
         public long Dropped { get; init; }
         public DateTime LastAccessUtc { get; init; }
-        public string LastAccessType { get; init; }
+
+        /// <summary><see langword="null"/> when the type had no counts yet when the row was read.</summary>
+        public string? LastAccessType { get; init; }
+
+        /// <summary><see langword="null"/> when nothing was measured or diagnostics are off.</summary>
+        public LifetimeStats? Lifetime { get; init; }
     }
 
     /// <summary>
@@ -159,6 +155,7 @@ public sealed partial class ObjectPoolManager
     private sealed record PoolReport(
         int DefaultMaxPoolSize,
         bool LeakDetection,
+        bool Diagnostics,
         List<PoolRow> Pools,
         List<PoolRow> Unhealthy,
         PoolTotals Totals,
@@ -192,7 +189,6 @@ public sealed partial class ObjectPoolManager
                     Available = available,
                     MaxCapacity = maxCapacity,
                     IsActive = isActive,
-                    LastAccessType = "None",
                 };
 
                 if (manager._metricsDict.TryGetValue(kvp.Key, out PoolMetrics? metrics))
@@ -204,9 +200,7 @@ public sealed partial class ObjectPoolManager
 
                     row = row with
                     {
-                        IsCounted = true,
-                        IsDiagnosed = diagnosed && counts.Returns > 0,
-                        Lifetime = diagnosed ? metrics.ReadLifetime() : null,
+                        Lifetime = diagnosed ? Volatile.Read(ref metrics.Lifetimes).Read() : null,
                         Counts = counts,
                         Health = metrics.Health,
                         Outstanding = outstanding,
@@ -236,6 +230,7 @@ public sealed partial class ObjectPoolManager
             return new PoolReport(
                 manager._defaultMaxPoolSize,
                 manager._config.EnableLeakDetection,
+                diagnosed,
                 pools,
                 unhealthy,
                 manager.SinceReset(sum),
@@ -401,7 +396,7 @@ public sealed partial class ObjectPoolManager
                 writer.WriteNumber("MaxCapacity", row.MaxCapacity);
                 writer.WriteBoolean("IsActive", row.IsActive);
 
-                if (row.IsCounted)
+                if (row.LastAccessType is not null)
                 {
                     writer.WriteNumber("Gets", row.Counts.Gets);
                     writer.WriteNumber("Hits", row.Counts.Hits);
@@ -416,7 +411,7 @@ public sealed partial class ObjectPoolManager
                     writer.WriteNumber("ConsecutiveFailures", row.Health.ConsecutiveFailures);
                     writer.WriteString("Status", row.Health.Status(row.Counts.Gets, row.Counts.Misses));
 
-                    if (row.IsDiagnosed)
+                    if (this.Diagnostics && row.Counts.Returns > 0)
                     {
                         // Null, not 0, when none of the returns had a sentinel to measure it with.
                         writer.WriteNumberOrNull("LifetimeAvgMs", row.Lifetime?.AvgMs);
