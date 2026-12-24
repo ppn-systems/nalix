@@ -448,6 +448,82 @@ public static class Match
         await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
     }
 
+    [Theory]
+    [InlineData("[PacketHandler]")]
+    [InlineData("[PacketHandler(version: \"2.0\")]")]
+    [InlineData("[PacketHandler(isActive: false)]")]
+    [InlineData("[PacketHandler(\"None\")]")]
+    public async Task Analyze_UnnamedHandlersWithDifferentTypeNames_DoesNotReportNalix054(string attribute)
+    {
+        string source = $$"""
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+
+{{attribute}}
+public sealed class ControllerA { }
+
+{{attribute}}
+public sealed class ControllerB { }
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
+
+    [Fact]
+    public async Task Analyze_UnnamedHandlersDifferingOnlyByArity_DoesNotReportNalix054()
+    {
+        const string source = """
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+
+[PacketHandler]
+public sealed class Handlers { }
+
+[PacketHandler]
+public sealed class Handlers<T> { }
+""";
+
+        await AnalyzerTestHarness.AssertDiagnosticIdsAsync(source);
+    }
+
+    [Theory]
+    [InlineData("[PacketHandler]")]
+    [InlineData("[PacketHandler(version: \"2.0\")]")]
+    public async Task Analyze_UnnamedHandlersAgainstShippedAttribute_DoesNotReportNalix054(string attribute)
+    {
+        string source = $$"""
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+
+{{attribute}}
+public sealed class ControllerA { }
+
+{{attribute}}
+public sealed class ControllerB { }
+""";
+
+        await AnalyzerTestHarness.AssertRealApiDiagnosticIdsAsync(source);
+    }
+
+    [Theory]
+    [InlineData("[PacketHandler(\"Chat\")]")]
+    [InlineData("[PacketHandler(version: \"2.0\", name: \"Chat\")]")]
+    public async Task Analyze_HandlersWithSameNameAgainstShippedAttribute_ReportsNalix054Once(string attribute)
+    {
+        string source = $$"""
+namespace Demo;
+using Nalix.Abstractions.Networking.Packets;
+
+{{attribute}}
+public sealed class ControllerA { }
+
+{{attribute}}
+public sealed class ControllerB { }
+""";
+
+        await AnalyzerTestHarness.AssertRealApiDiagnosticIdsAsync(source, "NALIX054");
+    }
+
     [Fact]
     public async Task Analyze_RedundantContextPacketCast_ReportsNalix055()
     {

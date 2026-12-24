@@ -23,6 +23,8 @@ Generated files emit under `build/obj/<Project>/<Configuration>/<TFM>/generated/
 - **`NALIX040–NALIX058`, `NALIX071–NALIX078`:** Hosting, handler and packet checks, crypto/logging/pooling/AOT rules.
 - **`NALIX059–NALIX069`:** Source generator diagnostics, including duplicate `StaticOpCode` (`NALIX068`).
 - **`NALIX100–NALIX105`:** `[RpcService]` shapes, `[Inject]` fields and unresolved required symbols.
+- **`NALIX054` (`Rules/PacketHandlerRules.cs`):** Two concrete `[PacketHandler]` types of one namespace share a name. A `name` equal to the attribute's default (`None`) is no name; unnamed handlers are keyed by type (arity included).
+- **`NALIX103` (`Rules/RpcServiceRules.cs`):** A non-generic interface without `[RpcService]` with at least one declared `RpcCall<T>`/`RpcStream<T>` method, only when adding the attribute gives a client that compiles: nameable from another file, all members (inherited too) non-static methods that pass `NALIX100`/`101`, no ref return or `out`, valid `Task<T>` response and predicate types, no two with one generator signature key. Keep in step with `RpcClientGenerator`; in doubt, stay silent. Silent without the SDK types.
 - **`NALIX106`:** Two `[Packet]` types declare the same `StaticOpCode`.
 - **`NALIX107`, `NALIX120`, `NALIX121`:** `ResetForPool()` completeness on `PacketBase<T>` (`107`) and all `IPoolable` types (`120`), plus post-`Return` use (`121`).
 - **`NALIX111–NALIX114` (`Rules/HandlerPolicyRules.cs`):** Missing `[PacketPermission]`, invalid `[PacketRateLimit]`/`[PacketTimeout]`, or policy attribute without matching middleware.

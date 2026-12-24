@@ -58,6 +58,7 @@ internal sealed class SymbolSet
         INamedTypeSymbol? rpcServiceAttribute,
         INamedTypeSymbol? rpcCallType,
         INamedTypeSymbol? rpcStreamType,
+        INamedTypeSymbol? packetStaticOpcodeInterface,
         INamedTypeSymbol? packetAttribute,
         INamedTypeSymbol? skipCleanAttribute,
         INamedTypeSymbol? injectAttribute,
@@ -112,6 +113,7 @@ internal sealed class SymbolSet
         this.RpcServiceAttribute = rpcServiceAttribute;
         this.RpcCallType = rpcCallType;
         this.RpcStreamType = rpcStreamType;
+        this.PacketStaticOpcodeInterface = packetStaticOpcodeInterface;
         this.PacketAttribute = packetAttribute;
         this.SkipCleanAttribute = skipCleanAttribute;
         this.InjectAttribute = injectAttribute;
@@ -167,6 +169,7 @@ internal sealed class SymbolSet
     public INamedTypeSymbol? RpcServiceAttribute { get; }
     public INamedTypeSymbol? RpcCallType { get; }
     public INamedTypeSymbol? RpcStreamType { get; }
+    public INamedTypeSymbol? PacketStaticOpcodeInterface { get; }
     public INamedTypeSymbol? PacketAttribute { get; }
     public INamedTypeSymbol? SkipCleanAttribute { get; }
     public INamedTypeSymbol? InjectAttribute { get; }
@@ -231,6 +234,8 @@ internal sealed class SymbolSet
         INamedTypeSymbol? rpcServiceAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Rpc.RpcServiceAttribute");
         INamedTypeSymbol? rpcCallType = compilation.GetTypeByMetadataName("Nalix.SDK.Transport.Rpc.RpcCall`1");
         INamedTypeSymbol? rpcStreamType = compilation.GetTypeByMetadataName("Nalix.SDK.Transport.Rpc.RpcStream`1");
+        INamedTypeSymbol? packetStaticOpcodeInterface =
+            compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.IPacketStaticOpcode");
         INamedTypeSymbol? packetAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.PacketAttribute");
         INamedTypeSymbol? skipCleanAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.SkipCleanAttribute");
         INamedTypeSymbol? injectAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Injection.InjectAttribute");
@@ -317,6 +322,7 @@ internal sealed class SymbolSet
                 rpcServiceAttribute,
                 rpcCallType,
                 rpcStreamType,
+                packetStaticOpcodeInterface,
                 packetAttribute,
                 skipCleanAttribute,
                 injectAttribute,

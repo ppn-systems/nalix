@@ -76,19 +76,35 @@ public static partial class SessionHandlers
             return;
         }
 
+        // From here the request is one resume attempt: it is counted once, when it is decided.
+        SessionService? counters = s_sessionService as SessionService;
+
         // What this process knows about the token: a connection that is still open or closing, or a save in flight.
         SessionLedger.Entry? entry = SessionLedger.Find(packet.SessionToken);
-        (SessionScope consumed, int version, bool isFinal) = await ConsumeAsync(entry, packet.SessionToken, packet.Proof).ConfigureAwait(false);
+        SessionScope consumed;
+        int version;
+        bool isFinal;
+        try
+        {
+            (consumed, version, isFinal) = await ConsumeAsync(entry, packet.SessionToken, packet.Proof).ConfigureAwait(false);
+        }
+        catch
+        {
+            counters?.CountResume(succeeded: false);
+            throw;
+        }
+
         using SessionScope scope = consumed;
         SessionEntry? session = scope.Value;
         if (session == null)
         {
+            counters?.CountResume(succeeded: false);
             await HandleFailureAsync(context, ProtocolReason.SESSION_EXPIRED).ConfigureAwait(false);
             return;
         }
 
         // ConsumeAsync removed the stored copy atomically; the ledger entry is retired once the session is restored.
-        ResumeOutcome outcome;
+        ResumeOutcome outcome = ResumeOutcome.Refused;
         SessionScope closedScope = default;
         try
         {
@@ -118,6 +134,8 @@ public static partial class SessionHandlers
         }
         finally
         {
+            counters?.CountResume(succeeded: outcome == ResumeOutcome.Resumed);
+
             // The token is single-use whether the session was resumed or refused: nothing stays stored under it.
             if (entry is not null)
             {
@@ -205,12 +223,12 @@ public static partial class SessionHandlers
             // Two parallel valid requests with the same token: only one predicate-accepted remove wins.
             // Invalid proofs must not remove the entry, otherwise an observer could burn a resume token.
             // The claim is made here, before the read ends, so no other request can take a later copy from this one.
-#pragma warning disable NALIX037 // One closure per session resume request, not per packet of an established session.
-            scope = await s_sessionService.ConsumeAsync(
-                sessionToken,
-                session => SessionResumeProof.IsRequestValid(session.Snapshot, sessionToken, proof)
-                    && (claimed || entry is null || (claimed = entry.TryUse()))).ConfigureAwait(false);
-#pragma warning restore NALIX037
+            // One closure per session resume request, not per packet of an established session.
+            bool ACCEPT(SessionEntry session) => SessionResumeProof.IsRequestValid(session.Snapshot, sessionToken, proof)
+                && (claimed || entry is null || (claimed = entry.TryUse()));
+            scope = s_sessionService is SessionService own
+                ? await own.ReadForResumeAsync(sessionToken, ACCEPT).ConfigureAwait(false)
+                : await s_sessionService.ConsumeAsync(sessionToken, ACCEPT).ConfigureAwait(false);
         }
         catch when (claimed && !used)
         {
