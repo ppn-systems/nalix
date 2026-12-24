@@ -178,17 +178,18 @@ public sealed class ObjectPoolManagerConcurrencyTests
     }
 
     /// <summary>
-    /// Read while threads rent and return, what is out may read low but not high, and a pool that holds objects never
-    /// reads empty; an operation in flight on each thread is all either figure may be off by.
+    /// Read while threads rent and return, what is out may read low but not high by more than the operations in
+    /// flight, and what is available stays at what the pool holds: neither millions above it nor near empty.
     /// </summary>
     [Fact]
     public void GetTypeInfo_WhileThreadsRentAndReturn_NeverReadsOutHighOrThePoolEmpty()
     {
         using ObjectPoolManager manager = CreateManager();
-        int pooled = Workers * 4;
-        _ = manager.Prealloc<Marked>(pooled);
+        const int Pooled = 256;
+        _ = manager.Prealloc<Marked>(Pooled);
         long highestOut = 0;
         int lowestAvailable = int.MaxValue;
+        int highestAvailable = 0;
         using CancellationTokenSource done = new();
 
         Thread reader = new(() =>
@@ -198,13 +199,16 @@ public sealed class ObjectPoolManagerConcurrencyTests
                 Dictionary<string, object> info = manager.GetTypeInfo<Marked>();
                 highestOut = Math.Max(highestOut, (long)info["Outstanding"]);
                 lowestAvailable = Math.Min(lowestAvailable, (int)info["AvailableCount"]);
+                highestAvailable = Math.Max(highestAvailable, (int)info["AvailableCount"]);
             }
         });
         reader.Start();
 
-        Run(Workers, worker =>
+        // More threads than processors, so that the reader is also held up in the middle of a read.
+        int threads = 2 * Workers;
+        Run(threads, worker =>
         {
-            for (int i = 0; i < 200_000; i++)
+            for (int i = 0; i < 500_000; i++)
             {
                 manager.Return(manager.Get<Marked>());
             }
@@ -212,8 +216,91 @@ public sealed class ObjectPoolManagerConcurrencyTests
         done.Cancel();
         reader.Join();
 
-        Assert.InRange(highestOut, 0, 2L * Workers);
-        Assert.InRange(lowestAvailable, pooled - (2 * Workers), pooled);
+        Assert.InRange(highestOut, 0, 2L * threads);
+        Assert.InRange(lowestAvailable, Pooled - (2 * threads), Pooled);
+        Assert.InRange(highestAvailable, 0, Pooled + (2 * threads));
+    }
+
+    /// <summary>A trim acts on what is in the pool: under load it must not take a pool below its target for one above.</summary>
+    [Fact]
+    public void Trim_WhileThreadsRentAndReturn_RemovesNothingBelowTheTarget()
+    {
+        const int Pooled = 1024;
+        using ObjectPoolManager manager = CreateManager();
+        _ = manager.SetMaxCapacity<Marked>(4 * Pooled);
+        _ = manager.Prealloc<Marked>(Pooled);
+        TypedObjectPool<Marked> typed = manager.GetTypedPool<Marked>();
+        int removed = 0;
+        using CancellationTokenSource done = new();
+
+        // Half of the capacity is the target, twice what the pool can hold here.
+        Thread trimmer = new(() =>
+        {
+            while (!done.IsCancellationRequested)
+            {
+                removed += typed.Trim(50);
+            }
+        });
+        trimmer.Start();
+
+        Run(2 * Workers, worker =>
+        {
+            for (int i = 0; i < 500_000; i++)
+            {
+                manager.Return(manager.Get<Marked>());
+            }
+        });
+        done.Cancel();
+        trimmer.Join();
+
+        Assert.Equal(0, removed);
+    }
+
+    /// <summary>The first misses are looked at one by one, sixteen for each processor, so their burst is seen whole.</summary>
+    [Fact]
+    public void Get_ForABurstOfFirstMisses_SamplesThePeakAtEveryOne()
+    {
+        using ObjectPoolManager manager = CreateManager();
+        int burst = System.Environment.ProcessorCount > 1 ? 30 : 16;
+        Marked[] rented = new Marked[burst];
+        for (int i = 0; i < burst; i++)
+        {
+            rented[i] = manager.Get<Marked>();
+        }
+
+        foreach (Marked obj in rented)
+        {
+            manager.Return(obj);
+        }
+
+        Assert.Equal((long)burst, (long)manager.GetTypeInfo<Marked>()["PeakOutstanding"]);
+    }
+
+    [Fact]
+    public void ResetMetrics_AfterManyMisses_SamplesThePeakAtTheFirstMissesAgain()
+    {
+        using ObjectPoolManager manager = CreateManager();
+        RentAndReturn(100);
+
+        manager.ResetMetrics();
+        _ = manager.ClearAllPools();
+        RentAndReturn(10);
+
+        Assert.Equal(10L, (long)manager.GetTypeInfo<Marked>()["PeakOutstanding"]);
+
+        void RentAndReturn(int count)
+        {
+            Marked[] rented = new Marked[count];
+            for (int i = 0; i < count; i++)
+            {
+                rented[i] = manager.Get<Marked>();
+            }
+
+            foreach (Marked obj in rented)
+            {
+                manager.Return(obj);
+            }
+        }
     }
 
     [Fact]

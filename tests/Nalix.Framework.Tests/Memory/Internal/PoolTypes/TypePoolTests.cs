@@ -749,4 +749,51 @@ public sealed class TypePoolTests
         Assert.Equal(popped, counts.Hits);
         Assert.Equal(popped, counts.Returns);
     }
+
+    /// <summary>"Is it empty" reads what was taken before what was put in, so a pool that holds objects never is.</summary>
+    [Fact]
+    public void TryPop_WhileThreadsPopAndPush_NeverTakesTheHoldingPoolForEmpty()
+    {
+        const int Pooled = 256;
+        TypePool pool = new(maxCapacity: 1024);
+        Func<long> check = typeof(TypePool)
+            .GetMethod("HeldForEmptyAndFullChecks", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .CreateDelegate<Func<long>>(pool);
+        for (int i = 0; i < Pooled; i++)
+        {
+            Assert.True(pool.TryAdd(new TestPoolable()));
+        }
+
+        int running = Math.Max(4, System.Environment.ProcessorCount);
+        Thread[] workers = new Thread[running];
+        for (int t = 0; t < workers.Length; t++)
+        {
+            workers[t] = new Thread(() =>
+            {
+                for (int i = 0; i < 500_000; i++)
+                {
+                    if (pool.TryPop(out IPoolable? obj))
+                    {
+                        _ = pool.TryPush(obj!);
+                    }
+                }
+
+                _ = Interlocked.Decrement(ref running);
+            });
+            workers[t].Start();
+        }
+
+        long lowest = long.MaxValue;
+        while (Volatile.Read(ref running) > 0)
+        {
+            lowest = Math.Min(lowest, check());
+        }
+
+        foreach (Thread worker in workers)
+        {
+            worker.Join();
+        }
+
+        Assert.True(lowest >= Pooled - (2 * workers.Length), $"A pool that held {Pooled} objects read {lowest}.");
+    }
 }

@@ -62,7 +62,61 @@ internal class TypePool(int maxCapacity)
     /// <summary>
     /// Gets the number of objects available in this pool.
     /// </summary>
-    public int AvailableCount => (int)System.Math.Clamp(this.CountHeld(), 0, int.MaxValue);
+    /// <remarks>
+    /// A figure, read in one pass: what was put in before what was taken out, processor by processor, so a rent and
+    /// return between two reads never looks like stock. An object that changes processors while the pass runs can
+    /// still be counted twice or not at all, so the figure is bounded by the slots.
+    /// </remarks>
+    public int AvailableCount
+    {
+        get
+        {
+            long held = Volatile.Read(ref _added);
+            held -= Volatile.Read(ref _removed);
+            foreach (ref CountSlot slot in _counts.AsSpan(1))
+            {
+                held += ReadHeld(ref slot);
+            }
+
+            return (int)System.Math.Clamp(held, 0, _slots.Length);
+        }
+    }
+
+    // Put, then taken, then put again: unchanged, the two belong to one instant. Without the second look, a reader
+    // that is held up between the two reads would take every rent made meanwhile off the figure.
+    private static long ReadHeld(ref CountSlot slot)
+    {
+        long put = Volatile.Read(ref slot.Put);
+        for (int attempt = 0; ; attempt++)
+        {
+            long taken = Volatile.Read(ref slot.Taken);
+            long again = Volatile.Read(ref slot.Put);
+            if (again == put || attempt == 8)
+            {
+                return put - taken;
+            }
+
+            put = again;
+        }
+    }
+
+    /// <summary>
+    /// Gets whether the pool holds nothing, for a return that would otherwise keep its object on the thread. A wrong
+    /// "yes" costs a push into the shared pool and nothing else.
+    /// </summary>
+    public bool LooksEmpty
+    {
+        get
+        {
+            // The first slot of this processor's run first: occupied in the usual case, and one read.
+            IPoolable?[] slots = _slots;
+            return (slots.Length == 0 || Volatile.Read(ref slots[RegionStart(Thread.GetCurrentProcessorId(), slots.Length)]) is null)
+                && this.HeldForEmptyAndFullChecks() <= 0;
+        }
+    }
+
+    /// <summary>Gets the number of processors the counts are kept apart for.</summary>
+    public int ProcessorSlots => _counts.Length - 1;
 
     /// <summary>
     /// Incremented by every <see cref="Clear"/>. Thread-local cache slots remember the value they were
@@ -240,7 +294,7 @@ internal class TypePool(int maxCapacity)
             // The slot array bounds the pool: when it is full the scan finds no empty slot. Only a capacity lowered
             // below the array's length (SetMaxCapacity) needs the count, which is summed for it.
             int max = Volatile.Read(ref _maxCapacity);
-            if (max < length && this.CountHeld() >= max)
+            if (max < length && this.HeldForEmptyAndFullChecks() >= max)
             {
                 return false;
             }
@@ -334,15 +388,14 @@ internal class TypePool(int maxCapacity)
         int remembered = near;
         if (remembered > 0 && TryTake(slots, remembered - 1, stride, length, out obj, out int found))
         {
-            near = (found & ~(RegionStride - 1)) + 1;
-            return true;
+            return Remember(ref near, found);
         }
 
         // An empty pool answers from the counts. It used to scan every slot (2048 by default) first, on every
         // Get of a type that is rented and never returned, such as the responses a client hands to its caller.
         // A push counts after it lands, so a pop racing it may miss that object: it is only a miss.
         obj = null;
-        if (this.CountHeld() <= 0)
+        if (this.HeldForEmptyAndFullChecks() <= 0)
         {
             // Nothing to remember in an empty pool, or a type that is never returned paid that look on every miss.
             // Written only when set: the other processors' misses read this line.
@@ -361,19 +414,19 @@ internal class TypePool(int maxCapacity)
         {
             if (TryTake(slots, (int)((uint)(start + (r * RegionStride)) % (uint)length), stride, length, out obj, out found))
             {
-                near = (found & ~(RegionStride - 1)) + 1;
-                return true;
+                return Remember(ref near, found);
             }
         }
 
         int region = length < RegionSize ? length : RegionSize;
-        if (TryTake(slots, start + region, length - region, length, out obj, out found))
+        return TryTake(slots, start + region, length - region, length, out obj, out found) && Remember(ref near, found);
+
+        // The 16 slots the object lay in: a processor's run and the eight behind it.
+        static bool Remember(ref int near, int found)
         {
             near = (found & ~(RegionStride - 1)) + 1;
             return true;
         }
-
-        return false;
     }
 
     /// <summary>Slots per processor region: eight references, 64 bytes.</summary>
@@ -459,7 +512,18 @@ internal class TypePool(int maxCapacity)
             ? max
             : max * percentage / 100;
 
-        int currentCount = this.AvailableCount;
+        // What is thrown away is decided by what is there to throw away: the occupied slots, not the figure, which
+        // can read high while objects change processors.
+        IPoolable?[] slots = _slots;
+        int currentCount = 0;
+        foreach (IPoolable? slot in slots)
+        {
+            if (slot is not null)
+            {
+                currentCount++;
+            }
+        }
+
         if (currentCount <= targetSize)
         {
             return 0;
@@ -470,7 +534,7 @@ internal class TypePool(int maxCapacity)
             ? excess
             : System.Math.Max(1, (int)(excess * decayFactor));
 
-        int removed = RemoveObjects(_slots, toRemove);
+        int removed = RemoveObjects(slots, toRemove);
 
         // Count each actually removed slot.
         _ = Interlocked.Add(ref _removed, removed);
@@ -524,7 +588,9 @@ internal class TypePool(int maxCapacity)
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref CountSlot SlotOf(int processor) => ref _counts[(processor & (_counts.Length - 2)) + 1];
 
-    private long CountHeld()
+    // For "is it empty" and "is it full" only, never a figure: it reads high by every return made between its two
+    // passes, without bound.
+    private long HeldForEmptyAndFullChecks()
     {
         // All taken before all put in, so that a pool that holds something never reads empty.
         // A span, without bounds checks: an empty pool is summed on every miss.
@@ -565,17 +631,19 @@ internal class TypePool(int maxCapacity)
         [System.Runtime.InteropServices.FieldOffset(8)]
         public long Put;
 
-        [System.Runtime.InteropServices.FieldOffset(16)]
-        public long CacheTaken;
-
-        [System.Runtime.InteropServices.FieldOffset(24)]
-        public long CachePut;
-
         /// <summary>See <see cref="TryPopElsewhere"/>.</summary>
-        [System.Runtime.InteropServices.FieldOffset(32)]
+        [System.Runtime.InteropServices.FieldOffset(16)]
         public int Near;
 
         [System.Runtime.InteropServices.FieldOffset(128)]
         public long Missed;
+
+        // Beside the misses, on the line no rent or return reads: a return through a thread-local slot asks whether
+        // the pool is empty, which reads the first line of every processor.
+        [System.Runtime.InteropServices.FieldOffset(136)]
+        public long CacheTaken;
+
+        [System.Runtime.InteropServices.FieldOffset(144)]
+        public long CachePut;
     }
 }

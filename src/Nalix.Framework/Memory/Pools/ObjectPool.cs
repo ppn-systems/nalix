@@ -226,7 +226,7 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         {
             // Prevent thread-local hoarding by ensuring the central pool isn't starved.
             // If it's empty, prioritize pushing to the central pool so other threads can use it.
-            if (typePool.AvailableCount == 0 && typePool.TryPush(obj))
+            if (typePool.LooksEmpty && typePool.TryPush(obj))
             {
                 return ReturnOutcome.Retained;
             }

@@ -21,7 +21,32 @@ public sealed partial class ObjectPoolManager
         // The pool's counts at the last ResetMetrics: the figures are measured from them. Replaced as a whole.
         private System.Runtime.CompilerServices.StrongBox<PoolCounts> _resetAt = new();
 
-        public PoolMetrics(TypePool pool) => _pool = pool;
+        // Misses still to be looked at one by one, after the type was first used or its figures were reset.
+        private int _earlyLooks;
+
+        public PoolMetrics(TypePool pool)
+        {
+            _pool = pool;
+            this.RefillEarlyLooks();
+        }
+
+        /// <summary>Gets whether the peak is to be sampled at a miss.</summary>
+        /// <param name="miss">The misses counted on this processor, this one included.</param>
+        public bool SamplesPeakAt(long miss)
+        {
+            // Written only while some are left, so a busy type's misses only read it.
+            if (System.Threading.Volatile.Read(ref _earlyLooks) > 0)
+            {
+                _ = System.Threading.Interlocked.Decrement(ref _earlyLooks);
+                return true;
+            }
+
+            return (miss & (PeakSampleInterval - 1)) == 0;
+        }
+
+        // For every processor, so a burst spread over several of them is still seen whole.
+        private void RefillEarlyLooks()
+            => System.Threading.Volatile.Write(ref _earlyLooks, PeakSampleInterval * _pool.ProcessorSlots);
 
         /// <summary>Reads the counts since the last reset; <see cref="PoolCounts.Out"/> counts from the start.</summary>
         public PoolCounts ReadCounts()
@@ -36,6 +61,7 @@ public sealed partial class ObjectPoolManager
         {
             PoolCounts now = _pool.ReadCounts();
             _ = System.Threading.Interlocked.Exchange(ref _resetAt, new(now));
+            this.RefillEarlyLooks();
             return now.Outstanding;
         }
 

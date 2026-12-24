@@ -138,7 +138,10 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
 
     private const int SentinelPruneMin = 512;
 
-    /// <summary>A pool's peak outstanding count is sampled at every miss up to this many, then at one miss in this many.</summary>
+    /// <summary>
+    /// A pool's peak outstanding count is sampled at every one of its first misses, this many for each processor,
+    /// then at one miss in this many.
+    /// </summary>
     private const int PeakSampleInterval = 16;
     private const double ElevatedFailureThreshold = 0.5;
     private static readonly TimeSpan s_poolFailureLogCooldown = TimeSpan.FromMinutes(15);
@@ -312,9 +315,8 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
         T result = pool.GetWithInfoFast<T>(id, out long miss);
 
         // 2. A miss is the only moment the working set can outgrow what the pool holds, so the peak outstanding
-        //    count is sampled here: at each of the first PeakSampleInterval misses of this processor's slot,
-        //    then at one in PeakSampleInterval.
-        if (miss != 0 && (miss <= PeakSampleInterval || (miss & (PeakSampleInterval - 1)) == 0))
+        //    count is sampled here (see PoolMetrics.SamplesPeakAt for at which misses).
+        if (miss != 0 && metrics.SamplesPeakAt(miss))
         {
             _ = metrics.SamplePeak();
         }

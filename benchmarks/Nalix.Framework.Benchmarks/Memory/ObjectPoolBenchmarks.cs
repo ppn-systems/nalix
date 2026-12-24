@@ -217,6 +217,19 @@ public class ObjectPoolBenchmarks
             }
         });
 
+    /// <summary><see cref="RentAndReturn_ObjectPool_Parallel"/> with one thread-local slot per type.</summary>
+    [Benchmark(OperationsPerInvoke = Workers * PerWorker)]
+    public void RentAndReturn_ObjectPool_ThreadCache_Parallel()
+        => _ = Parallel.For(0, Workers, _ =>
+        {
+            for (int i = 0; i < PerWorker; i++)
+            {
+                SamplePoolable obj = _threadCacheManager.Get<SamplePoolable>();
+                obj.Value1 = i;
+                _threadCacheManager.Return(obj);
+            }
+        });
+
     /// <summary>
     /// A type rented and never returned (a client's responses are handed to its caller): the pool stays empty.
     /// </summary>
