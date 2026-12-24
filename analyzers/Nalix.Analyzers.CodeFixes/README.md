@@ -11,7 +11,6 @@
 | **`PacketOpcodeCodeFixProvider`** | `NALIX002` | Adds `[PacketOpcode(...)]` to the handler with the next free opcode. |
 | **`HandlerPermissionCodeFixProvider`** | `NALIX111` | Adds `[PacketPermission(PermissionLevel.USER)]` to a handler that has none; adjust the level if the handler needs a different one. |
 | **`PacketHandlerCodeFixProvider`** | `NALIX008` | Adds `[PacketHandler]` to the registered type when it is declared in the same file. |
-| **`PacketRegistryDeserializerCodeFixProvider`** | `NALIX009` | Adds a static `Deserialize(ReadOnlySpan<byte>)` method to the packet type. It does not add `IPacketDeserializer<T>`. |
 | **`PacketSelfTypeCodeFixProvider`** | `NALIX010`, `NALIX011` | Changes the type argument of `PacketBase<TSelf>` or `IPacketDeserializer<T>` to the containing type. |
 | **`PacketDeserializeCodeFixProvider`** | `NALIX012`, `NALIX052` | Adds a static `Deserialize(ReadOnlySpan<byte>)`; for `NALIX052` the body throws `NotImplementedException`. |
 | **`SerializeOrderMissingCodeFixProvider`** | `NALIX013` | Adds `[SerializeOrder(next)]` or `[SerializeIgnore]` to the property or field. |

@@ -26,7 +26,7 @@ public sealed class DiagnosticReferenceTests
     private const string ReferenceUrl = "https://github.com/ppn-systems/nalix/blob/master/" + ReferencePath;
 
     private static readonly string[] s_retiredIds = 
-        ["NALIX007", "NALIX019", "NALIX025", "NALIX026", "NALIX029", "NALIX031", "NALIX043", "NALIX053"];
+        ["NALIX007", "NALIX009", "NALIX018", "NALIX019", "NALIX025", "NALIX026", "NALIX029", "NALIX031", "NALIX043", "NALIX053"];
 
     private static readonly DiagnosticDescriptor[] s_analyzerDescriptors =
         ReadDescriptors(typeof(NalixUsageAnalyzer).Assembly, "Nalix.Analyzers.Diagnostics.DiagnosticDescriptors");

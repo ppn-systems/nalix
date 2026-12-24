@@ -21,7 +21,7 @@ Covers `analyzers/Nalix.Analyzers`, `analyzers/Nalix.Analyzers.CodeFixes`, and `
 
 ## Non-negotiables — `Nalix.Analyzers`
 
-- **Sequential IDs (`NALIXxxx`):** Allocate the next unused sequential ID across **both** `Nalix.Analyzers/Diagnostics/DiagnosticDescriptors.cs` and `Nalix.Analyzers.Generators/Internal/GeneratorDiagnosticDescriptors.cs`. Never reuse retired IDs (`NALIX007`, `NALIX019`, `NALIX025`, `NALIX026`, `NALIX029`, `NALIX031`, `NALIX043`, `NALIX053`).
+- **Sequential IDs (`NALIXxxx`):** Allocate the next unused sequential ID across **both** `Nalix.Analyzers/Diagnostics/DiagnosticDescriptors.cs` and `Nalix.Analyzers.Generators/Internal/GeneratorDiagnosticDescriptors.cs`. Never reuse retired IDs (`NALIX007`, `NALIX009`, `NALIX018`, `NALIX019`, `NALIX025`, `NALIX026`, `NALIX029`, `NALIX031`, `NALIX043`, `NALIX053`).
 - **Reference Entry:** A new rule needs an entry in [`docs/analyzers/diagnostics.md`](../../../docs/analyzers/diagnostics.md); `DiagnosticReferenceTests` fails without it.
 - **`SymbolSet` Per-Compilation Cache:** Resolve `INamedTypeSymbol` handles once in `CompilationStartAction` (`Analyzers/Internal/SymbolSet.cs` / `PolicySymbols.cs`) and skip rules gracefully when optional symbols are `null`. Only the `Nalix.Abstractions` symbols `PacketOpcodeAttribute`, `PacketHandlerAttribute` and `IPacket` are required (`NALIX105`); everything else, `PacketBase<T>` included, is optional.
 - **CFG Ownership Data-Flow Engine (`Analyzers/Leases/`):**

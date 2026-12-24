@@ -368,7 +368,6 @@ internal static class Verifier<TCodeFix>
             "Nalix.Runtime.Dispatching.PacketContext`1",
             "Nalix.Abstractions.Networking.IConnection",
             "Nalix.Network.Routing.PacketDispatchOptions`1",
-            "Nalix.Codec.DataFrames.PacketRegistryFactory",
             "Nalix.Abstractions.Networking.Packets.IPacketDeserializer`1",
             "Nalix.Abstractions.Middleware.IPacketMiddleware`1",
             "Nalix.Abstractions.Serialization.SerializeOrderAttribute",
