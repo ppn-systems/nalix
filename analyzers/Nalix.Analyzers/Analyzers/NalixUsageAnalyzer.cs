@@ -293,7 +293,7 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
         {
             if (targetMethod.Name == "Build")
             {
-                NetworkApplicationRules.AnalyzeNetworkApplicationBuildInvocation(context, invocation);
+                NetworkApplicationRules.AnalyzeNetworkApplicationBuildInvocation(context, invocation, symbols);
             }
             else if (targetMethod.Name == "MapHandlers" && targetMethod.TypeArguments.Length == 1)
             {

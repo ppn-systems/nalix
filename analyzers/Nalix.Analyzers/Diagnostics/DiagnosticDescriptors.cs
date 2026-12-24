@@ -378,18 +378,18 @@ internal static class DiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor NetworkHostingMissingTcpBinding = new(
         id: "NALIX044",
-        title: "NetworkApplicationBuilder should configure a TCP binding",
-        messageFormat: "NetworkApplicationBuilder.Build() is called without MapTcp(...); a host without TCP bindings may be incomplete",
+        title: "NetworkApplicationBuilder should configure a listener",
+        messageFormat: "NetworkApplicationBuilder.Build() is called without MapTcp(...), MapWebSocket(...) or AddListener(...); a host without a listener may be incomplete",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,
-        description: "Nalix network hosting usually needs at least one TCP binding to serve clients.",
+        description: "Nalix network hosting usually needs at least one listener (TCP, WebSocket or custom) to serve clients.",
         helpLinkUri: HelpLink("NALIX044"));
 
     public static readonly DiagnosticDescriptor NetworkHostingUdpWithoutTcpBinding = new(
         id: "NALIX045",
-        title: "NetworkApplicationBuilder should configure TCP with datagram bindings",
-        messageFormat: "NetworkApplicationBuilder.Build() configures MapDatagram(...) without any MapTcp(...); datagram sessions get their ticket over a stream session",
+        title: "NetworkApplicationBuilder should configure a stream listener with datagram bindings",
+        messageFormat: "NetworkApplicationBuilder.Build() configures MapDatagram(...) without MapTcp(...), MapWebSocket(...) or AddListener(...); datagram sessions get their ticket over a stream session",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Info,
         isEnabledByDefault: true,

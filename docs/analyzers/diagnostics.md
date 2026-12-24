@@ -212,13 +212,15 @@ Reported when a lease-typed local or owning parameter is certainly still owned w
 
 Title: `NetworkApplicationBuilder should configure BufferPoolManager` · Severity: `Info` · Category: `Performance`
 
-Reported at `Build()` on a `NetworkApplicationBuilder` when the rule sees no `UseBufferPoolManager(...)` call. It sees calls in the fluent chain that ends in `Build()` and, when that chain starts at a local or parameter, calls whose receiver chain starts at the same variable in the same method body. It does not see calls in the local's initializer or on a builder held in a field, so a configured builder can be reported. Configure it if the default buffer pool does not suit the application.
+Reported at `Build()` on a `NetworkApplicationBuilder` when the whole configuration is visible and has no `UseBufferPoolManager(...)` call. Configure it if the default buffer pool does not suit the application.
+
+The configuration is visible when the chain that ends in `Build()` is made of the builder's own methods and starts at `NetworkApplication.CreateBuilder()` or `new NetworkApplicationBuilder(...)`, directly or through a local that is assigned only by its declaration and is only used to call those methods. Calls in that declaration and in every chain that starts at the local count, including calls made under a condition. Nothing is reported otherwise, for example when the builder is a parameter, field or property, comes from another method, goes through an extension method such as `UseSessions()`, or when the local is reassigned, passed, returned, stored or captured by a lambda or local function.
 
 ### NALIX041
 
 Title: `NetworkApplicationBuilder should configure ConnectionHub` · Severity: `Info` · Category: `Usage`
 
-Reported at `Build()` on a `NetworkApplicationBuilder` when the rule sees no `UseConnectionHub(...)` call. It sees the same calls as [NALIX040](#nalix040), so a configured builder can be reported. Configure it if the default hub does not suit the application.
+Reported at `Build()` on a `NetworkApplicationBuilder` when the whole configuration is visible (see [NALIX040](#nalix040)) and has no `UseConnectionHub(...)` call. Configure it if the default hub does not suit the application.
 
 ### NALIX042
 
@@ -228,15 +230,15 @@ Reported at `MapHandlers<T>()` when `T` is not a class, is abstract, or is a typ
 
 ### NALIX044
 
-Title: `NetworkApplicationBuilder should configure a TCP binding` · Severity: `Info` · Category: `Usage`
+Title: `NetworkApplicationBuilder should configure a listener` · Severity: `Info` · Category: `Usage`
 
-Reported at `Build()` on a `NetworkApplicationBuilder` when the rule sees no `MapTcp` or `ListenTcp` call. It sees the same calls as [NALIX040](#nalix040), so a configured builder can be reported. `MapWebSocket` is not counted, so a WebSocket-only host is reported too.
+Reported at `Build()` on a `NetworkApplicationBuilder` when the whole configuration is visible (see [NALIX040](#nalix040)) and has no `MapTcp`, `MapWebSocket` or `AddListener` call, nor an obsolete `ListenTcp` or `ListenWebSocket` call. Map a listener.
 
 ### NALIX045
 
-Title: `NetworkApplicationBuilder should configure TCP with datagram bindings` · Severity: `Info` · Category: `Usage`
+Title: `NetworkApplicationBuilder should configure a stream listener with datagram bindings` · Severity: `Info` · Category: `Usage`
 
-Reported at `Build()` when the rule sees a `MapDatagram` call but no `MapTcp` or `ListenTcp` call. It sees the same calls as [NALIX040](#nalix040): a TCP binding it cannot see gives a report on a configured builder, and a `MapDatagram` it cannot see gives none. `MapWebSocket` is not counted: a host with `MapWebSocket` and `MapDatagram` is still reported (with NALIX044), although datagram sessions can be set up over WebSocket.
+Reported at `Build()` when the whole configuration is visible (see [NALIX040](#nalix040)) and has a `MapDatagram` call but none of the listener calls of [NALIX044](#nalix044). Datagram sessions get their ticket over a stream session, so map a stream listener too.
 
 ### NALIX046
 
