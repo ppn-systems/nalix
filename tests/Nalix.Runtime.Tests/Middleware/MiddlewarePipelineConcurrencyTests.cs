@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -36,6 +37,7 @@ public sealed class MiddlewarePipelineConcurrencyTests
             pipeline.Use(PipelineFactory.Pass());
         }
 
+        TimeSpan limit = TimeSpan.FromSeconds(60);
         using Barrier start = new(Threads + 1);
         List<Exception> failures = [];
         int running = Threads;
@@ -64,7 +66,8 @@ public sealed class MiddlewarePipelineConcurrencyTests
                 {
                     _ = Interlocked.Decrement(ref running);
                 }
-            });
+            })
+            { IsBackground = true };
             workers[i].Start();
         }
 
@@ -72,7 +75,8 @@ public sealed class MiddlewarePipelineConcurrencyTests
         string? fallen = null;
         int added = 0;
         start.SignalAndWait();
-        while (Volatile.Read(ref running) != 0)
+        long began = Stopwatch.GetTimestamp();
+        while (Volatile.Read(ref running) != 0 && Stopwatch.GetElapsedTime(began) < limit)
         {
             if (added < Added)
             {
@@ -96,7 +100,7 @@ public sealed class MiddlewarePipelineConcurrencyTests
 
         foreach (Thread worker in workers)
         {
-            worker.Join();
+            worker.Join(limit).Should().BeTrue("every packet completes");
         }
 
         failures.Should().BeEmpty();
