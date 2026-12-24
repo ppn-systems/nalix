@@ -33,16 +33,28 @@ public sealed class DispatcherStatisticsReportTests
     [InlineData(typeof(InlinePacketDispatcher), true)]
     public async Task WriteReportData_WithFastSlowAndThrowingHandlers_NamesEachAndCountsFailures(Type dispatcherType, bool withMiddleware)
     {
+        // The first exception of a process costs far more than the ones after it; pay that outside the measured
+        // handlers, so their total times only compare what the handlers themselves do.
+        using (Harness warmUp = new(dispatcherType, middleware: null))
+        {
+            await warmUp.RunAsync(StatisticsController.ThrowSyncOpCode);
+            await warmUp.RunAsync(StatisticsController.ThrowAsyncOpCode);
+        }
+
         using Harness harness = new(dispatcherType, withMiddleware ? new PassMiddleware() : null);
         Stopwatch slow = new();
         List<double> slowTimes = [];
 
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 5; i++)
         {
-            await harness.RunAsync(StatisticsController.FastOpCode);
             slow.Restart();
             await harness.RunAsync(StatisticsController.SlowOpCode);
             slowTimes.Add(slow.Elapsed.TotalMilliseconds);
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            await harness.RunAsync(StatisticsController.FastOpCode);
             await harness.RunAsync(StatisticsController.ThrowSyncOpCode);
             await harness.RunAsync(StatisticsController.ThrowAsyncOpCode);
         }
@@ -55,7 +67,7 @@ public sealed class DispatcherStatisticsReportTests
         Assert.Equal(0, pipeline.GetProperty("TotalErrors").GetInt64());
         Assert.Equal(0, pipeline.GetProperty("Timeouts").GetInt64());
         Assert.Equal(0, pipeline.GetProperty("Denied").GetInt64());
-        Assert.Equal(12, pipeline.GetProperty("TotalExecutions").GetInt64());
+        Assert.Equal(14, pipeline.GetProperty("TotalExecutions").GetInt64());
         Assert.Equal(0, pipeline.GetProperty("ActiveExecutions").GetInt64());
 
         Assert.Equal("StatisticsController.Slow", handlers[0].GetProperty("Name").GetString());
@@ -66,7 +78,7 @@ public sealed class DispatcherStatisticsReportTests
         Assert.Equal(3, Handler(handlers, StatisticsController.ThrowAsyncOpCode).GetProperty("HandlerErrors").GetInt64());
         Assert.Equal(0, handlers[0].GetProperty("HandlerErrors").GetInt64());
 
-        double real = slowTimes.Order().ElementAt(1);
+        double real = slowTimes.Order().ElementAt(2);
         Assert.InRange(handlers[0].GetProperty("P50TimeMs").GetDouble(), real * 0.75, real * 1.25);
     }
 
