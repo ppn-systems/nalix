@@ -177,8 +177,8 @@ public sealed partial class DatagramConnection :
     /// <inheritdoc/>
     public long LastPingTime
     {
-        get => Interlocked.Read(ref field);
-        private set => Interlocked.Exchange(ref field, value);
+        get => Volatile.Read(ref field);
+        private set => Volatile.Write(ref field, value);
     } = Clock.UnixMillisecondsNow();
 
     /// <inheritdoc/>

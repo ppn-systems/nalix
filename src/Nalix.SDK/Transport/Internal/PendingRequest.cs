@@ -139,6 +139,7 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     internal void Return(bool wasAwaited)
     {
         // Move to the next use, settled: from here no callback of the use being returned can settle anything.
+        // The timer of a settled request is disarmed here and nowhere else: a callback that fires in between is refused.
         bool settled = (Interlocked.Exchange(ref _status, OpenStatus(this.CurrentUse + 1) | 1) & 1) != 0;
         Volatile.Write(ref _deadline, 0);
         this.Unsubscribe();
@@ -269,7 +270,6 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     {
         if (this.TrySettle(use))
         {
-            _ = _timeoutTimer.Change(Timeout.Infinite, Timeout.Infinite);
             this.Unsubscribe();
             _core.SetException(error);
         }
@@ -312,7 +312,6 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         if (this.TrySettle(this.CurrentUse))
         {
             CancellationToken ct = _ct;
-            _ = _timeoutTimer.Change(Timeout.Infinite, Timeout.Infinite);
             this.Unsubscribe();
             _core.SetException(new OperationCanceledException(ct));
         }
@@ -391,7 +390,6 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
                 }
 
                 delivered = true;
-                _ = _timeoutTimer.Change(Timeout.Infinite, Timeout.Infinite);
                 this.Unsubscribe();
 
                 _core.SetResult(typed);

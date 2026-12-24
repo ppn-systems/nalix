@@ -198,8 +198,8 @@ public sealed partial class WebSocketConnection :
     /// </summary>
     public long LastPingTime
     {
-        get => Interlocked.Read(ref field);
-        set => Interlocked.Exchange(ref field, value);
+        get => Volatile.Read(ref field);
+        set => Volatile.Write(ref field, value);
     } = Clock.UnixMillisecondsNow();
 
     /// <inheritdoc/>

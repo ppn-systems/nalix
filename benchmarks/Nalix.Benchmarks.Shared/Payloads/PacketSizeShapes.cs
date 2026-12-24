@@ -1,16 +1,13 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-// Linked into Nalix.Runtime.Benchmarks too, so both measure the same packets.
-
 using System;
 using System.Collections.Generic;
-using System.Threading;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Serialization;
 using Nalix.Codec.DataFrames;
 
-namespace Nalix.Benchmarks.Shapes;
+namespace Nalix.Benchmarks.Shared.Payloads;
 
 /// <summary>The packets whose send cost is measured.</summary>
 public enum PacketShape
@@ -132,71 +129,5 @@ public static class PacketShapes
         }
 
         return map;
-    }
-}
-
-/// <summary>
-/// Runs the same operation on persistent threads, so that one benchmark invocation is measured with one
-/// and with several senders. Each thread gets its own state.
-/// </summary>
-public sealed class ShapeWorkers : IDisposable
-{
-    private readonly Action[] _bodies;
-    private readonly Thread[] _threads;
-    private readonly Barrier _start;
-    private readonly Barrier _end;
-    private volatile bool _stop;
-
-    public ShapeWorkers(int threads, Func<Action> createBody)
-    {
-        _bodies = new Action[threads];
-        for (int i = 0; i < threads; i++)
-        {
-            _bodies[i] = createBody();
-        }
-
-        _start = new Barrier(threads);
-        _end = new Barrier(threads);
-        _threads = new Thread[threads - 1];
-        for (int i = 0; i < _threads.Length; i++)
-        {
-            Action body = _bodies[i + 1];
-            _threads[i] = new Thread(() =>
-            {
-                while (true)
-                {
-                    _start.SignalAndWait();
-                    if (_stop)
-                    {
-                        return;
-                    }
-
-                    body();
-                    _end.SignalAndWait();
-                }
-            })
-            { IsBackground = true };
-            _threads[i].Start();
-        }
-    }
-
-    public void Run()
-    {
-        _start.SignalAndWait();
-        _bodies[0]();
-        _end.SignalAndWait();
-    }
-
-    public void Dispose()
-    {
-        _stop = true;
-        _start.SignalAndWait();
-        foreach (Thread thread in _threads)
-        {
-            thread.Join();
-        }
-
-        _start.Dispose();
-        _end.Dispose();
     }
 }

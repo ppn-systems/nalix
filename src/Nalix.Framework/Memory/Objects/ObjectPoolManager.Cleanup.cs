@@ -39,7 +39,8 @@ public sealed partial class ObjectPoolManager
                 continue;
             }
 
-            int trimPercentage = this.CALCULATE_PER_TYPE_TRIM_PERCENTAGE(type, metrics, isDeepTrim);
+            TypeCounts counts = metrics.ReadCounts();
+            int trimPercentage = this.CALCULATE_PER_TYPE_TRIM_PERCENTAGE(type, metrics, counts, isDeepTrim);
 
             try
             {
@@ -51,8 +52,8 @@ public sealed partial class ObjectPoolManager
                 }
 
                 // Update trim snapshot for next cycle's hit rate calculation
-                _ = Interlocked.Exchange(ref metrics.LastTrimGets, metrics.TotalGets);
-                _ = Interlocked.Exchange(ref metrics.LastTrimHits, metrics.CacheHits);
+                _ = Interlocked.Exchange(ref metrics.LastTrimGets, counts.Gets);
+                _ = Interlocked.Exchange(ref metrics.LastTrimHits, counts.Hits);
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
@@ -88,10 +89,10 @@ public sealed partial class ObjectPoolManager
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int CALCULATE_PER_TYPE_TRIM_PERCENTAGE(Type type, PoolMetrics metrics, bool isDeepTrim)
+    private int CALCULATE_PER_TYPE_TRIM_PERCENTAGE(Type type, PoolMetrics metrics, in TypeCounts counts, bool isDeepTrim)
     {
-        long windowGets = metrics.TotalGets - Interlocked.Read(ref metrics.LastTrimGets);
-        long windowHits = metrics.CacheHits - Interlocked.Read(ref metrics.LastTrimHits);
+        long windowGets = counts.Gets - Interlocked.Read(ref metrics.LastTrimGets);
+        long windowHits = counts.Hits - Interlocked.Read(ref metrics.LastTrimHits);
 
         // No gets in this window: the pool is idle (handled below, after the safety floor).
         double hitRate = windowGets > 0

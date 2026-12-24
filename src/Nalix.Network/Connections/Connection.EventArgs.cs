@@ -95,7 +95,7 @@ public sealed class ConnectionEventArgs : EventArgs, IConnectionEventArgs, IPool
     }
 
     /// <inheritdoc />
-    public void OnRent() => _ = Interlocked.Exchange(ref _returnedToPool, 0);
+    public void OnRent() => Volatile.Write(ref _returnedToPool, 0);
 
     /// <inheritdoc />
     public void ResetForPool()

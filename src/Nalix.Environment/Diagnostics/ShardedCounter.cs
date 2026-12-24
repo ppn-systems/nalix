@@ -5,19 +5,23 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
-namespace Nalix.Shared;
+namespace Nalix.Environment.Diagnostics;
 
 /// <summary>
-/// A counter for hot paths: one cell per processor, so threads on different cores do not take the same cache line
-/// for writing on every count. Reading sums the cells and is meant for reports.
+/// A counter for hot paths, read by reports: one cell per processor, so threads on different cores do not take the
+/// same cache line for writing on every count. <see cref="Sum"/> walks all cells.
 /// </summary>
 /// <remarks>
 /// A thread can move to another processor between reading its id and writing, so a cell can have more than one
 /// writer and is still changed with <see cref="Interlocked"/>. While only <see cref="Add"/> and
 /// <see cref="Increment"/> run, with values that are not negative, no cell ever falls, so sums read one after the
 /// other never go down.
+/// <para>
+/// One instance holds 128 bytes for every processor, the processor count rounded up to a power of two, and 128 bytes
+/// of padding, besides the object and array headers: 640 bytes on 4 processors, about 8 KB on 64.
+/// </para>
 /// </remarks>
-internal sealed class StripedCounter
+public sealed class ShardedCounter
 {
     /// <summary>Longs between two cells: 128 bytes, two 64-byte lines, which also covers adjacent-line prefetch.</summary>
     private const int Stride = 16;
@@ -25,7 +29,11 @@ internal sealed class StripedCounter
     private readonly long[] _cells;
     private readonly int _mask;
 
-    public StripedCounter()
+    /// <summary>
+    /// Creates a counter at zero and allocates its cells. Meant to be kept for as long as the thing it counts,
+    /// not to be created per message or connection.
+    /// </summary>
+    public ShardedCounter()
     {
         int count = (int)BitOperations.RoundUpToPowerOf2((uint)System.Environment.ProcessorCount);
         _mask = count - 1;

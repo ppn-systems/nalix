@@ -10,10 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Nalix.Benchmarks.Shared\Nalix.Benchmarks.Shared.csproj" />
     <ProjectReference Include="..\..\src\Nalix.Runtime\Nalix.Runtime.csproj" />
-    <ProjectReference Include="..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Compile Include="..\Nalix.Codec.Benchmarks\Serialization\PacketSizeShapes.cs" Link="Packets\PacketSizeShapes.cs" />
+    <!-- DefaultFrameProcessorBenchmarks: the frame processor lives in Nalix.Hosting. -->
+    <ProjectReference Include="..\..\src\Nalix.Hosting\Nalix.Hosting.csproj" />
   </ItemGroup>
 </Project>
