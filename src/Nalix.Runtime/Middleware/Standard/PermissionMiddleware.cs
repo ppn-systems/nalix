@@ -12,6 +12,7 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
+using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Diagnostics;
 using Nalix.Runtime.Internal.RateLimiting;
 
@@ -57,6 +58,7 @@ public class PermissionMiddleware : IPacketMiddleware<IPacket>
         }
 
         // Cold path: denied — requires async I/O to send directive.
+        (context as PacketContext<IPacket>)?.Statistics?.RecordDenial();
         return DENY_ASYNC(this, context);
 
         static async ValueTask AWAIT_NEXT_ASYNC(ValueTask operation) => await operation.ConfigureAwait(false);

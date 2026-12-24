@@ -16,6 +16,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
+using Nalix.Runtime.Internal.Statistics;
 using Nalix.Runtime.Routing;
 
 namespace Nalix.Runtime.Middleware;
@@ -49,10 +50,6 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
     private readonly PooledPipelineContext[] _localPool = new PooledPipelineContext[32];
     private long _localPoolMask;
 
-    private long _activeExecutions;
-    private long _totalExecutions;
-    private long _totalExecutionTicks;
-    private long _maxExecutionTicks;
     private long _totalErrors;
 
     #endregion Fields
@@ -72,7 +69,19 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
     /// <summary>
     /// Gets the aggregated metrics for the pipeline.
     /// </summary>
-    public PipelineMetrics Metrics => new(Interlocked.Read(ref _activeExecutions), Interlocked.Read(ref _totalExecutions), Interlocked.Read(ref _totalExecutionTicks), Interlocked.Read(ref _maxExecutionTicks), Interlocked.Read(ref _totalErrors));
+    public PipelineMetrics Metrics
+    {
+        get
+        {
+            this.Statistics.ReadTotals(out long active, out long executions, out long totalTicks, out long maxTicks);
+            return new PipelineMetrics(active, executions, totalTicks, maxTicks, Interlocked.Read(ref _totalErrors));
+        }
+    }
+
+    /// <summary>
+    /// Gets the per-handler execution statistics, from which <see cref="Metrics"/> is derived.
+    /// </summary>
+    public DispatchStatistics Statistics { get; } = new();
 
     /// <summary>
     /// Clears all registered middleware.
@@ -163,7 +172,9 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(dispatch);
 
-        _ = Interlocked.Increment(ref _activeExecutions);
+        HandlerStatistics statistics = descriptor.Statistics ?? this.Statistics.Untracked;
+        context.Statistics = statistics;
+        this.Statistics.Start();
         long startTicks = Stopwatch.GetTimestamp();
 
         PipelineSnapshot snapshot = Volatile.Read(ref _snapshot);
@@ -176,7 +187,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             }
             catch
             {
-                this.RECORD_EXECUTION(startTicks);
+                RECORD_EXECUTION(statistics, startTicks);
                 throw;
             }
 
@@ -185,10 +196,10 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 #pragma warning disable CA1849 // Completed-success fast path; GetResult observes synchronous exceptions without blocking or allocating an async state machine.
                 handlerPending.GetAwaiter().GetResult();
 #pragma warning restore CA1849
-                this.RECORD_EXECUTION(startTicks);
+                RECORD_EXECUTION(statistics, startTicks);
                 return ValueTask.CompletedTask;
             }
-            return AwaitPendingEmptyAsync(this, handlerPending, startTicks);
+            return AwaitPendingEmptyAsync(handlerPending, statistics, startTicks);
         }
 
         PooledPipelineContext? runner = this.ACQUIRE_RUNNER();
@@ -205,7 +216,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         catch
         {
             this.RETURN_RUNNER_SYNC(runner);
-            this.RECORD_EXECUTION(startTicks);
+            RECORD_EXECUTION(statistics, startTicks);
             throw;
         }
 
@@ -220,15 +231,15 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             finally
             {
                 this.RETURN_RUNNER_SYNC(runner);
-                this.RECORD_EXECUTION(startTicks);
+                RECORD_EXECUTION(statistics, startTicks);
             }
 
             return ValueTask.CompletedTask;
         }
 
-        return AwaitPendingAsync(this, pending, runner, startTicks);
+        return AwaitPendingAsync(this, pending, runner, statistics, startTicks);
 
-        static async ValueTask AwaitPendingAsync(MiddlewarePipeline<TPacket> owner, ValueTask operation, PooledPipelineContext pooledRunner, long startTicks)
+        static async ValueTask AwaitPendingAsync(MiddlewarePipeline<TPacket> owner, ValueTask operation, PooledPipelineContext pooledRunner, HandlerStatistics statistics, long startTicks)
         {
             try
             {
@@ -237,11 +248,11 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             finally
             {
                 owner.RETURN_RUNNER_SYNC(pooledRunner);
-                owner.RECORD_EXECUTION(startTicks);
+                RECORD_EXECUTION(statistics, startTicks);
             }
         }
 
-        static async ValueTask AwaitPendingEmptyAsync(MiddlewarePipeline<TPacket> owner, ValueTask operation, long startTicks)
+        static async ValueTask AwaitPendingEmptyAsync(ValueTask operation, HandlerStatistics statistics, long startTicks)
         {
             try
             {
@@ -249,7 +260,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             }
             finally
             {
-                owner.RECORD_EXECUTION(startTicks);
+                RECORD_EXECUTION(statistics, startTicks);
             }
         }
     }
@@ -288,14 +299,9 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         });
     }
 
-    private void RECORD_EXECUTION(long startTicks)
-    {
-        long elapsed = Stopwatch.GetElapsedTime(startTicks).Ticks;
-        _ = Interlocked.Add(ref _totalExecutionTicks, elapsed);
-        _ = Interlocked.Increment(ref _totalExecutions);
-        _ = Interlocked.Decrement(ref _activeExecutions);
-        UPDATE_MAX_TICKS(ref _maxExecutionTicks, elapsed);
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void RECORD_EXECUTION(HandlerStatistics statistics, long startTicks)
+        => statistics.Record(Stopwatch.GetElapsedTime(startTicks).Ticks);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void UPDATE_MAX_TICKS(ref long maxField, long elapsed)

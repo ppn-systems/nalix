@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers.Binary;
 using System.Text;
 using Nalix.Environment.Memory;
 using Nalix.Observability.Internal.History;
@@ -40,7 +39,7 @@ public sealed class HistoryQueryCompatibilityTests : IDisposable
     [Fact]
     public void Series_WhenOldFileHoldsALargeValue_AnswersTheStoredFloat()
     {
-        new OldHistoryFile().Column(0, "A.Value").Sample(s_day, (0, 100_000_000_000f)).Save(_directory.DayFile(s_day));
+        new HistoryTestSupport.OldHistoryFile().Column(0, "A.Value").Sample(s_day, (0, 100_000_000_000f)).Save(_directory.DayFile(s_day));
 
         using HistoryRecorder recorder = _directory.CreateRecorder();
         (double?[] average, double?[] maximum) = HistoryTestSupport.Query(recorder, s_day, s_day + 999, 1, "A.Value");
@@ -70,56 +69,11 @@ public sealed class HistoryQueryCompatibilityTests : IDisposable
     }
 
     // Samples at 0, 1, 10 and 30 s; nothing changed in the third bucket, so the old writer left it empty.
-    private static OldHistoryFile OldFile() => new OldHistoryFile()
+    private static HistoryTestSupport.OldHistoryFile OldFile() => new HistoryTestSupport.OldHistoryFile()
         .Column(0, "A.Value")
         .Column(1, "B.Value")
         .Sample(s_day, (0, 10f), (1, 7f))
         .Sample(s_day + 1_000, (0, 20f))
         .Sample(s_day + 10_000, (0, 20f))
         .Sample(s_day + 30_000, (0, 20f), (1, 9f));
-
-    /// <summary>
-    /// Builds a day file byte by byte in the format older versions wrote (column and 0x02 sample records only),
-    /// without going through the code under test.
-    /// </summary>
-    private sealed class OldHistoryFile
-    {
-        private readonly List<byte> _bytes = [.. "NXH1"u8];
-
-        public OldHistoryFile Column(ushort id, string name)
-        {
-            Span<byte> head = stackalloc byte[4];
-            head[0] = 0x01;
-            BinaryPrimitives.WriteUInt16LittleEndian(head[1..], id);
-            head[3] = (byte)Encoding.UTF8.GetByteCount(name);
-            _bytes.AddRange(head);
-            _bytes.AddRange(Encoding.UTF8.GetBytes(name));
-            return this;
-        }
-
-        public OldHistoryFile Sample(long time, params (ushort Id, float Value)[] pairs)
-        {
-            Span<byte> head = stackalloc byte[11];
-            head[0] = 0x02;
-            BinaryPrimitives.WriteInt64LittleEndian(head[1..], time);
-            BinaryPrimitives.WriteUInt16LittleEndian(head[9..], (ushort)pairs.Length);
-            _bytes.AddRange(head);
-
-            Span<byte> pair = stackalloc byte[6];
-            foreach ((ushort id, float value) in pairs)
-            {
-                BinaryPrimitives.WriteUInt16LittleEndian(pair, id);
-                BinaryPrimitives.WriteSingleLittleEndian(pair[2..], value);
-                _bytes.AddRange(pair);
-            }
-
-            return this;
-        }
-
-        public void Save(string path)
-        {
-            _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllBytes(path, [.. _bytes]);
-        }
-    }
 }

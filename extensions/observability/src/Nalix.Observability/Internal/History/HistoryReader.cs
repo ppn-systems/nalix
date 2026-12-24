@@ -6,7 +6,7 @@ using System.Buffers;
 namespace Nalix.Observability.Internal.History;
 
 /// <summary>
-/// Streams the records of one history file through a pooled 64 KiB buffer.
+/// Streams the records of one history file through a pooled 64 KiB buffer, from its start or from any record.
 /// </summary>
 /// <remarks>
 /// Memory stays constant regardless of file size. The file is opened with <see cref="FileShare.ReadWrite"/> so it
@@ -17,7 +17,7 @@ internal sealed class HistoryReader : IDisposable
     private const int BufferSize = 64 * 1024;
 
     private readonly FileStream _stream;
-    private byte[] _buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+    private byte[] _buffer;
     private int _start;
     private int _end;
     private int _record;
@@ -27,6 +27,7 @@ internal sealed class HistoryReader : IDisposable
     public HistoryReader(string path)
     {
         _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, FileOptions.SequentialScan);
+        _buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
         IsValid = ENSURE(HistoryFormat.Magic.Length) && _buffer.AsSpan(_start, HistoryFormat.Magic.Length).SequenceEqual(HistoryFormat.Magic);
         _start += HistoryFormat.Magic.Length;
     }
@@ -36,6 +37,15 @@ internal sealed class HistoryReader : IDisposable
 
     /// <summary>Gets the byte offset just past the last complete record read, where a torn tail would begin.</summary>
     public long Position => _stream.Position - (_end - _start);
+
+    /// <summary>Gets the byte offset of the current record.</summary>
+    public long Offset => this.Position - _recordLength;
+
+    /// <summary>Gets the length of the file.</summary>
+    public long Length => _stream.Length;
+
+    /// <summary>Gets the last write time of the file.</summary>
+    public DateTime Written => File.GetLastWriteTimeUtc(_stream.SafeFileHandle);
 
     /// <summary>Gets the tag of the current record.</summary>
     public byte Kind { get; private set; }
@@ -80,6 +90,36 @@ internal sealed class HistoryReader : IDisposable
         _recordLength = length;
         _start += length;
         return true;
+    }
+
+    /// <summary>Continues with the record that starts at <paramref name="offset"/>.</summary>
+    public void Seek(long offset)
+    {
+        _stream.Position = offset;
+        _start = 0;
+        _end = 0;
+        _eof = false;
+    }
+
+    /// <summary>A hash, for this process only, of the up to 4 KiB of the file before <paramref name="offset"/>.</summary>
+    public int HashBefore(long offset)
+    {
+        Span<byte> bytes = stackalloc byte[(int)Math.Min(offset, 4096)];
+        int read = 0;
+        while (read < bytes.Length)
+        {
+            int count = RandomAccess.Read(_stream.SafeFileHandle, bytes[read..], offset - bytes.Length + read);
+            if (count == 0)
+            {
+                break;
+            }
+
+            read += count;
+        }
+
+        HashCode hash = default;
+        hash.AddBytes(bytes[..read]);
+        return hash.ToHashCode();
     }
 
     public void Dispose()

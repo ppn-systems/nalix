@@ -24,6 +24,7 @@ using Nalix.Framework.Memory.Objects;
 using Nalix.Framework.Options;
 using Nalix.Framework.Tasks;
 using Nalix.Runtime.Internal.Compilation;
+using Nalix.Runtime.Internal.Statistics;
 using Nalix.Runtime.Internal.Diagnostics;
 using Nalix.Runtime.Internal.Routing;
 using Nalix.Runtime.Middleware;
@@ -321,7 +322,9 @@ public sealed class PacketDispatchChannel
     public string GenerateReport()
     {
         StringBuilder sb = new(2048);
-        _ = this.Options.Metrics;
+        // The percentiles are taken first: the maximum read after them is then never below them.
+        DispatchStatisticsReport statistics = this.Options.CaptureStatistics();
+        PipelineMetrics metrics = this.Options.Metrics;
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}] PacketDispatchChannel:");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Running              : {(Volatile.Read(ref _running) == 1 ? "Yes" : "No")}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"DispatchLoops        : {_dispatchLoops}");
@@ -351,13 +354,14 @@ public sealed class PacketDispatchChannel
         _ = sb.AppendLine();
         _ = sb.AppendLine("---------------------------------------------------------------------");
         _ = sb.AppendLine("Pipeline Statistics:");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Active Executions    : {this.Options.Metrics.ActiveExecutions}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Executions     : {this.Options.Metrics.TotalExecutions}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Active Executions    : {metrics.ActiveExecutions}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Executions     : {metrics.TotalExecutions}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Dropped        : {Volatile.Read(ref _totalDropped) + _dispatch.TotalEvicted}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Errors         : {this.Options.Metrics.TotalErrors}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Total Errors         : {metrics.TotalErrors}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Deserialization Err : {Volatile.Read(ref _deserializationErrors)}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Average Time (ms)    : {this.Options.Metrics.AverageExecutionTime.TotalMilliseconds:F4}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Max Time (ms)        : {TimeSpan.FromTicks(this.Options.Metrics.MaxExecutionTicks).TotalMilliseconds:F4}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Average Time (ms)    : {metrics.AverageExecutionTime.TotalMilliseconds:F4}");
+        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Max Time (ms)        : {TimeSpan.FromTicks(metrics.MaxExecutionTicks).TotalMilliseconds:F4}");
+        statistics.AppendPipelineLines(sb);
         _ = this.Options.MiddlewareMetrics;
         if (this.Options.MiddlewareMetrics.Length > 0)
         {
@@ -373,6 +377,8 @@ public sealed class PacketDispatchChannel
             }
         }
 
+        statistics.AppendHandlerTable(sb);
+
         return sb.ToString();
     }
 
@@ -380,6 +386,8 @@ public sealed class PacketDispatchChannel
     public void WriteReportData(System.Text.Json.Utf8JsonWriter writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
+        // The percentiles are taken first: the maximum read after them is then never below them.
+        DispatchStatisticsReport statistics = this.Options.CaptureStatistics();
         PipelineMetrics metrics = this.Options.Metrics;
 
         writer.WriteStartObject();
@@ -405,13 +413,14 @@ public sealed class PacketDispatchChannel
         writer.WriteEndObject();
 
         writer.WriteStartObject("PipelineMetrics");
-        writer.WriteNumber("ActiveExecutions", this.Options.Metrics.ActiveExecutions);
-        writer.WriteNumber("TotalExecutions", this.Options.Metrics.TotalExecutions);
+        writer.WriteNumber("ActiveExecutions", metrics.ActiveExecutions);
+        writer.WriteNumber("TotalExecutions", metrics.TotalExecutions);
         writer.WriteNumber("TotalDropped", Volatile.Read(ref _totalDropped) + _dispatch.TotalEvicted);
-        writer.WriteNumber("TotalErrors", this.Options.Metrics.TotalErrors);
+        writer.WriteNumber("TotalErrors", metrics.TotalErrors);
         writer.WriteNumber("DeserializationErrors", Volatile.Read(ref _deserializationErrors));
-        writer.WriteNumber("AverageTimeMs", this.Options.Metrics.AverageExecutionTime.TotalMilliseconds);
-        writer.WriteNumber("MaxTimeMs", TimeSpan.FromTicks(this.Options.Metrics.MaxExecutionTicks).TotalMilliseconds);
+        writer.WriteNumber("AverageTimeMs", metrics.AverageExecutionTime.TotalMilliseconds);
+        writer.WriteNumber("MaxTimeMs", TimeSpan.FromTicks(metrics.MaxExecutionTicks).TotalMilliseconds);
+        statistics.WritePipelineFields(writer);
         writer.WriteEndObject();
 
         if (this.Options.MiddlewareMetrics.Length > 0)
@@ -431,6 +440,7 @@ public sealed class PacketDispatchChannel
             writer.WriteEndArray();
         }
 
+        statistics.WriteHandlers(writer);
         writer.WriteEndObject();
     }
 

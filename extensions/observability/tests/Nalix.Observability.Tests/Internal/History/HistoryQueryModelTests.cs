@@ -39,28 +39,129 @@ public sealed class HistoryQueryModelTests : IDisposable
     {
         Random random = new(seed);
         List<(long Time, double?[] Values)> model = [];
-        List<long> runLengths = this.RECORD(random, model);
         using HistoryRecorder recorder = _directory.CreateRecorder();
+
+        // Questions between two samples, while the day file grows under an index that is already there.
+        int asked = 0;
+        List<long> runLengths = this.RECORD(random, model, written: () =>
+        {
+            if (model.Count % 97 == 0)
+            {
+                long to = model[^1].Time;
+                this.ASSERT_COLD_AND_WARM(recorder, model, to - 1 - random.NextInt64(3_600_000), to, random.Next(1, 100));
+                asked++;
+            }
+        });
+        Assert.True(asked > 10, "the run was to be asked about while it grew");
+        Assert.True(LARGEST_STEP_BACK(model) > HistoryFormat.FullInterval * 15_000, "a correction was to go back by more than a block lasts");
 
         long first = model.Min(t => t.Time);
         long last = model.Max(t => t.Time);
         foreach (int points in new[] { 1, 7, 600, 2_000 })
         {
-            ASSERT_SERIES(recorder, model, first, last, points);
+            this.ASSERT_COLD_AND_WARM(recorder, model, first, last, points);
         }
 
         for (int i = 0; i < 40; i++)
         {
             long from = first + random.NextInt64(last - first);
             long to = from + 1 + random.NextInt64(i % 2 == 0 ? last - from : 120_000);
-            ASSERT_SERIES(recorder, model, from, to, random.Next(1, 300));
+            this.ASSERT_COLD_AND_WARM(recorder, model, from, to, random.Next(1, 300));
         }
 
+        ASSERT_CATALOG(recorder, model);
         this.ASSERT_ELAPSED(runLengths, model.Count);
     }
 
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    public void Series_AfterAFileWasCutAndContinued_MatchesTheModel(int seed, bool askedWhileShorter)
+    {
+        Random random = new(seed);
+        List<(long Time, double?[] Values)> model = [];
+        _ = this.RECORD(random, model);
+        using HistoryRecorder recorder = _directory.CreateRecorder();
+        ASSERT_CATALOG(recorder, model);
+
+        // Cut the second day somewhere, most likely in the middle of a record.
+        string path = _directory.DayFile(s_day + 86_400_000);
+        long cut = (new FileInfo(path).Length / 2) + random.Next(1_000);
+        int kept = model.Count(t => t.Time < s_day + 86_400_000) + SAMPLES(path, cut);
+        using (FileStream file = new(path, FileMode.Open))
+        {
+            file.SetLength(cut);
+        }
+
+        model.RemoveRange(kept, model.Count - kept);
+        if (askedWhileShorter)
+        {
+            ASSERT_CATALOG(recorder, model);
+        }
+
+        // Continued past the length it had before.
+        _ = this.RECORD(random, model, start: model[^1].Time + 10_000);
+
+        ASSERT_CATALOG(recorder, model);
+        long first = model.Min(t => t.Time);
+        long last = model.Max(t => t.Time);
+        this.ASSERT_COLD_AND_WARM(recorder, model, first, last, 600);
+        for (int i = 0; i < 20; i++)
+        {
+            long from = first + random.NextInt64(last - first);
+            this.ASSERT_COLD_AND_WARM(recorder, model, from, from + 1 + random.NextInt64(3_600_000), random.Next(1, 300));
+        }
+    }
+
+    private static int SAMPLES(string path, long upTo)
+    {
+        int samples = 0;
+        using HistoryReader reader = new(path);
+        while (reader.Next() && reader.Position <= upTo)
+        {
+            samples += reader.IsSample() ? 1 : 0;
+        }
+
+        return samples;
+    }
+
+    private static long LARGEST_STEP_BACK(List<(long Time, double?[] Values)> model)
+        => model.Zip(model.Skip(1), (a, b) => a.Time - b.Time).Max();
+
+    // Once by a recorder that has no index yet and once by one that has.
+    private void ASSERT_COLD_AND_WARM(HistoryRecorder warm, List<(long Time, double?[] Values)> model, long from, long to, int points)
+    {
+        using (HistoryRecorder cold = _directory.CreateRecorder())
+        {
+            ASSERT_SERIES(cold, model, from, to, points);
+        }
+
+        ASSERT_SERIES(warm, model, from, to, points);
+    }
+
+    private static void ASSERT_CATALOG(HistoryRecorder recorder, List<(long Time, double?[] Values)> model)
+    {
+        using BufferLease lease = HistoryQuery.Catalog(recorder, 0, HistoryQuery.MaxUnixMilliseconds);
+        using JsonDocument json = JsonDocument.Parse(lease.Memory);
+
+        (long, long, int)[] expected =
+        [
+            .. model.GroupBy(t => HistoryFormat.DayOf(t.Time)).OrderBy(d => d.Key)
+                .Select(d => (d.First().Time, d.Last().Time, d.Count())),
+        ];
+        (long, long, int)[] actual =
+        [
+            .. json.RootElement.GetProperty("days").EnumerateArray()
+                .Select(d => (d.GetProperty("from").GetInt64(), d.GetProperty("to").GetInt64(), d.GetProperty("samples").GetInt32())),
+        ];
+        Assert.Equal(expected, actual);
+    }
+
     // Writes the random run and returns the length of every writer run by the monotonic clock.
-    private List<long> RECORD(Random random, List<(long Time, double?[] Values)> model)
+    // A run begins early enough to cross midnight, unless a start is given. `written` is called after every sample.
+    private List<long> RECORD(Random random, List<(long Time, double?[] Values)> model, long? start = null, Action? written = null)
     {
         List<long> runLengths = [];
         double[] values = new double[MetricCount];
@@ -70,8 +171,7 @@ public sealed class HistoryQueryModelTests : IDisposable
             values[m] = NEXT_VALUE(random, m);
         }
 
-        // Starts early enough that the run crosses midnight.
-        long wall = s_day + 86_400_000 - (Ticks / 2 * 10_000L);
+        long wall = start ?? (s_day + 86_400_000 - (Ticks / 2 * 10_000L));
         long clock = 1_000;
         long runStart = 0;
         long runEnd = 0;
@@ -85,10 +185,12 @@ public sealed class HistoryQueryModelTests : IDisposable
                 clock += advance;
                 wall += advance;
 
-                // The wall clock is corrected now and then, without going back over midnight.
-                if (random.Next(100) == 0)
+                // The wall clock is corrected now and then, twice by far more than a block of samples lasts, without going
+                // back over midnight.
+                bool far = tick is 300 or 1_800;
+                if (random.Next(100) == 0 || far)
                 {
-                    long corrected = wall + random.Next(-20_000, 40_000);
+                    long corrected = wall + (far ? -1_500_000 : random.Next(-20_000, 40_000));
                     wall = HistoryFormat.DayOf(corrected) == HistoryFormat.DayOf(wall) ? corrected : wall;
                 }
 
@@ -153,6 +255,7 @@ public sealed class HistoryQueryModelTests : IDisposable
                 runStart = runHasSample ? runStart : clock;
                 runEnd = clock;
                 runHasSample = true;
+                written?.Invoke();
             }
         }
         finally

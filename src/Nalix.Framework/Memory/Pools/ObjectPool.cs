@@ -45,10 +45,9 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
     private TypePool?[] _typePoolsArray = new TypePool?[64];
 
     /// <summary>
-    /// Statistics tracking for diagnostics and capacity tuning.
+    /// Statistics tracking for diagnostics and capacity tuning. Not kept when <see cref="_countTraffic"/> is off.
     /// </summary>
     private long _totalCreated;
-
 
     // Rent and return counts, one slot per processor (summed when read): two shared counters made every core write
     // the same cache line on every Get and Return. Slot 0 is never used: it shares a cache line with the array's
@@ -56,9 +55,10 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
     private readonly TrafficSlot[] _traffic = new TrafficSlot[TrafficSlotCount() + 1];
 
     /// <summary>
-    /// Whether <see cref="TotalRentedCount"/> and <see cref="TotalReturnedCount"/> are kept. A pool owned by an
-    /// <see cref="Objects.ObjectPoolManager"/> does not keep them: the manager counts every Get and Return per type
-    /// already and never reads these, and each count was a locked instruction on every Get and Return.
+    /// Whether <see cref="TotalCreatedCount"/>, <see cref="TotalRentedCount"/> and <see cref="TotalReturnedCount"/>
+    /// are kept. A pool owned by an <see cref="Objects.ObjectPoolManager"/> does not keep them: the manager counts
+    /// every Get and Return per type already and never reads these, and each count was a locked instruction on every
+    /// Get and Return (every miss, for the created count).
     /// </summary>
     private readonly bool _countTraffic = true;
     private long _totalDropped;
@@ -207,7 +207,7 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         T newObj = new();
         MarkRented(newObj);
 
-        _ = Interlocked.Increment(ref _totalCreated);
+        this.CountCreated();
         this.CountRented();
         return (newObj, false);
     }
@@ -372,7 +372,7 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             {
                 // Not counted as a return: the object was never rented, so counting it would push ActiveRentals below zero.
                 created++;
-                _ = Interlocked.Increment(ref _totalCreated);
+                this.CountCreated();
             }
             else
             {
@@ -707,6 +707,15 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         }
 
         return Interlocked.CompareExchange(ref tracked.PoolState, 1, 0) == 0;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private void CountCreated()
+    {
+        if (_countTraffic)
+        {
+            _ = Interlocked.Increment(ref _totalCreated);
+        }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]

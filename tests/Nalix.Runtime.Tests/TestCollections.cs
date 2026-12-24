@@ -13,7 +13,13 @@ public static class TestCollections
 {
     /// <summary>Tests that register services in <c>InstanceManager</c> or <c>ScopedServiceRegistry.Instance</c>.</summary>
     public const string ProcessWideServices = "ProcessWideServicesTests";
+
+    /// <summary>Tests that compare measured handler times, which a starved thread pool would distort.</summary>
+    public const string HandlerTiming = "HandlerTimingTests";
 }
 
 [CollectionDefinition(TestCollections.ProcessWideServices, DisableParallelization = true)]
 public sealed class ProcessWideServicesCollection;
+
+[CollectionDefinition(TestCollections.HandlerTiming, DisableParallelization = true)]
+public sealed class HandlerTimingCollection;

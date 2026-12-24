@@ -4,6 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Reflection;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Framework.Options;
@@ -152,7 +153,8 @@ public sealed class ObjectPoolManagerTests
     public void ResetMetrics_AfterALongRun_RestartsTheUptimeTheRatesUse()
     {
         using ObjectPoolManager manager = new(new ObjectPoolOptions { EnableObjectTrimming = false, DefaultPreallocate = 0 });
-        manager._startTime = DateTime.UtcNow.AddHours(-1);
+        manager._uptimeStart = Stopwatch.GetTimestamp() - (3600 * Stopwatch.Frequency);
+        Assert.True(manager.Uptime >= TimeSpan.FromHours(1), $"Uptime before reset: {manager.Uptime}");
         for (int i = 0; i < 10; i++)
         {
             manager.Return(manager.Get<TestPoolable>());
@@ -458,7 +460,8 @@ public sealed class ObjectPoolManagerTests
             .GetField("_metricsDict", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(manager)!;
         object metrics = ((IDictionary)metricsDict)[typeof(TestPoolable)]!;
-        metrics.GetType().GetField("ReservoirIndex")!.SetValue(metrics, int.MinValue);
+        object lifetimes = metrics.GetType().GetField("Lifetimes")!.GetValue(metrics)!;
+        lifetimes.GetType().GetField("_reservoirIndex", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(lifetimes, int.MinValue);
 
         Exception? ex = Record.Exception(() => manager.Return(first));
 

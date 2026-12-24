@@ -10,6 +10,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
 using Nalix.Runtime.Dispatching;
+using Nalix.Runtime.Internal.Statistics;
 
 namespace Nalix.Runtime.Internal.Compilation;
 
@@ -77,6 +78,17 @@ internal readonly struct PacketHandler<TPacket>(
     /// when no strict runtime type check is required.
     /// </summary>
     public readonly Type? ExpectedPacketType = expectedPacketType;
+
+    /// <summary>
+    /// The name of the controller type the handler was registered from, or <see langword="null"/> when it was not
+    /// registered from one.
+    /// </summary>
+    public string? ControllerName { get; init; }
+
+    /// <summary>
+    /// The counters of the handler slot, or <see langword="null"/> before the handler has one.
+    /// </summary>
+    public HandlerStatistics? Statistics { get; init; }
 
     #endregion Fields
 
