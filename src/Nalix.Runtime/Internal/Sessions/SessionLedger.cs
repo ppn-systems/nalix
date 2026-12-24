@@ -579,7 +579,15 @@ internal static class SessionLedger
             bool dropped = true;
             try
             {
-                using SessionScope scope = await service.ConsumeAsync(token).ConfigureAwait(false);
+                // The library's own clean-up is not a resume, so the service's own counters leave it out.
+                if (service is SessionService own)
+                {
+                    await own.DiscardAsync(token).ConfigureAwait(false);
+                }
+                else
+                {
+                    using SessionScope scope = await service.ConsumeAsync(token).ConfigureAwait(false);
+                }
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
