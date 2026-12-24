@@ -7,6 +7,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Security;
+using Nalix.Codec.Tests.TestSupport;
 using Nalix.Codec.Transforms;
 using Nalix.Environment.Memory;
 using Xunit;
@@ -193,23 +194,6 @@ public sealed class FramePipelineScrubTests : IDisposable
             }
 
             ArrayPool<byte>.Shared.Return(array, arrayClear);
-        }
-
-        public string GenerateReport() => string.Empty;
-
-        public void WriteReportData(System.Text.Json.Utf8JsonWriter writer) { }
-    }
-
-    private sealed class SharedPool : IBufferPoolManager
-    {
-        public byte[] Rent(int minimumLength = 256) => ArrayPool<byte>.Shared.Rent(minimumLength);
-
-        public void Return(byte[]? array, bool arrayClear = false)
-        {
-            if (array is not null)
-            {
-                ArrayPool<byte>.Shared.Return(array, arrayClear);
-            }
         }
 
         public string GenerateReport() => string.Empty;

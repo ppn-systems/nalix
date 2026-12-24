@@ -125,7 +125,8 @@ internal sealed partial class UnmanagedFormatter<
         }
 
         // General fallback for other unmanaged struct sizes (e.g. Guid, 12-byte, 32-byte).
-        writer.Write(value);
+        DataWriter.Overwrite(ref writer.GetFreeBufferReference(), in value);
+        writer.Advance(size);
     }
 
     /// <summary>

@@ -69,7 +69,7 @@ public static class LiteSerializer
         {
             byte[] array = GC.AllocateUninitializedArray<byte>(TypeMetadata.SizeOf<T>());
             DataWriter.Overwrite(
-                ref MemoryMarshal.GetArrayDataReference(array), value);
+                ref MemoryMarshal.GetArrayDataReference(array), in value);
 
             return array;
         }
@@ -131,7 +131,7 @@ public static class LiteSerializer
             }
 
             DataWriter.Overwrite(
-                ref MemoryMarshal.GetArrayDataReference(buffer), value);
+                ref MemoryMarshal.GetArrayDataReference(buffer), in value);
 
             return size;
         }
@@ -175,7 +175,7 @@ public static class LiteSerializer
             }
 
             DataWriter.Overwrite(
-                ref MemoryMarshal.GetReference(buffer), value);
+                ref MemoryMarshal.GetReference(buffer), in value);
 
             return size;
         }
