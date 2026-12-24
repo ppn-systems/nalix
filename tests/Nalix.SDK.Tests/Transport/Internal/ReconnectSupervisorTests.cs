@@ -149,11 +149,8 @@ public sealed class ReconnectSupervisorTests : IDisposable
     [InlineData(false)]
     public async Task ReconnectLoop_WhenCallbackThrowsObjectDisposedOnce_BecomesReadyOnNextAttempt(bool resume)
     {
-        int port = TestEnvironment.GetFreePort();
-        using NetworkApplication app = BuildSecureServer(port, sessions: true);
-        await app.ActivateAsync(TestContext.Current.CancellationToken);
-
-        using TcpSession session = BuildReconnectingSession(port, resume, maxAttempts: 7);
+        await using CallbackScenario scenario = await CallbackScenario.StartAsync(resume, maxAttempts: 7);
+        TransportSession session = scenario.Session;
         int calls = 0;
         TaskCompletionSource<Task> readyDuringReconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
         SetCallback(session, resume, ct =>
@@ -164,22 +161,12 @@ public sealed class ReconnectSupervisorTests : IDisposable
                 : Task.CompletedTask;
         });
 
-        try
-        {
-            await session.ConnectWithResumeAsync(ct: TestContext.Current.CancellationToken);
+        scenario.Drop();
+        Task ready = await readyDuringReconnect.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
-            session.ReconnectSupervisor.HandleTransportDisconnected(new NetworkException("drop"));
-            Task ready = await readyDuringReconnect.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-            await ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-
-            Assert.Equal(2, Volatile.Read(ref calls));
-            Assert.True(session.IsConnected);
-        }
-        finally
-        {
-            await session.DisconnectAsync();
-            await app.DeactivateAsync(TestContext.Current.CancellationToken);
-        }
+        Assert.Equal(2, Volatile.Read(ref calls));
+        Assert.True(session.IsConnected);
     }
 
     [Theory]
@@ -187,11 +174,8 @@ public sealed class ReconnectSupervisorTests : IDisposable
     [InlineData(false)]
     public async Task ReconnectLoop_WhenCallbackAlwaysThrowsObjectDisposed_GivesUpAfterMaxAttempts(bool resume)
     {
-        int port = TestEnvironment.GetFreePort();
-        using NetworkApplication app = BuildSecureServer(port, sessions: true);
-        await app.ActivateAsync(TestContext.Current.CancellationToken);
-
-        using TcpSession session = BuildReconnectingSession(port, resume, maxAttempts: 3);
+        await using CallbackScenario scenario = await CallbackScenario.StartAsync(resume, maxAttempts: 3);
+        TransportSession session = scenario.Session;
         int calls = 0;
         ObjectDisposedException failure = new("applicationResource");
         TaskCompletionSource<Task> readyDuringReconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -202,26 +186,16 @@ public sealed class ReconnectSupervisorTests : IDisposable
             return Task.FromException(failure);
         });
 
-        try
-        {
-            await session.ConnectWithResumeAsync(ct: TestContext.Current.CancellationToken);
+        scenario.Drop();
+        Task ready = await readyDuringReconnect.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Exception? error = await Record.ExceptionAsync(
+            () => ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
 
-            session.ReconnectSupervisor.HandleTransportDisconnected(new NetworkException("drop"));
-            Task ready = await readyDuringReconnect.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-            Exception? error = await Record.ExceptionAsync(
-                () => ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
-
-            TimeoutException timeout = Assert.IsType<TimeoutException>(error);
-            Assert.Equal("Auto-reconnect gave up after 3 attempt(s).", timeout.Message);
-            Assert.Equal(3, Volatile.Read(ref calls));
-            Assert.Equal(3, _diagnostics.Events.Count(e => e.Name == DiagnosticsEvents.Reconnect.AttemptFailed && ReferenceEquals(e.Log.Exception, failure)));
-            Assert.Contains(_diagnostics.Events, e => e.Name == DiagnosticsEvents.Reconnect.GaveUp);
-        }
-        finally
-        {
-            await session.DisconnectAsync();
-            await app.DeactivateAsync(TestContext.Current.CancellationToken);
-        }
+        TimeoutException timeout = Assert.IsType<TimeoutException>(error);
+        Assert.Equal("Auto-reconnect gave up after 3 attempt(s).", timeout.Message);
+        Assert.Equal(3, Volatile.Read(ref calls));
+        Assert.Equal(3, _diagnostics.Events.Count(e => e.Name == DiagnosticsEvents.Reconnect.AttemptFailed && ReferenceEquals(e.Log.Exception, failure)));
+        Assert.Contains(_diagnostics.Events, e => e.Name == DiagnosticsEvents.Reconnect.GaveUp);
     }
 
     [Fact]
@@ -252,18 +226,6 @@ public sealed class ReconnectSupervisorTests : IDisposable
         Assert.Equal(1 + 1, Volatile.Read(ref session.ConnectCalls));
     }
 
-    private static TcpSession BuildReconnectingSession(int port, bool resume, int maxAttempts) => new(new TransportOptions
-    {
-        Address = "127.0.0.1",
-        Port = (ushort)port,
-        ServerPublicKey = TestEnvironment.GetServerPublicKey(),
-        AutoReconnectEnabled = true,
-        ResumeEnabled = resume,
-        ReconnectMaxAttempts = maxAttempts,
-        ReconnectBaseDelayMillis = 20,
-        ReconnectMaxDelayMillis = 20,
-    });
-
     // A resumed reconnect runs OnResumedAsync; a fresh handshake runs OnReauthenticateAsync.
     private static void SetCallback(TransportSession session, bool resume, Func<CancellationToken, Task> callback)
     {
@@ -277,18 +239,13 @@ public sealed class ReconnectSupervisorTests : IDisposable
         }
     }
 
-    private static NetworkApplication BuildSecureServer(int port, bool sessions = false)
+    private static NetworkApplication BuildSecureServer(int port)
     {
         NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.MapTcp<IntegrationTestProtocol>().OnPort((ushort)port);
         builder.UseSecureConnections();
         builder.UseSystemControl();
         builder.UseTimeSync();
-        if (sessions)
-        {
-            builder.UseSessions();
-        }
-
         return builder.Build();
     }
 
@@ -300,6 +257,59 @@ public sealed class ReconnectSupervisorTests : IDisposable
     {
         _diagnostics.Dispose();
         Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    }
+
+    /// <summary>
+    /// A connected session whose next reconnect runs the chosen callback. The resume case uses
+    /// <see cref="FlappingSession"/>, so the resume answer is under the test's control; the handshake case
+    /// uses a real server with resume turned off.
+    /// </summary>
+    private sealed class CallbackScenario(TransportSession session, Action drop, NetworkApplication? server) : IAsyncDisposable
+    {
+        public TransportSession Session { get; } = session;
+
+        public void Drop() => drop();
+
+        public static async Task<CallbackScenario> StartAsync(bool resume, int maxAttempts)
+        {
+            if (resume)
+            {
+                FlappingSession flapping = new(maxAttempts, dropsBeforeStable: 0);
+                flapping.State.SessionToken = 42;
+                flapping.State.Secret = Bytes32.Parse(new string('5', 64));
+                await flapping.ConnectAsync(ct: TestContext.Current.CancellationToken);
+                return new CallbackScenario(flapping, flapping.RaiseDrop, server: null);
+            }
+
+            int port = TestEnvironment.GetFreePort();
+            NetworkApplication app = BuildSecureServer(port);
+            await app.ActivateAsync(TestContext.Current.CancellationToken);
+
+            TcpSession tcp = new(new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = (ushort)port,
+                ServerPublicKey = TestEnvironment.GetServerPublicKey(),
+                AutoReconnectEnabled = true,
+                ResumeEnabled = false,
+                ReconnectMaxAttempts = maxAttempts,
+                ReconnectBaseDelayMillis = 20,
+                ReconnectMaxDelayMillis = 20,
+            });
+            await tcp.ConnectWithResumeAsync(ct: TestContext.Current.CancellationToken);
+            return new CallbackScenario(tcp, () => tcp.ReconnectSupervisor.HandleTransportDisconnected(new NetworkException("drop")), app);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await this.Session.DisconnectAsync();
+            this.Session.Dispose();
+            if (server is not null)
+            {
+                await server.DeactivateAsync(TestContext.Current.CancellationToken);
+                server.Dispose();
+            }
+        }
     }
 
     /// <summary>
