@@ -28,6 +28,9 @@ public static class TestCollections
 
     /// <summary>Tests that change the process-wide local time zone.</summary>
     public const string LocalTimeZone = "LocalTimeZoneTests";
+
+    /// <summary>Tests that overwrite the process-wide state of the <c>Snowflake</c> generator.</summary>
+    public const string SnowflakeState = "SnowflakeStateTests";
 }
 
 [CollectionDefinition(TestCollections.SequentialPooling, DisableParallelization = true)]
@@ -47,3 +50,6 @@ public sealed class ClockCollection;
 
 [CollectionDefinition(TestCollections.LocalTimeZone, DisableParallelization = true)]
 public sealed class LocalTimeZoneCollection;
+
+[CollectionDefinition(TestCollections.SnowflakeState, DisableParallelization = true)]
+public sealed class SnowflakeStateCollection;
