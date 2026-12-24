@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -42,12 +43,17 @@ internal class TypePool(int maxCapacity)
     private readonly Lock _growLock = new();
 
     /// <summary>
-    /// Count of objects in the pool, one padded slot per processor: a push adds one to the slot of the pushing
-    /// core, a pop takes one from the popping core's, so a single slot can go negative but the sum is the count.
-    /// One shared counter made every core write the same cache line on every push and pop, and cost most of a
-    /// pooled Get and Return on a multi-core server. <see cref="AvailableCount"/> stays a best-effort figure.
+    /// The counts of this type's rents and returns, one padded slot per processor (summed when read): one shared
+    /// counter made every core write the same cache line on every rent and return. They only rise, and each rent and
+    /// each return raises exactly one of them; what the pool holds and what is out both follow from them.
     /// </summary>
     private readonly CountSlot[] _counts = new CountSlot[CountSlotCount() + 1];
+
+    // What is rare: objects put in by preallocation, removed by a trim, a clear or a change of the capacity, and
+    // returned ones refused because the pool was full.
+    private long _added;
+    private long _removed;
+    private long _dropped;
 
     #endregion Fields
 
@@ -56,7 +62,7 @@ internal class TypePool(int maxCapacity)
     /// <summary>
     /// Gets the number of objects available in this pool.
     /// </summary>
-    public int AvailableCount => System.Math.Max(0, this.SumCounts());
+    public int AvailableCount => (int)System.Math.Clamp(this.CountHeld(), 0, int.MaxValue);
 
     /// <summary>
     /// Incremented by every <see cref="Clear"/>. Thread-local cache slots remember the value they were
@@ -97,122 +103,168 @@ internal class TypePool(int maxCapacity)
         // The slot array is the capacity: growing needs a larger one, and lowering moves the pool into a smaller
         // one. A slot array larger than the capacity made every push sum the per-processor counts (reading cache
         // lines the other cores keep writing) to tell whether the pool was full.
-        if (maxCapacity > _slots.Length)
+        if (maxCapacity != _slots.Length)
         {
-            this.GrowSlots(maxCapacity);
-        }
-        else if (maxCapacity < _slots.Length)
-        {
-            this.ShrinkSlots(maxCapacity);
+            this.ResizeSlots(maxCapacity);
         }
     }
 
     /// <summary>
-    /// Moves the pooled objects into a slot array of <paramref name="newSize"/> slots (at least one), dropping those
-    /// that do not fit, and recounts. Runs only on capacity decreases, normally while a host configures its pools.
-    /// A push racing the move can land in the old array and be lost to the garbage collector, as a trimmed object is.
+    /// Moves the pooled objects into a slot array of <paramref name="maxCapacity"/> slots (at least one), removing those
+    /// that do not fit. Runs only on capacity changes, normally while a host configures its pools.
     /// </summary>
-    private void ShrinkSlots(int newSize)
+    private void ResizeSlots(int maxCapacity)
     {
         lock (_growLock)
         {
             IPoolable?[] current = _slots;
             // Compare the requested size, not the one-slot minimum: lowering a one-slot pool to zero must still
             // drop the object it holds.
-            if (newSize >= current.Length)
+            if (maxCapacity == current.Length)
             {
                 return;
             }
 
-            int size = newSize > 0 ? newSize : 1;
-
-            IPoolable?[] shrunk = new IPoolable?[size];
+            IPoolable?[] resized = new IPoolable?[maxCapacity > 0 ? maxCapacity : 1];
             int kept = 0;
+            int removed = 0;
             for (int i = 0; i < current.Length; i++)
             {
                 IPoolable? obj = Interlocked.Exchange(ref current[i], null);
-                if (obj is not null && kept < newSize)
+                if (obj is null)
                 {
-                    shrunk[kept++] = obj;
+                    continue;
+                }
+
+                if (kept < maxCapacity)
+                {
+                    resized[kept++] = obj;
+                }
+                else
+                {
+                    removed++;
                 }
             }
 
-            Volatile.Write(ref _slots, shrunk);
+            _ = Interlocked.Exchange(ref _slots, resized);
 
-            for (int i = 0; i < _counts.Length; i++)
+            // A push that raced the move can have landed in a slot already passed, before it could see the new
+            // array (see TryInsert): that object is removed, as a trimmed one is.
+            for (int i = 0; i < current.Length; i++)
             {
-                Volatile.Write(ref _counts[i].Value, 0);
+                if (Interlocked.Exchange(ref current[i], null) is not null)
+                {
+                    removed++;
+                }
             }
 
-            _ = Interlocked.Add(ref this.CurrentCount, kept);
+            _ = Interlocked.Add(ref _removed, removed);
         }
     }
 
     /// <summary>
-    /// Replaces the slot array with a larger one, copying existing slots. Runs only on capacity increases.
-    /// </summary>
-    private void GrowSlots(int newSize)
-    {
-        lock (_growLock)
-        {
-            IPoolable?[] current = _slots;
-            if (newSize <= current.Length)
-            {
-                return;
-            }
-
-            IPoolable?[] grown = new IPoolable?[newSize];
-            int kept = 0;
-            for (int i = 0; i < current.Length; i++)
-            {
-                IPoolable? obj = Interlocked.Exchange(ref current[i], null);
-                if (obj is not null)
-                {
-                    grown[kept++] = obj;
-                }
-            }
-
-            Volatile.Write(ref _slots, grown);
-
-            for (int i = 0; i < _counts.Length; i++)
-            {
-                Volatile.Write(ref _counts[i].Value, 0);
-            }
-
-            _ = Interlocked.Add(ref this.CurrentCount, kept);
-        }
-    }
-
-    /// <summary>
-    /// Tries to add an object to the pool.
+    /// Tries to hand a rented object back to the pool.
     /// </summary>
     /// <param name="obj">The object to add.</param>
-    /// <returns>True if the object was added, false if the pool is full.</returns>
+    /// <returns>True if the object was added and counted as returned, false if the pool is full.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryPush(IPoolable obj)
     {
-        IPoolable?[] slots = _slots;
-        int length = slots.Length;
-
-        // The slot array bounds the pool: when it is full the scan finds no empty slot. Only a capacity lowered
-        // below the array's length (SetMaxCapacity) needs the count, which is summed for it.
-        int max = Volatile.Read(ref _maxCapacity);
-        if (max < length && this.SumCounts() >= max)
+        int processor = Thread.GetCurrentProcessorId();
+        if (!this.TryInsert(obj, processor))
         {
             return false;
         }
 
-        for (int n = 0, i = RegionStart(length); n < length; n++, i = i + 1 == length ? 0 : i + 1)
+        _ = Interlocked.Increment(ref this.SlotOf(processor).Put);
+        return true;
+    }
+
+    /// <summary>Tries to put a preallocated object, one that was never rented, into the pool.</summary>
+    /// <param name="obj">The object to add.</param>
+    /// <returns>True if the object was added, false if the pool is full.</returns>
+    public bool TryAdd(IPoolable obj)
+    {
+        if (!this.TryInsert(obj, Thread.GetCurrentProcessorId()))
         {
-            // Read first: a CAS on an occupied slot is a locked instruction for nothing.
-            if (Volatile.Read(ref slots[i]) == null && Interlocked.CompareExchange(ref slots[i], obj, null) == null)
-            {
-                _ = Interlocked.Increment(ref this.CurrentCount);
-                return true; // Slot claimed successfully.
-            }
+            return false;
         }
 
-        return false; // Every slot is occupied: the pool is full.
+        _ = Interlocked.Increment(ref _added);
+        return true;
+    }
+
+    /// <summary>Counts a rent that had to create its object.</summary>
+    /// <returns>The misses counted on this processor, this one included.</returns>
+    public long CountMiss() => Interlocked.Increment(ref this.SlotOf(Thread.GetCurrentProcessorId()).Missed);
+
+    /// <summary>Counts a rent served by a thread-local slot: the pool holds what it held.</summary>
+    public void CountCachedRent() => Interlocked.Increment(ref this.SlotOf(Thread.GetCurrentProcessorId()).CacheTaken);
+
+    /// <summary>Counts a return kept by a thread-local slot: the pool holds what it held.</summary>
+    public void CountCachedReturn() => Interlocked.Increment(ref this.SlotOf(Thread.GetCurrentProcessorId()).CachePut);
+
+    /// <summary>Counts a return the pool refused because it was full.</summary>
+    public void CountDropped() => Interlocked.Increment(ref _dropped);
+
+    /// <summary>Reads every count of this type since it was created.</summary>
+    public PoolCounts ReadCounts()
+    {
+        long hits = 0, misses = 0, returns = 0;
+
+        // All rents before all returns, so that what is out reads low under load and never high.
+        for (int i = 1; i < _counts.Length; i++)
+        {
+            hits += Volatile.Read(ref _counts[i].Taken) + Volatile.Read(ref _counts[i].CacheTaken);
+            misses += Volatile.Read(ref _counts[i].Missed);
+        }
+
+        for (int i = 1; i < _counts.Length; i++)
+        {
+            returns += Volatile.Read(ref _counts[i].Put) + Volatile.Read(ref _counts[i].CachePut);
+        }
+
+        long dropped = Volatile.Read(ref _dropped);
+        returns += dropped;
+        return new PoolCounts(new TypeCounts(returns, hits, misses), Volatile.Read(ref _added), dropped, hits + misses - returns);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryInsert(IPoolable obj, int processor)
+    {
+        while (true)
+        {
+            IPoolable?[] slots = _slots;
+            int length = slots.Length;
+
+            // The slot array bounds the pool: when it is full the scan finds no empty slot. Only a capacity lowered
+            // below the array's length (SetMaxCapacity) needs the count, which is summed for it.
+            int max = Volatile.Read(ref _maxCapacity);
+            if (max < length && this.CountHeld() >= max)
+            {
+                return false;
+            }
+
+            int i = RegionStart(processor, length);
+            int n = 0;
+            // Read first: a CAS on an occupied slot is a locked instruction for nothing.
+            while (Volatile.Read(ref slots[i]) != null || Interlocked.CompareExchange(ref slots[i], obj, null) != null)
+            {
+                if (++n == length)
+                {
+                    return false; // Every slot is occupied: the pool is full.
+                }
+
+                i = i + 1 == length ? 0 : i + 1;
+            }
+
+            // A resize may have passed this slot before the object landed in it: then take the object back and store
+            // it in the new array, or it stayed counted but out of reach.
+            if (Volatile.Read(ref _slots) == slots || Interlocked.CompareExchange(ref slots[i], null, obj) != obj)
+            {
+                return true;
+            }
+        }
     }
 
     /// <summary>
@@ -223,7 +275,7 @@ internal class TypePool(int maxCapacity)
     /// bounds check. A scan still wraps over the whole array, so capacity and what can be found are unchanged.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int RegionStart(int length) => (int)((uint)((Thread.GetCurrentProcessorId() * RegionStride) + RegionStride) % (uint)length);
+    private static int RegionStart(int processor, int length) => (int)((uint)((processor * RegionStride) + RegionStride) % (uint)length);
 
     /// <summary>
     /// Tries to get an object from the pool.
@@ -235,39 +287,89 @@ internal class TypePool(int maxCapacity)
     {
         IPoolable?[] slots = _slots;
         int length = slots.Length;
-        int start = RegionStart(length);
+        int processor = Thread.GetCurrentProcessorId();
+        int start = RegionStart(processor, length);
+        ref CountSlot counts = ref this.SlotOf(processor);
 
         // This core's own run first: a busy pool almost always has an object there.
         int region = length < RegionSize ? length : RegionSize;
-        if (TryTake(slots, start, region, length, out obj))
+        if (TryTake(slots, start, region, length, out obj, out _))
         {
-            _ = Interlocked.Decrement(ref this.CurrentCount);
+            // This processor's returns reach its own rents again, so it forgets the other run: looking there first
+            // took the objects of a processor that was using them, and the two kept taking each other's.
+            if (counts.Near != 0)
+            {
+                counts.Near = 0;
+            }
+
+            _ = Interlocked.Increment(ref counts.Taken);
+            return true;
+        }
+
+        if (region == length || !this.TryPopElsewhere(slots, start, ref counts.Near, out obj))
+        {
+            return false;
+        }
+
+        _ = Interlocked.Increment(ref counts.Taken);
+        return true;
+    }
+
+    /// <summary>Looks for an object outside the run that starts at <paramref name="start"/>.</summary>
+    /// <param name="slots">The slot array.</param>
+    /// <param name="start">Where the current processor's run starts.</param>
+    /// <param name="near">
+    /// Where this processor last found an object outside its run, plus one (0: nowhere since its run last had one, or
+    /// since the pool was last empty).
+    /// Only a place to look first: the CAS still decides, and a stale value costs one look.
+    /// </param>
+    /// <param name="obj">The object found.</param>
+    private bool TryPopElsewhere(IPoolable?[] slots, int start, ref int near, out IPoolable? obj)
+    {
+        int length = slots.Length;
+        int stride = length < RegionStride ? length : RegionStride;
+
+        // A thread that rents what another returns finds it where it found the last one, without reading the counts
+        // of every processor, which the others keep writing.
+        int remembered = near;
+        if (remembered > 0 && TryTake(slots, remembered - 1, stride, length, out obj, out int found))
+        {
+            near = (found & ~(RegionStride - 1)) + 1;
             return true;
         }
 
         // An empty pool answers from the counts. It used to scan every slot (2048 by default) first, on every
         // Get of a type that is rented and never returned, such as the responses a client hands to its caller.
         // A push counts after it lands, so a pop racing it may miss that object: it is only a miss.
-        if (region == length || this.SumCounts() <= 0)
+        obj = null;
+        if (this.CountHeld() <= 0)
         {
+            // Nothing to remember in an empty pool, or a type that is never returned paid that look on every miss.
+            // Written only when set: the other processors' misses read this line.
+            if (remembered != 0)
+            {
+                near = 0;
+            }
+
             return false;
         }
 
-        // Then the other processors' runs, where pushes land: an object returned on another core (an async
-        // continuation, a send completion) sits there. Scanning the whole array for it read up to 2048 slots,
-        // through cache lines the other cores keep writing.
+        // Then the other processors' runs and the eight slots behind each, where pushes land: an object returned on
+        // another core (an async continuation, a send completion) sits there. Scanning the whole array for it read
+        // up to 2048 slots, through cache lines the other cores keep writing.
         for (int r = 1; r < _counts.Length - 1; r++)
         {
-            if (TryTake(slots, (int)((uint)(start + (r * RegionStride)) % (uint)length), region, length, out obj))
+            if (TryTake(slots, (int)((uint)(start + (r * RegionStride)) % (uint)length), stride, length, out obj, out found))
             {
-                _ = Interlocked.Decrement(ref this.CurrentCount);
+                near = (found & ~(RegionStride - 1)) + 1;
                 return true;
             }
         }
 
-        if (TryTake(slots, start + region, length - region, length, out obj))
+        int region = length < RegionSize ? length : RegionSize;
+        if (TryTake(slots, start + region, length - region, length, out obj, out found))
         {
-            _ = Interlocked.Decrement(ref this.CurrentCount);
+            near = (found & ~(RegionStride - 1)) + 1;
             return true;
         }
 
@@ -282,7 +384,7 @@ internal class TypePool(int maxCapacity)
 
     /// <summary>Takes the first object among <paramref name="count"/> slots from <paramref name="from"/>, wrapping.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TryTake(IPoolable?[] slots, int from, int count, int length, out IPoolable? obj)
+    private static bool TryTake(IPoolable?[] slots, int from, int count, int length, out IPoolable? obj, out int index)
     {
         for (int n = 0, i = from % length; n < count; n++, i = i + 1 == length ? 0 : i + 1)
         {
@@ -290,11 +392,13 @@ internal class TypePool(int maxCapacity)
             if (candidate != null && Interlocked.CompareExchange(ref slots[i], null, candidate) == candidate)
             {
                 obj = candidate;
+                index = i;
                 return true;
             }
         }
 
         obj = null;
+        index = 0;
         return false;
     }
 
@@ -310,17 +414,16 @@ internal class TypePool(int maxCapacity)
         IPoolable?[] slots = _slots;
         int removed = 0;
 
-        // Atomically null each slot, and count each removal, so that concurrent pushes that land between
-        // individual clears are still accounted for.
+        // Atomically null each slot and count what was taken out: a push that lands meanwhile stays counted.
         for (int i = 0; i < slots.Length; i++)
         {
             if (Interlocked.Exchange(ref slots[i], null) != null)
             {
                 removed++;
-                _ = Interlocked.Decrement(ref this.CurrentCount);
             }
         }
 
+        _ = Interlocked.Add(ref _removed, removed);
         return removed;
     }
 
@@ -356,7 +459,7 @@ internal class TypePool(int maxCapacity)
             ? max
             : max * percentage / 100;
 
-        int currentCount = this.SumCounts();
+        int currentCount = this.AvailableCount;
         if (currentCount <= targetSize)
         {
             return 0;
@@ -370,7 +473,7 @@ internal class TypePool(int maxCapacity)
         int removed = RemoveObjects(_slots, toRemove);
 
         // Count each actually removed slot.
-        _ = Interlocked.Add(ref this.CurrentCount, -removed);
+        _ = Interlocked.Add(ref _removed, removed);
 
         return removed;
 
@@ -415,20 +518,30 @@ internal class TypePool(int maxCapacity)
 
     #endregion Public Methods
 
-    /// <summary>Gets the count slot of the current processor.</summary>
+    /// <summary>Gets the count slot of a processor.</summary>
     // Slot 0 is never used: it shares a cache line with the array's length, which every core reads for the bounds
     // check, so a core writing it slowed down every other core's access to the array.
-    private ref int CurrentCount => ref _counts[(Thread.GetCurrentProcessorId() & (_counts.Length - 2)) + 1].Value;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref CountSlot SlotOf(int processor) => ref _counts[(processor & (_counts.Length - 2)) + 1];
 
-    private int SumCounts()
+    private long CountHeld()
     {
-        int sum = 0;
-        for (int i = 0; i < _counts.Length; i++)
+        // All taken before all put in, so that a pool that holds something never reads empty.
+        // A span, without bounds checks: an empty pool is summed on every miss.
+        System.Span<CountSlot> slots = _counts.AsSpan(1);
+        long taken = Volatile.Read(ref _removed);
+        foreach (ref CountSlot slot in slots)
         {
-            sum += Volatile.Read(ref _counts[i].Value);
+            taken += Volatile.Read(ref slot.Taken);
         }
 
-        return sum;
+        long put = Volatile.Read(ref _added);
+        foreach (ref CountSlot slot in slots)
+        {
+            put += Volatile.Read(ref slot.Put);
+        }
+
+        return put - taken;
     }
 
     /// <summary>A power of two of at least the processor count, capped at 64.</summary>
@@ -436,14 +549,33 @@ internal class TypePool(int maxCapacity)
         => (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)System.Math.Clamp(System.Environment.ProcessorCount, 1, 64));
 
     /// <summary>
-    /// The count of one processor. 128 bytes apart from the next slot's: an array's elements start 16 bytes into the
+    /// The counts of one processor. 128 bytes apart from the next slot's: an array's elements start 16 bytes into the
     /// object, which is not cache-line aligned, so 64-byte slots straddled two lines and each line was shared by two
-    /// processors' slots.
+    /// processors' slots. The misses have a line of their own: an empty pool is told from <see cref="Taken"/> and
+    /// <see cref="Put"/> on every miss, and beside them the misses made every processor's miss wait for the others'.
     /// </summary>
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 128)]
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 256)]
     private struct CountSlot
     {
+        /// <summary>Rents served by the pool.</summary>
         [System.Runtime.InteropServices.FieldOffset(0)]
-        public int Value;
+        public long Taken;
+
+        /// <summary>Returns the pool stored.</summary>
+        [System.Runtime.InteropServices.FieldOffset(8)]
+        public long Put;
+
+        [System.Runtime.InteropServices.FieldOffset(16)]
+        public long CacheTaken;
+
+        [System.Runtime.InteropServices.FieldOffset(24)]
+        public long CachePut;
+
+        /// <summary>See <see cref="TryPopElsewhere"/>.</summary>
+        [System.Runtime.InteropServices.FieldOffset(32)]
+        public int Near;
+
+        [System.Runtime.InteropServices.FieldOffset(128)]
+        public long Missed;
     }
 }

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions;
 using Nalix.Framework.Memory.Internal.PoolTypes;
@@ -45,28 +46,12 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
     private TypePool?[] _typePoolsArray = new TypePool?[64];
 
     /// <summary>
-    /// Statistics tracking for diagnostics and capacity tuning. Not kept when <see cref="_countTraffic"/> is off.
+    /// The figures at the last <see cref="ResetStatistics"/>: the statistics are the counts of the type pools (and the
+    /// rejected returns) measured from these. Replaced as a whole, never changed.
     /// </summary>
-    private long _totalCreated;
-
-    // Rent and return counts, one slot per processor (summed when read): two shared counters made every core write
-    // the same cache line on every Get and Return. Slot 0 is never used: it shares a cache line with the array's
-    // length, which every access reads for its bounds check.
-    private readonly TrafficSlot[] _traffic = new TrafficSlot[TrafficSlotCount() + 1];
-
-    /// <summary>
-    /// Whether <see cref="TotalCreatedCount"/>, <see cref="TotalRentedCount"/> and <see cref="TotalReturnedCount"/>
-    /// are kept. A pool owned by an <see cref="Objects.ObjectPoolManager"/> does not keep them: the manager counts
-    /// every Get and Return per type already and never reads these, and each count was a locked instruction on every
-    /// Get and Return (every miss, for the created count).
-    /// </summary>
-    private readonly bool _countTraffic = true;
-    private long _totalDropped;
+    private StrongBox<(PoolCounts Counts, long Rejected)> _baseline = new();
     private long _totalRejectedReturns;
 
-    // Objects still rented when the statistics were last reset: the rent and return counts start again from zero,
-    // but those objects are still out and will be returned later.
-    private long _activeRentalsAtReset;
     private readonly System.Diagnostics.Stopwatch _uptime = System.Diagnostics.Stopwatch.StartNew();
 
     /// <summary>
@@ -81,15 +66,6 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
 
     #endregion Fields
 
-    #region Constructors
-
-    /// <summary>Creates a pool that does not keep the rent and return totals (see <see cref="_countTraffic"/>).</summary>
-    internal ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth, bool countTraffic)
-        : this(defaultMaxItemsPerType, threadCacheDepth)
-        => _countTraffic = countTraffic;
-
-    #endregion Constructors
-
     #region Properties
 
     /// <summary>
@@ -100,14 +76,7 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
     /// <summary>
     /// Gets the total number of objects created across all pooled types.
     /// </summary>
-    public long TotalCreatedCount
-    {
-        get
-        {
-            Thread.MemoryBarrier();
-            return Volatile.Read(ref _totalCreated);
-        }
-    }
+    public long TotalCreatedCount => this.ReadStatistics().Counts.Created;
 
     /// <summary>
     /// Gets the total number of objects currently available across all pools.
@@ -134,22 +103,22 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
     /// Gets the total number of objects returned to the pool, including those dropped because the pool was full.
     /// Objects added by <see cref="Prealloc{T}(int)"/> are not counted, because they were never rented.
     /// </summary>
-    public long TotalReturnedCount => this.SumTraffic(returned: true);
+    public long TotalReturnedCount => this.ReadStatistics().Counts.Traffic.Returns;
 
     /// <summary>
     /// Gets the total number of objects rented from the pool.
     /// </summary>
-    public long TotalRentedCount => this.SumTraffic(returned: false);
+    public long TotalRentedCount => this.ReadStatistics().Counts.Traffic.Gets;
 
     /// <summary>
     /// Gets the total number of objects dropped (discarded) because the pool was full.
     /// </summary>
-    public long TotalDroppedCount => Interlocked.Read(ref _totalDropped);
+    public long TotalDroppedCount => this.ReadStatistics().Counts.Dropped;
 
     /// <summary>
     /// Gets the total number of duplicate returns rejected by pool state tracking.
     /// </summary>
-    public long TotalRejectedReturnCount => Interlocked.Read(ref _totalRejectedReturns);
+    public long TotalRejectedReturnCount => this.ReadStatistics().Rejected;
 
     /// <summary>
     /// Gets the pool uptime in milliseconds.
@@ -171,17 +140,23 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
 
     #region Public Methods
 
+    /// <summary>Rents an object.</summary>
+    /// <param name="id">The type's <see cref="PoolType{T}.Id"/>.</param>
+    /// <param name="miss">
+    /// 0 when a pooled instance was reused; otherwise the object was created, and this is the number of misses
+    /// counted on this processor.
+    /// </param>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    internal (T obj, bool isCacheHit) GetWithInfoFast<T>(int id) where T : IPoolable, new()
+    internal T GetWithInfoFast<T>(int id, out long miss) where T : IPoolable, new()
     {
         /*
          * [Type-Sharded Retrieval]
          * We resolve the bucket for this specific type. Each type has its 
          * own lock-free stack of available instances.
          */
-        TypePool? typePool = id < _typePoolsArray.Length ? _typePoolsArray[id] : null;
-        typePool ??= this.InitializeTypePoolFast<T>(id);
+        TypePool typePool = this.GetTypePool<T>(id);
+        miss = 0;
 
         // Try the fast-path thread-local slot first (only when enabled)
         if (_threadCacheDepth > 0)
@@ -190,26 +165,33 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             if (localObj != null)
             {
                 MarkRented(localObj);
-                this.CountRented();
-                return (localObj, true);
+                typePool.CountCachedRent();
+                return localObj;
             }
         }
 
-        // Rent from the bucket when possible; otherwise create a fresh instance.
+        // Rent from the bucket when possible (it counts the rent); otherwise create a fresh instance.
         if (typePool.TryPop(out IPoolable? obj) && obj != null)
         {
             MarkRented(obj);
-            this.CountRented();
-            return ((T)obj, true);
+            return (T)obj;
         }
 
         // Pool miss: create a new instance and account for it as a fresh allocation.
         T newObj = new();
         MarkRented(newObj);
 
-        this.CountCreated();
-        this.CountRented();
-        return (newObj, false);
+        miss = typePool.CountMiss();
+        return newObj;
+    }
+
+    /// <summary>Gets the pool of <typeparamref name="T"/>, creating it on first use.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal TypePool GetTypePool<T>(int id) where T : IPoolable
+    {
+        TypePool? typePool = id < _typePoolsArray.Length ? _typePoolsArray[id] : null;
+        return typePool ?? this.InitializeTypePoolFast<T>(id);
     }
 
     /// <summary>What happened to an object handed to <see cref="ReturnFast{T}(T, int)"/>.</summary>
@@ -237,8 +219,7 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
 
         obj.ResetForPool();
 
-        TypePool? typePool = id < _typePoolsArray.Length ? _typePoolsArray[id] : null;
-        typePool ??= this.InitializeTypePoolFast<T>(id);
+        TypePool typePool = this.GetTypePool<T>(id);
 
         // A type whose capacity is zero is not pooled at all, so the thread-local slot must not keep it either.
         if (_threadCacheDepth > 0 && typePool.MaxCapacity > 0)
@@ -247,14 +228,13 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             // If it's empty, prioritize pushing to the central pool so other threads can use it.
             if (typePool.AvailableCount == 0 && typePool.TryPush(obj))
             {
-                this.CountReturned();
                 return ReturnOutcome.Retained;
             }
 
             // Then the fast-path thread-local slot.
             if (ThreadLocalCache<T>.TryPush(this, obj, typePool.ClearGeneration))
             {
-                this.CountReturned();
+                typePool.CountCachedReturn();
                 return ReturnOutcome.Retained;
             }
         }
@@ -262,14 +242,12 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         // Fallback to central pool if thread-local slot is occupied or disabled
         if (typePool.TryPush(obj))
         {
-            this.CountReturned();
             return ReturnOutcome.Retained;
         }
 
         // Object was dropped because the pool is at MaxCapacity. The caller still gave it back, so it counts as
         // returned; otherwise ActiveRentals would grow by one for every drop.
-        this.CountReturned();
-        _ = Interlocked.Increment(ref _totalDropped);
+        typePool.CountDropped();
         return ReturnOutcome.Dropped;
     }
 
@@ -301,8 +279,8 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public (T obj, bool isCacheHit) GetWithInfo<T>() where T : IPoolable, new()
     {
-        int id = PoolType<T>.Id;
-        return this.GetWithInfoFast<T>(id);
+        T obj = this.GetWithInfoFast<T>(PoolType<T>.Id, out long miss);
+        return (obj, miss == 0);
     }
 
     /// <summary>
@@ -313,11 +291,7 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: System.Diagnostics.CodeAnalysis.NotNull]
-    public T Get<T>() where T : IPoolable, new()
-    {
-        int id = PoolType<T>.Id;
-        return this.GetWithInfoFast<T>(id).obj;
-    }
+    public T Get<T>() where T : IPoolable, new() => this.GetWithInfoFast<T>(PoolType<T>.Id, out _);
 
     /// <summary>
     /// Returns an instance of <typeparamref name="T"/> to the pool for future reuse.
@@ -368,11 +342,10 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
             // Preallocation stops as soon as the bucket reports that it is full.
             T obj = new();
             _ = TryMarkReturned(obj);
-            if (typePool.TryPush(obj))
+            // Not a return: the object was never rented, so counting it as one would push ActiveRentals below zero.
+            if (typePool.TryAdd(obj))
             {
-                // Not counted as a return: the object was never rented, so counting it would push ActiveRentals below zero.
                 created++;
-                this.CountCreated();
             }
             else
             {
@@ -428,16 +401,17 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public Dictionary<string, object> GetStatistics()
     {
+        (PoolCounts counts, long rejected) = this.ReadStatistics();
         return new Dictionary<string, object>(8, StringComparer.Ordinal)
         {
-            ["TotalCreatedCount"] = this.TotalCreatedCount,
+            ["TotalCreatedCount"] = counts.Created,
             ["TotalAvailableCount"] = this.TotalAvailableCount,
             ["TypeCount"] = this.TypeCount,
-            ["TotalRentedCount"] = this.TotalRentedCount,
-            ["TotalReturnedCount"] = this.TotalReturnedCount,
-            ["TotalDroppedCount"] = this.TotalDroppedCount,
-            ["TotalRejectedReturnCount"] = this.TotalRejectedReturnCount,
-            ["ActiveRentals"] = Interlocked.Read(ref _activeRentalsAtReset) + this.TotalRentedCount - this.TotalReturnedCount,
+            ["TotalRentedCount"] = counts.Traffic.Gets,
+            ["TotalReturnedCount"] = counts.Traffic.Returns,
+            ["TotalDroppedCount"] = counts.Dropped,
+            ["TotalRejectedReturnCount"] = rejected,
+            ["ActiveRentals"] = counts.Out,
             ["UptimeMs"] = this.UptimeMs,
             ["DefaultMaxItemsPerType"] = _defaultMaxItemsPerType
         };
@@ -533,19 +507,10 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public void ResetStatistics()
     {
-        // Carry the objects still rented over the reset, or their later returns would push ActiveRentals below zero.
-        long active = Interlocked.Read(ref _activeRentalsAtReset) + this.TotalRentedCount - this.TotalReturnedCount;
-        _ = Interlocked.Exchange(ref _activeRentalsAtReset, Math.Max(0, active));
-        _ = Interlocked.Exchange(ref _totalCreated, 0);
-        for (int i = 0; i < _traffic.Length; i++)
-        {
-            _ = Interlocked.Exchange(ref _traffic[i].Rented, 0);
-            _ = Interlocked.Exchange(ref _traffic[i].Returned, 0);
-        }
-        _ = Interlocked.Exchange(ref _totalDropped, 0);
-        _ = Interlocked.Exchange(ref _totalRejectedReturns, 0);
+        _ = Interlocked.Exchange(
+            ref _baseline,
+            new StrongBox<(PoolCounts, long)>((this.SumCounts(), Volatile.Read(ref _totalRejectedReturns))));
         _uptime.Restart();
-
     }
 
     /// <summary>
@@ -599,14 +564,13 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
 
             obj.ResetForPool();
 
-            this.CountReturned();
             if (typePool.TryPush(obj))
             {
                 returnedCount++;
             }
             else
             {
-                _ = Interlocked.Increment(ref _totalDropped);
+                typePool.CountDropped();
             }
         }
 
@@ -709,60 +673,24 @@ public sealed class ObjectPool(int defaultMaxItemsPerType, int threadCacheDepth 
         return Interlocked.CompareExchange(ref tracked.PoolState, 1, 0) == 0;
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private void CountCreated()
+    // The statistics since the last reset. The baseline is read first, so the counts read after it are never older.
+    private (PoolCounts Counts, long Rejected) ReadStatistics()
     {
-        if (_countTraffic)
-        {
-            _ = Interlocked.Increment(ref _totalCreated);
-        }
+        (PoolCounts counts, long rejected) = Volatile.Read(ref _baseline).Value;
+        return (this.SumCounts().Since(counts), Volatile.Read(ref _totalRejectedReturns) - rejected);
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private void CountRented()
+    private PoolCounts SumCounts()
     {
-        if (_countTraffic)
-        {
-            _ = Interlocked.Increment(ref this.Traffic.Rented);
-        }
-    }
+        PoolCounts sum = default;
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private void CountReturned()
-    {
-        if (_countTraffic)
+        // The dictionary itself, not Values, which takes all of its locks and copies the list.
+        foreach (KeyValuePair<Type, TypePool> kvp in _typePools)
         {
-            _ = Interlocked.Increment(ref this.Traffic.Returned);
-        }
-    }
-
-    /// <summary>Gets the traffic slot of the current processor.</summary>
-    private ref TrafficSlot Traffic => ref _traffic[(Thread.GetCurrentProcessorId() & (_traffic.Length - 2)) + 1];
-
-    private long SumTraffic(bool returned)
-    {
-        long sum = 0;
-        for (int i = 0; i < _traffic.Length; i++)
-        {
-            sum += returned ? Volatile.Read(ref _traffic[i].Returned) : Volatile.Read(ref _traffic[i].Rented);
+            sum = sum.Plus(kvp.Value.ReadCounts());
         }
 
         return sum;
-    }
-
-    /// <summary>A power of two of at least the processor count, capped at 64.</summary>
-    private static int TrafficSlotCount()
-        => (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(System.Environment.ProcessorCount, 1, 64));
-
-    /// <summary>The counts of one processor, 128 bytes from the next slot's so no two processors share a cache line.</summary>
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 128)]
-    private struct TrafficSlot
-    {
-        [System.Runtime.InteropServices.FieldOffset(0)]
-        public long Rented;
-
-        [System.Runtime.InteropServices.FieldOffset(8)]
-        public long Returned;
     }
 
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]

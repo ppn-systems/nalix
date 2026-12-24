@@ -15,52 +15,28 @@ public sealed partial class ObjectPoolManager
     /// </summary>
     private sealed class PoolMetrics
     {
-        /// <summary>
-        /// Returns, hits and misses of this type, one padded slot per processor (the type is shared by every
-        /// thread renting it, so a single counter made them all write one cache line). Summed when read.
-        /// </summary>
-        private readonly StatSlot[] _stats = new StatSlot[StatSlotCount() + 1];
+        /// <summary>The pool that counts this type's gets and returns.</summary>
+        private readonly TypePool _pool;
 
-        /// <summary>
-        /// Sums the per-processor counts: the hits and misses of all slots first, then the returns of all slots.
-        /// </summary>
-        /// <remarks>
-        /// The two passes must stay apart: read together slot by slot, a return counted on one processor could be
-        /// missed while the get on another was seen, and <see cref="Outstanding"/> read far above what is out; this way it
-        /// may read low under load, never high. The second pass reads each slot's cache line again, which figures
-        /// read this rarely can afford.
-        /// </remarks>
-        public TypeCounts ReadCounts()
+        // The pool's counts at the last ResetMetrics: the figures are measured from them. Replaced as a whole.
+        private System.Runtime.CompilerServices.StrongBox<PoolCounts> _resetAt = new();
+
+        public PoolMetrics(TypePool pool) => _pool = pool;
+
+        /// <summary>Reads the counts since the last reset; <see cref="PoolCounts.Out"/> counts from the start.</summary>
+        public PoolCounts ReadCounts()
         {
-            long returns = 0, hits = 0, misses = 0;
-            for (int i = 0; i < _stats.Length; i++)
-            {
-                hits += System.Threading.Volatile.Read(ref _stats[i].Hits);
-                misses += System.Threading.Volatile.Read(ref _stats[i].Misses);
-            }
-
-            for (int i = 0; i < _stats.Length; i++)
-            {
-                returns += System.Threading.Volatile.Read(ref _stats[i].Returns);
-            }
-
-            return new TypeCounts(returns, hits, misses);
+            // The baseline first, so the counts read after it are never older.
+            PoolCounts resetAt = System.Threading.Volatile.Read(ref _resetAt).Value;
+            return _pool.ReadCounts().Since(resetAt);
         }
 
-        /// <summary>
-        /// Gets the counters of the current processor. Slot 0 is never used: it shares a cache line with the array's
-        /// length, which every core reads for the bounds check.
-        /// </summary>
-        public ref StatSlot Current => ref _stats[(System.Threading.Thread.GetCurrentProcessorId() & (_stats.Length - 2)) + 1];
-
-        public void ResetCounts()
+        /// <summary>Starts the figures again from the counts of now, and returns the objects checked out now.</summary>
+        public long ResetCounts()
         {
-            for (int i = 0; i < _stats.Length; i++)
-            {
-                _ = System.Threading.Interlocked.Exchange(ref _stats[i].Returns, 0);
-                _ = System.Threading.Interlocked.Exchange(ref _stats[i].Hits, 0);
-                _ = System.Threading.Interlocked.Exchange(ref _stats[i].Misses, 0);
-            }
+            PoolCounts now = _pool.ReadCounts();
+            _ = System.Threading.Interlocked.Exchange(ref _resetAt, new(now));
+            return now.Outstanding;
         }
 
         /// <summary>
@@ -68,12 +44,9 @@ public sealed partial class ObjectPoolManager
         /// </summary>
         public long TrimCount;
 
-        /// <summary>Objects created by preallocation; every other created object is a miss.</summary>
-        public long Preallocated;
-
         /// <summary>Objects removed by clearing the pool.</summary>
         public long TotalDisposed;
-        public long TotalDropped;
+
         /// <summary>The recent peak of outstanding objects the trim floor protects (see UPDATE_TRIM_PEAK).</summary>
         public long TrimPeak;
 
@@ -103,7 +76,7 @@ public sealed partial class ObjectPoolManager
         }
 
         /// <summary>Records the current time as the last access when the counts moved since the previous call.</summary>
-        public void ObserveActivity() => this.ObserveActivity(this.ReadCounts());
+        public void ObserveActivity() => this.ObserveActivity(this.ReadCounts().Traffic);
 
         /// <summary>The same, with counts the caller has already read.</summary>
         public void ObserveActivity(in TypeCounts counts)
@@ -148,30 +121,11 @@ public sealed partial class ObjectPoolManager
             _ = System.Threading.Interlocked.Exchange(ref this.ConsecutiveFailures, 0);
         }
 
-        /// <summary>Gets the objects created: every miss, plus the preallocated ones.</summary>
-        public long CreatedOf(in TypeCounts counts) => counts.Misses + System.Threading.Interlocked.Read(ref this.Preallocated);
-
         /// <summary>Gets the objects the pool let go: cleared, trimmed, or refused because it was full.</summary>
-        public long Disposed
-            => System.Threading.Interlocked.Read(ref this.TotalDisposed)
-                + System.Threading.Interlocked.Read(ref this.TrimCount)
-                + System.Threading.Interlocked.Read(ref this.TotalDropped);
-
-        /// <summary>
-        /// Gets the number of objects currently checked out (Get without Return): the gets minus the returns, both
-        /// summed from the per-processor counts, so nothing on the Get or Return path writes a shared counter.
-        /// </summary>
-        public long Outstanding => this.OutstandingOf(this.ReadCounts());
-
-        /// <summary><see cref="Outstanding"/> from counts the caller has already read.</summary>
-        public long OutstandingOf(in TypeCounts counts)
-            => System.Math.Max(0, System.Threading.Interlocked.Read(ref this.OutstandingAtReset) + counts.Gets - counts.Returns);
-
-        /// <summary>
-        /// Objects still checked out when the per-type counts were last reset (see <c>ResetMetrics</c>). The gets and
-        /// returns start again from zero, but those objects are still out and their returns are counted later.
-        /// </summary>
-        public long OutstandingAtReset;
+        public long DisposedOf(in PoolCounts counts)
+            => System.Threading.Volatile.Read(ref this.TotalDisposed)
+                + System.Threading.Volatile.Read(ref this.TrimCount)
+                + counts.Dropped;
 
         /// <summary>
         /// The highest outstanding count seen at a miss, a trim cycle or a report: not every get is looked at, so a
@@ -182,7 +136,7 @@ public sealed partial class ObjectPoolManager
         /// <summary>Raises <see cref="PeakOutstanding"/> to the current outstanding count, and returns that count.</summary>
         public long SamplePeak()
         {
-            long outstanding = this.Outstanding;
+            long outstanding = this.ReadCounts().Outstanding;
             this.RaisePeak(outstanding);
             return outstanding;
         }
@@ -225,24 +179,6 @@ public sealed partial class ObjectPoolManager
 
     #endregion Nested Types
 
-
-    /// <summary>
-    /// The counters of one processor. 128 bytes apart from the next slot's: an array's elements start 16 bytes into the
-    /// object, which is not cache-line aligned, so 64-byte slots straddled two lines and each line was shared by two
-    /// processors' slots.
-    /// </summary>
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 128)]
-    private struct StatSlot
-    {
-        [System.Runtime.InteropServices.FieldOffset(0)]
-        public long Returns;
-
-        [System.Runtime.InteropServices.FieldOffset(8)]
-        public long Hits;
-
-        [System.Runtime.InteropServices.FieldOffset(16)]
-        public long Misses;
-    }
 
     /// <summary>How long the measured returns of a type were out, in milliseconds.</summary>
     private sealed record LifetimeStats(double AvgMs, double P95Ms, double MaxMs);
@@ -328,50 +264,22 @@ public sealed partial class ObjectPoolManager
         }
     }
 
-    /// <summary>The counts of one type, or their sum over the types.</summary>
-    private readonly record struct TypeCounts(long Returns, long Hits, long Misses)
-    {
-        /// <summary>Every get is a hit or a miss.</summary>
-        public long Gets => this.Hits + this.Misses;
-
-        /// <summary>The percentage of the gets that were hits.</summary>
-        public double HitRate => this.PercentageOfGets(this.Hits);
-
-        /// <summary>The percentage of the gets that were misses.</summary>
-        public double MissRate => this.PercentageOfGets(this.Misses);
-
-        private double PercentageOfGets(long part) => this.Gets > 0 ? part / (double)this.Gets * 100.0 : 0.0;
-    }
-
     /// <summary>What one type, or all of them, counted: the figures <see cref="ResetStatistics"/> starts again.</summary>
     private readonly record struct PoolTotals(TypeCounts Counts, long Created, long Disposed)
     {
-        public static PoolTotals Of(PoolMetrics metrics, in TypeCounts counts)
-            => new(counts, metrics.CreatedOf(counts), metrics.Disposed);
+        public static PoolTotals Of(PoolMetrics metrics, in PoolCounts counts)
+            => new(counts.Traffic, counts.Created, metrics.DisposedOf(counts));
 
         public PoolTotals Plus(in PoolTotals other)
-            => new(
-                new TypeCounts(
-                    this.Counts.Returns + other.Counts.Returns,
-                    this.Counts.Hits + other.Counts.Hits,
-                    this.Counts.Misses + other.Counts.Misses),
-                this.Created + other.Created,
-                this.Disposed + other.Disposed);
+            => new(this.Counts.Plus(other.Counts), this.Created + other.Created, this.Disposed + other.Disposed);
 
         /// <summary>These figures without those of <paramref name="baseline"/>, never below zero.</summary>
         public PoolTotals Since(in PoolTotals baseline)
             => new(
-                new TypeCounts(
-                    Math.Max(0, this.Counts.Returns - baseline.Counts.Returns),
-                    Math.Max(0, this.Counts.Hits - baseline.Counts.Hits),
-                    Math.Max(0, this.Counts.Misses - baseline.Counts.Misses)),
+                this.Counts.Since(baseline.Counts),
                 Math.Max(0, this.Created - baseline.Created),
                 Math.Max(0, this.Disposed - baseline.Disposed));
     }
-
-    /// <summary>A power of two of at least the processor count, capped at 64.</summary>
-    private static int StatSlotCount()
-        => (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(System.Environment.ProcessorCount, 1, 64));
 
     // The dictionary is enumerated itself: its Values property takes all of its locks and copies the list.
     private PoolTotals SumOverTypes()
