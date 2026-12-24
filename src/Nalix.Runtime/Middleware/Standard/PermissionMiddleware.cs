@@ -46,22 +46,12 @@ public class PermissionMiddleware : IPacketMiddleware<IPacket>
             IsAuthorized(context.Connection.Level, context.Attributes.Permission))
         {
             // Hot path: authorized — forward directly without async state machine.
-            ValueTask pending = next(context.CancellationToken);
-            if (pending.IsCompletedSuccessfully)
-            {
-#pragma warning disable CA1849 // Completed-success fast path.
-                pending.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-                return default;
-            }
-            return AWAIT_NEXT_ASYNC(pending);
+            return next(context.CancellationToken);
         }
 
         // Cold path: denied — requires async I/O to send directive.
         (context as PacketContext<IPacket>)?.Statistics?.RecordDenial();
         return DENY_ASYNC(this, context);
-
-        static async ValueTask AWAIT_NEXT_ASYNC(ValueTask operation) => await operation.ConfigureAwait(false);
 
         static async ValueTask DENY_ASYNC(PermissionMiddleware owner, IPacketContext<IPacket> ctx)
         {

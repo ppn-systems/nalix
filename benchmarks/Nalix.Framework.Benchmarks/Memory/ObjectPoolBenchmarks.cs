@@ -1,6 +1,9 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Nalix.Abstractions;
@@ -8,6 +11,7 @@ using Nalix.Environment.Configuration;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Framework.Options;
 using Nalix.Benchmarks.Shared;
+using Nalix.Benchmarks.Shared.Helpers;
 
 namespace Nalix.Framework.Benchmarks.Memory;
 
@@ -15,6 +19,7 @@ namespace Nalix.Framework.Benchmarks.Memory;
 public class ObjectPoolBenchmarks
 {
     private ObjectPoolManager _poolManager = null!;
+    private ObjectPoolManager _threadCacheManager = null!;
     private ObjectPoolManager _reportManager = null!;
     private ArrayBufferWriter<byte> _reportBuffer = null!;
     private Utf8JsonWriter _reportWriter = null!;
@@ -106,6 +111,9 @@ public class ObjectPoolBenchmarks
         var obj = _poolManager.Get<SamplePoolable>();
         _poolManager.Return(obj);
 
+        _threadCacheManager = new ObjectPoolManager(new ObjectPoolOptions { EnableObjectTrimming = false, ThreadCacheDepth = 1 });
+        _threadCacheManager.Return(_threadCacheManager.Get<SamplePoolable>());
+
         _reportManager = new ObjectPoolManager(options);
         RentReportTypes(_reportManager);
         _reportBuffer = new ArrayBufferWriter<byte>(64 * 1024);
@@ -183,6 +191,16 @@ public class ObjectPoolBenchmarks
         _poolManager.Return(obj);
     }
 
+    /// <summary><see cref="RentAndReturn_ObjectPool"/> with one thread-local slot per type.</summary>
+    [Benchmark]
+    public void RentAndReturn_ObjectPool_ThreadCache()
+    {
+        var obj = _threadCacheManager.Get<SamplePoolable>();
+        obj.Value1 = 42;
+        obj.Value2 = "pooled";
+        _threadCacheManager.Return(obj);
+    }
+
     private const int Workers = 4;
     private const int PerWorker = 10_000;
 
@@ -196,6 +214,19 @@ public class ObjectPoolBenchmarks
                 SamplePoolable obj = _poolManager.Get<SamplePoolable>();
                 obj.Value1 = i;
                 _poolManager.Return(obj);
+            }
+        });
+
+    /// <summary><see cref="RentAndReturn_ObjectPool_Parallel"/> with one thread-local slot per type.</summary>
+    [Benchmark(OperationsPerInvoke = Workers * PerWorker)]
+    public void RentAndReturn_ObjectPool_ThreadCache_Parallel()
+        => _ = Parallel.For(0, Workers, _ =>
+        {
+            for (int i = 0; i < PerWorker; i++)
+            {
+                SamplePoolable obj = _threadCacheManager.Get<SamplePoolable>();
+                obj.Value1 = i;
+                _threadCacheManager.Return(obj);
             }
         });
 
@@ -263,5 +294,77 @@ public class ObjectPoolBenchmarks
                 writer.Flush();
             }
         });
+    }
+}
+
+/// <summary>
+/// Threads that only rent and as many that only return, a bounded ring between each pair: a lease rented on the
+/// receive thread and returned on a worker.
+/// </summary>
+[Config(typeof(NalixBenchmarkConfig))]
+public class ObjectPoolHandoffBenchmarks
+{
+    private const int PerPair = 200_000;
+    private const int RingSize = 64;
+
+    private ObjectPoolManager _manager = null!;
+    private WorkerThreads _threads = null!;
+    private ObjectPoolBenchmarks.SamplePoolable?[][] _rings = null!;
+
+    [ParamsSource(nameof(PairCounts))]
+    public int Pairs;
+
+    public static IEnumerable<int> PairCounts => new[] { 1, Math.Max(1, System.Environment.ProcessorCount / 2) }.Distinct();
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        _manager = new ObjectPoolManager(new ObjectPoolOptions { EnableObjectTrimming = false });
+        _ = _manager.Prealloc<ObjectPoolBenchmarks.SamplePoolable>(512);
+        _rings = new ObjectPoolBenchmarks.SamplePoolable?[this.Pairs][];
+        for (int i = 0; i < this.Pairs; i++)
+        {
+            _rings[i] = new ObjectPoolBenchmarks.SamplePoolable?[RingSize];
+        }
+
+        _threads = new WorkerThreads(this.Pairs * 2, this.Work);
+    }
+
+    [GlobalCleanup]
+    public void Cleanup() => _threads.Dispose();
+
+    /// <summary>Time per object rented on one thread and returned on another, over all pairs together.</summary>
+    [Benchmark(OperationsPerInvoke = PerPair)]
+    public void RentHereReturnThere() => _threads.Run();
+
+    private void Work(int index)
+    {
+        ObjectPoolBenchmarks.SamplePoolable?[] ring = _rings[index / 2];
+        SpinWait spin = default;
+        for (int i = 0; i < PerPair; i++)
+        {
+            ref ObjectPoolBenchmarks.SamplePoolable? slot = ref ring[i % RingSize];
+            if ((index & 1) == 0)
+            {
+                ObjectPoolBenchmarks.SamplePoolable rented = _manager.Get<ObjectPoolBenchmarks.SamplePoolable>();
+                while (Volatile.Read(ref slot) != null)
+                {
+                    spin.SpinOnce(-1);
+                }
+
+                Volatile.Write(ref slot, rented);
+            }
+            else
+            {
+                ObjectPoolBenchmarks.SamplePoolable? received;
+                while ((received = Volatile.Read(ref slot)) == null)
+                {
+                    spin.SpinOnce(-1);
+                }
+
+                Volatile.Write(ref slot, null);
+                _manager.Return(received);
+            }
+        }
     }
 }

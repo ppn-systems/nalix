@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Nalix.Environment.Configuration;
@@ -7,6 +8,7 @@ using Nalix.Environment.Memory;
 using Nalix.Framework.Memory.Buffers;
 using Nalix.Framework.Options;
 using Nalix.Benchmarks.Shared;
+using Nalix.Benchmarks.Shared.Helpers;
 
 namespace Nalix.Framework.Benchmarks.Memory;
 
@@ -84,4 +86,39 @@ public class BufferPoolBenchmarks
                 _bufferPoolManager.Return(_bufferPoolManager.Rent(Size));
             }
         });
+}
+
+/// <summary>A <see cref="BufferLease"/> with the pools as Hosting sets them up: the shell comes from the object pool.</summary>
+[Config(typeof(NalixBenchmarkConfig))]
+public class HostedBufferLeaseBenchmarks
+{
+    private const int PerThread = 10_000;
+
+    private WorkerThreads _threads = null!;
+
+    [ParamsSource(nameof(ThreadCounts))]
+    public int Threads;
+
+    public static IEnumerable<int> ThreadCounts => WorkerThreads.Counts;
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        HostingPools.Configure();
+        _threads = new WorkerThreads(this.Threads, static _ =>
+        {
+            for (int i = 0; i < PerThread; i++)
+            {
+                using BufferLease lease = BufferLease.Rent(1024);
+                lease.SpanFull[0] = 1;
+            }
+        });
+    }
+
+    [GlobalCleanup]
+    public void Cleanup() => _threads.Dispose();
+
+    /// <summary>Time per lease of one thread while <see cref="Threads"/> of them run.</summary>
+    [Benchmark(OperationsPerInvoke = PerThread)]
+    public void RentAndDispose() => _threads.Run();
 }
