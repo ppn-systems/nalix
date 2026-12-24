@@ -36,7 +36,7 @@ public static partial class Clock
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static DateTime NowUtc()
     {
-        long ticks = GetUnsynchronizedUtcTicks() + Interlocked.Read(ref s_offsetTicks);
+        long ticks = GetUnsynchronizedUtcTicks() + Volatile.Read(ref s_offsetTicks);
 
         return new DateTime(ticks, DateTimeKind.Utc);
     }

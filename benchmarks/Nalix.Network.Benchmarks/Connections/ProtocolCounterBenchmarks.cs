@@ -5,11 +5,11 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
-using System.Threading;
 using BenchmarkDotNet.Attributes;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Benchmarks.Shared;
+using Nalix.Benchmarks.Shared.Helpers;
 using Nalix.Environment.Memory;
 using Nalix.Network.Connections;
 using Nalix.Network.Protocols;
@@ -30,23 +30,30 @@ public class ProtocolCounterBenchmarks
 
     private readonly List<IDisposable> _owned = [];
     private Connection[] _connections = [];
-    private Thread[] _workers = [];
-    private Barrier? _start;
-    private Barrier? _end;
+    private WorkerThreads _workers = null!;
     private BenchmarkProtocol _protocol = null!;
     private Action<Connection> _path = null!;
-    private volatile bool _stopped;
 
-    public static IEnumerable<int> ThreadCounts => [1, System.Environment.ProcessorCount];
+    public static IEnumerable<int> ThreadCounts => WorkerThreads.Counts;
 
     [ParamsSource(nameof(ThreadCounts))]
     public int Threads { get; set; }
 
+    /// <summary>Whether the lease and buffer pools are configured as Nalix.Hosting configures them.</summary>
+    [Params(false, true)]
+    public bool ServerPools { get; set; }
+
     [GlobalSetup]
     public void Setup()
     {
-        try { Nalix.Framework.Memory.Objects.ObjectPoolManager.Configure(new Nalix.Framework.Memory.Objects.ObjectPoolManager()); }
-        catch (InvalidOperationException) { }
+        if (this.ServerPools)
+        {
+            HostingPools.Configure();
+        }
+        else
+        {
+            Nalix.Framework.Memory.Objects.ObjectPoolManager.Configure(new Nalix.Framework.Memory.Objects.ObjectPoolManager());
+        }
 
         _protocol = new BenchmarkProtocol();
 
@@ -69,38 +76,13 @@ public class ProtocolCounterBenchmarks
             _owned.Add(client);
         }
 
-        if (this.Threads == 1)
-        {
-            return;
-        }
-
-        // The benchmark thread only releases the workers and waits for them.
-        _start = new Barrier(this.Threads + 1);
-        _end = new Barrier(this.Threads + 1);
-        _workers = new Thread[this.Threads];
-        for (int i = 0; i < this.Threads; i++)
-        {
-            Connection connection = _connections[i];
-            _workers[i] = new Thread(() => this.Work(connection)) { IsBackground = true };
-            _workers[i].Start();
-        }
+        _workers = new WorkerThreads(this.Threads, this.Drive);
     }
 
     [GlobalCleanup]
     public void Cleanup()
     {
-        if (_workers.Length > 0)
-        {
-            _stopped = true;
-            _ = _start!.SignalAndWait(Timeout.Infinite);
-            foreach (Thread worker in _workers)
-            {
-                worker.Join();
-            }
-
-            _start.Dispose();
-            _end!.Dispose();
-        }
+        _workers.Dispose();
 
         for (int i = _owned.Count - 1; i >= 0; i--)
         {
@@ -119,33 +101,13 @@ public class ProtocolCounterBenchmarks
     private void Run(Action<Connection> path)
     {
         _path = path;
-        if (this.Threads == 1)
-        {
-            Drive(path, _connections[0]);
-            return;
-        }
-
-        _start!.SignalAndWait();
-        _end!.SignalAndWait();
+        _workers.Run();
     }
 
-    private void Work(Connection connection)
+    private void Drive(int index)
     {
-        while (true)
-        {
-            _start!.SignalAndWait();
-            if (_stopped)
-            {
-                return;
-            }
-
-            Drive(_path, connection);
-            _end!.SignalAndWait();
-        }
-    }
-
-    private static void Drive(Action<Connection> path, Connection connection)
-    {
+        Action<Connection> path = _path;
+        Connection connection = _connections[index];
         for (int i = 0; i < MessagesPerThread; i++)
         {
             path(connection);

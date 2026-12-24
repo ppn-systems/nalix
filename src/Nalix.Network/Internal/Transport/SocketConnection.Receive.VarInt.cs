@@ -11,7 +11,6 @@ using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Environment.Memory;
-using Nalix.Environment.Time;
 
 namespace Nalix.Network.Internal.Transport;
 
@@ -233,7 +232,7 @@ internal sealed partial class SocketConnection
             return;
         }
 
-        this.LastPingTime = Clock.UnixMillisecondsNow();
+        this.MARK_ACTIVITY();
 
         bool handled = _connectionOwner?.OnFrameReceived(lease) ?? true;
         if (!handled)
