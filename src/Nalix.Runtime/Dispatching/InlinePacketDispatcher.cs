@@ -294,8 +294,9 @@ public sealed class InlinePacketDispatcher
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Running              : {(Volatile.Read(ref _running) == 1 ? "Yes" : "No")}");
         _ = sb.AppendLine();
 
-        PipelineMetrics metrics = this.Options.Metrics;
+        // The percentiles are taken first: the maximum read after them is then never below them.
         DispatchStatisticsReport statistics = this.Options.CaptureStatistics();
+        PipelineMetrics metrics = this.Options.Metrics;
         _ = sb.AppendLine("---------------------------------------------------------------------");
         _ = sb.AppendLine("Pipeline Statistics:");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Active Executions    : {metrics.ActiveExecutions}");
@@ -328,8 +329,9 @@ public sealed class InlinePacketDispatcher
     public void WriteReportData(System.Text.Json.Utf8JsonWriter writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        PipelineMetrics metrics = this.Options.Metrics;
+        // The percentiles are taken first: the maximum read after them is then never below them.
         DispatchStatisticsReport statistics = this.Options.CaptureStatistics();
+        PipelineMetrics metrics = this.Options.Metrics;
 
         writer.WriteStartObject();
         writer.WriteString("UtcNow", DateTime.UtcNow);

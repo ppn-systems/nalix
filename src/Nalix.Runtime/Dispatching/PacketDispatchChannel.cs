@@ -322,8 +322,9 @@ public sealed class PacketDispatchChannel
     public string GenerateReport()
     {
         StringBuilder sb = new(2048);
-        PipelineMetrics metrics = this.Options.Metrics;
+        // The percentiles are taken first: the maximum read after them is then never below them.
         DispatchStatisticsReport statistics = this.Options.CaptureStatistics();
+        PipelineMetrics metrics = this.Options.Metrics;
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}] PacketDispatchChannel:");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Running              : {(Volatile.Read(ref _running) == 1 ? "Yes" : "No")}");
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"DispatchLoops        : {_dispatchLoops}");
@@ -385,8 +386,9 @@ public sealed class PacketDispatchChannel
     public void WriteReportData(System.Text.Json.Utf8JsonWriter writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        PipelineMetrics metrics = this.Options.Metrics;
+        // The percentiles are taken first: the maximum read after them is then never below them.
         DispatchStatisticsReport statistics = this.Options.CaptureStatistics();
+        PipelineMetrics metrics = this.Options.Metrics;
 
         writer.WriteStartObject();
         writer.WriteString("UtcNow", DateTime.UtcNow);
