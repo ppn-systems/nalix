@@ -5,7 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
-using Nalix.Shared;
+using Nalix.Environment.Diagnostics;
 
 namespace Nalix.Runtime.Internal.Statistics;
 
@@ -16,7 +16,7 @@ namespace Nalix.Runtime.Internal.Statistics;
 internal sealed class DispatchStatistics
 {
     private readonly Lock _lock = new();
-    private readonly StripedCounter _started = new();
+    private readonly ShardedCounter _started = new();
     private readonly RecentWindow _window = new();
 
     private HandlerStatistics[] _handlers;
