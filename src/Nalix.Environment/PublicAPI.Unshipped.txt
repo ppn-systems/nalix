@@ -1,1 +1,7 @@
 #nullable enable
+Nalix.Environment.Diagnostics.ShardedCounter
+Nalix.Environment.Diagnostics.ShardedCounter.Add(long value) -> void
+Nalix.Environment.Diagnostics.ShardedCounter.Increment() -> void
+Nalix.Environment.Diagnostics.ShardedCounter.Reset() -> void
+Nalix.Environment.Diagnostics.ShardedCounter.ShardedCounter() -> void
+Nalix.Environment.Diagnostics.ShardedCounter.Sum() -> long
