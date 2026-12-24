@@ -225,12 +225,52 @@ public sealed class TcpOutputTests
         Assert.Equal(0, nextPeer.Available);
     }
 
+    [Theory]
+    [InlineData(LongSend.Frame)]
+    [InlineData(LongSend.Fragments)]
+    [InlineData(LongSend.Rekey)]
+    public async Task SendAsync_WhenAnotherSocketAppearsWhileItWaitsForTheOutput_WritesToTheOneItWasEncryptedFor(LongSend kind)
+    {
+        using CancellationTokenSource deadline = Deadline();
+        using FramePeer peer = new();
+        await using Link link = await Link.OpenAsync(peer, compression: false, deadline.Token);
+        (Socket next, Socket nextPeer) = await peer.ConnectAsync(deadline.Token);
+        link.Pause();
+        Task<bool> stuck = await link.FillUntilStuckAsync(deadline.Token);
+        Task<bool> waiting = kind switch
+        {
+            LongSend.Rekey => link.SendRekeyAsync(static () => { }, deadline.Token),
+            _ => link.Sender.SendAsync(new byte[kind == LongSend.Frame ? 8192 : 40_000], encrypt: false, deadline.Token)
+        };
+
+        // The old socket is still healthy: only what the sender is told to write to has changed.
+        link.Current = next;
+        byte[]? frame;
+        do
+        {
+            frame = await FramePeer.ReadFrameAsync(link.Server, deadline.Token);
+            Assert.NotNull(frame);
+        }
+        while (!IsTheEndOf(kind, frame));
+
+        Assert.True(await stuck.WaitAsync(deadline.Token));
+        Assert.True(await waiting.WaitAsync(deadline.Token));
+        Assert.Equal(0, nextPeer.Available);
+    }
+
     private static CancellationTokenSource Deadline()
     {
         CancellationTokenSource source = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         source.CancelAfter(TimeSpan.FromSeconds(60));
         return source;
     }
+
+    private static bool IsTheEndOf(LongSend kind, byte[] frame) => kind switch
+    {
+        LongSend.Frame => frame.Length == 8192,
+        LongSend.Fragments => FragmentAssembler.IsFragmentedFrame(frame, out FragmentHeader header) && header.IsLast,
+        _ => BinaryPrimitives.ReadUInt16LittleEndian(frame) == RekeyOpCode
+    };
 
     /// <summary>A sender, the peer that reads what it writes, and the record of what each caller was told.</summary>
     private sealed class Link : IAsyncDisposable
