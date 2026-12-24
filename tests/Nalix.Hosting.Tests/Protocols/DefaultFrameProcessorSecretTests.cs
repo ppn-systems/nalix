@@ -85,13 +85,7 @@ public sealed class DefaultFrameProcessorSecretTests
 
         public Scope()
         {
-            if (InstanceManager.Instance.GetExistingInstance<IObjectPoolManager>() is null)
-            {
-                ObjectPoolManager pools = new();
-                ObjectPoolManager.Configure(pools);
-                InstanceManager.Instance.Register<IObjectPoolManager>(pools);
-                InstanceManager.Instance.Register(pools);
-            }
+            EnsurePools();
 
             this.Connection = new Connection(_socket, Substitute.For<IOpCodeExtractor>(), new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0))
             {
@@ -118,6 +112,26 @@ public sealed class DefaultFrameProcessorSecretTests
             finally
             {
                 args.Dispose();
+            }
+        }
+
+        // The shared pool manager is set once per process and other tests clear InstanceManager, so take the one in
+        // place and register it again when it is gone.
+        private static void EnsurePools()
+        {
+            try
+            {
+                ObjectPoolManager.Configure(new ObjectPoolManager());
+            }
+            catch (InvalidOperationException)
+            {
+                // Already configured by another test of this process.
+            }
+
+            if (InstanceManager.Instance.GetExistingInstance<IObjectPoolManager>() is null)
+            {
+                InstanceManager.Instance.Register<IObjectPoolManager>(ObjectPoolManager.Shared);
+                InstanceManager.Instance.Register(ObjectPoolManager.Shared);
             }
         }
 
