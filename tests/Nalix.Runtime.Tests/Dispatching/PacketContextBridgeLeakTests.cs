@@ -159,20 +159,32 @@ public sealed class PacketContextBridgeLeakTests
 
         IAsyncEnumerator<int> enumerator = PacketContextBridge.WrapStream(channel.Reader.ReadAllAsync(), bridge)
                                                              .GetAsyncEnumerator(cts.Token);
+
+        // The full suite can leave the thread pool more than twenty seconds behind, and the cancellation reaches the
+        // pending MoveNextAsync through it. The deadline only ends a hung test.
+        TimeSpan deadline = TimeSpan.FromSeconds(60);
+        Task<bool>? next = null;
         try
         {
-            ValueTask<bool> next = enumerator.MoveNextAsync();
+            next = enumerator.MoveNextAsync().AsTask();
             next.IsCompleted.Should().BeFalse("the channel holds no item yet");
 
             cts.Cancel();
 
-            Func<Task> act = () => next.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            Func<Task> act = () => next.WaitAsync(deadline);
             _ = await act.Should().ThrowAsync<OperationCanceledException>();
         }
         finally
         {
-            await enumerator.DisposeAsync();
+            // An iterator cannot be disposed while MoveNextAsync is pending: end the stream first, so that a failure
+            // above is reported instead of the NotSupportedException from DisposeAsync.
             _ = channel.Writer.TryComplete();
+            if (next is not null)
+            {
+                _ = await Task.WhenAny(next).WaitAsync(deadline);
+            }
+
+            await enumerator.DisposeAsync();
         }
 
         bridge.Connection.Should().BeNull("the bridge context goes back to the pool once the stream ends");

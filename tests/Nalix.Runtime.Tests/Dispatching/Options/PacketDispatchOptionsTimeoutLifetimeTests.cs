@@ -209,12 +209,17 @@ public sealed class PacketDispatchOptionsTimeoutLifetimeTests
         TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<object?> observed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        // The full suite can leave the thread pool more than ten seconds behind: the timeout and the handler's
+        // continuation both wait for a pool thread. The deadline only ends a hung test.
+        TimeSpan deadline = TimeSpan.FromSeconds(60);
+        bool cancelledBeforeFirstAwait = false;
+
         PacketHandler<IPacket> slow = PacketHandlerFactory.CreateDescriptor<IPacket>(
             (_, c) =>
             {
-                // Outlast the 50 ms timeout before the first await, so the timeout is already cancelled
+                // Hold the synchronous part until the timeout has cancelled the token, so it is already cancelled
                 // when the dispatcher starts waiting on this handler.
-                Thread.Sleep(500);
+                cancelledBeforeFirstAwait = c.CancellationToken.WaitHandle.WaitOne(deadline);
                 return new ValueTask<object?>(ContinueAsync(c));
             },
             timeoutMs: 50);
@@ -249,9 +254,10 @@ public sealed class PacketDispatchOptionsTimeoutLifetimeTests
                 cheap, new TestPacket(), connB, encryptedOnWire: false).AsTask();
 
             gate.SetResult();
-            object? seen = await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await dispatchA.WaitAsync(TimeSpan.FromSeconds(5));
+            object? seen = await observed.Task.WaitAsync(deadline);
+            await dispatchA.WaitAsync(deadline);
 
+            cancelledBeforeFirstAwait.Should().BeTrue("the timeout must fire during the handler's synchronous part");
             seen.Should().BeSameAs(connA, "a handler that outlived its timeout must still see its own connection");
         }
         finally

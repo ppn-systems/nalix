@@ -100,6 +100,8 @@ public sealed class InlinePacketDispatcherTests
 
     /// <summary>
     /// Queuing a packet uses a pooled work item instead of a callback with a state tuple (48 B per packet).
+    /// Only one packet is in flight at a time: with a backlog, the calling thread's work queue doubles its array and
+    /// the pool creates more work items, and how large the backlog gets depends on how busy the thread pool is.
     /// </summary>
     [Fact]
     public async Task HandlePacket_AfterWarmUp_DoesNotAllocatePerPacket()
@@ -110,21 +112,24 @@ public sealed class InlinePacketDispatcherTests
         CountingLease lease = new(new byte[16]);
 
         const int Count = 1000;
-        for (int i = 0; i < Count; i++)
+        long allocated = 0;
+        for (int i = 0; i < 2 * Count; i++)
         {
+            TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            lease.Released = released;
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
             dispatcher.HandlePacket(lease, connection);
+            long after = GC.GetAllocatedBytesForCurrentThread();
+
+            // The first half warms up the pool and the queue.
+            if (i >= Count)
+            {
+                allocated += after - before;
+            }
+
+            await released.Task.WaitAsync(TimeSpan.FromSeconds(30));
         }
-
-        await WaitForDisposeCountAsync(lease, Count);
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < Count; i++)
-        {
-            dispatcher.HandlePacket(lease, connection);
-        }
-
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        await WaitForDisposeCountAsync(lease, 2 * Count);
 
         Assert.True(allocated < Count * 16, $"Queuing {Count} packets allocated {allocated} bytes on the calling thread.");
     }
@@ -156,6 +161,8 @@ public sealed class InlinePacketDispatcherTests
 
         public bool EncryptedOnWire { get; set; }
 
+        public TaskCompletionSource? Released { get; set; }
+
         public int Capacity => buffer.Length;
 
         public Span<byte> Span => buffer;
@@ -176,6 +183,10 @@ public sealed class InlinePacketDispatcherTests
             return true;
         }
 
-        public void Dispose() => Interlocked.Increment(ref _disposeCount);
+        public void Dispose()
+        {
+            _ = Interlocked.Increment(ref _disposeCount);
+            _ = this.Released?.TrySetResult();
+        }
     }
 }
