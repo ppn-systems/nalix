@@ -27,6 +27,7 @@ Generated files emit under `build/obj/<Project>/<Configuration>/<TFM>/generated/
 - **`NALIX107`, `NALIX120`, `NALIX121`:** `ResetForPool()` completeness on `PacketBase<T>` (`107`) and all `IPoolable` types (`120`), plus post-`Return` use (`121`).
 - **`NALIX111–NALIX114` (`Rules/HandlerPolicyRules.cs`):** Missing `[PacketPermission]`, invalid `[PacketRateLimit]`/`[PacketTimeout]`, or policy attribute without matching middleware.
 - **`NALIX115–NALIX116` (`Rules/RequestOptionsRules.cs`, `Rules/SubscriptionRules.cs`):** Retrying a packet without `[PacketIdempotent]`; discarding `On`/`OnExact`/`SubscribeTemp` `IDisposable`.
+- **`NALIX122` (`Rules/SubscriptionRules.cs`):** A subscription callback blocks on a request (`.Result`/`.Wait`/`GetResult` on a wait for the peer).
 - **`NALIX117` (`Rules/SecretComparisonRules.cs`):** Non-constant-time `SequenceEqual` on secret-named byte data.
 - **`NALIX118` (`Rules/ConfigurationValidationRules.cs`):** Validation attributes mismatched to `ConfigurationLoader` property types.
 

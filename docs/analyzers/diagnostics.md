@@ -537,6 +537,20 @@ Title: `Pooled object used after it was returned to the pool` · Severity: `Warn
 
 Reported when an `IPoolable` object is used, or returned again, after `pool.Return(x)` or `x.Return()` ran on at least one path to that point. Lease types are covered by the lease rules instead. Do not touch the object after returning it.
 
+### NALIX122
+
+Title: `Subscription callback blocks on a request` · Severity: `Warning` · Category: `SDK`
+
+Reported when the message handler of `On`, `OnExact`, `OnOnce` or `SubscribeTemp` blocks with `.Result`, `.Wait(...)` or `.GetAwaiter().GetResult()` on `RequestAsync`, `TryRequestAsync`, `RequestWithStreamAsync`, `CollectStreamAsync`, `StreamIntoAsync`, `PingAsync`, `SyncTimeAsync`, `HandshakeAsync`, `RekeyAsync`, `UpdateCipherAsync`, `ResumeSessionAsync`, `ConnectWithResumeAsync`, `ConnectWithResumeDetailedAsync`, `AwaitPacketAsync`, `AwaitControlAsync` or a method of an `[RpcService]` interface, directly or through a local. The local must be initialised in its declaration with the call and never written again. The handler runs on the receive loop, which is the only reader of the response, so the response cannot be read while the callback blocks. With a custom `Dispatcher` the callback blocks that dispatcher instead. Use the asynchronous handler overload (`On<T>(async p => ...)`) and await.
+
+Limits:
+
+- Only the handler's own body is read: not the calls it makes, nested lambdas such as `Task.Run(() => ...)`, the predicate, the disconnect callback or raw `OnMessageReceived` handlers.
+- A method or local function handler is read only when it is declared in the same file as the subscription and cannot be overridden.
+- `[RpcService]` methods that return `Task` or `ValueTask` only send, so they are not reported.
+- Nothing is reported after an `await`, `await foreach` or `await using` of the handler has ended, in source order.
+- A wait on a local is not reported after the handler has read its `IsCompleted`, `IsCompletedSuccessfully`, `IsFaulted`, `IsCanceled` or `Status`. Only the first wait on a local is reported.
+
 ## Removed diagnostics
 
 These IDs were removed and must not be used again.

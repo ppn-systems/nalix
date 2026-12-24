@@ -798,5 +798,15 @@ internal static class DiagnosticDescriptors
         description: "After an IPoolable object is passed to a Return method, or its own Return() is called, the pool can hand the same instance to another caller. The rule follows branches, loops, try/catch/finally and aliases, and reports a use or a second return that can follow the first return on at least one path.",
         helpLinkUri: HelpLink("NALIX121"));
 
+    public static readonly DiagnosticDescriptor BlockingRequestInSubscription = new(
+        id: "NALIX122",
+        title: "Subscription callback blocks on a request",
+        messageFormat: "The subscription callback blocks on '{0}', so the response cannot be read while it blocks; use the asynchronous handler overload (On<T>(async p => ...)) and await",
+        category: "SDK",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Without a custom Dispatcher, a subscription callback runs on the session's receive loop, and only that loop can read the response to a request. While the callback blocks on the request, the response cannot be read; with a custom Dispatcher the callback blocks that dispatcher instead.",
+        helpLinkUri: HelpLink("NALIX122"));
+
     private static string HelpLink(string id) => HelpLinkBase + id.ToLowerInvariant();
 }

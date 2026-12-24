@@ -1,11 +1,13 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 using Nalix.Analyzers.Analyzers.Internal;
 using Nalix.Analyzers.Analyzers.Leases;
 using Nalix.Analyzers.Analyzers.Rules;
@@ -102,6 +104,7 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.RetryOnNonIdempotentPacket,
             DiagnosticDescriptors.DiscardedSubscription,
             DiagnosticDescriptors.NonConstantTimeSecretComparison,
+            DiagnosticDescriptors.BlockingRequestInSubscription,
             DiagnosticDescriptors.ConfigurationValidationAttributeInvalid
         ];
 
@@ -198,8 +201,11 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
         HandlerPolicyRules.RegisterHandlerPolicyAnalysis(startContext, symbols, policy);
         HotPathRules.Register(startContext, symbols, policy.Enumerable);
 
+        // One handler can be passed to several subscriptions, so NALIX122 remembers what it has reported.
+        ConcurrentDictionary<(SyntaxTree, TextSpan), bool> blockingWaits = new();
+
         startContext.RegisterOperationAction(
-            operationContext => AnalyzePolicyInvocation(operationContext, symbols, policy),
+            operationContext => AnalyzePolicyInvocation(operationContext, symbols, policy, blockingWaits),
             OperationKind.Invocation);
     }
 
@@ -319,7 +325,11 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static void AnalyzePolicyInvocation(OperationAnalysisContext context, SymbolSet symbols, PolicySymbols policy)
+    private static void AnalyzePolicyInvocation(
+        OperationAnalysisContext context,
+        SymbolSet symbols,
+        PolicySymbols policy,
+        ConcurrentDictionary<(SyntaxTree, TextSpan), bool> blockingWaits)
     {
         IInvocationOperation invocation = (IInvocationOperation)context.Operation;
 
@@ -330,6 +340,10 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
             case "OnExact":
             case "SubscribeTemp":
                 SubscriptionRules.AnalyzeDiscardedSubscription(context, invocation, policy);
+                SubscriptionRules.AnalyzeBlockingCallback(context, invocation, symbols, policy, blockingWaits);
+                break;
+            case "OnOnce":
+                SubscriptionRules.AnalyzeBlockingCallback(context, invocation, symbols, policy, blockingWaits);
                 break;
             case "RequestAsync":
             case "TryRequestAsync":
