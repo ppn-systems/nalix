@@ -11,10 +11,15 @@ namespace Nalix.Identity.Internal;
 
 internal sealed class JwksCache : IDisposable
 {
+    #region Constants
     private const int MaxJwksPayloadBytes = 128 * 1024;
     private const int MinRsaModulusBytes = 256;
     private const int MaxRsaModulusBytes = 1024;
     private const int MaxRsaExponentBytes = 16;
+
+    #endregion Constants
+
+    #region Fields
 
     private readonly Uri _jwksUri;
     private readonly HttpClient _httpClient;
@@ -27,6 +32,8 @@ internal sealed class JwksCache : IDisposable
     private bool _disposed;
     private long _expiresAtUtcTicks;
     private long _nextForcedRefreshUtcTicks;
+
+    #endregion Fields
 
     public JwksCache(
         HttpClient httpClient,
@@ -491,9 +498,6 @@ internal sealed class JwksKey : IDisposable
 
     public static JwksKey CreateEcP256(byte[] x, byte[] y) => new(false, null, null, x, y);
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Reliability", "CA2000:Dispose objects before losing scope",
-        Justification = "Checked-out RSA/ECDsa handle is returned to the single-slot pool or disposed in finally.")]
     public bool VerifyHash(ReadOnlySpan<byte> sha256Hash, ReadOnlySpan<byte> signature)
     {
         if (signature.Length != this.ExpectedSignatureBytes)

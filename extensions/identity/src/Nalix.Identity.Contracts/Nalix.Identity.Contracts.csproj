@@ -2,18 +2,18 @@
 
 	<PropertyGroup>
 		<Nullable>enable</Nullable>
-		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<ImplicitUsings>enable</ImplicitUsings>
-		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
-		<IsAotCompatible>true</IsAotCompatible>
 		<IsTrimmable>true</IsTrimmable>
-		<EnableTrimAnalyzer>true</EnableTrimAnalyzer>
-		<EnableAotAnalyzer>true</EnableAotAnalyzer>
-		<EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
-		<Deterministic>true</Deterministic>
-		<RootNamespace>Nalix.Identity.Contracts</RootNamespace>
 		<OutputType>Library</OutputType>
+		<Deterministic>true</Deterministic>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<IsAotCompatible>true</IsAotCompatible>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<EnableAotAnalyzer>true</EnableAotAnalyzer>
+		<EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<AssemblyName>Nalix.Identity.Contracts</AssemblyName>
+		<RootNamespace>Nalix.Identity.Contracts</RootNamespace>
+		<EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 	</PropertyGroup>
 

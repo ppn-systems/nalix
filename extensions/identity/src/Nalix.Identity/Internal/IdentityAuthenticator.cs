@@ -8,17 +8,25 @@ namespace Nalix.Identity.Internal;
 
 internal sealed class IdentityAuthenticator : IDisposable
 {
+    #region Static Fields
+
     private static readonly Uri s_appleJwksUri = new("https://appleid.apple.com/auth/keys", UriKind.Absolute);
     private static readonly Uri s_googleJwksUri = new("https://www.googleapis.com/oauth2/v3/certs", UriKind.Absolute);
     private static readonly Uri s_microsoftJwksUri = new("https://login.microsoftonline.com/common/discovery/v2.0/keys", UriKind.Absolute);
 
-    private readonly IIdentityAccessResolver? _accessResolver;
-    private readonly HttpClient? _ownedHttpClient;
+    #endregion Static Fields
+
+    #region Fields
+
+    private readonly JwksCache? _appleJwks;
     private readonly JwksCache? _googleJwks;
     private readonly JwksCache? _microsoftJwks;
-    private readonly JwksCache? _appleJwks;
     private readonly JwksCache? _customOidcJwks;
+    private readonly HttpClient? _ownedHttpClient;
+    private readonly IIdentityAccessResolver? _accessResolver;
     private bool _disposed;
+
+    #endregion Fields
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Reliability", "CA2000:Dispose objects before losing scope",
