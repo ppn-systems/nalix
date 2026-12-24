@@ -268,7 +268,9 @@ Reported on a packet type that has `public static Deserialize` methods, inherite
 
 Title: `PacketHandler name is duplicated` · Severity: `Info` · Category: `Usage`
 
-Reported when two `[PacketHandler]` types of one namespace have the same name, compared without case. A handler without an explicit name has the name `None`, so two unnamed handlers in one namespace are reported, whatever their class names. Give each handler its own name.
+Reported on a concrete `[PacketHandler]` type whose name another one of the same namespace already uses, compared without case.
+
+A handler has an explicit name only when its `name` argument differs from the attribute's default, `None`. So `[PacketHandler]`, `[PacketHandler(version: "2.0")]`, `[PacketHandler(isActive: false)]` and `[PacketHandler("None")]` are all unnamed. An unnamed handler is known by its type. A top-level one is reported against a handler of the same namespace whose name is its type name. A nested one is compared only with the other unnamed handlers of the same containing type, so a named handler never matches it. `Foo` and `Foo<T>` are different types. Give each handler its own name.
 
 ### NALIX055
 
@@ -417,7 +419,19 @@ Reported on a member of an `[RpcService]` interface that is not a method, such a
 
 Title: `RpcService interface is missing attribute` · Severity: `Info` · Category: `Usage`
 
-Declared but never reported: no analysis raises this diagnostic.
+Reported once, on the name of an interface without `[RpcService]` for which all of these hold:
+
+- it is not generic and not nested in a generic type ([NALIX069](#nalix069));
+- neither it nor a containing type is file-local, `private`, `protected` or `private protected`, so that the generated client can name it;
+- it declares at least one member, and every member it declares or inherits is an ordinary, non-static method;
+- every such method has a return type and parameters that pass the checks of [NALIX100](#nalix100) and [NALIX101](#nalix101);
+- no method returns by `ref` or `ref readonly` or has an `out` parameter;
+- the `T` of a `Task<T>` or `ValueTask<T>` is a class (or a type parameter constrained to one) that is an `IPacket` and an `IPacketStaticOpcode`;
+- in a method with a response type, the response converts implicitly to the `X` of a `Func<X, bool>` parameter;
+- no two members, declared or inherited, have the same name and parameter types, ignoring return type, `ref` kind and generic arity, because the generator implements only one of them;
+- at least one method it declares returns `RpcCall<T>` or `RpcStream<T>`, so interfaces that only return `Task` or `ValueTask` are not reported.
+
+Nothing is reported when the `Nalix.SDK` types cannot be resolved. Add `[RpcService]` to have a client generated.
 
 ### NALIX104
 

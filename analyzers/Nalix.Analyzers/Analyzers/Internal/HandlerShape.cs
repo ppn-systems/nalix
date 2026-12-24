@@ -10,24 +10,22 @@ namespace Nalix.Analyzers.Analyzers.Internal;
 /// <summary>Reads a packet handler from its symbols: opcode, handler name, context parameter and supported signature.</summary>
 internal static class HandlerShape
 {
+    // Returns the name the source gives the handler, or null for an unnamed one. Roslyn puts default values into
+    // ConstructorArguments, so a value equal to the parameter's default is no name (an explicit "None" included).
     internal static string? GetPacketHandlerName(INamedTypeSymbol typeSymbol, INamedTypeSymbol? controllerAttributeSymbol)
     {
         AttributeData? attribute = typeSymbol.GetAttributes()
             .FirstOrDefault(a => SymbolMatching.IsSymbol(a.AttributeClass, controllerAttributeSymbol));
-        if (attribute is null)
+        if (attribute?.AttributeConstructor is not { Parameters.Length: > 0 } constructor
+            || attribute.ConstructorArguments.Length == 0
+            || attribute.ConstructorArguments[0].Value is not string name
+            || string.IsNullOrWhiteSpace(name))
         {
             return null;
         }
 
-        if (attribute.ConstructorArguments.Length > 0 && attribute.ConstructorArguments[0].Value is string ctorName && !string.IsNullOrWhiteSpace(ctorName))
-        {
-            return ctorName;
-        }
-
-        return attribute.NamedArguments
-            .Where(namedArg => namedArg.Key == "Name" && namedArg.Value.Value is string namedName && !string.IsNullOrWhiteSpace(namedName))
-            .Select(namedArg => (string)namedArg.Value.Value!)
-            .FirstOrDefault();
+        IParameterSymbol nameParameter = constructor.Parameters[0];
+        return nameParameter.HasExplicitDefaultValue && Equals(nameParameter.ExplicitDefaultValue, name) ? null : name;
     }
 
     internal static ushort? GetOpcode(IMethodSymbol methodSymbol, INamedTypeSymbol? packetAttributeSymbol)
