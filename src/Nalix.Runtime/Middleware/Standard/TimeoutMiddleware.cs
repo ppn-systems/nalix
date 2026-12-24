@@ -42,21 +42,11 @@ public sealed class TimeoutMiddleware : IPacketMiddleware<IPacket>
         if (timeout <= 0)
         {
             // Hot path: no timeout configured — forward directly without async state machine.
-            ValueTask pending = next(context.CancellationToken);
-            if (pending.IsCompletedSuccessfully)
-            {
-#pragma warning disable CA1849 // Completed-success fast path.
-                pending.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-                return default;
-            }
-            return AWAIT_NEXT_ASYNC(pending);
+            return next(context.CancellationToken);
         }
 
         // Cold path: timeout configured — requires CTS setup and async wrapping.
         return INVOKE_WITH_TIMEOUT_ASYNC(timeout, context, next);
-
-        static async ValueTask AWAIT_NEXT_ASYNC(ValueTask operation) => await operation.ConfigureAwait(false);
 
         static async ValueTask INVOKE_WITH_TIMEOUT_ASYNC(int timeoutMs, IPacketContext<IPacket> ctx, Func<CancellationToken, ValueTask> nxt)
         {
