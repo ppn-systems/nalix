@@ -83,4 +83,22 @@ public sealed class AccessPolicyTests
         Assert.True(policy.IsEmpty);
         Assert.False(policy.IsAllowed("anyone@gmail.com", PermissionLevel.OBSERVER, out _));
     }
+
+    [Fact]
+    public void IsAllowed_WhenSpanProvidedAndInputLowercase_NormalizesAndPreservesExactReference()
+    {
+        IdentityOptions options = new();
+        _ = options.AllowEmail("admin@example.com", PermissionLevel.OBSERVER, PermissionLevel.OWNER);
+        AccessPolicy policy = AccessPolicy.Build(options);
+        string alreadyNormalized = "admin@example.com";
+
+        bool strAllowed = policy.IsAllowed(alreadyNormalized, PermissionLevel.OWNER, out string strResult);
+        bool spanAllowed = policy.IsAllowed("  ADMIN@example.com ".AsSpan(), PermissionLevel.OBSERVER, out string spanResult);
+
+        Assert.True(strAllowed);
+        Assert.Same(alreadyNormalized, strResult);
+        Assert.True(spanAllowed);
+        Assert.Equal("admin@example.com", spanResult);
+        Assert.False(policy.IsAllowed("admin@example.com".AsSpan(), PermissionLevel.USER, out _));
+    }
 }

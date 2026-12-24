@@ -42,11 +42,11 @@ public sealed class IdentityAccessHandlers
     [ReservedOpcodePermitted]
     [PacketPermission(PermissionLevel.NONE)]
     [PacketOpcode(ProtocolOpCode.IDENTITY_ACCESS)]
-    public async ValueTask<IdentityAccess> HandleAsync(IPacketContext<IdentityAccess> context)
+    public ValueTask<IdentityAccess> HandleAsync(IPacketContext<IdentityAccess> context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        // Extract all request data before awaiting; PacketContext returns to the pool when HandleAsync completes.
+        // Extract all request data synchronously before any await; PacketContext returns to the pool when HandleAsync completes.
         IdentityAccess request = context.Packet;
         IConnection connection = context.Connection;
         IdentityAccessStage stage = request.Stage;
@@ -61,17 +61,17 @@ public sealed class IdentityAccessHandlers
 
         if (!isClientStage || !isValid)
         {
-            return RESPONSE(provider, ProtocolReason.MALFORMED_PACKET);
+            return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.MALFORMED_PACKET));
         }
 
         if (GET_FAILURE_COUNT(connection) >= _authenticator.MaxFailedAttempts)
         {
-            return RESPONSE(provider, ProtocolReason.RATE_LIMITED);
+            return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.RATE_LIMITED));
         }
 
         if (_authenticator.Policy.IsEmpty)
         {
-            return RESPONSE(provider, ProtocolReason.FORBIDDEN);
+            return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.FORBIDDEN));
         }
 
         if (stage == IdentityAccessStage.TOKEN_REQUEST)
@@ -79,50 +79,109 @@ public sealed class IdentityAccessHandlers
             OidcJwtVerifier? verifier = _authenticator.GetOidcVerifier(provider);
             if (verifier is null)
             {
-                return RESPONSE(provider, ProtocolReason.OPERATION_UNSUPPORTED);
+                return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.OPERATION_UNSUPPORTED));
             }
 
-            OidcVerificationResult verification = await verifier.VerifyAsync(tokenOrCode).ConfigureAwait(false);
-            if (!verification.IsSuccess)
+            ValueTask<OidcVerificationResult> verifyTask = verifier.VerifyAsync(tokenOrCode);
+            if (verifyTask.IsCompletedSuccessfully)
             {
-                _ = INCREMENT_FAILURE_COUNT(connection);
-                return RESPONSE(provider, verification.Reason);
+                return new ValueTask<IdentityAccess>(
+                    this.COMPLETE_TOKEN_REQUEST(connection, provider, requestedLevel, verifyTask.Result));
             }
 
-            if (!_authenticator.Policy.IsAllowed(verification.VerifiedEmail!, requestedLevel, out string normalizedEmail))
-            {
-                _ = INCREMENT_FAILURE_COUNT(connection);
-                return RESPONSE(provider, ProtocolReason.FORBIDDEN);
-            }
-
-            return this.GRANT_ACCESS(connection, provider, requestedLevel, normalizedEmail);
+            return this.AWAIT_TOKEN_REQUEST_ASYNC(connection, provider, requestedLevel, verifyTask);
         }
 
         GitHubDeviceAuthenticator? github = _authenticator.GitHubAuthenticator;
         if (github is null)
         {
-            return RESPONSE(provider, ProtocolReason.OPERATION_UNSUPPORTED);
+            return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.OPERATION_UNSUPPORTED));
         }
 
         if (stage == IdentityAccessStage.DEVICE_START)
         {
-            GitHubStartResult start = await github.StartAsync(connection, requestedLevel).ConfigureAwait(false);
-            if (!start.IsSuccess)
-            {
-                return RESPONSE(provider, start.Reason);
-            }
-
-            IdentityAccess challenge = PacketFactory<IdentityAccess>.Acquire().Value;
-            challenge.InitializeDeviceChallenge(
-                provider,
-                start.UserCode!,
-                start.VerificationUri!,
-                start.IntervalSeconds,
-                start.ExpiresInSeconds);
-            return challenge;
+            ValueTask<GitHubStartResult> startTask = github.StartAsync(connection, requestedLevel);
+            return startTask.IsCompletedSuccessfully
+                ? new ValueTask<IdentityAccess>(COMPLETE_DEVICE_START(provider, startTask.Result))
+                : this.AWAIT_DEVICE_START_ASYNC(provider, startTask);
         }
 
-        GitHubPollResult poll = await github.PollAsync(connection).ConfigureAwait(false);
+        ValueTask<GitHubPollResult> pollTask = github.PollAsync(connection);
+        return pollTask.IsCompletedSuccessfully
+            ? new ValueTask<IdentityAccess>(this.COMPLETE_DEVICE_POLL(connection, provider, pollTask.Result))
+            : this.AWAIT_DEVICE_POLL_ASYNC(connection, provider, pollTask);
+    }
+
+    private async ValueTask<IdentityAccess> AWAIT_TOKEN_REQUEST_ASYNC(
+        IConnection connection,
+        IdentityProvider provider,
+        PermissionLevel requestedLevel,
+        ValueTask<OidcVerificationResult> verifyTask)
+    {
+        OidcVerificationResult verification = await verifyTask.ConfigureAwait(false);
+        return this.COMPLETE_TOKEN_REQUEST(connection, provider, requestedLevel, verification);
+    }
+
+    private IdentityAccess COMPLETE_TOKEN_REQUEST(
+        IConnection connection,
+        IdentityProvider provider,
+        PermissionLevel requestedLevel,
+        OidcVerificationResult verification)
+    {
+        if (!verification.IsSuccess)
+        {
+            _ = INCREMENT_FAILURE_COUNT(connection);
+            return RESPONSE(provider, verification.Reason);
+        }
+
+        if (!_authenticator.Policy.IsAllowed(verification.VerifiedEmail!, requestedLevel, out string normalizedEmail))
+        {
+            _ = INCREMENT_FAILURE_COUNT(connection);
+            return RESPONSE(provider, ProtocolReason.FORBIDDEN);
+        }
+
+        return this.GRANT_ACCESS(connection, provider, requestedLevel, normalizedEmail);
+    }
+
+    private async ValueTask<IdentityAccess> AWAIT_DEVICE_START_ASYNC(
+        IdentityProvider provider,
+        ValueTask<GitHubStartResult> startTask)
+    {
+        GitHubStartResult start = await startTask.ConfigureAwait(false);
+        return COMPLETE_DEVICE_START(provider, start);
+    }
+
+    private static IdentityAccess COMPLETE_DEVICE_START(IdentityProvider provider, GitHubStartResult start)
+    {
+        if (!start.IsSuccess)
+        {
+            return RESPONSE(provider, start.Reason);
+        }
+
+        IdentityAccess challenge = PacketFactory<IdentityAccess>.Acquire().Value;
+        challenge.InitializeDeviceChallenge(
+            provider,
+            start.UserCode!,
+            start.VerificationUri!,
+            start.IntervalSeconds,
+            start.ExpiresInSeconds);
+        return challenge;
+    }
+
+    private async ValueTask<IdentityAccess> AWAIT_DEVICE_POLL_ASYNC(
+        IConnection connection,
+        IdentityProvider provider,
+        ValueTask<GitHubPollResult> pollTask)
+    {
+        GitHubPollResult poll = await pollTask.ConfigureAwait(false);
+        return this.COMPLETE_DEVICE_POLL(connection, provider, poll);
+    }
+
+    private IdentityAccess COMPLETE_DEVICE_POLL(
+        IConnection connection,
+        IdentityProvider provider,
+        GitHubPollResult poll)
+    {
         if (poll.IsPending)
         {
             IdentityAccess pending = PacketFactory<IdentityAccess>.Acquire().Value;
@@ -188,8 +247,19 @@ public sealed class IdentityAccessHandlers
 
         if (!attrs.TryGetValue(s_failedAttemptsKey, out object? val) || val is not FailedAttemptCounter counter)
         {
-            counter = new FailedAttemptCounter();
-            attrs[s_failedAttemptsKey] = counter;
+            FailedAttemptCounter created = new();
+            if (attrs.TryAdd(s_failedAttemptsKey, created))
+            {
+                counter = created;
+            }
+            else if (attrs.TryGetValue(s_failedAttemptsKey, out val) && val is FailedAttemptCounter existing)
+            {
+                counter = existing;
+            }
+            else
+            {
+                return 0;
+            }
         }
 
         return Interlocked.Increment(ref counter.Count);

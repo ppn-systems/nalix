@@ -84,4 +84,19 @@ public sealed class JwksCacheTests
         Assert.False(refreshed.IsRsa);
         Assert.Equal(2, handler.CallCount);
     }
+
+    [Fact]
+    public void ParseJwks_WhenRsaModulusBelow2048Bits_RejectsWeakKey()
+    {
+        using System.Security.Cryptography.RSA weakRsa = System.Security.Cryptography.RSA.Create(1024);
+        System.Security.Cryptography.RSAParameters parameters = weakRsa.ExportParameters(includePrivateParameters: false);
+        string n = System.Buffers.Text.Base64Url.EncodeToString(parameters.Modulus!);
+        string e = System.Buffers.Text.Base64Url.EncodeToString(parameters.Exponent!);
+        string json = $$"""{"keys":[{"kid":"weak-1","kty":"RSA","use":"sig","n":"{{n}}","e":"{{e}}"}]}""";
+
+        System.Collections.Frozen.FrozenDictionary<string, JwksKey> parsed =
+            JwksCache.ParseJwks(System.Text.Encoding.UTF8.GetBytes(json));
+
+        Assert.Empty(parsed);
+    }
 }

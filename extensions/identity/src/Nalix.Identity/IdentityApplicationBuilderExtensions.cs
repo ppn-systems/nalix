@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Nalix.Abstractions.Networking;
 using Nalix.Environment.Configuration;
@@ -16,15 +17,23 @@ namespace Nalix.Identity;
 /// </summary>
 public static class IdentityApplicationBuilderExtensions
 {
+    private static readonly ConditionalWeakTable<INetworkApplicationBuilder, Lazy<IdentityAuthenticator>> s_registrations = new();
+
     /// <summary>
     /// Registers the external identity authentication handler using <see cref="IdentityOptions"/>
     /// bound from Nalix's standard INI configuration (<c>[Identity]</c> section) and any <c>Configure&lt;IdentityOptions&gt;</c> delegates.
+    /// Calling this method multiple times on the same builder is idempotent.
     /// </summary>
     /// <param name="builder">The application builder.</param>
     /// <returns>The builder instance for chaining.</returns>
     public static INetworkApplicationBuilder UseIdentity(this INetworkApplicationBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+
+        if (s_registrations.TryGetValue(builder, out _))
+        {
+            return builder;
+        }
 
         // Defer reading ConfigurationManager until Build() so Configure<IdentityOptions>() works in any call order.
         Lazy<IdentityAuthenticator> lazyAuthenticator = new(static () =>
@@ -34,6 +43,8 @@ public static class IdentityApplicationBuilderExtensions
             InstanceManager.Instance.Register(options);
             return new IdentityAuthenticator(options);
         }, LazyThreadSafetyMode.ExecutionAndPublication);
+
+        s_registrations.Add(builder, lazyAuthenticator);
 
         _ = builder.AddListener(() => new IdentityLifecycleListener(lazyAuthenticator));
         _ = builder.ConfigureDispatchOptions(dispatchOptions =>

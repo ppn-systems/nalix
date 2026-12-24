@@ -222,4 +222,52 @@ public sealed class OidcJwtVerifierTests
         Assert.True(verifiedResult.IsSuccess);
         Assert.Equal("victim@company.com", verifiedResult.VerifiedEmail);
     }
+
+    [Fact]
+    public async Task Verify_WhenAudienceIsArray_RequiresMatchingAzp()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/google"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.GOOGLE, cache, "client-123", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string validMultiAud = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteStartArray("aud");
+            w.WriteStringValue("other-client");
+            w.WriteStringValue("client-123");
+            w.WriteEndArray();
+            w.WriteString("azp", "client-123");
+            w.WriteString("email", "admin@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        string wrongAzp = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteStartArray("aud");
+            w.WriteStringValue("other-client");
+            w.WriteStringValue("client-123");
+            w.WriteEndArray();
+            w.WriteString("azp", "other-client");
+            w.WriteString("email", "admin@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        OidcVerificationResult validResult = await verifier.VerifyAsync(validMultiAud);
+        OidcVerificationResult rejectedResult = await verifier.VerifyAsync(wrongAzp);
+
+        Assert.True(validResult.IsSuccess);
+        Assert.Equal("admin@gmail.com", validResult.VerifiedEmail);
+        Assert.False(rejectedResult.IsSuccess);
+        Assert.Equal(ProtocolReason.UNAUTHORIZED, rejectedResult.Reason);
+    }
 }

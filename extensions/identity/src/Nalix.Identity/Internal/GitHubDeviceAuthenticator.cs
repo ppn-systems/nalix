@@ -3,25 +3,32 @@
 
 using System.Buffers;
 using System.Net.Http.Headers;
-using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
+using Nalix.Identity.Contracts;
 
 namespace Nalix.Identity.Internal;
 
 internal sealed class GitHubDeviceAuthenticator
 {
     private const int MaxStartsPerConnection = 5;
+    private const int MaxGitHubResponseBytes = 64 * 1024;
     private static readonly Uri s_deviceCodeUri = new("https://github.com/login/device/code", UriKind.Absolute);
     private static readonly Uri s_accessTokenUri = new("https://github.com/login/oauth/access_token", UriKind.Absolute);
     private static readonly Uri s_userEmailsUri = new("https://api.github.com/user/emails", UriKind.Absolute);
     private static readonly AttributeKey s_deviceSessionKey = AttributeKey.FromName("Nalix.Identity.GitHubDevice");
+    private static readonly MediaTypeHeaderValue s_jsonMediaType = new("application/json");
+    private static readonly MediaTypeWithQualityHeaderValue s_acceptJson = new("application/json");
+    private static readonly MediaTypeWithQualityHeaderValue s_acceptGitHub = new("application/vnd.github+json");
+    private static readonly ProductInfoHeaderValue s_userAgent = new("Nalix-Identity", "1.0");
 
     private readonly HttpClient _httpClient;
     private readonly string _clientId;
+    private readonly byte[] _deviceCodeRequestUtf8;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _deviceFlowTimeout;
     private readonly AccessPolicy _policy;
@@ -40,12 +47,13 @@ internal sealed class GitHubDeviceAuthenticator
 
         _httpClient = httpClient;
         _clientId = clientId.Trim();
+        _deviceCodeRequestUtf8 = BUILD_DEVICE_CODE_REQUEST(_clientId);
         _timeProvider = timeProvider;
         _deviceFlowTimeout = deviceFlowTimeout > TimeSpan.Zero ? deviceFlowTimeout : TimeSpan.FromMinutes(5);
         _policy = policy;
     }
 
-    public async ValueTask<GitHubStartResult> StartAsync(
+    public ValueTask<GitHubStartResult> StartAsync(
         IConnection connection,
         PermissionLevel requestedLevel,
         CancellationToken cancellationToken = default)
@@ -57,27 +65,43 @@ internal sealed class GitHubDeviceAuthenticator
         {
             if (session.StartCount >= MaxStartsPerConnection)
             {
-                return GitHubStartResult.Fail(ProtocolReason.RATE_LIMITED);
+                return new ValueTask<GitHubStartResult>(GitHubStartResult.Fail(ProtocolReason.RATE_LIMITED));
             }
 
             session.StartCount++;
             session.ClearPending();
         }
 
-        string requestJson = BUILD_DEVICE_CODE_REQUEST(_clientId);
-        using HttpRequestMessage request = new(HttpMethod.Post, s_deviceCodeUri);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Content = new StringContent(requestJson, Encoding.UTF8, "application/json");
+        return this.START_HTTP_ASYNC(session, requestedLevel, cancellationToken);
+    }
 
-        using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+    private async ValueTask<GitHubStartResult> START_HTTP_ASYNC(
+        GitHubDeviceSession session,
+        PermissionLevel requestedLevel,
+        CancellationToken cancellationToken)
+    {
+        using HttpRequestMessage request = new(HttpMethod.Post, s_deviceCodeUri);
+        request.Headers.Accept.Add(s_acceptJson);
+        ByteArrayContent bodyContent = new(_deviceCodeRequestUtf8);
+        bodyContent.Headers.ContentType = s_jsonMediaType;
+        request.Content = bodyContent;
+
+        using HttpResponseMessage response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             return GitHubStartResult.Fail(ProtocolReason.DEPENDENCY_FAILURE);
         }
 
-        byte[] payload = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        if (!TRY_PARSE_DEVICE_CODE_RESPONSE(
-                payload,
+        using PooledPayload payload = await HttpPayloadBuffer.ReadBoundedAsync(
+            response.Content,
+            MaxGitHubResponseBytes,
+            zeroOnDispose: true,
+            cancellationToken).ConfigureAwait(false);
+        if (!payload.IsValid || !TRY_PARSE_DEVICE_CODE_RESPONSE(
+                payload.Span,
                 out string? deviceCode,
                 out string? userCode,
                 out string? verificationUri,
@@ -104,7 +128,7 @@ internal sealed class GitHubDeviceAuthenticator
         return GitHubStartResult.Challenge(userCode!, verificationUri!, (ushort)boundedInterval, (ushort)boundedExpires);
     }
 
-    public async ValueTask<GitHubPollResult> PollAsync(
+    public ValueTask<GitHubPollResult> PollAsync(
         IConnection connection,
         CancellationToken cancellationToken = default)
     {
@@ -113,7 +137,7 @@ internal sealed class GitHubDeviceAuthenticator
         GitHubDeviceSession? session = GET_SESSION(connection);
         if (session is null)
         {
-            return GitHubPollResult.Fail(ProtocolReason.STATE_VIOLATION, countAsFailure: false);
+            return new ValueTask<GitHubPollResult>(GitHubPollResult.Fail(ProtocolReason.STATE_VIOLATION, countAsFailure: false));
         }
 
         string? deviceCode;
@@ -125,18 +149,18 @@ internal sealed class GitHubDeviceAuthenticator
         {
             if (string.IsNullOrEmpty(session.DeviceCode) || session.RequestedLevel == PermissionLevel.NONE)
             {
-                return GitHubPollResult.Fail(ProtocolReason.STATE_VIOLATION, countAsFailure: false);
+                return new ValueTask<GitHubPollResult>(GitHubPollResult.Fail(ProtocolReason.STATE_VIOLATION, countAsFailure: false));
             }
 
             if (now >= session.ExpiresAtUtc)
             {
                 session.ClearPending();
-                return GitHubPollResult.Fail(ProtocolReason.TOKEN_EXPIRED, countAsFailure: true);
+                return new ValueTask<GitHubPollResult>(GitHubPollResult.Fail(ProtocolReason.TOKEN_EXPIRED, countAsFailure: true));
             }
 
             if (now < session.NextPollAllowedUtc)
             {
-                return GitHubPollResult.Pending(session.IntervalSeconds);
+                return new ValueTask<GitHubPollResult>(GitHubPollResult.Pending(session.IntervalSeconds));
             }
 
             deviceCode = session.DeviceCode;
@@ -145,66 +169,100 @@ internal sealed class GitHubDeviceAuthenticator
             session.NextPollAllowedUtc = now.AddSeconds(intervalSeconds);
         }
 
-        string pollJson = BUILD_ACCESS_TOKEN_REQUEST(_clientId, deviceCode!);
-        using HttpRequestMessage tokenRequest = new(HttpMethod.Post, s_accessTokenUri);
-        tokenRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        tokenRequest.Content = new StringContent(pollJson, Encoding.UTF8, "application/json");
+        return this.POLL_HTTP_ASYNC(session, deviceCode!, requestedLevel, intervalSeconds, cancellationToken);
+    }
 
-        using HttpResponseMessage tokenResponse = await _httpClient.SendAsync(tokenRequest, cancellationToken).ConfigureAwait(false);
-        if (!tokenResponse.IsSuccessStatusCode)
+    private async ValueTask<GitHubPollResult> POLL_HTTP_ASYNC(
+        GitHubDeviceSession session,
+        string deviceCode,
+        PermissionLevel requestedLevel,
+        ushort intervalSeconds,
+        CancellationToken cancellationToken)
+    {
+        byte[] pollBuffer = ArrayPool<byte>.Shared.Rent(256 + _clientId.Length + deviceCode.Length);
+        HttpResponseMessage tokenResponse;
+        try
         {
-            return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
+            int pollLen = WRITE_ACCESS_TOKEN_REQUEST(_clientId, deviceCode, pollBuffer);
+            using HttpRequestMessage tokenRequest = new(HttpMethod.Post, s_accessTokenUri);
+            tokenRequest.Headers.Accept.Add(s_acceptJson);
+            ReadOnlyMemoryContent tokenContent = new(pollBuffer.AsMemory(0, pollLen));
+            tokenContent.Headers.ContentType = s_jsonMediaType;
+            tokenRequest.Content = tokenContent;
+
+            tokenResponse = await _httpClient.SendAsync(
+                tokenRequest,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pollBuffer);
+            ArrayPool<byte>.Shared.Return(pollBuffer);
         }
 
-        byte[] tokenPayload = await tokenResponse.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        if (!TRY_PARSE_TOKEN_RESPONSE(tokenPayload, out string? accessToken, out string? error))
+        string? accessToken;
+        using (tokenResponse)
         {
-            return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
-        }
-
-        if (string.IsNullOrEmpty(accessToken))
-        {
-            if (string.Equals(error, "authorization_pending", StringComparison.Ordinal))
+            if (!tokenResponse.IsSuccessStatusCode)
             {
-                return GitHubPollResult.Pending(intervalSeconds);
+                return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
             }
 
-            if (string.Equals(error, "slow_down", StringComparison.Ordinal))
+            using PooledPayload tokenPayload = await HttpPayloadBuffer.ReadBoundedAsync(
+                tokenResponse.Content,
+                MaxGitHubResponseBytes,
+                zeroOnDispose: true,
+                cancellationToken).ConfigureAwait(false);
+            if (!tokenPayload.IsValid || !TRY_PARSE_TOKEN_RESPONSE(tokenPayload.Span, out accessToken, out int errorKind))
             {
-                DateTimeOffset current = _timeProvider.GetUtcNow();
-                ushort updatedInterval;
-                lock (session.Gate)
+                return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
+            }
+
+            if (string.IsNullOrEmpty(accessToken))
+            {
+                if (errorKind == 1)
                 {
-                    int bumped = Math.Min(session.IntervalSeconds + 5, ushort.MaxValue);
-                    updatedInterval = (ushort)bumped;
-                    session.IntervalSeconds = updatedInterval;
-                    session.NextPollAllowedUtc = current.AddSeconds(updatedInterval);
+                    return GitHubPollResult.Pending(intervalSeconds);
                 }
 
-                return GitHubPollResult.Pending(updatedInterval);
-            }
-
-            if (string.Equals(error, "expired_token", StringComparison.Ordinal))
-            {
-                lock (session.Gate)
+                if (errorKind == 2)
                 {
-                    session.ClearPending();
+                    DateTimeOffset current = _timeProvider.GetUtcNow();
+                    ushort updatedInterval;
+                    lock (session.Gate)
+                    {
+                        int bumped = Math.Min(session.IntervalSeconds + 5, ushort.MaxValue);
+                        updatedInterval = (ushort)bumped;
+                        session.IntervalSeconds = updatedInterval;
+                        session.NextPollAllowedUtc = current.AddSeconds(updatedInterval);
+                    }
+
+                    return GitHubPollResult.Pending(updatedInterval);
                 }
 
-                return GitHubPollResult.Fail(ProtocolReason.TOKEN_EXPIRED, countAsFailure: true);
-            }
-
-            if (string.Equals(error, "access_denied", StringComparison.Ordinal))
-            {
-                lock (session.Gate)
+                if (errorKind == 3)
                 {
-                    session.ClearPending();
+                    lock (session.Gate)
+                    {
+                        session.ClearPending();
+                    }
+
+                    return GitHubPollResult.Fail(ProtocolReason.TOKEN_EXPIRED, countAsFailure: true);
+                }
+
+                if (errorKind == 4)
+                {
+                    lock (session.Gate)
+                    {
+                        session.ClearPending();
+                    }
+
+                    return GitHubPollResult.Fail(ProtocolReason.UNAUTHORIZED, countAsFailure: true);
                 }
 
                 return GitHubPollResult.Fail(ProtocolReason.UNAUTHORIZED, countAsFailure: true);
             }
-
-            return GitHubPollResult.Fail(ProtocolReason.UNAUTHORIZED, countAsFailure: true);
         }
 
         // Device code is single-use once exchanged for an access token.
@@ -215,42 +273,125 @@ internal sealed class GitHubDeviceAuthenticator
 
         using HttpRequestMessage emailsRequest = new(HttpMethod.Get, s_userEmailsUri);
         emailsRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        emailsRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-        emailsRequest.Headers.UserAgent.ParseAdd("Nalix-Identity/1.0");
+        emailsRequest.Headers.Accept.Add(s_acceptGitHub);
+        emailsRequest.Headers.UserAgent.Add(s_userAgent);
 
-        using HttpResponseMessage emailsResponse = await _httpClient.SendAsync(emailsRequest, cancellationToken).ConfigureAwait(false);
+        using HttpResponseMessage emailsResponse = await _httpClient.SendAsync(
+            emailsRequest,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
         if (!emailsResponse.IsSuccessStatusCode)
         {
             return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
         }
 
-        byte[] emailsPayload = await emailsResponse.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        List<GitHubEmailEntry> verifiedEmails = PARSE_VERIFIED_EMAILS(emailsPayload);
-        if (verifiedEmails.Count == 0)
+        using PooledPayload emailsPayload = await HttpPayloadBuffer.ReadBoundedAsync(
+            emailsResponse.Content,
+            MaxGitHubResponseBytes,
+            zeroOnDispose: true,
+            cancellationToken).ConfigureAwait(false);
+        if (!emailsPayload.IsValid)
         {
-            return GitHubPollResult.Fail(ProtocolReason.UNAUTHORIZED, countAsFailure: true);
+            return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
         }
 
-        // Prefer the primary verified email first, then any secondary verified email matching the policy.
-        for (int pass = 0; pass < 2; pass++)
+        return this.EVALUATE_VERIFIED_EMAILS(emailsPayload.Span, requestedLevel);
+    }
+
+    private GitHubPollResult EVALUATE_VERIFIED_EMAILS(ReadOnlySpan<byte> json, PermissionLevel requestedLevel)
+    {
+        bool anyVerified = false;
+        string? secondaryAllowed = null;
+        Span<char> emailBuffer = stackalloc char[IdentityAccess.MaxUriOrEmailLength];
+
+        try
         {
-            bool wantPrimary = pass == 0;
-            for (int i = 0; i < verifiedEmails.Count; i++)
+            Utf8JsonReader reader = new(json);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
             {
-                GitHubEmailEntry entry = verifiedEmails[i];
-                if (entry.IsPrimary != wantPrimary)
+                return GitHubPollResult.Fail(ProtocolReason.UNAUTHORIZED, countAsFailure: true);
+            }
+
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                if (reader.TokenType != JsonTokenType.StartObject)
+                {
+                    reader.Skip();
+                    continue;
+                }
+
+                int emailLen = 0;
+                bool verified = false;
+                bool primary = false;
+
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+                {
+                    if (reader.TokenType != JsonTokenType.PropertyName)
+                    {
+                        continue;
+                    }
+
+                    if (reader.ValueTextEquals("email"u8))
+                    {
+                        if (reader.Read() &&
+                            reader.TokenType == JsonTokenType.String &&
+                            !reader.HasValueSequence &&
+                            reader.ValueSpan.Length > 0 &&
+                            reader.ValueSpan.Length <= emailBuffer.Length)
+                        {
+                            emailLen = reader.CopyString(emailBuffer);
+                        }
+                        else
+                        {
+                            reader.Skip();
+                        }
+                    }
+                    else if (reader.ValueTextEquals("verified"u8))
+                    {
+                        verified = READ_BOOL(ref reader);
+                    }
+                    else if (reader.ValueTextEquals("primary"u8))
+                    {
+                        primary = READ_BOOL(ref reader);
+                    }
+                    else if (reader.Read())
+                    {
+                        reader.Skip();
+                    }
+                }
+
+                if (!verified || emailLen <= 0)
                 {
                     continue;
                 }
 
-                if (_policy.IsAllowed(entry.Email, requestedLevel, out string normalizedEmail))
+                anyVerified = true;
+                ReadOnlySpan<char> emailSpan = emailBuffer[..emailLen];
+                if ((primary || secondaryAllowed is null) &&
+                    _policy.IsAllowed(emailSpan, requestedLevel, out string normalizedEmail))
                 {
-                    return GitHubPollResult.Success(requestedLevel, normalizedEmail);
+                    if (primary)
+                    {
+                        return GitHubPollResult.Success(requestedLevel, normalizedEmail);
+                    }
+
+                    secondaryAllowed = normalizedEmail;
                 }
             }
         }
+        catch (JsonException)
+        {
+            return GitHubPollResult.Fail(ProtocolReason.UNAUTHORIZED, countAsFailure: true);
+        }
 
-        return GitHubPollResult.Fail(ProtocolReason.FORBIDDEN, countAsFailure: true);
+        if (secondaryAllowed is not null)
+        {
+            return GitHubPollResult.Success(requestedLevel, secondaryAllowed);
+        }
+
+        return GitHubPollResult.Fail(
+            anyVerified ? ProtocolReason.FORBIDDEN : ProtocolReason.UNAUTHORIZED,
+            countAsFailure: true);
     }
 
     private static GitHubDeviceSession GET_OR_CREATE_SESSION(IConnection connection)
@@ -266,8 +407,14 @@ internal sealed class GitHubDeviceAuthenticator
         }
 
         GitHubDeviceSession created = new();
-        attrs[s_deviceSessionKey] = created;
-        return created;
+        if (attrs.TryAdd(s_deviceSessionKey, created))
+        {
+            return created;
+        }
+
+        return attrs.TryGetValue(s_deviceSessionKey, out raw) && raw is GitHubDeviceSession raced
+            ? raced
+            : created;
     }
 
     private static GitHubDeviceSession? GET_SESSION(IConnection connection)
@@ -282,7 +429,7 @@ internal sealed class GitHubDeviceAuthenticator
         return null;
     }
 
-    private static string BUILD_DEVICE_CODE_REQUEST(string clientId)
+    private static byte[] BUILD_DEVICE_CODE_REQUEST(string clientId)
     {
         ArrayBufferWriter<byte> buffer = new(128);
         using (Utf8JsonWriter writer = new(buffer))
@@ -293,13 +440,13 @@ internal sealed class GitHubDeviceAuthenticator
             writer.WriteEndObject();
         }
 
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        return buffer.WrittenSpan.ToArray();
     }
 
-    private static string BUILD_ACCESS_TOKEN_REQUEST(string clientId, string deviceCode)
+    private static int WRITE_ACCESS_TOKEN_REQUEST(string clientId, string deviceCode, byte[] destination)
     {
-        ArrayBufferWriter<byte> buffer = new(256);
-        using (Utf8JsonWriter writer = new(buffer))
+        FixedArrayBufferWriter writerTarget = new(destination);
+        using (Utf8JsonWriter writer = new(writerTarget))
         {
             writer.WriteStartObject();
             writer.WriteString("client_id", clientId);
@@ -308,7 +455,7 @@ internal sealed class GitHubDeviceAuthenticator
             writer.WriteEndObject();
         }
 
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        return writerTarget.WrittenCount;
     }
 
     private static bool TRY_PARSE_DEVICE_CODE_RESPONSE(
@@ -379,10 +526,10 @@ internal sealed class GitHubDeviceAuthenticator
     private static bool TRY_PARSE_TOKEN_RESPONSE(
         ReadOnlySpan<byte> json,
         out string? accessToken,
-        out string? error)
+        out int errorKind)
     {
         accessToken = null;
-        error = null;
+        errorKind = 0;
 
         try
         {
@@ -405,7 +552,38 @@ internal sealed class GitHubDeviceAuthenticator
                 }
                 else if (reader.ValueTextEquals("error"u8))
                 {
-                    error = READ_STRING(ref reader);
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.String)
+                    {
+                        if (reader.ValueTextEquals("authorization_pending"u8))
+                        {
+                            errorKind = 1;
+                        }
+                        else if (reader.ValueTextEquals("slow_down"u8))
+                        {
+                            errorKind = 2;
+                        }
+                        else if (reader.ValueTextEquals("expired_token"u8))
+                        {
+                            errorKind = 3;
+                        }
+                        else if (reader.ValueTextEquals("access_denied"u8))
+                        {
+                            errorKind = 4;
+                        }
+                        else
+                        {
+                            errorKind = 5;
+                        }
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
                 }
                 else if (reader.Read())
                 {
@@ -413,75 +591,12 @@ internal sealed class GitHubDeviceAuthenticator
                 }
             }
 
-            return !string.IsNullOrEmpty(accessToken) || !string.IsNullOrEmpty(error);
+            return !string.IsNullOrEmpty(accessToken) || errorKind != 0;
         }
         catch (JsonException)
         {
             return false;
         }
-    }
-
-    private static List<GitHubEmailEntry> PARSE_VERIFIED_EMAILS(ReadOnlySpan<byte> json)
-    {
-        List<GitHubEmailEntry> list = [];
-
-        try
-        {
-            Utf8JsonReader reader = new(json);
-            if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
-            {
-                return list;
-            }
-
-            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
-            {
-                if (reader.TokenType != JsonTokenType.StartObject)
-                {
-                    reader.Skip();
-                    continue;
-                }
-
-                string? email = null;
-                bool verified = false;
-                bool primary = false;
-
-                while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
-                {
-                    if (reader.TokenType != JsonTokenType.PropertyName)
-                    {
-                        continue;
-                    }
-
-                    if (reader.ValueTextEquals("email"u8))
-                    {
-                        email = READ_STRING(ref reader);
-                    }
-                    else if (reader.ValueTextEquals("verified"u8))
-                    {
-                        verified = READ_BOOL(ref reader);
-                    }
-                    else if (reader.ValueTextEquals("primary"u8))
-                    {
-                        primary = READ_BOOL(ref reader);
-                    }
-                    else if (reader.Read())
-                    {
-                        reader.Skip();
-                    }
-                }
-
-                if (verified && !string.IsNullOrWhiteSpace(email))
-                {
-                    list.Add(new GitHubEmailEntry(email, primary));
-                }
-            }
-        }
-        catch (JsonException)
-        {
-            return [];
-        }
-
-        return list;
     }
 
     private static string? READ_STRING(ref Utf8JsonReader reader)
@@ -557,11 +672,17 @@ internal sealed class GitHubDeviceAuthenticator
         }
     }
 
-    private readonly struct GitHubEmailEntry(string email, bool isPrimary)
+    private sealed class FixedArrayBufferWriter(byte[] buffer) : IBufferWriter<byte>
     {
-        public string Email { get; } = email;
+        private readonly byte[] _buffer = buffer;
 
-        public bool IsPrimary { get; } = isPrimary;
+        public int WrittenCount { get; private set; }
+
+        public void Advance(int count) => this.WrittenCount += count;
+
+        public Memory<byte> GetMemory(int sizeHint = 0) => _buffer.AsMemory(this.WrittenCount);
+
+        public Span<byte> GetSpan(int sizeHint = 0) => _buffer.AsSpan(this.WrittenCount);
     }
 }
 

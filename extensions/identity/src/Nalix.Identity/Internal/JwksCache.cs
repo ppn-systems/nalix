@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers;
 using System.Buffers.Text;
 using System.Collections.Frozen;
 using System.Security.Cryptography;
@@ -10,6 +11,11 @@ namespace Nalix.Identity.Internal;
 
 internal sealed class JwksCache : IDisposable
 {
+    private const int MaxJwksPayloadBytes = 128 * 1024;
+    private const int MinRsaModulusBytes = 256;
+    private const int MaxRsaModulusBytes = 1024;
+    private const int MaxRsaExponentBytes = 16;
+
     private readonly HttpClient _httpClient;
     private readonly Uri _jwksUri;
     private readonly TimeProvider _timeProvider;
@@ -17,7 +23,7 @@ internal sealed class JwksCache : IDisposable
     private readonly TimeSpan _refreshCooldown;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
-    private volatile FrozenDictionary<string, JwksKey> _keys = FrozenDictionary<string, JwksKey>.Empty;
+    private volatile JwksSnapshot _snapshot = JwksSnapshot.Empty;
     private long _expiresAtUtcTicks;
     private long _nextForcedRefreshUtcTicks;
     private bool _disposed;
@@ -40,52 +46,51 @@ internal sealed class JwksCache : IDisposable
         _refreshCooldown = refreshCooldown >= TimeSpan.Zero ? refreshCooldown : TimeSpan.FromMinutes(5);
     }
 
-    public async ValueTask<JwksKey?> GetKeyAsync(string kid, CancellationToken cancellationToken = default)
+    public bool TryGetCachedKey(ReadOnlySpan<char> kid, out JwksKey? key, out bool shouldRefreshAsync)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (string.IsNullOrEmpty(kid))
+        if (kid.IsEmpty)
         {
-            return null;
+            key = null;
+            shouldRefreshAsync = false;
+            return false;
         }
 
         long nowTicks = _timeProvider.GetUtcNow().UtcTicks;
-        FrozenDictionary<string, JwksKey> snapshot = _keys;
-        if (nowTicks < Volatile.Read(ref _expiresAtUtcTicks) && snapshot.TryGetValue(kid, out JwksKey? cached))
+        long expiresTicks = Volatile.Read(ref _expiresAtUtcTicks);
+        JwksSnapshot snapshot = _snapshot;
+
+        if (nowTicks < expiresTicks && snapshot.Lookup.TryGetValue(kid, out key))
         {
-            return cached;
+            shouldRefreshAsync = false;
+            return true;
         }
 
-        bool isExpired = nowTicks >= Volatile.Read(ref _expiresAtUtcTicks);
+        bool isExpired = nowTicks >= expiresTicks;
         if (!isExpired && nowTicks < Volatile.Read(ref _nextForcedRefreshUtcTicks))
         {
             // Cooldown prevents unauthenticated callers from forcing outbound HTTPS calls via random kid values.
-            return null;
+            key = null;
+            shouldRefreshAsync = false;
+            return false;
         }
 
-        await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        key = null;
+        shouldRefreshAsync = true;
+        return false;
+    }
+
+    public ValueTask<JwksKey?> GetKeyAsync(string kid, CancellationToken cancellationToken = default)
+    {
+        if (this.TryGetCachedKey(kid.AsSpan(), out JwksKey? cached, out bool shouldRefreshAsync))
         {
-            nowTicks = _timeProvider.GetUtcNow().UtcTicks;
-            snapshot = _keys;
-            if (nowTicks < Volatile.Read(ref _expiresAtUtcTicks) && snapshot.TryGetValue(kid, out cached))
-            {
-                return cached;
-            }
-
-            isExpired = nowTicks >= Volatile.Read(ref _expiresAtUtcTicks);
-            if (!isExpired && nowTicks < Volatile.Read(ref _nextForcedRefreshUtcTicks))
-            {
-                return null;
-            }
-
-            await this.REFRESH_CORE_ASYNC(nowTicks, cancellationToken).ConfigureAwait(false);
-            return _keys.TryGetValue(kid, out JwksKey? refreshed) ? refreshed : null;
+            return new ValueTask<JwksKey?>(cached);
         }
-        finally
-        {
-            _ = _refreshLock.Release();
-        }
+
+        return shouldRefreshAsync
+            ? this.REFRESH_AND_GET_KEY_ASYNC(kid, cancellationToken)
+            : new ValueTask<JwksKey?>((JwksKey?)null);
     }
 
     public void Dispose()
@@ -99,6 +104,31 @@ internal sealed class JwksCache : IDisposable
         _refreshLock.Dispose();
     }
 
+    private async ValueTask<JwksKey?> REFRESH_AND_GET_KEY_ASYNC(string kid, CancellationToken cancellationToken)
+    {
+        await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (this.TryGetCachedKey(kid.AsSpan(), out JwksKey? cached, out bool shouldRefreshAsync))
+            {
+                return cached;
+            }
+
+            if (!shouldRefreshAsync)
+            {
+                return null;
+            }
+
+            long nowTicks = _timeProvider.GetUtcNow().UtcTicks;
+            await this.REFRESH_CORE_ASYNC(nowTicks, cancellationToken).ConfigureAwait(false);
+            return _snapshot.Keys.TryGetValue(kid, out JwksKey? refreshed) ? refreshed : null;
+        }
+        finally
+        {
+            _ = _refreshLock.Release();
+        }
+    }
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Design", "CA1031:Do not catch general exception types",
         Justification = "JWKS refresh failure keeps previously cached keys when still needed or fails closed.")]
@@ -109,17 +139,29 @@ internal sealed class JwksCache : IDisposable
         try
         {
             using HttpRequestMessage request = new(HttpMethod.Get, _jwksUri);
-            using HttpResponseMessage response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using HttpResponseMessage response = await _httpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return;
             }
 
-            byte[] payload = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-            FrozenDictionary<string, JwksKey> parsed = ParseJwks(payload);
+            using PooledPayload payload = await HttpPayloadBuffer.ReadBoundedAsync(
+                response.Content,
+                MaxJwksPayloadBytes,
+                zeroOnDispose: false,
+                cancellationToken).ConfigureAwait(false);
+            if (!payload.IsValid)
+            {
+                return;
+            }
+
+            FrozenDictionary<string, JwksKey> parsed = ParseJwks(payload.Span);
             if (parsed.Count > 0)
             {
-                _keys = parsed;
+                _snapshot = new JwksSnapshot(parsed);
                 Volatile.Write(ref _expiresAtUtcTicks, _timeProvider.GetUtcNow().UtcTicks + _cacheDuration.Ticks);
             }
         }
@@ -198,13 +240,14 @@ internal sealed class JwksCache : IDisposable
         kid = null;
         key = null;
 
-        string? kty = null;
-        string? use = null;
-        string? crv = null;
-        string? n = null;
-        string? e = null;
-        string? x = null;
-        string? y = null;
+        bool isRsa = false;
+        bool isEc = false;
+        bool isSigUse = true;
+        bool isP256 = false;
+        byte[]? modulus = null;
+        byte[]? exponent = null;
+        byte[]? xBytes = null;
+        byte[]? yBytes = null;
 
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
         {
@@ -219,31 +262,53 @@ internal sealed class JwksCache : IDisposable
             }
             else if (reader.ValueTextEquals("kty"u8))
             {
-                kty = READ_STRING(ref reader);
+                if (reader.Read() && reader.TokenType == JsonTokenType.String)
+                {
+                    isRsa = reader.ValueTextEquals("RSA"u8);
+                    isEc = !isRsa && reader.ValueTextEquals("EC"u8);
+                }
+                else
+                {
+                    reader.Skip();
+                }
             }
             else if (reader.ValueTextEquals("use"u8))
             {
-                use = READ_STRING(ref reader);
+                if (reader.Read() && reader.TokenType == JsonTokenType.String)
+                {
+                    isSigUse = reader.ValueSpan.IsEmpty || reader.ValueTextEquals("sig"u8);
+                }
+                else
+                {
+                    reader.Skip();
+                }
             }
             else if (reader.ValueTextEquals("crv"u8))
             {
-                crv = READ_STRING(ref reader);
+                if (reader.Read() && reader.TokenType == JsonTokenType.String)
+                {
+                    isP256 = reader.ValueTextEquals("P-256"u8);
+                }
+                else
+                {
+                    reader.Skip();
+                }
             }
             else if (reader.ValueTextEquals("n"u8))
             {
-                n = READ_STRING(ref reader);
+                modulus = READ_BASE64_URL_BYTES(ref reader, MaxRsaModulusBytes + 1, stripLeadingZero: true);
             }
             else if (reader.ValueTextEquals("e"u8))
             {
-                e = READ_STRING(ref reader);
+                exponent = READ_BASE64_URL_BYTES(ref reader, MaxRsaExponentBytes, stripLeadingZero: false);
             }
             else if (reader.ValueTextEquals("x"u8))
             {
-                x = READ_STRING(ref reader);
+                xBytes = READ_BASE64_URL_BYTES(ref reader, 32, stripLeadingZero: false);
             }
             else if (reader.ValueTextEquals("y"u8))
             {
-                y = READ_STRING(ref reader);
+                yBytes = READ_BASE64_URL_BYTES(ref reader, 32, stripLeadingZero: false);
             }
             else if (reader.Read())
             {
@@ -251,30 +316,27 @@ internal sealed class JwksCache : IDisposable
             }
         }
 
-        if (string.IsNullOrEmpty(kid))
+        if (string.IsNullOrEmpty(kid) || !isSigUse)
         {
             return false;
         }
 
-        if (!string.IsNullOrEmpty(use) && !string.Equals(use, "sig", StringComparison.Ordinal))
+        if (isRsa &&
+            modulus is not null &&
+            exponent is not null &&
+            modulus.Length is >= MinRsaModulusBytes and <= MaxRsaModulusBytes &&
+            exponent.Length is >= 1 and <= MaxRsaExponentBytes)
         {
-            return false;
-        }
-
-        if (string.Equals(kty, "RSA", StringComparison.Ordinal) &&
-            TRY_DECODE_BASE64_URL(n, out byte[]? modulus) &&
-            TRY_DECODE_BASE64_URL(e, out byte[]? exponent))
-        {
-            key = JwksKey.CreateRsa(modulus!, exponent!);
+            key = JwksKey.CreateRsa(modulus, exponent);
             return true;
         }
 
-        if (string.Equals(kty, "EC", StringComparison.Ordinal) &&
-            string.Equals(crv, "P-256", StringComparison.Ordinal) &&
-            TRY_DECODE_BASE64_URL(x, out byte[]? xBytes) &&
-            TRY_DECODE_BASE64_URL(y, out byte[]? yBytes) &&
-            xBytes!.Length == 32 &&
-            yBytes!.Length == 32)
+        if (isEc &&
+            isP256 &&
+            xBytes is not null &&
+            yBytes is not null &&
+            xBytes.Length == 32 &&
+            yBytes.Length == 32)
         {
             key = JwksKey.CreateEcP256(xBytes, yBytes);
             return true;
@@ -299,22 +361,92 @@ internal sealed class JwksCache : IDisposable
         return null;
     }
 
-    private static bool TRY_DECODE_BASE64_URL(string? encoded, out byte[]? bytes)
+    private static byte[]? READ_BASE64_URL_BYTES(
+        ref Utf8JsonReader reader,
+        int maxDecodedBytes,
+        bool stripLeadingZero)
     {
-        bytes = null;
-        if (string.IsNullOrEmpty(encoded))
+        if (!reader.Read())
         {
-            return false;
+            return null;
         }
 
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            reader.Skip();
+            return null;
+        }
+
+        if (!reader.ValueIsEscaped && !reader.HasValueSequence)
+        {
+            ReadOnlySpan<byte> utf8 = reader.ValueSpan;
+            if (utf8.IsEmpty || Base64Url.GetMaxDecodedLength(utf8.Length) > maxDecodedBytes + 4)
+            {
+                return null;
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(maxDecodedBytes + 4);
+            try
+            {
+                if (!Base64Url.TryDecodeFromUtf8(utf8, rented, out int written) || written == 0 || written > maxDecodedBytes)
+                {
+                    return null;
+                }
+
+                ReadOnlySpan<byte> decoded = rented.AsSpan(0, written);
+                if (stripLeadingZero && decoded.Length > 1 && decoded[0] == 0)
+                {
+                    decoded = decoded[1..];
+                }
+
+                return decoded.ToArray();
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        string? text = reader.GetString();
+        if (string.IsNullOrEmpty(text) || Base64Url.GetMaxDecodedLength(text.Length) > maxDecodedBytes + 4)
+        {
+            return null;
+        }
+
+        byte[] fallbackRented = ArrayPool<byte>.Shared.Rent(maxDecodedBytes + 4);
         try
         {
-            bytes = Base64Url.DecodeFromChars(encoded);
-            return bytes.Length > 0;
+            if (!Base64Url.TryDecodeFromChars(text, fallbackRented, out int written) || written == 0 || written > maxDecodedBytes)
+            {
+                return null;
+            }
+
+            ReadOnlySpan<byte> decoded = fallbackRented.AsSpan(0, written);
+            if (stripLeadingZero && decoded.Length > 1 && decoded[0] == 0)
+            {
+                decoded = decoded[1..];
+            }
+
+            return decoded.ToArray();
         }
-        catch (FormatException)
+        finally
         {
-            return false;
+            ArrayPool<byte>.Shared.Return(fallbackRented);
+        }
+    }
+
+    private sealed class JwksSnapshot
+    {
+        public static readonly JwksSnapshot Empty = new(FrozenDictionary<string, JwksKey>.Empty);
+
+        public FrozenDictionary<string, JwksKey> Keys { get; }
+
+        public FrozenDictionary<string, JwksKey>.AlternateLookup<ReadOnlySpan<char>> Lookup { get; }
+
+        public JwksSnapshot(FrozenDictionary<string, JwksKey> keys)
+        {
+            this.Keys = keys;
+            this.Lookup = keys.GetAlternateLookup<ReadOnlySpan<char>>();
         }
     }
 }
@@ -336,6 +468,8 @@ internal sealed class JwksKey
     }
 
     public bool IsRsa { get; }
+
+    public int ExpectedSignatureBytes => this.IsRsa ? _modulus!.Length : 64;
 
     public static JwksKey CreateRsa(byte[] modulus, byte[] exponent) => new(true, modulus, exponent, null, null);
 

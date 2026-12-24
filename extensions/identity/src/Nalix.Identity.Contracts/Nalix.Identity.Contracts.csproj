@@ -6,6 +6,11 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<IsAotCompatible>true</IsAotCompatible>
+		<IsTrimmable>true</IsTrimmable>
+		<EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+		<EnableAotAnalyzer>true</EnableAotAnalyzer>
+		<EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+		<Deterministic>true</Deterministic>
 		<RootNamespace>Nalix.Identity.Contracts</RootNamespace>
 		<OutputType>Library</OutputType>
 		<AssemblyName>Nalix.Identity.Contracts</AssemblyName>

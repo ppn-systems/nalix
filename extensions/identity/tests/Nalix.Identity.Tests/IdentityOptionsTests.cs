@@ -126,4 +126,18 @@ public sealed class IdentityOptionsTests : IDisposable
         Assert.True(policy.IsAllowed("ops@company.com", PermissionLevel.USER, out _));
         Assert.True(policy.IsAllowed("member@company.vn", PermissionLevel.OBSERVER, out _));
     }
+
+    [Fact]
+    public void UseIdentity_WhenCalledMultipleTimesOnBuilder_BuildsWithoutDuplicateRegistration()
+    {
+        File.WriteAllText(_tempIniPath, "[Identity]\n");
+        ConfigurationManager.Instance.SetConfigFilePath(_tempIniPath, autoReload: false);
+
+        Nalix.Hosting.INetworkApplicationBuilder builder = Nalix.Hosting.NetworkApplication.CreateBuilder()
+            .UseIdentity()
+            .UseIdentity(options => options.AllowEmail("admin@example.com", PermissionLevel.OBSERVER));
+
+        using Nalix.Hosting.NetworkApplication app = builder.Build();
+        Assert.NotNull(app);
+    }
 }

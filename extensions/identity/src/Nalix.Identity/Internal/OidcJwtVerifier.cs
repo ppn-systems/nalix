@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers;
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,10 +13,18 @@ namespace Nalix.Identity.Internal;
 
 internal sealed class OidcJwtVerifier
 {
+    private const int MaxKidChars = 128;
+
+    private static readonly byte[] s_googleIssHttps = "https://accounts.google.com"u8.ToArray();
+    private static readonly byte[] s_googleIssBare = "accounts.google.com"u8.ToArray();
+    private static readonly byte[] s_msIssPrefix = "https://login.microsoftonline.com/"u8.ToArray();
+    private static readonly byte[] s_msIssSuffix = "/v2.0"u8.ToArray();
+
     private readonly JwksCache _jwksCache;
     private readonly IdentityProvider _provider;
-    private readonly string _expectedClientId;
-    private readonly string? _expectedMicrosoftTenantId;
+    private readonly byte[] _expectedClientIdUtf8;
+    private readonly bool _hasTenantRestriction;
+    private readonly Guid _expectedMicrosoftTenantGuid;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _clockSkew;
     private readonly TimeSpan _maxTokenAge;
@@ -35,114 +44,256 @@ internal sealed class OidcJwtVerifier
 
         _provider = provider;
         _jwksCache = jwksCache;
-        _expectedClientId = expectedClientId.Trim();
-        _expectedMicrosoftTenantId = string.IsNullOrWhiteSpace(expectedMicrosoftTenantId)
-            ? null
-            : expectedMicrosoftTenantId.Trim();
+        _expectedClientIdUtf8 = Encoding.UTF8.GetBytes(expectedClientId.Trim());
+
+        if (!string.IsNullOrWhiteSpace(expectedMicrosoftTenantId))
+        {
+            _hasTenantRestriction = true;
+            _expectedMicrosoftTenantGuid = Guid.TryParse(expectedMicrosoftTenantId.Trim(), out Guid parsed)
+                ? parsed
+                : Guid.Empty;
+        }
+
         _timeProvider = timeProvider;
         _clockSkew = clockSkew >= TimeSpan.Zero ? clockSkew : TimeSpan.Zero;
         _maxTokenAge = maxTokenAge > TimeSpan.Zero ? maxTokenAge : TimeSpan.FromHours(1);
     }
 
-    public async ValueTask<OidcVerificationResult> VerifyAsync(string idToken, CancellationToken cancellationToken = default)
+    public ValueTask<OidcVerificationResult> VerifyAsync(string idToken, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(idToken) || idToken.Length > IdentityAccess.MaxTokenLength)
         {
-            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
         }
 
         if (!Ascii.IsValid(idToken))
         {
-            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
         }
 
         ReadOnlySpan<char> tokenSpan = idToken.AsSpan();
         int firstDot = tokenSpan.IndexOf('.');
         if (firstDot <= 0)
         {
-            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
         }
 
         int secondDotRel = tokenSpan[(firstDot + 1)..].IndexOf('.');
         if (secondDotRel <= 0)
         {
-            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
         }
 
         int secondDot = firstDot + 1 + secondDotRel;
         if (secondDot >= idToken.Length - 1)
         {
-            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
         }
 
         if (tokenSpan[(secondDot + 1)..].IndexOf('.') >= 0)
         {
-            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
         }
 
-        ReadOnlySpan<char> headerChars = idToken.AsSpan(0, firstDot);
-        ReadOnlySpan<char> payloadChars = idToken.AsSpan(firstDot + 1, secondDot - firstDot - 1);
-        ReadOnlySpan<char> signatureChars = idToken.AsSpan(secondDot + 1);
+        int headerMaxBytes = Base64Url.GetMaxDecodedLength(firstDot);
+        int payloadMaxBytes = Base64Url.GetMaxDecodedLength(secondDot - firstDot - 1);
+        int sigMaxBytes = Base64Url.GetMaxDecodedLength(idToken.Length - secondDot - 1);
+        int jsonScratchSize = Math.Max(headerMaxBytes, payloadMaxBytes);
+        int totalWorkspace = secondDot + sigMaxBytes + jsonScratchSize;
 
-        if (!TRY_DECODE_BASE64_URL(headerChars, out byte[]? headerBytes) ||
-            !TRY_DECODE_BASE64_URL(payloadChars, out byte[]? payloadBytes) ||
-            !TRY_DECODE_BASE64_URL(signatureChars, out byte[]? signatureBytes))
+        byte[] workspace = ArrayPool<byte>.Shared.Rent(totalWorkspace);
+        string? kidForRefresh = null;
+
+        try
         {
-            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
-        }
+            Span<byte> signedBytes = workspace.AsSpan(0, secondDot);
+            if (Ascii.FromUtf16(tokenSpan[..secondDot], signedBytes, out _) != OperationStatus.Done)
+            {
+                return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
+            }
 
-        if (!TRY_PARSE_HEADER(headerBytes!, out string? alg, out string? kid))
+            Span<byte> sigScratch = workspace.AsSpan(secondDot, sigMaxBytes);
+            if (!Base64Url.TryDecodeFromChars(tokenSpan[(secondDot + 1)..], sigScratch, out int sigLen) || sigLen == 0)
+            {
+                return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
+            }
+
+            Span<byte> jsonScratch = workspace.AsSpan(secondDot + sigMaxBytes, jsonScratchSize);
+
+            if (!Base64Url.TryDecodeFromUtf8(signedBytes[..firstDot], jsonScratch, out int headerLen) || headerLen == 0)
+            {
+                return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
+            }
+
+            Span<char> kidBuffer = stackalloc char[MaxKidChars];
+            if (!TRY_PARSE_HEADER(jsonScratch[..headerLen], kidBuffer, out int algKind, out int kidLen))
+            {
+                return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
+            }
+
+            if (algKind == 0)
+            {
+                return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.CRYPTO_UNSUPPORTED));
+            }
+
+            if (!Base64Url.TryDecodeFromUtf8(signedBytes[(firstDot + 1)..], jsonScratch, out int payloadLen) || payloadLen == 0)
+            {
+                return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
+            }
+
+            Span<char> emailBuffer = stackalloc char[IdentityAccess.MaxUriOrEmailLength];
+            if (!this.TRY_PARSE_CLAIMS(jsonScratch[..payloadLen], emailBuffer, out JwtClaims claims))
+            {
+                return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
+            }
+
+            ReadOnlySpan<char> kidSpan = kidBuffer[..kidLen];
+            if (!_jwksCache.TryGetCachedKey(kidSpan, out JwksKey? key, out bool shouldRefreshAsync))
+            {
+                if (!shouldRefreshAsync)
+                {
+                    return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.SIGNATURE_INVALID));
+                }
+
+                kidForRefresh = new string(kidSpan);
+            }
+            else
+            {
+                OidcVerificationResult result = this.VERIFY_WITH_KEY(
+                    key!,
+                    algKind == 1,
+                    signedBytes,
+                    sigScratch[..sigLen],
+                    claims,
+                    emailBuffer);
+                return new ValueTask<OidcVerificationResult>(result);
+            }
+        }
+        finally
         {
-            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            ArrayPool<byte>.Shared.Return(workspace);
         }
 
-        bool isRs256 = string.Equals(alg, "RS256", StringComparison.Ordinal);
-        bool isEs256 = string.Equals(alg, "ES256", StringComparison.Ordinal);
-        if (!isRs256 && !isEs256)
-        {
-            return OidcVerificationResult.Fail(ProtocolReason.CRYPTO_UNSUPPORTED);
-        }
+        return this.VERIFY_AFTER_REFRESH_ASYNC(idToken, kidForRefresh!, cancellationToken);
+    }
 
-        if (!TRY_PARSE_CLAIMS(payloadBytes!, out JwtClaims claims))
-        {
-            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
-        }
-
-        // Verify cryptographic signature BEFORE checking claims/allowlist to avoid leaking policy state via timing.
-        JwksKey? key = await _jwksCache.GetKeyAsync(kid!, cancellationToken).ConfigureAwait(false);
-        if (key is null)
+    private async ValueTask<OidcVerificationResult> VERIFY_AFTER_REFRESH_ASYNC(
+        string idToken,
+        string kid,
+        CancellationToken cancellationToken)
+    {
+        JwksKey? refreshed = await _jwksCache.GetKeyAsync(kid, cancellationToken).ConfigureAwait(false);
+        if (refreshed is null)
         {
             return OidcVerificationResult.Fail(ProtocolReason.SIGNATURE_INVALID);
         }
 
-        if (isRs256 != key.IsRsa)
+        return this.VERIFY_SYNCHRONOUS_ONLY(idToken);
+    }
+
+    private OidcVerificationResult VERIFY_SYNCHRONOUS_ONLY(string idToken)
+    {
+        ReadOnlySpan<char> tokenSpan = idToken.AsSpan();
+        int firstDot = tokenSpan.IndexOf('.');
+        int secondDot = firstDot + 1 + tokenSpan[(firstDot + 1)..].IndexOf('.');
+
+        int headerMaxBytes = Base64Url.GetMaxDecodedLength(firstDot);
+        int payloadMaxBytes = Base64Url.GetMaxDecodedLength(secondDot - firstDot - 1);
+        int sigMaxBytes = Base64Url.GetMaxDecodedLength(idToken.Length - secondDot - 1);
+        int jsonScratchSize = Math.Max(headerMaxBytes, payloadMaxBytes);
+        byte[] workspace = ArrayPool<byte>.Shared.Rent(secondDot + sigMaxBytes + jsonScratchSize);
+
+        try
+        {
+            Span<byte> signedBytes = workspace.AsSpan(0, secondDot);
+            if (Ascii.FromUtf16(tokenSpan[..secondDot], signedBytes, out _) != OperationStatus.Done)
+            {
+                return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            }
+
+            Span<byte> sigScratch = workspace.AsSpan(secondDot, sigMaxBytes);
+            if (!Base64Url.TryDecodeFromChars(tokenSpan[(secondDot + 1)..], sigScratch, out int sigLen) || sigLen == 0)
+            {
+                return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            }
+
+            Span<byte> jsonScratch = workspace.AsSpan(secondDot + sigMaxBytes, jsonScratchSize);
+            if (!Base64Url.TryDecodeFromUtf8(signedBytes[..firstDot], jsonScratch, out int headerLen) || headerLen == 0)
+            {
+                return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            }
+
+            Span<char> kidBuffer = stackalloc char[MaxKidChars];
+            if (!TRY_PARSE_HEADER(jsonScratch[..headerLen], kidBuffer, out int algKind, out int kidLen))
+            {
+                return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            }
+
+            if (algKind == 0)
+            {
+                return OidcVerificationResult.Fail(ProtocolReason.CRYPTO_UNSUPPORTED);
+            }
+
+            if (!Base64Url.TryDecodeFromUtf8(signedBytes[(firstDot + 1)..], jsonScratch, out int payloadLen) || payloadLen == 0)
+            {
+                return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            }
+
+            Span<char> emailBuffer = stackalloc char[IdentityAccess.MaxUriOrEmailLength];
+            if (!this.TRY_PARSE_CLAIMS(jsonScratch[..payloadLen], emailBuffer, out JwtClaims claims))
+            {
+                return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
+            }
+
+            if (!_jwksCache.TryGetCachedKey(kidBuffer[..kidLen], out JwksKey? key, out _) || key is null)
+            {
+                return OidcVerificationResult.Fail(ProtocolReason.SIGNATURE_INVALID);
+            }
+
+            return this.VERIFY_WITH_KEY(
+                key,
+                algKind == 1,
+                signedBytes,
+                sigScratch[..sigLen],
+                claims,
+                emailBuffer);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(workspace);
+        }
+    }
+
+    private OidcVerificationResult VERIFY_WITH_KEY(
+        JwksKey key,
+        bool isRs256,
+        ReadOnlySpan<byte> signedBytes,
+        ReadOnlySpan<byte> signatureBytes,
+        JwtClaims claims,
+        ReadOnlySpan<char> emailBuffer)
+    {
+        if (isRs256 != key.IsRsa || signatureBytes.Length != key.ExpectedSignatureBytes)
         {
             return OidcVerificationResult.Fail(ProtocolReason.SIGNATURE_INVALID);
         }
 
-        byte[] signedBytes = Encoding.ASCII.GetBytes(idToken.AsSpan(0, secondDot).ToString());
-        if (!VERIFY_SIGNATURE(key, isRs256, signedBytes, signatureBytes!))
+        if (!VERIFY_SIGNATURE(key, isRs256, signedBytes, signatureBytes))
         {
             return OidcVerificationResult.Fail(ProtocolReason.SIGNATURE_INVALID);
         }
 
-        ProtocolReason claimFailure = this.VALIDATE_CLAIMS(claims);
+        ProtocolReason claimFailure = this.VALIDATE_CLAIMS(claims, emailBuffer);
         if (claimFailure != ProtocolReason.NONE)
         {
             return OidcVerificationResult.Fail(claimFailure);
         }
 
-        return OidcVerificationResult.Success(claims.Email!);
+        return OidcVerificationResult.Success(new string(emailBuffer[..claims.EmailLength]));
     }
 
-    private ProtocolReason VALIDATE_CLAIMS(JwtClaims claims)
+    private ProtocolReason VALIDATE_CLAIMS(JwtClaims claims, ReadOnlySpan<char> emailBuffer)
     {
-        if (!this.IS_VALID_ISSUER(claims.Issuer))
-        {
-            return ProtocolReason.UNAUTHORIZED;
-        }
-
-        if (!this.IS_VALID_AUDIENCE(claims))
+        if (!claims.IssuerValid || !IS_VALID_AUDIENCE(claims))
         {
             return ProtocolReason.UNAUTHORIZED;
         }
@@ -150,40 +301,40 @@ internal sealed class OidcJwtVerifier
         long nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
         long skewSeconds = (long)_clockSkew.TotalSeconds;
 
-        if (!claims.ExpirationUnix.HasValue)
+        if (!claims.HasExpiration)
         {
             return ProtocolReason.MALFORMED_PACKET;
         }
 
-        if (nowUnix - skewSeconds >= claims.ExpirationUnix.Value)
+        if (nowUnix - skewSeconds >= claims.ExpirationUnix)
         {
             return ProtocolReason.TOKEN_EXPIRED;
         }
 
-        if (claims.NotBeforeUnix.HasValue && nowUnix + skewSeconds < claims.NotBeforeUnix.Value)
+        if (claims.HasNotBefore && nowUnix + skewSeconds < claims.NotBeforeUnix)
         {
             return ProtocolReason.UNAUTHORIZED;
         }
 
-        if (!claims.IssuedAtUnix.HasValue)
+        if (!claims.HasIssuedAt)
         {
             return ProtocolReason.MALFORMED_PACKET;
         }
 
-        long iat = claims.IssuedAtUnix.Value;
+        long iat = claims.IssuedAtUnix;
         if (iat > nowUnix + skewSeconds || nowUnix - iat > (long)_maxTokenAge.TotalSeconds + skewSeconds)
         {
             return ProtocolReason.TOKEN_EXPIRED;
         }
 
-        if (string.IsNullOrWhiteSpace(claims.Email))
+        if (claims.EmailLength <= 0 || emailBuffer[..claims.EmailLength].IsWhiteSpace())
         {
             return ProtocolReason.UNAUTHORIZED;
         }
 
         if (_provider == IdentityProvider.GOOGLE)
         {
-            if (claims.EmailVerified != true)
+            if (claims.EmailVerifiedState != 1)
             {
                 return ProtocolReason.UNAUTHORIZED;
             }
@@ -192,14 +343,14 @@ internal sealed class OidcJwtVerifier
         {
             // Defend against Microsoft Entra cross-tenant nOAuth spoofing:
             // if xms_edov is present it MUST be true; if omitted, email_verified MUST be true.
-            if (claims.XmsEdov.HasValue)
+            if (claims.XmsEdovState != 0)
             {
-                if (!claims.XmsEdov.Value)
+                if (claims.XmsEdovState != 1)
                 {
                     return ProtocolReason.UNAUTHORIZED;
                 }
             }
-            else if (claims.EmailVerified != true)
+            else if (claims.EmailVerifiedState != 1)
             {
                 return ProtocolReason.UNAUTHORIZED;
             }
@@ -208,77 +359,49 @@ internal sealed class OidcJwtVerifier
         return ProtocolReason.NONE;
     }
 
-    private bool IS_VALID_ISSUER(string? issuer)
+    private static bool IS_VALID_AUDIENCE(JwtClaims claims)
     {
-        if (string.IsNullOrEmpty(issuer))
+        if (claims.AudienceCount == 0 || !claims.AudienceMatched)
+        {
+            return false;
+        }
+
+        return claims.AudienceCount == 1 || claims.AzpMatched;
+    }
+
+    private bool IS_VALID_ISSUER_UTF8(ReadOnlySpan<byte> issuerUtf8)
+    {
+        if (issuerUtf8.IsEmpty)
         {
             return false;
         }
 
         if (_provider == IdentityProvider.GOOGLE)
         {
-            return string.Equals(issuer, "https://accounts.google.com", StringComparison.Ordinal) ||
-                   string.Equals(issuer, "accounts.google.com", StringComparison.Ordinal);
+            return issuerUtf8.SequenceEqual(s_googleIssHttps) || issuerUtf8.SequenceEqual(s_googleIssBare);
         }
 
         if (_provider == IdentityProvider.MICROSOFT)
         {
-            const string Prefix = "https://login.microsoftonline.com/";
-            const string Suffix = "/v2.0";
-
-            if (!issuer.StartsWith(Prefix, StringComparison.Ordinal) ||
-                !issuer.EndsWith(Suffix, StringComparison.Ordinal) ||
-                issuer.Length <= Prefix.Length + Suffix.Length)
+            if (issuerUtf8.Length <= s_msIssPrefix.Length + s_msIssSuffix.Length ||
+                !issuerUtf8.StartsWith(s_msIssPrefix) ||
+                !issuerUtf8.EndsWith(s_msIssSuffix))
             {
                 return false;
             }
 
-            ReadOnlySpan<char> tenantSpan = issuer.AsSpan(Prefix.Length, issuer.Length - Prefix.Length - Suffix.Length);
-            if (!Guid.TryParse(tenantSpan, out Guid tenantGuid) || tenantGuid == Guid.Empty)
+            ReadOnlySpan<byte> tenantSpan = issuerUtf8[s_msIssPrefix.Length..^s_msIssSuffix.Length];
+            if (!Utf8Parser.TryParse(tenantSpan, out Guid tenantGuid, out int consumed, 'D') ||
+                consumed != tenantSpan.Length ||
+                tenantGuid == Guid.Empty)
             {
                 return false;
             }
 
-            if (_expectedMicrosoftTenantId is not null)
-            {
-                return Guid.TryParse(_expectedMicrosoftTenantId, out Guid expectedGuid) &&
-                       expectedGuid == tenantGuid;
-            }
-
-            return true;
+            return !_hasTenantRestriction || (_expectedMicrosoftTenantGuid != Guid.Empty && tenantGuid == _expectedMicrosoftTenantGuid);
         }
 
         return false;
-    }
-
-    private bool IS_VALID_AUDIENCE(JwtClaims claims)
-    {
-        if (claims.Audiences is null || claims.Audiences.Count == 0)
-        {
-            return false;
-        }
-
-        bool matched = false;
-        for (int i = 0; i < claims.Audiences.Count; i++)
-        {
-            if (string.Equals(claims.Audiences[i], _expectedClientId, StringComparison.Ordinal))
-            {
-                matched = true;
-                break;
-            }
-        }
-
-        if (!matched)
-        {
-            return false;
-        }
-
-        if (claims.Audiences.Count > 1)
-        {
-            return string.Equals(claims.AuthorizedParty, _expectedClientId, StringComparison.Ordinal);
-        }
-
-        return true;
     }
 
     private static bool VERIFY_SIGNATURE(
@@ -289,25 +412,19 @@ internal sealed class OidcJwtVerifier
     {
         try
         {
+            Span<byte> hash = stackalloc byte[32];
+            _ = SHA256.HashData(signedBytes, hash);
+
             if (isRs256)
             {
                 using RSA rsa = RSA.Create();
                 rsa.ImportParameters(key.ToRsaParameters());
-                return rsa.VerifyData(signedBytes, signatureBytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            }
-
-            if (signatureBytes.Length != 64)
-            {
-                return false;
+                return rsa.VerifyHash(hash, signatureBytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             }
 
             using ECDsa ecdsa = ECDsa.Create();
             ecdsa.ImportParameters(key.ToEcParameters());
-            return ecdsa.VerifyData(
-                signedBytes,
-                signatureBytes,
-                HashAlgorithmName.SHA256,
-                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            return ecdsa.VerifyHash(hash, signatureBytes, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         }
         catch (CryptographicException)
         {
@@ -315,10 +432,15 @@ internal sealed class OidcJwtVerifier
         }
     }
 
-    private static bool TRY_PARSE_HEADER(ReadOnlySpan<byte> headerBytes, out string? alg, out string? kid)
+    private static bool TRY_PARSE_HEADER(
+        ReadOnlySpan<byte> headerBytes,
+        Span<char> kidBuffer,
+        out int algKind,
+        out int kidLen)
     {
-        alg = null;
-        kid = null;
+        algKind = 0;
+        kidLen = 0;
+        bool hasAlg = false;
 
         try
         {
@@ -337,11 +459,45 @@ internal sealed class OidcJwtVerifier
 
                 if (reader.ValueTextEquals("alg"u8))
                 {
-                    alg = READ_STRING_VALUE(ref reader);
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.String)
+                    {
+                        hasAlg = reader.ValueSpan.Length > 0;
+                        if (reader.ValueTextEquals("RS256"u8))
+                        {
+                            algKind = 1;
+                        }
+                        else if (reader.ValueTextEquals("ES256"u8))
+                        {
+                            algKind = 2;
+                        }
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
                 }
                 else if (reader.ValueTextEquals("kid"u8))
                 {
-                    kid = READ_STRING_VALUE(ref reader);
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.String &&
+                        !reader.HasValueSequence &&
+                        reader.ValueSpan.Length is > 0 and <= MaxKidChars)
+                    {
+                        kidLen = reader.CopyString(kidBuffer);
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
                 }
                 else if (reader.Read())
                 {
@@ -349,7 +505,7 @@ internal sealed class OidcJwtVerifier
                 }
             }
 
-            return !string.IsNullOrEmpty(alg) && !string.IsNullOrEmpty(kid);
+            return hasAlg && kidLen > 0;
         }
         catch (JsonException)
         {
@@ -357,9 +513,12 @@ internal sealed class OidcJwtVerifier
         }
     }
 
-    private static bool TRY_PARSE_CLAIMS(ReadOnlySpan<byte> payloadBytes, out JwtClaims claims)
+    private bool TRY_PARSE_CLAIMS(
+        ReadOnlySpan<byte> payloadBytes,
+        Span<char> emailBuffer,
+        out JwtClaims claims)
     {
-        claims = new JwtClaims();
+        claims = default;
 
         try
         {
@@ -378,39 +537,64 @@ internal sealed class OidcJwtVerifier
 
                 if (reader.ValueTextEquals("iss"u8))
                 {
-                    claims.Issuer = READ_STRING_VALUE(ref reader);
+                    if (reader.Read() && reader.TokenType == JsonTokenType.String)
+                    {
+                        claims.IssuerValid = !reader.HasValueSequence && this.IS_VALID_ISSUER_UTF8(reader.ValueSpan);
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
                 }
                 else if (reader.ValueTextEquals("azp"u8))
                 {
-                    claims.AuthorizedParty = READ_STRING_VALUE(ref reader);
+                    if (reader.Read() && reader.TokenType == JsonTokenType.String)
+                    {
+                        claims.AzpMatched = reader.ValueTextEquals(_expectedClientIdUtf8);
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
                 }
                 else if (reader.ValueTextEquals("email"u8))
                 {
-                    claims.Email = READ_STRING_VALUE(ref reader);
+                    if (reader.Read() &&
+                        reader.TokenType == JsonTokenType.String &&
+                        !reader.HasValueSequence &&
+                        reader.ValueSpan.Length > 0 &&
+                        reader.ValueSpan.Length <= emailBuffer.Length)
+                    {
+                        claims.EmailLength = reader.CopyString(emailBuffer);
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
                 }
                 else if (reader.ValueTextEquals("email_verified"u8))
                 {
-                    claims.EmailVerified = READ_BOOL_CLAIM(ref reader);
+                    claims.EmailVerifiedState = READ_TRISTATE_BOOL_CLAIM(ref reader);
                 }
                 else if (reader.ValueTextEquals("xms_edov"u8))
                 {
-                    claims.XmsEdov = READ_BOOL_CLAIM(ref reader);
+                    claims.XmsEdovState = READ_TRISTATE_BOOL_CLAIM(ref reader);
                 }
                 else if (reader.ValueTextEquals("exp"u8))
                 {
-                    claims.ExpirationUnix = READ_INT64_CLAIM(ref reader);
+                    claims.HasExpiration = TRY_READ_INT64_CLAIM(ref reader, out claims.ExpirationUnix);
                 }
                 else if (reader.ValueTextEquals("nbf"u8))
                 {
-                    claims.NotBeforeUnix = READ_INT64_CLAIM(ref reader);
+                    claims.HasNotBefore = TRY_READ_INT64_CLAIM(ref reader, out claims.NotBeforeUnix);
                 }
                 else if (reader.ValueTextEquals("iat"u8))
                 {
-                    claims.IssuedAtUnix = READ_INT64_CLAIM(ref reader);
+                    claims.HasIssuedAt = TRY_READ_INT64_CLAIM(ref reader, out claims.IssuedAtUnix);
                 }
                 else if (reader.ValueTextEquals("aud"u8))
                 {
-                    claims.Audiences = READ_AUDIENCES(ref reader);
+                    this.READ_AUDIENCES(ref reader, ref claims);
                 }
                 else if (reader.Read())
                 {
@@ -426,50 +610,33 @@ internal sealed class OidcJwtVerifier
         }
     }
 
-    private static string? READ_STRING_VALUE(ref Utf8JsonReader reader)
+    private static byte READ_TRISTATE_BOOL_CLAIM(ref Utf8JsonReader reader)
     {
         if (!reader.Read())
         {
-            return null;
-        }
-
-        if (reader.TokenType == JsonTokenType.String)
-        {
-            return reader.GetString();
-        }
-
-        reader.Skip();
-        return null;
-    }
-
-    private static bool? READ_BOOL_CLAIM(ref Utf8JsonReader reader)
-    {
-        if (!reader.Read())
-        {
-            return null;
+            return 0;
         }
 
         if (reader.TokenType == JsonTokenType.True)
         {
-            return true;
+            return 1;
         }
 
         if (reader.TokenType == JsonTokenType.False)
         {
-            return false;
+            return 2;
         }
 
-        if (reader.TokenType == JsonTokenType.String)
+        if (reader.TokenType == JsonTokenType.String && !reader.HasValueSequence)
         {
-            string? str = reader.GetString();
-            if (string.Equals(str, "true", StringComparison.OrdinalIgnoreCase))
+            if (reader.ValueTextEquals("true"u8) || reader.ValueTextEquals("True"u8) || reader.ValueTextEquals("TRUE"u8))
             {
-                return true;
+                return 1;
             }
 
-            if (string.Equals(str, "false", StringComparison.OrdinalIgnoreCase))
+            if (reader.ValueTextEquals("false"u8) || reader.ValueTextEquals("False"u8) || reader.ValueTextEquals("FALSE"u8))
             {
-                return false;
+                return 2;
             }
         }
         else
@@ -477,49 +644,57 @@ internal sealed class OidcJwtVerifier
             reader.Skip();
         }
 
-        return null;
+        return 0;
     }
 
-    private static long? READ_INT64_CLAIM(ref Utf8JsonReader reader)
+    private static bool TRY_READ_INT64_CLAIM(ref Utf8JsonReader reader, out long value)
     {
+        value = 0;
         if (!reader.Read())
         {
-            return null;
+            return false;
         }
 
-        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out long val))
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out value))
         {
-            return val;
+            return true;
         }
 
         reader.Skip();
-        return null;
+        return false;
     }
 
-    private static List<string>? READ_AUDIENCES(ref Utf8JsonReader reader)
+    private void READ_AUDIENCES(ref Utf8JsonReader reader, ref JwtClaims claims)
     {
         if (!reader.Read())
         {
-            return null;
+            return;
         }
 
         if (reader.TokenType == JsonTokenType.String)
         {
-            string? single = reader.GetString();
-            return string.IsNullOrEmpty(single) ? null : [single];
+            if (!reader.ValueSpan.IsEmpty)
+            {
+                claims.AudienceCount = 1;
+                claims.AudienceMatched = reader.ValueTextEquals(_expectedClientIdUtf8);
+            }
+
+            return;
         }
 
         if (reader.TokenType == JsonTokenType.StartArray)
         {
-            List<string> list = [];
             while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
             {
                 if (reader.TokenType == JsonTokenType.String)
                 {
-                    string? item = reader.GetString();
-                    if (!string.IsNullOrEmpty(item))
+                    if (!reader.ValueSpan.IsEmpty)
                     {
-                        list.Add(item);
+                        claims.AudienceCount++;
+                        if (!claims.AudienceMatched && reader.ValueTextEquals(_expectedClientIdUtf8))
+                        {
+                            claims.AudienceMatched = true;
+                        }
                     }
                 }
                 else
@@ -528,43 +703,27 @@ internal sealed class OidcJwtVerifier
                 }
             }
 
-            return list;
+            return;
         }
 
         reader.Skip();
-        return null;
     }
 
-    private static bool TRY_DECODE_BASE64_URL(ReadOnlySpan<char> chars, out byte[]? bytes)
+    private struct JwtClaims
     {
-        bytes = null;
-        if (chars.IsEmpty)
-        {
-            return false;
-        }
-
-        try
-        {
-            bytes = Base64Url.DecodeFromChars(chars);
-            return bytes.Length > 0;
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
-    }
-
-    private sealed class JwtClaims
-    {
-        public string? Issuer;
-        public List<string>? Audiences;
-        public string? AuthorizedParty;
-        public string? Email;
-        public bool? EmailVerified;
-        public bool? XmsEdov;
-        public long? ExpirationUnix;
-        public long? NotBeforeUnix;
-        public long? IssuedAtUnix;
+        public bool IssuerValid;
+        public int AudienceCount;
+        public bool AudienceMatched;
+        public bool AzpMatched;
+        public int EmailLength;
+        public byte EmailVerifiedState;
+        public byte XmsEdovState;
+        public bool HasExpiration;
+        public long ExpirationUnix;
+        public bool HasNotBefore;
+        public long NotBeforeUnix;
+        public bool HasIssuedAt;
+        public long IssuedAtUnix;
     }
 }
 
