@@ -231,4 +231,37 @@ public class ObjectPoolBenchmarks
         _reportWriter.Flush();
         return _reportBuffer.WrittenCount;
     }
+
+    private const int ParallelReports = 400;
+    private (ArrayBufferWriter<byte> Buffer, Utf8JsonWriter Writer)[] _parallelWriters = null!;
+
+    [GlobalSetup(Target = nameof(WriteReportData_Parallel))]
+    public void SetupParallelReports()
+    {
+        this.Setup();
+        _parallelWriters = new (ArrayBufferWriter<byte>, Utf8JsonWriter)[System.Environment.ProcessorCount];
+        for (int i = 0; i < _parallelWriters.Length; i++)
+        {
+            ArrayBufferWriter<byte> buffer = new(64 * 1024);
+            _parallelWriters[i] = (buffer, new Utf8JsonWriter(buffer));
+        }
+    }
+
+    /// <summary><see cref="WriteReportData"/> on every processor at once, each with its own writer.</summary>
+    [Benchmark(OperationsPerInvoke = ParallelReports)]
+    public void WriteReportData_Parallel()
+    {
+        int threads = System.Environment.ProcessorCount;
+        _ = Parallel.For(0, threads, new ParallelOptions { MaxDegreeOfParallelism = threads }, worker =>
+        {
+            (ArrayBufferWriter<byte> buffer, Utf8JsonWriter writer) = _parallelWriters[worker];
+            for (int i = 0; i < ParallelReports / threads; i++)
+            {
+                buffer.ResetWrittenCount();
+                writer.Reset();
+                _reportManager.WriteReportData(writer);
+                writer.Flush();
+            }
+        });
+    }
 }
