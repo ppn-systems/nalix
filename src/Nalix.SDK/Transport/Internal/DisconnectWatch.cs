@@ -4,6 +4,7 @@
 using System;
 using System.Threading;
 using Nalix.Abstractions;
+using Nalix.Codec.ProtocolFrames;
 
 namespace Nalix.SDK.Transport.Internal;
 
@@ -40,29 +41,19 @@ internal sealed class DisconnectWatch : IPendingRequestObserver, IDisposable
     }
 
     /// <inheritdoc/>
-    public int Slot { get; set; }
-
-    // The instance is not pooled, so it has one use.
-    int IPendingRequestObserver.CurrentUse => 0;
-
-    // The watch waits for no frame. The table may still hand it one of opcode 0, which it ignores.
-    /// <inheritdoc/>
-    public ushort OpCode => 0;
+    public ushort OpCode => SessionChallenge.StaticOpCode;
 
     /// <inheritdoc/>
-    public ushort ExpectedSequenceId => 0;
+    public bool AcceptsDirective => false;
 
     /// <inheritdoc/>
-    public ushort RejectSequenceId => 0;
-
-    /// <inheritdoc/>
-    public void OnMessageReceived([Borrowed] IBufferLease buffer, int use)
+    public void OnMessageReceived([Borrowed] IBufferLease buffer)
     {
         // The watch waits for a disconnect only; the reply is handled by the request that owns it.
     }
 
     /// <inheritdoc/>
-    public void OnDisconnected(Exception error, int use) => _onDisconnected(error);
+    public void OnDisconnected(Exception error) => _onDisconnected(error);
 
     /// <summary>Stops watching. Safe to call more than once.</summary>
     public void Dispose()
@@ -82,5 +73,5 @@ internal sealed class DisconnectWatch : IPendingRequestObserver, IDisposable
         }
     }
 
-    private void OnDisconnectedEvent(object? sender, Exception error) => _onDisconnected(error);
+    private void OnDisconnectedEvent(object? sender, Exception error) => this.OnDisconnected(error);
 }
