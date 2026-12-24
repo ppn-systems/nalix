@@ -2,15 +2,20 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nalix.Abstractions;
 using Nalix.Abstractions.Identity;
 using Nalix.Abstractions.Networking;
 using Nalix.Codec.DataFrames;
 using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Abstractions.Networking.Sessions;
+using Nalix.Abstractions.Primitives;
 using Nalix.Environment.Sequencing;
 using Nalix.Framework.Identifiers;
 using Nalix.Framework.Injection;
@@ -55,7 +60,7 @@ public sealed class SessionResumeEndToEndTests : IDisposable
     {
         _configSnapshot.Dispose();
         File.Delete(_certificatePath);
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     [Fact]
@@ -200,6 +205,115 @@ public sealed class SessionResumeEndToEndTests : IDisposable
 
         await client.DisconnectAsync().WaitAsync(s_timeout);
     }
+
+    [Fact]
+    public async Task SessionReport_AfterDeparturesAndResumes_CountsOnlyTheResumeRequests()
+    {
+        const int Clients = 6;
+        const int Resumes = 3;
+        const int Replays = 2;
+        const int Forgeries = 4;
+        ushort port = (ushort)TestPorts.Next();
+        await using NetworkApplication app = await this.StartServerAsync(port);
+        IConnectionHub hub = InstanceManager.Instance.GetExistingInstance<IConnectionHub>()!;
+        IReportable service = (IReportable)InstanceManager.Instance.GetExistingInstance<ISessionService>()!;
+
+        TcpSession[] clients = new TcpSession[Clients];
+        try
+        {
+            for (int i = 0; i < Clients; i++)
+            {
+                clients[i] = new TcpSession(CreateOptions(port));
+                await HandshakeAndExchangeAsync(clients[i]);
+                await clients[i].DisconnectAsync().WaitAsync(s_timeout);
+            }
+
+            // Each client was saved twice, and the first copy removed by the library as the connection closed.
+            await WaitUntilAsync(() => hub.Count == 0 && StoreCount(Report(service), "TotalStored") == 2 * Clients);
+            JsonElement left = Report(service);
+            Assert.Equal((0L, 0L, 0L), Consumes(left));
+            Assert.Equal(0, StoreCount(left, "TotalConsumed"));
+            Assert.Equal(Clients, StoreCount(left, "TotalDiscarded"));
+            Assert.Equal(Clients, StoreCount(left, "ActiveSessions"));
+
+            List<(ulong Token, Bytes32 Secret)> used = [];
+            for (int i = 0; i < Resumes; i++)
+            {
+                used.Add((clients[i].State.SessionToken, clients[i].State.Secret));
+                await clients[i].ConnectAsync().WaitAsync(s_timeout);
+                Assert.Equal(ProtocolReason.NONE, await ResumeAsync(clients[i]));
+            }
+
+            for (int i = 0; i < Replays; i++)
+            {
+                Assert.Equal(ProtocolReason.SESSION_EXPIRED, await ResumeWithAsync(port, used[i].Token, used[i].Secret));
+            }
+
+            byte[] wrong = new byte[Bytes32.Size];
+            wrong[0] = 1;
+            for (int i = 0; i < Forgeries; i++)
+            {
+                ulong token = clients[Resumes + (i % (Clients - Resumes))].State.SessionToken;
+                Assert.Equal(ProtocolReason.SESSION_EXPIRED, await ResumeWithAsync(port, token, new Bytes32(wrong)));
+            }
+
+            JsonElement report = Report(service);
+            Assert.Equal((Resumes + Replays + Forgeries, Resumes, Replays + Forgeries), Consumes(report));
+            Assert.Equal(Resumes, StoreCount(report, "TotalConsumed"));
+        }
+        finally
+        {
+            foreach (TcpSession client in clients)
+            {
+                client?.Dispose();
+            }
+        }
+    }
+
+    private static async Task<ProtocolReason> ResumeAsync(TcpSession client)
+    {
+#pragma warning disable CS0612
+        return await client.ResumeSessionAsync().AsTask().WaitAsync(s_timeout);
+#pragma warning restore CS0612
+    }
+
+    private static async Task<ProtocolReason> ResumeWithAsync(ushort port, ulong token, Bytes32 secret)
+    {
+        using TcpSession client = new(CreateOptions(port));
+        await client.ConnectAsync().WaitAsync(s_timeout);
+        client.State.SessionToken = token;
+        client.State.Secret = secret;
+        return await ResumeAsync(client);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        Stopwatch waited = Stopwatch.StartNew();
+        while (!condition())
+        {
+            Assert.True(waited.Elapsed < s_timeout, "The server did not reach the expected state in time.");
+            await Task.Delay(20);
+        }
+    }
+
+    private static JsonElement Report(IReportable service)
+    {
+        using MemoryStream stream = new();
+        using (Utf8JsonWriter writer = new(stream))
+        {
+            service.WriteReportData(writer);
+        }
+
+        using JsonDocument document = JsonDocument.Parse(stream.ToArray());
+        return document.RootElement.Clone();
+    }
+
+    private static (long Attempted, long Succeeded, long Failed) Consumes(JsonElement report)
+        => (report.GetProperty("TotalConsumesAttempted").GetInt64(),
+            report.GetProperty("TotalConsumesSucceeded").GetInt64(),
+            report.GetProperty("TotalConsumesFailed").GetInt64());
+
+    private static long StoreCount(JsonElement report, string name) => report.GetProperty("Store").GetProperty(name).GetInt64();
 
     private static async Task HandshakeAndExchangeAsync(TcpSession client)
     {

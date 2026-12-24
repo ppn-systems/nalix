@@ -21,6 +21,25 @@ namespace Nalix.Runtime.Sessions;
 /// <summary>
 /// Coordinates session persistence by applying lifecycle policies and delegating to factory and storage.
 /// </summary>
+/// <remarks>
+/// <para>The numbers of the report:</para>
+/// <list type="bullet">
+/// <item><description><c>MinAttributesForPersistence</c>: the configured <see cref="SessionStoreOptions.MinAttributesForPersistence"/>.</description></item>
+/// <item><description><c>SessionTtl</c>: the configured <see cref="SessionStoreOptions.SessionTtl"/>.</description></item>
+/// <item><description><c>TotalStoresAttempted</c>: calls of <see cref="SaveSessionAsync"/>.</description></item>
+/// <item><description><c>TotalStoresSucceeded</c>: saves the store accepted.</description></item>
+/// <item><description><c>TotalStoresFailed</c>: saves the store failed.</description></item>
+/// <item><description><c>TotalStoresRejectedByPolicy</c>: saves not sent to the store: refused by the policy, or the connection was disposed or its session moved.</description></item>
+/// <item><description><c>TotalConsumesAttempted</c>: resume requests, plus calls of <see cref="ConsumeAsync"/> made by the application.</description></item>
+/// <item><description><c>TotalConsumesSucceeded</c>: resumes that restored the session, plus such calls that returned one.</description></item>
+/// <item><description><c>TotalConsumesFailed</c>: every other resume request, plus such calls that returned none or threw.</description></item>
+/// </list>
+/// <para>
+/// A resume request counts once, when it is decided, however often the store is read for it. Requests refused before
+/// that (no service, already established, malformed, wrong stage, datagram session) and the library's own removal of
+/// stored copies are not counted.
+/// </para>
+/// </remarks>
 public sealed class SessionService : ISessionService, IDisposable, IReportable
 {
     private readonly IWorkerHandle? _scavenger;
@@ -168,6 +187,41 @@ public sealed class SessionService : ISessionService, IDisposable, IReportable
                 _ = Interlocked.Increment(ref self._totalConsumesFailed);
                 throw;
             }
+        }
+    }
+
+    /// <summary>
+    /// Reads and removes a stored session for a resume request, without counting it: <see cref="CountResume"/> counts
+    /// the request once it is decided.
+    /// </summary>
+    internal ValueTask<SessionScope> ReadForResumeAsync(ulong sessionToken, Func<SessionEntry, bool> predicate)
+        => _store.ConsumeAsync(sessionToken, predicate);
+
+    /// <summary>Counts one decided resume request.</summary>
+    /// <param name="succeeded">Whether the session was restored on the new connection.</param>
+    internal void CountResume(bool succeeded)
+    {
+        _ = Interlocked.Increment(ref _totalConsumesAttempted);
+        _ = succeeded
+            ? Interlocked.Increment(ref _totalConsumesSucceeded)
+            : Interlocked.Increment(ref _totalConsumesFailed);
+    }
+
+    /// <summary>Removes a stored copy nobody may use any more, without counting it as a consume.</summary>
+    internal ValueTask DiscardAsync(ulong sessionToken)
+    {
+        if (_store is InMemorySessionStore memory)
+        {
+            memory.Discard(sessionToken);
+            return default;
+        }
+
+        return CONSUME_ASYNC(_store, sessionToken);
+
+        // Any other store offers only the consume.
+        static async ValueTask CONSUME_ASYNC(ISessionStore store, ulong token)
+        {
+            using SessionScope scope = await store.ConsumeAsync(token).ConfigureAwait(false);
         }
     }
 

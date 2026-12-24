@@ -40,7 +40,7 @@ namespace Nalix.Abstractions.Networking.Packets
     public sealed class PacketAttribute : Attribute { }
     public sealed class PacketHandlerAttribute : Attribute
     {
-        public PacketHandlerAttribute(string? name = null) { }
+        public PacketHandlerAttribute(string name = "None", bool isActive = true, string version = "1.0") { }
     }
     public enum PacketFlags : ushort { None = 0 }
     public enum PacketPriority : byte { Normal = 0 }

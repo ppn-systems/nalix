@@ -7,7 +7,6 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
-using Nalix.Framework.Injection;
 using Nalix.Hosting;
 using Nalix.Hosting.Protocols;
 using Nalix.Integration.Tests.TestSupport;
@@ -42,7 +41,7 @@ public sealed class NetworkApplicationEndToEndTests : IDisposable
         {
         }
 
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     [Fact]

@@ -420,6 +420,25 @@ internal sealed class RecurringJobScheduler(TaskManagerOptions options, TaskMetr
 
                     await this.BackoffAsync(s, ct).ConfigureAwait(false);
                 }
+                catch (Exception ex) when (!ExceptionClassifier.IsNonFatal(ex))
+                {
+                    // Recorded like any other failure, but never swallowed: it faults the loop's task and ends the job.
+                    _metrics.RecurringFailed();
+                    s.MarkFailure();
+                    try
+                    {
+                        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
+                        {
+                            DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"recurring-error name={s.Name}", ex));
+                        }
+                    }
+                    catch (Exception reportError) when (ExceptionClassifier.IsNonFatal(reportError))
+                    {
+                        // A throwing subscriber must not replace the fatal exception: the loop would catch it and go on.
+                    }
+
+                    throw;
+                }
                 finally
                 {
                     if (_options.IsEnableLatency && executionStartTicks != 0)

@@ -33,16 +33,28 @@ its oldest days and its metric list (`"truncated": true`).
 Unless disabled, `UseObservability` also records numeric metrics to disk so a dashboard can browse past days:
 
 - One append-only binary file per UTC day, `yyyyMMdd.nxh`, in `ObservabilityOptions.HistoryDirectory` (default
-  `observability-history` under the Nalix data directory). Each sample stores only the metrics whose value changed
-  since the previous sample in that file (`u16` id + `f32` value); metric names are written once per file. File size
-  therefore grows with the number of metrics that change between samples.
+  `observability-history` under the Nalix data directory). One sample is written per interval, also when nothing
+  changed. It stores the metrics whose value changed since the previous sample in that file (`u16` id + `f32` value;
+  `f64` for whole numbers of 16 777 216 or more that an `f32` cannot hold), and the first sample after the file is
+  opened, then at least every 64th, stores all of them; metric names are written once per file. File size therefore
+  grows mostly with the number of metrics that change between samples.
+- A metric that was not measured in a sample (its subsystem is gone or failed, the field is `null`, a rate cannot be
+  computed yet) is recorded as unknown, and a bucket without any known value is `null`. Fields whose name ends in
+  `Ticks` are points in time and are not recorded.
+- A figure (value, average or maximum) of 16 777 216 or more that fits in 15 characters is answered rounded to a
+  whole number, everything else with `f32` precision.
+- Day files written by older versions are read, and continued in the new format. A server of an older version reads
+  such a file only up to the first new record, and cuts it there when it writes to it.
 - The file keeps the last `HistoryRetentionDays` UTC days (today included, 7 by default); older files are deleted.
 - Sampling runs as a non-reentrant `TaskManager` recurring job (`HistoryInterval`, 10 s by default, never below 1 s):
   one `ObservationWriter` pass into a pooled buffer, one forward-only JSON walk (object fields only, per-item arrays
   skipped) and one file append.
 - Samples are not kept in memory. A query streams the day files once and folds samples into at most 2 000 buckets
   (average and maximum), so the query's memory use is bounded by the number of metrics times the bucket count.
-- Derived rates are recorded too: `Process.CpuPercent`, `Process.AllocationBytesPerSecond`, `Process.GcPerSecond`.
+- Derived rates are recorded too: `Process.CpuPercent`, `Process.AllocationBytesPerSecond`, `Process.GcPerSecond`,
+  `Buffers.RentsPerSecond`, `Buffers.BytesRentedPerSecond`, `Dispatch.ExecutionsPerSecond` and
+  `Dispatch.ErrorsPerSecond`. Their interval is measured with a monotonic clock, so a correction of the wall clock
+  does not distort them.
 
 Query it with a `RuntimeObservation` at stage `HISTORY_REQUEST` whose `ObservationData` is a UTF-8 JSON query; the
 reply is a `HISTORY_RESPONSE`. The JSON shapes are documented on `RuntimeObservationHistory`.

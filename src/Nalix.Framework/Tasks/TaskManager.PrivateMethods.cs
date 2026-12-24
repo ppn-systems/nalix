@@ -187,6 +187,8 @@ public partial class TaskManager
             this.RELEASE_GLOBAL_GATE();
             _ = _workers.TryRemove(worker.Id, out _);
             worker.MarkNeverStarted();
+            worker.Cts.Dispose();
+            this.TRY_DISPOSE_GROUP_GATE_IF_UNUSED(worker.Group);
             throw;
         }
 
@@ -318,6 +320,17 @@ public partial class TaskManager
 
         if (options.OSPriority is ThreadPriority osPriority)
         {
+            // Reported before the launch, here and below: a subscriber that throws then fails the start while the caller
+            // still owns the global permit, and the work never runs.
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Started))
+            {
+                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Started, new DiagnosticLog("FW.TaskManager", $"worker-start-dedicated id={id} name={name} group={group} os-priority={osPriority} tag={options.Tag ?? "-"}"));
+            }
+            else if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
+            {
+                _startLog.Record(group, options.Priority, options.Tag ?? "-");
+            }
+
             TaskCompletionSource tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             st.Task = tcs.Task;
 
@@ -371,22 +384,10 @@ public partial class TaskManager
                 Name = name
             };
             thread.Start();
-
-            bool isDebugEnabled = DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Started);
-            if (isDebugEnabled)
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Started, new DiagnosticLog("FW.TaskManager", $"worker-start-dedicated id={id} name={name} group={group} os-priority={osPriority} tag={options.Tag ?? "-"}"));
-            }
-            else if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Dispatcher))
-            {
-                _startLog.Record(group, options.Priority, options.Tag ?? "-");
-            }
         }
         else
         {
-            st.Task = this.EXECUTE_WORKER_ASYNC(st, gate, cts, leaveStartingThread: true);
-            bool isDebugEnabled = DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Started);
-            if (isDebugEnabled)
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Started))
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Started, new DiagnosticLog("FW.TaskManager", $"worker-start id={id} name={name} group={group} priority={options.Priority} tag={options.Tag ?? "-"}"));
             }
@@ -394,6 +395,8 @@ public partial class TaskManager
             {
                 _startLog.Record(group, options.Priority, options.Tag ?? "-");
             }
+
+            st.Task = this.EXECUTE_WORKER_ASYNC(st, gate, cts, leaveStartingThread: true);
         }
     }
 
@@ -551,64 +554,81 @@ public partial class TaskManager
                 st.MarkCancelledBeforeStart();
             }
 
+            // The slots and counters below are owed whatever the callback, or a subscriber to the events written here,
+            // throws: each step sits in the finally block of the one before it.
             try
-            {
-                if (failure is null)
-                {
-                    // A worker that never started (rejected, or cancelled before it ran) did not complete.
-                    if (!rejected && startedExecution)
-                    {
-                        options.OnCompleted?.Invoke(st);
-                    }
-                }
-                else
-                {
-                    options.OnFailed?.Invoke(st, failure);
-                }
-            }
-            catch (Exception cbex) when (ExceptionClassifier.IsNonFatal(cbex))
-            {
-                _metrics.WorkerFailed();
-
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-                {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"worker-callback-error id={id}", cbex));
-                }
-            }
-
-            if (gate is not null && acquired)
             {
                 try
                 {
-                    gate.Release();
+                    if (failure is null)
+                    {
+                        // A worker that never started (rejected, or cancelled before it ran) did not complete.
+                        if (!rejected && startedExecution)
+                        {
+                            options.OnCompleted?.Invoke(st);
+                        }
+                    }
+                    else
+                    {
+                        options.OnFailed?.Invoke(st, failure);
+                    }
                 }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                catch (Exception cbex) when (ExceptionClassifier.IsNonFatal(cbex))
                 {
                     _metrics.WorkerFailed();
 
                     if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
                     {
-                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"gate-release-error id={id}", ex));
+                        DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"worker-callback-error id={id}", cbex));
                     }
                 }
             }
-
-            if (startedExecution)
+            finally
             {
-                _metrics.WorkerStopped();
-
-                if (_options.IsEnableLatency && executionStartTicks != 0)
+                try
                 {
-                    long elapsedTicks = Stopwatch.GetTimestamp() - executionStartTicks;
-                    _metrics.RecordWorkerRun(elapsedTicks);
+                    if (gate is not null && acquired)
+                    {
+                        try
+                        {
+                            gate.Release();
+                        }
+                        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                        {
+                            _metrics.WorkerFailed();
+
+                            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
+                            {
+                                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"gate-release-error id={id}", ex));
+                            }
+                        }
+                    }
                 }
-            }
+                finally
+                {
+                    if (startedExecution)
+                    {
+                        _metrics.WorkerStopped();
 
-            this.RETAIN_OR_REMOVE(st);
+                        if (_options.IsEnableLatency && executionStartTicks != 0)
+                        {
+                            long elapsedTicks = Stopwatch.GetTimestamp() - executionStartTicks;
+                            _metrics.RecordWorkerRun(elapsedTicks);
+                        }
+                    }
 
-            if (!st.BypassesGlobalGate && !globalPermitReturned)
-            {
-                this.RELEASE_GLOBAL_GATE();
+                    try
+                    {
+                        this.RETAIN_OR_REMOVE(st);
+                    }
+                    finally
+                    {
+                        if (!st.BypassesGlobalGate && !globalPermitReturned)
+                        {
+                            this.RELEASE_GLOBAL_GATE();
+                        }
+                    }
+                }
             }
         }
     }

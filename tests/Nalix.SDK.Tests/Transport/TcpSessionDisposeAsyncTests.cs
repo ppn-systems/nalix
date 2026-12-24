@@ -13,6 +13,7 @@ using Nalix.Hosting;
 using Nalix.SDK.Options;
 using Nalix.SDK.Tests.TestSupport;
 using Nalix.SDK.Transport;
+using Nalix.Tests.Shared;
 using Xunit;
 
 namespace Nalix.SDK.Tests.Transport;
@@ -35,7 +36,7 @@ public sealed class TcpSessionDisposeAsyncTests : IDisposable
         TestEnvironment.SetupCertificate();
     }
 
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 
     [Fact]
     public async Task DisposeAsync_WhenConnected_ReturnsAfterTheReceiveLoopHasStopped()

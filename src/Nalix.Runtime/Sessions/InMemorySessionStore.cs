@@ -20,6 +20,22 @@ namespace Nalix.Runtime.Sessions;
 /// An in-memory implementation of <see cref="ISessionStore"/> backed by a <see cref="ConcurrentDictionary{TKey,TValue}"/>.
 /// Suitable for single-node deployments. For distributed scenarios, replace with a Redis-backed store.
 /// </summary>
+/// <remarks>
+/// <para>The numbers of the report:</para>
+/// <list type="bullet">
+/// <item><description><c>ActiveSessions</c>: sessions held now, including expired ones not yet removed.</description></item>
+/// <item><description><c>TotalStored</c>: sessions put into the store, each replacement included.</description></item>
+/// <item><description><c>TotalConsumed</c>: sessions handed out by <see cref="ConsumeAsync"/>.</description></item>
+/// <item><description><c>TotalExpired</c>: sessions removed after their time had passed.</description></item>
+/// <item><description><c>TotalEvicted</c>: sessions pushed out by <see cref="MaxSessions"/> before they expired.</description></item>
+/// <item><description><c>TotalReplaced</c>: sessions overwritten by a newer save of the same token.</description></item>
+/// <item><description><c>TotalDiscarded</c>: sessions removed by the library's own clean-up.</description></item>
+/// </list>
+/// <para>
+/// At rest, <c>TotalStored</c> is the sum of <c>ActiveSessions</c>, <c>TotalConsumed</c>, <c>TotalExpired</c>,
+/// <c>TotalEvicted</c>, <c>TotalReplaced</c> and <c>TotalDiscarded</c>.
+/// </para>
+/// </remarks>
 [Worker(
     $"{TaskNaming.Tags.Service}.{TaskNaming.Tags.Cleanup}.sessions",
     TaskNaming.Tags.Cleanup,
@@ -59,6 +75,9 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
     private long _totalStored;
     private long _totalConsumed;
     private long _totalExpired;
+    private long _totalEvicted;
+    private long _totalReplaced;
+    private long _totalDiscarded;
 
     /// <summary>
     /// Gets or sets the maximum number of active sessions retained in memory before capacity eviction occurs.
@@ -184,6 +203,7 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
                 if (_store.TryUpdate(token, entry, current))
                 {
                     _ = Interlocked.Increment(ref _totalStored);
+                    _ = Interlocked.Increment(ref _totalReplaced);
                     this.IndexExpiry(token, entry.Snapshot.ExpiresAtUnixMilliseconds);
                     current.Return();
                     return ValueTask.CompletedTask;
@@ -258,7 +278,7 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
                         ReferenceEquals(live, oldest.Value) &&
                         ((ICollection<KeyValuePair<ulong, SessionEntry>>)_store).Remove(new KeyValuePair<ulong, SessionEntry>(oldest.Key, live)))
                     {
-                        _ = Interlocked.Increment(ref _totalExpired);
+                        this.CountPushedOut(live);
                         live.Return();
                     }
                 }
@@ -287,11 +307,50 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
                     ReferenceEquals(live, evictEntry) &&
                     ((ICollection<KeyValuePair<ulong, SessionEntry>>)_store).Remove(new KeyValuePair<ulong, SessionEntry>(evictToken, live)))
                 {
-                    _ = Interlocked.Increment(ref _totalExpired);
+                    this.CountPushedOut(live);
                     live.Return();
                     removed++;
                 }
             }
+        }
+    }
+
+    // An entry chosen for capacity may have run out of time since the pass that removes expired ones.
+    private void CountPushedOut(SessionEntry entry)
+    {
+        if (entry.Snapshot.ExpiresAtUnixMilliseconds <= Clock.UnixMillisecondsNow())
+        {
+            _ = Interlocked.Increment(ref _totalExpired);
+        }
+        else
+        {
+            _ = Interlocked.Increment(ref _totalEvicted);
+        }
+    }
+
+    /// <summary>
+    /// Removes the session of a token for the library's own clean-up, so that it is not counted as consumed.
+    /// </summary>
+    internal void Discard(ulong sessionToken)
+    {
+        lock (_tokenLocks[sessionToken & 63])
+        {
+            if (!_store.TryGetValue(sessionToken, out SessionEntry? entry) ||
+                !((ICollection<KeyValuePair<ulong, SessionEntry>>)_store).Remove(new KeyValuePair<ulong, SessionEntry>(sessionToken, entry)))
+            {
+                return;
+            }
+
+            if (entry.Snapshot.ExpiresAtUnixMilliseconds <= Clock.UnixMillisecondsNow())
+            {
+                _ = Interlocked.Increment(ref _totalExpired);
+            }
+            else
+            {
+                _ = Interlocked.Increment(ref _totalDiscarded);
+            }
+
+            entry.Return();
         }
     }
 
@@ -347,6 +406,9 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
         _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Total Stored    : {Volatile.Read(ref _totalStored)}");
         _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Total Consumed  : {Volatile.Read(ref _totalConsumed)}");
         _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Total Expired   : {Volatile.Read(ref _totalExpired)}");
+        _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Total Evicted   : {Volatile.Read(ref _totalEvicted)}");
+        _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Total Replaced  : {Volatile.Read(ref _totalReplaced)}");
+        _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Total Discarded : {Volatile.Read(ref _totalDiscarded)}");
         return sb.ToString();
     }
 
@@ -362,6 +424,9 @@ public sealed class InMemorySessionStore : ISessionStore, IWorker, IReportable
         writer.WriteNumber("TotalStored", Volatile.Read(ref _totalStored));
         writer.WriteNumber("TotalConsumed", Volatile.Read(ref _totalConsumed));
         writer.WriteNumber("TotalExpired", Volatile.Read(ref _totalExpired));
+        writer.WriteNumber("TotalEvicted", Volatile.Read(ref _totalEvicted));
+        writer.WriteNumber("TotalReplaced", Volatile.Read(ref _totalReplaced));
+        writer.WriteNumber("TotalDiscarded", Volatile.Read(ref _totalDiscarded));
         writer.WriteEndObject();
     }
 #endif

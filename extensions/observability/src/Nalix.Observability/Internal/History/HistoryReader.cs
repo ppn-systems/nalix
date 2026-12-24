@@ -2,8 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers;
-using System.Buffers.Binary;
-using System.Text;
 
 namespace Nalix.Observability.Internal.History;
 
@@ -22,7 +20,8 @@ internal sealed class HistoryReader : IDisposable
     private byte[] _buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
     private int _start;
     private int _end;
-    private int _pairsOffset;
+    private int _record;
+    private int _recordLength;
     private bool _eof;
 
     public HistoryReader(string path)
@@ -38,27 +37,14 @@ internal sealed class HistoryReader : IDisposable
     /// <summary>Gets the byte offset just past the last complete record read, where a torn tail would begin.</summary>
     public long Position => _stream.Position - (_end - _start);
 
-    /// <summary>Gets the kind of the current record.</summary>
+    /// <summary>Gets the tag of the current record.</summary>
     public byte Kind { get; private set; }
 
-    /// <summary>Gets the id of the current column record.</summary>
-    public ushort ColumnId { get; private set; }
+    /// <summary>Gets the current column record, valid until <see cref="Next"/>.</summary>
+    public ColumnRecord Column => new(_buffer.AsSpan(_record, _recordLength));
 
-    /// <summary>Gets the name of the current column record.</summary>
-    public string ColumnName { get; private set; } = string.Empty;
-
-    /// <summary>Gets the time of the current sample record, Unix milliseconds.</summary>
-    public long SampleTime { get; private set; }
-
-    /// <summary>Gets the number of (id, value) pairs in the current sample record.</summary>
-    public int PairCount { get; private set; }
-
-    /// <summary>Reads pair <paramref name="index"/> of the current sample record.</summary>
-    public (ushort Id, float Value) GetPair(int index)
-    {
-        ReadOnlySpan<byte> span = _buffer.AsSpan(_pairsOffset + (index * HistoryFormat.PairSize), HistoryFormat.PairSize);
-        return (BinaryPrimitives.ReadUInt16LittleEndian(span), BinaryPrimitives.ReadSingleLittleEndian(span[2..]));
-    }
+    /// <summary>Gets the current sample record, valid until <see cref="Next"/>.</summary>
+    public SampleRecord Sample => new(_buffer.AsSpan(_record, _recordLength));
 
     /// <summary>Advances to the next complete record.</summary>
     /// <returns><see langword="false"/> at the end of the file, at a torn tail, or on an unknown record.</returns>
@@ -70,53 +56,29 @@ internal sealed class HistoryReader : IDisposable
         }
 
         byte kind = _buffer[_start];
-        switch (kind)
+        int header = kind switch
         {
-            case HistoryFormat.ColumnRecord:
-            {
-                if (!ENSURE(4))
-                {
-                    return false;
-                }
+            HistoryFormat.ColumnTag => ColumnRecord.HeaderSize,
+            HistoryFormat.OldSampleTag or HistoryFormat.SampleTag => SampleRecord.HeaderSizeOf(kind),
+            _ => 0,
+        };
 
-                int length = _buffer[_start + 3];
-                if (!ENSURE(4 + length))
-                {
-                    return false;
-                }
-
-                ColumnId = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan(_start + 1));
-                ColumnName = Encoding.UTF8.GetString(_buffer, _start + 4, length);
-                _start += 4 + length;
-                break;
-            }
-
-            case HistoryFormat.SampleRecord:
-            {
-                if (!ENSURE(HistoryFormat.SampleHeaderSize))
-                {
-                    return false;
-                }
-
-                int count = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan(_start + 9));
-                int size = HistoryFormat.SampleHeaderSize + (count * HistoryFormat.PairSize);
-                if (!ENSURE(size))
-                {
-                    return false;
-                }
-
-                SampleTime = BinaryPrimitives.ReadInt64LittleEndian(_buffer.AsSpan(_start + 1));
-                PairCount = count;
-                _pairsOffset = _start + HistoryFormat.SampleHeaderSize;
-                _start += size;
-                break;
-            }
-
-            default:
-                return false;
+        if (header == 0 || !ENSURE(header))
+        {
+            return false;
         }
 
-        Kind = kind;
+        ReadOnlySpan<byte> head = _buffer.AsSpan(_start, header);
+        int length = kind == HistoryFormat.ColumnTag ? ColumnRecord.LengthOf(head) : SampleRecord.LengthOf(head);
+        if (!ENSURE(length))
+        {
+            return false;
+        }
+
+        this.Kind = kind;
+        _record = _start;
+        _recordLength = length;
+        _start += length;
         return true;
     }
 

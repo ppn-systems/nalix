@@ -9,6 +9,7 @@ using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Environment.Memory;
 using Nalix.Network.Connections;
+using Nalix.Network.Internal.Metrics;
 using Nalix.Network.Internal.Transport;
 using AsyncCallback = Nalix.Network.Internal.Transport.AsyncCallback;
 
@@ -28,6 +29,10 @@ internal static class ConnectionEventDispatch
     /// Raises <see cref="IConnection.MessageProcessing"/> and returns <paramref name="args"/>. A <see langword="null"/>
     /// <paramref name="backing"/> (closed connection) raises nothing.
     /// </summary>
+    /// <remarks>
+    /// Every transport hands a complete message to the frame processor through here, so this is where the protocol's
+    /// received messages, and the exceptions that leave the processor, are counted.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void RaiseMessageProcessing(ConnectionBacking? backing, object? sender, IConnectionEventArgs? args)
     {
@@ -38,7 +43,22 @@ internal static class ConnectionEventDispatch
 
         try
         {
-            backing?.MessageProcessing?.Invoke(sender, args);
+            if (backing?.MessageProcessing is { } processing)
+            {
+                // Read before the handler runs: it may close the connection, and the backing then serves another one.
+                ProtocolStatistics? statistics = backing.Statistics;
+                statistics?.CountReceived();
+
+                try
+                {
+                    processing(sender, args);
+                }
+                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                {
+                    statistics?.CountError();
+                    throw;
+                }
+            }
         }
         finally
         {
