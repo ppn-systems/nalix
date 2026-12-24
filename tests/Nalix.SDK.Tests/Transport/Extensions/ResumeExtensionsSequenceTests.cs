@@ -13,13 +13,13 @@ using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.ProtocolFrames;
-using Nalix.Framework.Injection;
 using Nalix.Hosting;
 using Nalix.Runtime.Sessions;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Extensions;
 using Nalix.SDK.Tests.TestSupport;
+using Nalix.Tests.Shared;
 using Xunit;
 
 namespace Nalix.SDK.Tests.Transport.Extensions;
@@ -109,7 +109,7 @@ public sealed class ResumeExtensionsSequenceTests : IDisposable
     public void Dispose()
     {
         _diagnostics.Dispose();
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     private static async Task AssertPingAsync(TcpSession session, ushort sequenceId)

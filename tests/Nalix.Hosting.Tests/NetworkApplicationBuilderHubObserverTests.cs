@@ -8,6 +8,7 @@ using Nalix.Runtime.Groups;
 using Nalix.Runtime.Sessions;
 using Nalix.Hosting.Tests.TestSupport;
 using NSubstitute;
+using Nalix.Tests.Shared;
 using Xunit;
 
 namespace Nalix.Hosting.Tests;
@@ -31,10 +32,10 @@ public sealed class NetworkApplicationBuilderHubObserverTests : IDisposable
         }
 
         // Start from a clean singleton state so the builder sees no pre-registered hub.
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
-    public void Dispose() => InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 
     // Control: with a hub supplied up front, the observer is wired at builder time and is present.
     [Fact]

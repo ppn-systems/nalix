@@ -13,6 +13,7 @@ using Nalix.Environment.Time;
 using Nalix.SDK.Options;
 using Nalix.SDK.Tests.TestSupport;
 using Nalix.SDK.Transport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.SDK.Tests.Transport.Internal;
 
@@ -51,7 +52,7 @@ public sealed class ReconnectSupervisorReadyRaceTests : IDisposable
             "Ready was published for a session that had already dropped: the drop between the flag check and the publish was lost.");
     }
 
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 
     /// <summary>
     /// Answers session resume with a valid success response, then injects one drop at the first

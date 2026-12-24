@@ -16,7 +16,6 @@ using Nalix.Codec.Transforms;
 using Nalix.Environment.Hashing;
 using Nalix.Environment.Memory;
 using Nalix.Environment.Sequencing;
-using Nalix.Framework.Injection;
 using Nalix.Hosting;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
@@ -25,6 +24,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 using Nalix.SDK.Tests.TestSupport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.SDK.Tests.Transport.Extensions;
 
@@ -121,6 +121,6 @@ public sealed class HandshakeExtensionsTofuTests : IDisposable
     public void Dispose()
     {
         _diagnostics.Dispose();
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 }

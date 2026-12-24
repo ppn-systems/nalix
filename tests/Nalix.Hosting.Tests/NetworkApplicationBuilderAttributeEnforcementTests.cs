@@ -6,6 +6,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Security;
 using Nalix.Abstractions.Injection;
 using Nalix.Hosting.Tests.TestSupport;
+using Nalix.Tests.Shared;
 using Xunit;
 
 namespace Nalix.Hosting.Tests;
@@ -34,7 +35,7 @@ public sealed class NetworkApplicationBuilderAttributeEnforcementTests : IDispos
         }
     }
 
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 
     [PacketHandler("AuditOpenPositive")]
     [Injectable]

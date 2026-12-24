@@ -11,7 +11,6 @@ using System.Threading.Tasks;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Codec.DataFrames;
 using Nalix.Environment.Configuration;
-using Nalix.Framework.Injection;
 using Nalix.Hosting;
 using Nalix.Hosting.Protocols;
 using Nalix.Integration.Tests.TestSupport;
@@ -55,7 +54,7 @@ public sealed class SessionResumeReconnectEndToEndTests : IDisposable
     {
         _configSnapshot.Dispose();
         File.Delete(_certificatePath);
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     [Fact]
