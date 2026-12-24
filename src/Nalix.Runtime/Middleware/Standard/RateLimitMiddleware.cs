@@ -124,17 +124,7 @@ public class RateLimitMiddleware : IPacketMiddleware<IPacket>
         }
 
         // Hot path: allowed — forward directly without async state machine.
-        ValueTask pending = next(context.CancellationToken);
-        if (pending.IsCompletedSuccessfully)
-        {
-#pragma warning disable CA1849 // Completed-success fast path.
-            pending.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-            return default;
-        }
-        return AWAIT_NEXT_ASYNC(pending);
-
-        static async ValueTask AWAIT_NEXT_ASYNC(ValueTask operation) => await operation.ConfigureAwait(false);
+        return next(context.CancellationToken);
 
         static async ValueTask SEND_RATELIMITED_ASYNC(IPacketContext<IPacket> ctx, TokenBucketLimiter.RateLimitDecision dec)
         {

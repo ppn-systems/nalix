@@ -11,11 +11,11 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Environment.Configuration;
+using Nalix.Environment.Diagnostics;
 using Nalix.Environment.Time;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Network.Internal.Pooling;
 using Nalix.Network.Options;
-using Nalix.Shared;
 
 namespace Nalix.Network.Internal.Transport;
 
@@ -91,7 +91,7 @@ internal static class AsyncCallback
     /// </summary>
     private static int s_pendingProcess;
     private static int s_pendingPost;
-    private static readonly StripedCounter s_totalInvoked = new();
+    private static readonly ShardedCounter s_totalInvoked = new();
     private static long s_droppedCallbacks;
 
     // Metrics

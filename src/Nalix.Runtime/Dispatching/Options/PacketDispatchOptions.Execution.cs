@@ -53,15 +53,7 @@ public sealed partial class PacketDispatchOptions<TPacket>
         // terminal handler directly, but still records the dispatch metrics (Metrics.TotalExecutions,
         // AverageExecutionTime), which would otherwise stay at zero for applications without middleware.
         // Terminal handler is invoked directly — no per-packet delegate/closure allocated.
-        ValueTask pending = _pipeline.ExecuteAsync(context, this, descriptor, context.CancellationToken);
-        if (pending.IsCompletedSuccessfully)
-        {
-#pragma warning disable CA1849 // Completed-success fast path.
-            pending.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-            return default;
-        }
-        return AwaitPipelineCompletionAsync(pending);
+        return _pipeline.ExecuteAsync(context, this, descriptor, context.CancellationToken);
     }
 
     /// <summary>
@@ -412,8 +404,6 @@ public sealed partial class PacketDispatchOptions<TPacket>
                 SequenceId: context.Packet.Header.SequenceId,
                 Arg0: descriptor.OpCode)).ConfigureAwait(false);
     }
-
-    private static async ValueTask AwaitPipelineCompletionAsync(ValueTask pending) => await pending.ConfigureAwait(false);
 
     private static async ValueTask<object?> AwaitHandlerResultAsync(
         PacketContext<TPacket> context, ValueTask<object?> pending, CancellationToken token)
