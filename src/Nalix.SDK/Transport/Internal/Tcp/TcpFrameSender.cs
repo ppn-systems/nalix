@@ -28,6 +28,7 @@ internal sealed class TcpFrameSender : IDisposable
 #pragma warning disable CA2213 // _sendLock never allocates an OS WaitHandle and must stay undisposed so in-flight WaitAsync waiters can drain on teardown.
     private readonly SemaphoreSlim _sendLock;
 #pragma warning restore CA2213
+    private readonly TcpOutput _output;
     private readonly SequenceCounter _sequence;
     internal SequenceCounter Sequence => _sequence;
     private readonly Action<Exception, Socket?> _onError;
@@ -51,6 +52,7 @@ internal sealed class TcpFrameSender : IDisposable
         _fragmentOptions = ConfigurationManager.Instance.Get<FragmentOptions>();
         _getSocket = getSocket ?? throw new ArgumentNullException(nameof(getSocket));
         _onError = onError ?? throw new ArgumentNullException(nameof(onError));
+        _output = new TcpOutput(_onError);
     }
 
     #region Public Send APIs
@@ -74,6 +76,12 @@ internal sealed class TcpFrameSender : IDisposable
     /// </summary>
     internal Task<bool> SendThenAsync(IBufferLease lease, bool encrypt, Action afterWrite, CancellationToken ct)
         => this.SEND_CORE(lease, encrypt, sync: false, ct, afterWrite);
+
+    /// <inheritdoc cref="TcpOutput.DrainAsync"/>
+    internal Task DrainAsync(Socket socket) => _output.DrainAsync(socket);
+
+    /// <inheritdoc cref="TcpOutput.HeldBytes"/>
+    internal int HeldBytes => _output.HeldBytes;
 
     #endregion
 
@@ -105,6 +113,9 @@ internal sealed class TcpFrameSender : IDisposable
         bool lockTaken = false;
         bool writeStarted = false;
         bool tooLarge = false;
+        bool isWriter = false;
+        bool written = false;
+        byte[]? rented = null;
         try
         {
             // The send lock covers encryption as well as the write: frames reach the wire in the order of their
@@ -163,19 +174,61 @@ internal sealed class TcpFrameSender : IDisposable
                 return false;
             }
 
-            writeStarted = true;
-            bool sent = current.Length >= _fragmentOptions.MaxChunkSize
-                ? await this.SEND_FRAGMENTED_ASYNC(current.Memory, sync, ct).ConfigureAwait(false)
-                : await this.SEND_SINGLE_FRAME_ASYNC(current, sync, ct).ConfigureAwait(false);
-
-            if (sent)
+            if (afterWrite is not null || current.Length >= _fragmentOptions.MaxChunkSize || HeaderSize + current.Length > TcpOutput.MaxFrameLength)
             {
-                afterWrite?.Invoke();
+                // Written from this sender's own buffer, with the send lock held and nothing left in the output.
+                while (_output.WhenIdle() is { } busy)
+                {
+                    await WAIT(busy, sync, ct).ConfigureAwait(false);
+                }
+
+                writeStarted = true;
+                bool sent = current.Length >= _fragmentOptions.MaxChunkSize
+                    ? await this.SEND_FRAGMENTED_ASYNC(current.Memory, sync, ct).ConfigureAwait(false)
+                    : await this.SEND_SINGLE_FRAME_ASYNC(current, sync, ct).ConfigureAwait(false);
+
+                if (sent)
+                {
+                    afterWrite?.Invoke();
+                }
+
+                return sent;
             }
 
-            return sent;
+            ArraySegment<byte> frame = PREPEND_LENGTH(current, out rented);
+            while (true)
+            {
+                if (Volatile.Read(ref _disposed) != 0 || !IsConnected(originatingSocket))
+                {
+                    return false;
+                }
+
+                TcpOutput.Admission admission = _output.Offer(originatingSocket, frame, out Task? change);
+                if (admission == TcpOutput.Admission.Accepted)
+                {
+                    return true;
+                }
+
+                if (admission == TcpOutput.Admission.Write)
+                {
+                    break;
+                }
+
+                await WAIT(change!, sync, ct).ConfigureAwait(false);
+            }
+
+            // Nobody else writes: let the next sender in, which leaves its frame in the output, and write this one.
+            isWriter = true;
+            writeStarted = true;
+            lockTaken = false;
+            _ = _sendLock.Release();
+
+            written = sync
+                ? SEND_LOOP(originatingSocket, frame)
+                : await SEND_LOOP_ASYNC(originatingSocket, frame, ct).ConfigureAwait(false);
+            return written;
         }
-        catch (OperationCanceledException) when (!lockTaken || !writeStarted)
+        catch (OperationCanceledException) when (!writeStarted)
         {
             return false;
         }
@@ -195,6 +248,24 @@ internal sealed class TcpFrameSender : IDisposable
                 _ = _sendLock.Release();
             }
 
+            // After the catch above has reported a failed write: the session has then given the socket up.
+            if (isWriter)
+            {
+                if (written)
+                {
+                    _output.Release();
+                }
+                else
+                {
+                    _output.Abort();
+                }
+            }
+
+            if (rented is not null)
+            {
+                BufferLease.ByteArrayPool.Return(rented);
+            }
+
             if (!ReferenceEquals(current, lease))
             {
                 current.Dispose();
@@ -204,8 +275,22 @@ internal sealed class TcpFrameSender : IDisposable
         }
     }
 
-    // The sender owns the lease it was given and any it got from the pipeline, so it may write into their headroom.
-    private async Task<bool> SEND_SINGLE_FRAME_ASYNC([Borrowed] IBufferLease payload, bool sync, CancellationToken ct)
+    private static Task WAIT(Task change, bool sync, CancellationToken ct)
+    {
+        if (!sync)
+        {
+            return change.WaitAsync(ct);
+        }
+
+#pragma warning disable CA1849 // The synchronous Send() API takes this path; it must not await.
+        change.Wait(ct);
+#pragma warning restore CA1849
+        return Task.CompletedTask;
+    }
+
+    // Puts the length in front of the payload, in its headroom when it has some. The sender owns the lease it was given
+    // and any it got from the pipeline, so it may write into their headroom.
+    private static ArraySegment<byte> PREPEND_LENGTH([Borrowed] IBufferLease payload, out byte[]? rented)
     {
         int totalLen = HeaderSize + payload.Length;
         if (totalLen > MaxTcpFrameLength)
@@ -213,18 +298,23 @@ internal sealed class TcpFrameSender : IDisposable
             throw new ArgumentOutOfRangeException(nameof(payload), $"Frame too large: {totalLen}");
         }
 
-        byte[]? rented = null;
+        rented = null;
+        if (payload is not BufferLease lease || !lease.TryGetSegmentWithHeader(HeaderSize, out ArraySegment<byte> frame))
+        {
+            rented = BufferLease.ByteArrayPool.Rent(totalLen);
+            payload.Span.CopyTo(rented.AsSpan(HeaderSize));
+            frame = new ArraySegment<byte>(rented, 0, totalLen);
+        }
+
+        BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)totalLen);
+        return frame;
+    }
+
+    private async Task<bool> SEND_SINGLE_FRAME_ASYNC([Borrowed] IBufferLease payload, bool sync, CancellationToken ct)
+    {
+        ArraySegment<byte> frame = PREPEND_LENGTH(payload, out byte[]? rented);
         try
         {
-            if (payload is not BufferLease lease || !lease.TryGetSegmentWithHeader(HeaderSize, out ArraySegment<byte> frame))
-            {
-                rented = BufferLease.ByteArrayPool.Rent(totalLen);
-                payload.Span.CopyTo(rented.AsSpan(HeaderSize));
-                frame = new ArraySegment<byte>(rented, 0, totalLen);
-            }
-
-            BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)totalLen);
-
             return sync
                 ? this.SEND_RAW(frame)
                 : await this.SEND_RAW_ASYNC(frame, ct).ConfigureAwait(false);
@@ -283,7 +373,7 @@ internal sealed class TcpFrameSender : IDisposable
 
     #region Low-level Send
 
-    // The caller (SEND_CORE) holds the send lock.
+    // The caller (SEND_CORE) holds the send lock and the output is idle.
     private bool SEND_RAW(ReadOnlyMemory<byte> frame)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -291,7 +381,7 @@ internal sealed class TcpFrameSender : IDisposable
         return IsConnected(socket) && SEND_LOOP(socket, frame.Span);
     }
 
-    // The caller (SEND_CORE) holds the send lock.
+    // The caller (SEND_CORE) holds the send lock and the output is idle.
     private Task<bool> SEND_RAW_ASYNC(ReadOnlyMemory<byte> frame, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -320,7 +410,7 @@ internal sealed class TcpFrameSender : IDisposable
         return true;
     }
 
-    private static async Task<bool> SEND_LOOP_ASYNC(Socket socket, ReadOnlyMemory<byte> frame, CancellationToken ct)
+    internal static async Task<bool> SEND_LOOP_ASYNC(Socket socket, ReadOnlyMemory<byte> frame, CancellationToken ct)
     {
         while (!frame.IsEmpty)
         {

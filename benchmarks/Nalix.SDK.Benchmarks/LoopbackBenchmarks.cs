@@ -1,9 +1,11 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Networking.Packets;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
@@ -12,6 +14,11 @@ using Nalix.SDK.Transport.Extensions;
 namespace Nalix.SDK.Benchmarks;
 
 /// <summary>One real <see cref="TcpSession"/> over loopback. Time is wall time per request or per frame.</summary>
+/// <remarks>
+/// The request and send rows add, after ns and bytes: processor time per request of this process (µs), socket writes
+/// per frame and replies per socket read (both need <c>SocketCalls.c</c>), and the share of sends that found the send
+/// lock held.
+/// </remarks>
 internal static class LoopbackBenchmarks
 {
     private const int MeasureMs = 1500;
@@ -31,10 +38,99 @@ internal static class LoopbackBenchmarks
             }
 
             using TcpSession session = await server.ConnectAsync().ConfigureAwait(false);
-            _ = await RunAsync(session, inFlight, tryRequest, 500).ConfigureAwait(false);
-            (long count, double seconds, long bytes) = await RunAsync(session, inFlight, tryRequest, MeasureMs).ConfigureAwait(false);
-            Measure.Print(name, inFlight, seconds * 1e9 / count, (double)bytes / count);
+            _ = await RunAsync(session, inFlight, tryRequest, 500, null).ConfigureAwait(false);
+
+            long writes = Counters.SocketWrites;
+            long reads = Counters.SocketReads;
+            TimeSpan processor = Counters.ProcessorTime;
+            (long count, double seconds, long bytes) = await RunAsync(session, inFlight, tryRequest, MeasureMs, null).ConfigureAwait(false);
+            processor = Counters.ProcessorTime - processor;
+            writes = Counters.SocketWrites - writes;
+            reads = Counters.SocketReads - reads;
+
+            // A run of its own: looking at the lock before every request would be part of the time measured above.
+            Probe probe = new(Counters.SendLock(session));
+            (long probed, _, _) = await RunAsync(session, inFlight, tryRequest, 500, probe).ConfigureAwait(false);
+
+            Measure.Print(name, inFlight, seconds * 1e9 / count, (double)bytes / count,
+                Counters.Format(processor.TotalMicroseconds / count, writes, reads, count, count, (double)probe.Held / probed));
         }
+    }
+
+    /// <summary>Sends that nothing answers. The request behind the last one ends the run when all of them are with the peer.</summary>
+    internal static async Task SendsAsync()
+    {
+        using Server server = Server.Start();
+
+        foreach (int size in new[] { 64, 8192 })
+        {
+            foreach (int senders in new[] { 1, 4, 64 })
+            {
+                string name = string.Create(CultureInfo.InvariantCulture, $"send size={size} senders={senders}");
+                if (Measure.Skips(name))
+                {
+                    continue;
+                }
+
+                using TcpSession session = await server.ConnectAsync().ConfigureAwait(false);
+                _ = await SendAsync(session, size, senders, 500, null).ConfigureAwait(false);
+
+                long writes = Counters.SocketWrites;
+                TimeSpan processor = Counters.ProcessorTime;
+                (long count, double seconds, long bytes) = await SendAsync(session, size, senders, MeasureMs, null).ConfigureAwait(false);
+                processor = Counters.ProcessorTime - processor;
+                writes = Counters.SocketWrites - writes;
+
+                Probe probe = new(Counters.SendLock(session));
+                (long probed, _, _) = await SendAsync(session, size, senders, 500, probe).ConfigureAwait(false);
+
+                Measure.Print(name, senders, seconds * 1e9 / count, (double)bytes / count,
+                    Counters.Format(processor.TotalMicroseconds / count, writes, 0, count, 0, (double)probe.Held / probed));
+            }
+        }
+    }
+
+    private static async Task<(long Count, double Seconds, long Bytes)> SendAsync(TcpSession session, int size, int senders, int milliseconds, Probe? probe)
+    {
+        // Bytes that do not compress, behind an empty header: the session compresses by default.
+        byte[] payload = new byte[size];
+        new Random(size).NextBytes(payload.AsSpan(PacketConstants.HeaderSize));
+        BinaryPrimitives.WriteUInt16LittleEndian(payload, LoopbackServer.SinkOpCode);
+
+        long total = 0;
+        long allocated = GC.GetTotalAllocatedBytes(precise: true);
+        long started = Stopwatch.GetTimestamp();
+        long end = started + (Stopwatch.Frequency * milliseconds / 1000);
+
+        async Task WorkAsync()
+        {
+            long count = 0;
+            do
+            {
+                probe?.Look();
+                await session.SendAsync(payload, encrypt: false).ConfigureAwait(false);
+                count++;
+            }
+            while (Stopwatch.GetTimestamp() < end);
+
+            _ = Interlocked.Add(ref total, count);
+        }
+
+        Task[] workers = new Task[senders];
+        for (int i = 0; i < senders; i++)
+        {
+            workers[i] = Task.Run(WorkAsync);
+        }
+
+        await Task.WhenAll(workers).ConfigureAwait(false);
+
+        using (Control last = new())
+        {
+            last.Initialize(Nalix.Abstractions.Networking.Protocols.ControlType.PING);
+            using Control done = await session.RequestAsync<Control>(last, RequestOptions.Default.WithTimeout(30_000)).ConfigureAwait(false);
+        }
+
+        return (total, Stopwatch.GetElapsedTime(started).TotalSeconds, GC.GetTotalAllocatedBytes(precise: true) - allocated);
     }
 
     /// <summary>A session that only receives: one request releases a flood of frames that nothing asked for.</summary>
@@ -59,7 +155,7 @@ internal static class LoopbackBenchmarks
 
             for (int round = -2; round < Rounds; round++)
             {
-                go.Initialize(Nalix.Abstractions.Networking.Protocols.ControlType.PING);
+                go.Initialize(LoopbackServer.FloodType);
                 Nalix.Abstractions.Primitives.PacketHeader header = go.Header;
                 header.SequenceId = LoopbackServer.FloodSequence;
                 go.Header = header;
@@ -87,7 +183,7 @@ internal static class LoopbackBenchmarks
         }
     }
 
-    private static async Task<(long Count, double Seconds, long Bytes)> RunAsync(TcpSession session, int inFlight, bool tryRequest, int milliseconds)
+    private static async Task<(long Count, double Seconds, long Bytes)> RunAsync(TcpSession session, int inFlight, bool tryRequest, int milliseconds, Probe? probe)
     {
         RequestOptions options = RequestOptions.Default.WithTimeout(30_000);
         long total = 0;
@@ -102,6 +198,7 @@ internal static class LoopbackBenchmarks
             long count = 0;
             do
             {
+                probe?.Look();
                 using Control reply = tryRequest
                     ? (await session.TryRequestAsync<Control>(request, options).ConfigureAwait(false)).Value!
                     : await session.RequestAsync<Control>(request, options).ConfigureAwait(false);
@@ -120,6 +217,21 @@ internal static class LoopbackBenchmarks
 
         await Task.WhenAll(workers).ConfigureAwait(false);
         return (total, Stopwatch.GetElapsedTime(started).TotalSeconds, GC.GetTotalAllocatedBytes(precise: true) - allocated);
+    }
+
+    private sealed class Probe(SemaphoreSlim sendLock)
+    {
+        private long _held;
+
+        internal long Held => Interlocked.Read(ref _held);
+
+        internal void Look()
+        {
+            if (sendLock.CurrentCount == 0)
+            {
+                _ = Interlocked.Increment(ref _held);
+            }
+        }
     }
 
     private sealed class Server(Process process, ushort port) : IDisposable

@@ -348,6 +348,7 @@ public class TcpSession : TransportSession
         await _connectionLock.WaitAsync().ConfigureAwait(false);
         try
         {
+            await this.DrainOutputAsync().ConfigureAwait(false);
             await this.DisconnectInternalAsync().ConfigureAwait(false);
         }
         finally
@@ -359,6 +360,10 @@ public class TcpSession : TransportSession
             _ = _connectionLock.Release();
         }
     }
+
+    // What a send already reported as sent reaches the socket before an intentional disconnect shuts it down.
+    private Task DrainOutputAsync()
+        => Volatile.Read(ref _socket) is { } socket ? _sender.DrainAsync(socket) : Task.CompletedTask;
 
     private async Task DisconnectInternalAsync(Socket? expectedSocket = null, bool waitForLoop = false, bool raiseDisconnected = true, Exception? cause = null)
     {
@@ -476,6 +481,11 @@ public class TcpSession : TransportSession
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The task completes when the frame is with the socket, or in the bounded output of the session behind a write that
+    /// is in progress. <see cref="DisconnectAsync"/> and disposal let that output run empty, for at most a second,
+    /// before they close the socket.
+    /// </remarks>
     public override async Task SendAsync(IPacket packet, CancellationToken ct = default)
         => await this.SendAsync(packet, this.State.EncryptionEnabled, ct).ConfigureAwait(false);
 
@@ -483,6 +493,7 @@ public class TcpSession : TransportSession
     /// <param name="packet">The packet to serialize and send.</param>
     /// <param name="encrypt">A value that overrides packet encryption when provided.</param>
     /// <param name="ct">The token to observe while sending.</param>
+    /// <remarks>Completes as described on <see cref="SendAsync(IPacket, CancellationToken)"/>.</remarks>
     public override async Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(packet);
@@ -501,6 +512,7 @@ public class TcpSession : TransportSession
     }
 
     /// <inheritdoc/>
+    /// <remarks>Completes as described on <see cref="SendAsync(IPacket, CancellationToken)"/>.</remarks>
     public override async Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
     {
         if (!await _sender.SendAsync(payload, encrypt, ct).ConfigureAwait(false))
@@ -543,6 +555,7 @@ public class TcpSession : TransportSession
         await _connectionLock.WaitAsync().ConfigureAwait(false);
         try
         {
+            await this.DrainOutputAsync().ConfigureAwait(false);
             await this.DisconnectInternalAsync(waitForLoop: true).ConfigureAwait(false);
         }
         finally
@@ -563,6 +576,10 @@ public class TcpSession : TransportSession
         // start an auto-reconnect loop against a disposed session.
         this.MarkIntentionalDisconnect();
         this.KeepAlive.Stop();
+
+        // Dispose() may be the last thing its caller does, so it waits for the drain itself; with nothing held, as
+        // ever, it does not wait at all.
+        _ = this.DrainOutputAsync().Wait(TcpOutput.DrainTimeoutMs);
         _ = this.DisconnectInternalAsync();
         _sender.Dispose();
         _reader.Dispose();
