@@ -157,7 +157,8 @@ public sealed partial class ObjectPoolManager
     /// is read once, so the totals, rates, lists and rows agree however much traffic runs meanwhile.
     /// </summary>
     private sealed record PoolReport(
-        ObjectPoolManager Manager,
+        int DefaultMaxPoolSize,
+        bool LeakDetection,
         List<PoolRow> Pools,
         List<PoolRow> Unhealthy,
         PoolTotals Totals,
@@ -233,7 +234,8 @@ public sealed partial class ObjectPoolManager
             }
 
             return new PoolReport(
-                manager,
+                manager._defaultMaxPoolSize,
+                manager._config.EnableLeakDetection,
                 pools,
                 unhealthy,
                 manager.SinceReset(sum),
@@ -283,7 +285,7 @@ public sealed partial class ObjectPoolManager
             {
                 _ = sb.AppendLine("GC Leak Detected       : leak detection is off (needs EnableDiagnostics)");
             }
-            else if (this.Manager._config.EnableLeakDetection)
+            else if (this.LeakDetection)
             {
                 _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Leak Detected       : {leaked:N0} objects");
             }
@@ -309,7 +311,7 @@ public sealed partial class ObjectPoolManager
 
             // Configuration
             _ = sb.AppendLine("Configuration:");
-            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Default Max s_pool Size: {this.Manager._defaultMaxPoolSize}");
+            _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Default Max s_pool Size: {this.DefaultMaxPoolSize}");
             _ = sb.AppendLine();
 
             // Pool Details
@@ -375,7 +377,7 @@ public sealed partial class ObjectPoolManager
             writer.WriteNumber(nameof(ObjectPoolManager.PoolCount), this.Pools.Count);
             writer.WriteNumber(nameof(ObjectPoolManager.PeakPoolCount), this.PeakPoolCount);
             writer.WriteNumber(nameof(ObjectPoolManager.UnhealthyPoolCount), this.Unhealthy.Count);
-            writer.WriteNumber("DefaultMaxPoolSize", this.Manager._defaultMaxPoolSize);
+            writer.WriteNumber(nameof(this.DefaultMaxPoolSize), this.DefaultMaxPoolSize);
             writer.WriteString(nameof(this.StartTime), this.StartTime);
             writer.WriteNumberOrNull("LastHealthCheckTicks", this.LastHealthCheckTicks == 0 ? null : this.LastHealthCheckTicks);
             writer.WriteNumber(nameof(ObjectPoolManager.TotalGetOperations), totals.Gets);
