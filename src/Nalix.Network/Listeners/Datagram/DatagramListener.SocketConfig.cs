@@ -19,8 +19,8 @@ public sealed partial class DatagramListener
         Socket socket = this.CreateUnboundSocket();
         try
         {
-            // Never SO_REUSEADDR here, whatever NetworkSocketOptions.ReuseAddress says (it exists for TCP TIME_WAIT):
-            // on a UDP socket it lets another socket bind the same port and take a share of its datagrams.
+            // Never SO_REUSEADDR here: on a UDP socket it lets another socket bind the same port and take a share
+            // of its datagrams.
             if (OperatingSystem.IsWindows())
             {
                 socket.ExclusiveAddressUse = true;
