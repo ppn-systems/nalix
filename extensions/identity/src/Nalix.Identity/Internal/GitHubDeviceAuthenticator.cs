@@ -15,6 +15,8 @@ namespace Nalix.Identity.Internal;
 
 internal sealed class GitHubDeviceAuthenticator
 {
+    #region Constants and Fields
+
     private const int MaxStartsPerConnection = 5;
     private const int MaxGitHubResponseBytes = 64 * 1024;
     private static readonly Uri s_deviceCodeUri = new("https://github.com/login/device/code", UriKind.Absolute);
@@ -33,6 +35,10 @@ internal sealed class GitHubDeviceAuthenticator
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _deviceFlowTimeout;
     private readonly byte[] _deviceCodeRequestUtf8;
+
+    #endregion Constants and Fields
+
+    #region Constructors
 
     public GitHubDeviceAuthenticator(
         HttpClient httpClient,
@@ -54,6 +60,10 @@ internal sealed class GitHubDeviceAuthenticator
         _policy = policy;
     }
 
+    #endregion Constructors
+
+    #region API
+
     public ValueTask<GitHubStartResult> StartAsync(
         IConnection connection,
         CancellationToken cancellationToken = default)
@@ -74,6 +84,8 @@ internal sealed class GitHubDeviceAuthenticator
 
         return this.START_HTTP_ASYNC(session, cancellationToken);
     }
+
+    #endregion API
 
     private async ValueTask<GitHubStartResult> START_HTTP_ASYNC(
         GitHubDeviceSession session,
@@ -375,18 +387,18 @@ internal sealed class GitHubDeviceAuthenticator
 
                 anyVerified = true;
                 ReadOnlySpan<char> emailSpan = emailBuffer[..emailLen];
-                if (_policy.TryResolve(emailSpan, out PermissionLevel grantedLevel, out bool isFallback, out string normalizedEmail))
+                if (_policy.TryResolve(emailSpan, out PermissionLevel level, out bool isFallback, out string normalizedEmail))
                 {
                     if (!isFallback)
                     {
                         if (primary)
                         {
-                            return GitHubPollResult.Success(grantedLevel, normalizedEmail);
+                            return GitHubPollResult.Success(level, normalizedEmail);
                         }
 
                         if (explicitSecondaryEmail is null)
                         {
-                            explicitSecondaryLevel = grantedLevel;
+                            explicitSecondaryLevel = level;
                             explicitSecondaryEmail = normalizedEmail;
                         }
                     }
@@ -394,13 +406,13 @@ internal sealed class GitHubDeviceAuthenticator
                     {
                         if (fallbackPrimaryEmail is null)
                         {
-                            fallbackPrimaryLevel = grantedLevel;
+                            fallbackPrimaryLevel = level;
                             fallbackPrimaryEmail = normalizedEmail;
                         }
                     }
                     else if (fallbackSecondaryEmail is null)
                     {
-                        fallbackSecondaryLevel = grantedLevel;
+                        fallbackSecondaryLevel = level;
                         fallbackSecondaryEmail = normalizedEmail;
                     }
                 }
@@ -797,7 +809,7 @@ internal readonly struct GitHubPollResult
 
     public ProtocolReason Reason { get; }
 
-    public PermissionLevel GrantedLevel { get; }
+    public PermissionLevel Level { get; }
 
     public string? VerifiedEmail { get; }
 
@@ -809,14 +821,14 @@ internal readonly struct GitHubPollResult
         bool isPending,
         bool countAsFailure,
         ProtocolReason reason,
-        PermissionLevel grantedLevel,
+        PermissionLevel level,
         string? verifiedEmail,
         ushort intervalSeconds)
     {
         this.IsPending = isPending;
         this.CountAsFailure = countAsFailure;
         this.Reason = reason;
-        this.GrantedLevel = grantedLevel;
+        this.Level = level;
         this.VerifiedEmail = verifiedEmail;
         this.IntervalSeconds = intervalSeconds;
     }
@@ -824,8 +836,8 @@ internal readonly struct GitHubPollResult
     public static GitHubPollResult Pending(ushort intervalSeconds)
         => new(true, false, ProtocolReason.NONE, PermissionLevel.NONE, null, intervalSeconds);
 
-    public static GitHubPollResult Success(PermissionLevel grantedLevel, string verifiedEmail)
-        => new(false, false, ProtocolReason.NONE, grantedLevel, verifiedEmail, 0);
+    public static GitHubPollResult Success(PermissionLevel level, string verifiedEmail)
+        => new(false, false, ProtocolReason.NONE, level, verifiedEmail, 0);
 
     public static GitHubPollResult Fail(ProtocolReason reason, bool countAsFailure)
         => new(false, countAsFailure, reason, PermissionLevel.NONE, null, 0);

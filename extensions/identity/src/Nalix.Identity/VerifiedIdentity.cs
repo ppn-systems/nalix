@@ -16,13 +16,13 @@ public sealed class VerifiedIdentity
     /// </summary>
     /// <param name="email">The normalized verified email address.</param>
     /// <param name="provider">The external identity provider that authenticated the user.</param>
-    /// <param name="grantedLevel">The permission level granted to the connection.</param>
+    /// <param name="level">The permission level granted to the connection.</param>
     /// <param name="authenticatedAtUtc">The UTC timestamp when authentication succeeded.</param>
     /// <param name="subject">The immutable OIDC <c>sub</c> identifier when available, or an empty string.</param>
     public VerifiedIdentity(
         string email,
         IdentityProvider provider,
-        PermissionLevel grantedLevel,
+        PermissionLevel level,
         DateTimeOffset authenticatedAtUtc,
         string subject = "")
     {
@@ -30,7 +30,7 @@ public sealed class VerifiedIdentity
 
         this.Email = email;
         this.Provider = provider;
-        this.GrantedLevel = grantedLevel;
+        this.Level = level;
         this.AuthenticatedAtUtc = authenticatedAtUtc;
         this.Subject = subject ?? string.Empty;
     }
@@ -48,7 +48,7 @@ public sealed class VerifiedIdentity
     /// <summary>
     /// Gets the permission level granted to the connection.
     /// </summary>
-    public PermissionLevel GrantedLevel { get; }
+    public PermissionLevel Level { get; }
 
     /// <summary>
     /// Gets the UTC timestamp when authentication succeeded.

@@ -203,12 +203,12 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
     /// </summary>
     /// <param name="provider">The identity provider.</param>
     /// <param name="reason">The failure reason, or <see cref="ProtocolReason.NONE"/> on success.</param>
-    /// <param name="grantedLevel">The permission level granted on success.</param>
+    /// <param name="level">The permission level granted on success.</param>
     /// <param name="verifiedEmail">The verified email address on success.</param>
     public void InitializeResponse(
         IdentityProvider provider,
         ProtocolReason reason,
-        PermissionLevel grantedLevel = PermissionLevel.NONE,
+        PermissionLevel level = PermissionLevel.NONE,
         string verifiedEmail = "")
     {
         ArgumentNullException.ThrowIfNull(verifiedEmail);
@@ -218,7 +218,7 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
         this.Stage = IdentityAccessStage.RESPONSE;
         this.Provider = provider;
         this.Reason = reason;
-        this.AccessLevel = grantedLevel;
+        this.AccessLevel = level;
         this.IntervalSeconds = 0;
         this.ExpiresInSeconds = 0;
         this.TokenOrCode = string.Empty;

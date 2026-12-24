@@ -49,10 +49,10 @@ public readonly struct IdentityPrincipal
 /// </summary>
 public readonly struct IdentityAccessDecision
 {
-    private IdentityAccessDecision(ProtocolReason reason, PermissionLevel grantedLevel, string? userId)
+    private IdentityAccessDecision(ProtocolReason reason, PermissionLevel level, string? userId)
     {
         this.Reason = reason;
-        this.GrantedLevel = grantedLevel;
+        this.Level = level;
         this.UserId = userId;
     }
 
@@ -64,7 +64,7 @@ public readonly struct IdentityAccessDecision
     /// <summary>
     /// Gets the granted <see cref="PermissionLevel"/>, or <see cref="PermissionLevel.NONE"/> when denied.
     /// </summary>
-    public PermissionLevel GrantedLevel { get; }
+    public PermissionLevel Level { get; }
 
     /// <summary>
     /// Gets an optional user identifier override to assign to <see cref="IConnection.UserId"/> when authorized.
@@ -75,24 +75,24 @@ public readonly struct IdentityAccessDecision
     /// <summary>
     /// Gets a value indicating whether access was granted.
     /// </summary>
-    public bool IsAllowed => this.Reason == ProtocolReason.NONE && this.GrantedLevel != PermissionLevel.NONE;
+    public bool IsAllowed => this.Reason == ProtocolReason.NONE && this.Level != PermissionLevel.NONE;
 
     /// <summary>
-    /// Grants access with the specified <paramref name="grantedLevel"/> and optional <paramref name="userId"/> override.
+    /// Grants access with the specified <paramref name="level"/> and optional <paramref name="userId"/> override.
     /// </summary>
-    /// <param name="grantedLevel">The transport permission level to assign to the connection.</param>
+    /// <param name="level">The transport permission level to assign to the connection.</param>
     /// <param name="userId">Optional application/account identifier to store on <see cref="IConnection.UserId"/>.</param>
-    public static IdentityAccessDecision Allow(PermissionLevel grantedLevel, string? userId = null)
+    public static IdentityAccessDecision Allow(PermissionLevel level, string? userId = null)
     {
-        if (grantedLevel == PermissionLevel.NONE || !Enum.IsDefined(grantedLevel))
+        if (level == PermissionLevel.NONE || !Enum.IsDefined(level))
         {
             throw new ArgumentOutOfRangeException(
-                nameof(grantedLevel),
-                grantedLevel,
+                nameof(level),
+                level,
                 "A defined non-NONE PermissionLevel is required.");
         }
 
-        return new IdentityAccessDecision(ProtocolReason.NONE, grantedLevel, userId);
+        return new IdentityAccessDecision(ProtocolReason.NONE, level, userId);
     }
 
     /// <summary>

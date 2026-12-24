@@ -17,15 +17,13 @@ internal sealed class AccessPolicy
     private readonly FrozenDictionary<string, PermissionLevel>.AlternateLookup<ReadOnlySpan<char>> _emailLookup;
     private readonly FrozenDictionary<string, PermissionLevel>.AlternateLookup<ReadOnlySpan<char>> _domainLookup;
 
-    private AccessPolicy(
-        FrozenDictionary<string, PermissionLevel> emails,
-        FrozenDictionary<string, PermissionLevel> domains,
-        PermissionLevel fallbackLevel)
+    private AccessPolicy(FrozenDictionary<string, PermissionLevel> emails, FrozenDictionary<string, PermissionLevel> domains, PermissionLevel fallbackLevel)
     {
         _emails = emails;
         _domains = domains;
         _emailLookup = emails.GetAlternateLookup<ReadOnlySpan<char>>();
         _domainLookup = domains.GetAlternateLookup<ReadOnlySpan<char>>();
+
         this.FallbackLevel = fallbackLevel;
     }
 
@@ -54,13 +52,13 @@ internal sealed class AccessPolicy
 
     public bool TryResolve(
         string verifiedEmail,
-        out PermissionLevel grantedLevel,
+        out PermissionLevel level,
         out string normalizedEmail)
-        => this.TryResolve(verifiedEmail.AsSpan(), out grantedLevel, out _, out normalizedEmail);
+        => this.TryResolve(verifiedEmail.AsSpan(), out level, out _, out normalizedEmail);
 
     public bool TryResolve(
         ReadOnlySpan<char> verifiedEmail,
-        out PermissionLevel grantedLevel,
+        out PermissionLevel level,
         out bool isFallback,
         out string normalizedEmail)
     {
@@ -68,15 +66,15 @@ internal sealed class AccessPolicy
         ReadOnlySpan<char> trimmed = verifiedEmail.Trim();
         if (!TRY_VALIDATE_EMAIL_SPAN(trimmed, out int atIndex, out bool isAlreadyLower))
         {
-            grantedLevel = PermissionLevel.NONE;
+            level = PermissionLevel.NONE;
             isFallback = false;
             return false;
         }
 
         if (isAlreadyLower)
         {
-            if (_emailLookup.TryGetValue(trimmed, out grantedLevel) ||
-                _domainLookup.TryGetValue(trimmed[(atIndex + 1)..], out grantedLevel))
+            if (_emailLookup.TryGetValue(trimmed, out level) ||
+                _domainLookup.TryGetValue(trimmed[(atIndex + 1)..], out level))
             {
                 isFallback = false;
                 normalizedEmail = new string(trimmed);
@@ -85,13 +83,13 @@ internal sealed class AccessPolicy
 
             if (this.FallbackLevel != PermissionLevel.NONE)
             {
-                grantedLevel = this.FallbackLevel;
+                level = this.FallbackLevel;
                 isFallback = true;
                 normalizedEmail = new string(trimmed);
                 return true;
             }
 
-            grantedLevel = PermissionLevel.NONE;
+            level = PermissionLevel.NONE;
             isFallback = false;
             return false;
         }
@@ -106,8 +104,8 @@ internal sealed class AccessPolicy
             int written = trimmed.ToLowerInvariant(lower);
             ReadOnlySpan<char> normalizedSpan = lower[..written];
 
-            if (_emailLookup.TryGetValue(normalizedSpan, out grantedLevel) ||
-                _domainLookup.TryGetValue(normalizedSpan[(atIndex + 1)..], out grantedLevel))
+            if (_emailLookup.TryGetValue(normalizedSpan, out level) ||
+                _domainLookup.TryGetValue(normalizedSpan[(atIndex + 1)..], out level))
             {
                 isFallback = false;
                 normalizedEmail = new string(normalizedSpan);
@@ -116,13 +114,13 @@ internal sealed class AccessPolicy
 
             if (this.FallbackLevel != PermissionLevel.NONE)
             {
-                grantedLevel = this.FallbackLevel;
+                level = this.FallbackLevel;
                 isFallback = true;
                 normalizedEmail = new string(normalizedSpan);
                 return true;
             }
 
-            grantedLevel = PermissionLevel.NONE;
+            level = PermissionLevel.NONE;
             isFallback = false;
             return false;
         }

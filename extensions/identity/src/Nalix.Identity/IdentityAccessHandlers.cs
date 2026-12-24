@@ -230,7 +230,7 @@ public sealed class IdentityAccessHandlers
 
         if (customResolver is null)
         {
-            return this.GRANT_ACCESS_ASYNC(connection, provider, poll.GrantedLevel, poll.VerifiedEmail!, string.Empty, poll.VerifiedEmail!, cancellationToken);
+            return this.GRANT_ACCESS_ASYNC(connection, provider, poll.Level, poll.VerifiedEmail!, string.Empty, poll.VerifiedEmail!, cancellationToken);
         }
 
         return this.RESOLVE_CUSTOM_ACCESS_ASYNC(
@@ -238,7 +238,7 @@ public sealed class IdentityAccessHandlers
             provider,
             poll.VerifiedEmail!,
             string.Empty,
-            poll.GrantedLevel,
+            poll.Level,
             customResolver,
             cancellationToken);
     }
@@ -269,7 +269,7 @@ public sealed class IdentityAccessHandlers
         return await this.GRANT_ACCESS_ASYNC(
             connection,
             provider,
-            decision.GrantedLevel,
+            decision.Level,
             normalizedEmail,
             subject,
             targetUserId,
@@ -279,7 +279,7 @@ public sealed class IdentityAccessHandlers
     private ValueTask<IdentityAccess> GRANT_ACCESS_ASYNC(
         IConnection connection,
         IdentityProvider provider,
-        PermissionLevel grantedLevel,
+        PermissionLevel level,
         string normalizedEmail,
         string subject,
         string targetUserId,
@@ -287,11 +287,11 @@ public sealed class IdentityAccessHandlers
     {
         RESET_FAILURE_COUNT(connection);
 
-        connection.Level = grantedLevel;
+        connection.Level = level;
         connection.SetIdentity(new VerifiedIdentity(
             normalizedEmail,
             provider,
-            grantedLevel,
+            level,
             _authenticator.TimeProvider.GetUtcNow(),
             subject));
 
@@ -299,13 +299,13 @@ public sealed class IdentityAccessHandlers
         {
             if (InstanceManager.Instance.GetExistingInstance<IConnectionGroupRegistry>() is { } groups)
             {
-                return MAP_USER_AND_RESPOND_ASYNC(groups, targetUserId, connection, provider, grantedLevel, normalizedEmail, cancellationToken);
+                return MAP_USER_AND_RESPOND_ASYNC(groups, targetUserId, connection, provider, level, normalizedEmail, cancellationToken);
             }
 
             connection.UserId = targetUserId;
         }
 
-        return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.NONE, grantedLevel, normalizedEmail));
+        return new ValueTask<IdentityAccess>(RESPONSE(provider, ProtocolReason.NONE, level, normalizedEmail));
     }
 
     private static async ValueTask<IdentityAccess> MAP_USER_AND_RESPOND_ASYNC(
@@ -313,12 +313,12 @@ public sealed class IdentityAccessHandlers
         string targetUserId,
         IConnection connection,
         IdentityProvider provider,
-        PermissionLevel grantedLevel,
+        PermissionLevel level,
         string normalizedEmail,
         CancellationToken cancellationToken)
     {
         await groups.MapToUserAsync(targetUserId, connection, cancellationToken).ConfigureAwait(false);
-        return RESPONSE(provider, ProtocolReason.NONE, grantedLevel, normalizedEmail);
+        return RESPONSE(provider, ProtocolReason.NONE, level, normalizedEmail);
     }
 
     private static int GET_FAILURE_COUNT(IConnection connection)
@@ -371,11 +371,11 @@ public sealed class IdentityAccessHandlers
     private static IdentityAccess RESPONSE(
         IdentityProvider provider,
         ProtocolReason reason,
-        PermissionLevel grantedLevel = PermissionLevel.NONE,
+        PermissionLevel level = PermissionLevel.NONE,
         string verifiedEmail = "")
     {
         IdentityAccess response = PacketFactory<IdentityAccess>.Acquire().Value;
-        response.InitializeResponse(provider, reason, grantedLevel, verifiedEmail);
+        response.InitializeResponse(provider, reason, level, verifiedEmail);
         return response;
     }
 }
