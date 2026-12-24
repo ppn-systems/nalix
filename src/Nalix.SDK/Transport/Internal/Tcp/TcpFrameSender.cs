@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -180,12 +181,22 @@ internal sealed class TcpFrameSender : IDisposable
                     await WAIT(busy, sync, ct).ConfigureAwait(false);
                 }
 
-                ct.ThrowIfCancellationRequested();
+                if (!this.MAY_WRITE(originatingSocket, ct))
+                {
+                    return false;
+                }
 
                 writeStarted = true;
-                bool sent = current.Length >= _fragmentOptions.MaxChunkSize
-                    ? await this.SEND_FRAGMENTED_ASYNC(current.Memory, sync, ct).ConfigureAwait(false)
-                    : await this.SEND_WHOLE_FRAME_ASYNC(FRAME_WITH_LENGTH(ref current, lease), sync, ct).ConfigureAwait(false);
+                bool sent;
+                if (current.Length >= _fragmentOptions.MaxChunkSize)
+                {
+                    sent = await this.SEND_FRAGMENTED_ASYNC(originatingSocket, current.Memory, sync, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    ArraySegment<byte> whole = FRAME_WITH_LENGTH(ref current, lease);
+                    sent = sync ? SEND_LOOP(originatingSocket, whole) : await SEND_LOOP_ASYNC(originatingSocket, whole, ct).ConfigureAwait(false);
+                }
 
                 if (sent)
                 {
@@ -197,9 +208,7 @@ internal sealed class TcpFrameSender : IDisposable
 
             while (true)
             {
-                // The token is looked at here because neither wait does once what it waits for has happened, and a
-                // cancelled sender must not start a write that its token would then cut in half.
-                if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !IsConnected(originatingSocket))
+                if (!this.MAY_WRITE(originatingSocket, ct))
                 {
                     return false;
                 }
@@ -311,10 +320,13 @@ internal sealed class TcpFrameSender : IDisposable
         return frame;
     }
 
-    private Task<bool> SEND_WHOLE_FRAME_ASYNC(ArraySegment<byte> frame, bool sync, CancellationToken ct)
-        => sync ? Task.FromResult(this.SEND_RAW(frame)) : this.SEND_RAW_ASYNC(frame, ct);
+    // Looked at after every wait, on both ways. A frame belongs to the socket that was there when it was encrypted, and
+    // is written to that one only. The token is looked at because neither wait does once what it waits for has
+    // happened, and a cancelled sender must not start a write that its token would then cut in half.
+    private bool MAY_WRITE([NotNullWhen(true)] Socket? socket, CancellationToken ct)
+        => !ct.IsCancellationRequested && Volatile.Read(ref _disposed) == 0 && IsConnected(socket);
 
-    private async Task<bool> SEND_FRAGMENTED_ASYNC(ReadOnlyMemory<byte> payload, bool sync, CancellationToken ct)
+    private async Task<bool> SEND_FRAGMENTED_ASYNC(Socket socket, ReadOnlyMemory<byte> payload, bool sync, CancellationToken ct)
     {
         ushort streamId = FragmentStreamId.Next();
         int chunkSize = _fragmentOptions.MaxChunkSize;
@@ -337,14 +349,14 @@ internal sealed class TcpFrameSender : IDisposable
                 fragHeader.WriteTo(frame.AsSpan(HeaderSize));
                 payload.Span.Slice(offset, chunkLen).CopyTo(frame.AsSpan(HeaderSize + FragmentHeader.WireSize));
 
-                bool sent = sync
-                    ? this.SEND_RAW(frame.AsMemory(0, frameLen))
-                    : await this.SEND_RAW_ASYNC(frame.AsMemory(0, frameLen), ct).ConfigureAwait(false);
-
-                if (!sent)
+                if (!IsConnected(socket))
                 {
                     return false;
                 }
+
+                _ = sync
+                    ? SEND_LOOP(socket, frame.AsSpan(0, frameLen))
+                    : await SEND_LOOP_ASYNC(socket, frame.AsMemory(0, frameLen), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -359,27 +371,11 @@ internal sealed class TcpFrameSender : IDisposable
 
     #region Low-level Send
 
-    // The caller (SEND_CORE) holds the send lock and the output is idle.
-    private bool SEND_RAW(ReadOnlyMemory<byte> frame)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        Socket? socket = _getSocket();
-        return IsConnected(socket) && SEND_LOOP(socket, frame.Span);
-    }
-
-    // The caller (SEND_CORE) holds the send lock and the output is idle.
-    private Task<bool> SEND_RAW_ASYNC(ReadOnlyMemory<byte> frame, CancellationToken ct)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        Socket? socket = _getSocket();
-        return IsConnected(socket) ? SEND_LOOP_ASYNC(socket, frame, ct) : Task.FromResult(false);
-    }
-
     // No connected socket: the session is disconnected, or a connect is still in progress (ConnectAsync publishes the
     // socket before it connects). The frame cannot be sent, but nothing failed on a live connection, so it is reported
     // as not sent rather than as an error: an error tears down the current socket, which would abort that connect and
     // raise OnDisconnected for a connection that never opened.
-    private static bool IsConnected([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] Socket? socket) => socket is { Connected: true };
+    private static bool IsConnected([NotNullWhen(true)] Socket? socket) => socket is { Connected: true };
 
     private static bool SEND_LOOP(Socket socket, ReadOnlySpan<byte> frame)
     {

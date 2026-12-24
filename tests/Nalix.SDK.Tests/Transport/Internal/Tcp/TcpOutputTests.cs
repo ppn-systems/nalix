@@ -175,12 +175,54 @@ public sealed class TcpOutputTests
         link.Server.Close();
 
         (Exception _, Socket? socket) = await link.FirstError.WaitAsync(deadline.Token);
-        Assert.Same(link.Client, socket);
+        Assert.Same(link.Current, socket);
 
         // The output is free again: a later send finds the socket broken and says so, rather than waiting or being held.
         Assert.False(await link.SendOneAsync(caller: 1, size: 100, encrypt: false, ct: default).WaitAsync(deadline.Token));
         Assert.Equal(0, link.Sender.HeldBytes);
         _ = Assert.Single(link.Errors);
+    }
+
+    public enum LongSend
+    {
+        Frame,
+        Fragments,
+        Rekey
+    }
+
+    [Theory]
+    [InlineData(LongSend.Frame)]
+    [InlineData(LongSend.Fragments)]
+    [InlineData(LongSend.Rekey)]
+    public async Task SendAsync_WhenItsSocketIsReplacedWhileItWaitsForTheOutput_WritesNothingToTheNewOne(LongSend kind)
+    {
+        using CancellationTokenSource deadline = Deadline();
+        using FramePeer peer = new();
+        await using Link link = await Link.OpenAsync(peer, compression: false, deadline.Token);
+        (Socket next, Socket nextPeer) = await peer.ConnectAsync(deadline.Token);
+        link.Pause();
+        Task<bool> stuck = await link.FillUntilStuckAsync(deadline.Token);
+
+        bool switched = false;
+        Task<bool> waiting = kind switch
+        {
+            LongSend.Rekey => link.SendRekeyAsync(() => switched = true, deadline.Token),
+            _ => link.Sender.SendAsync(new byte[kind == LongSend.Frame ? 8192 : 40_000], encrypt: false, deadline.Token)
+        };
+
+        // A session that reconnects from its OnDisconnected has the new socket in place before the report returns.
+        link.OnFailure = () => link.Current = next;
+        link.Server.LingerState = new LingerOption(true, 0);
+        link.Server.Close();
+
+        Assert.False(await waiting.WaitAsync(deadline.Token));
+        Assert.False(await stuck.WaitAsync(deadline.Token));
+        Assert.False(switched);
+
+        byte[] after = [1, 2, 3];
+        Assert.True(await link.Sender.SendAsync(after, encrypt: false, deadline.Token));
+        Assert.Equal(after, await FramePeer.ReadFrameAsync(nextPeer, deadline.Token));
+        Assert.Equal(0, nextPeer.Available);
     }
 
     private static CancellationTokenSource Deadline()
@@ -211,22 +253,27 @@ public sealed class TcpOutputTests
 
         private Link(Socket client, Socket server, bool compression)
         {
-            this.Client = client;
+            this.Current = client;
             this.Server = server;
             _options = new TransportOptions { CompressionEnabled = compression, CompressionThreshold = 128 };
             _state.Secret = _keys[0];
-            this.Sender = new TcpFrameSender(() => client, _options, _state, (error, socket) =>
+            this.Sender = new TcpFrameSender(() => this.Current, _options, _state, (error, socket) =>
             {
                 lock (_gate)
                 {
                     _errors.Add((error, socket));
                 }
 
+                this.OnFailure?.Invoke();
                 _ = _firstError.TrySetResult((error, socket));
             });
         }
 
-        public Socket Client { get; }
+        /// <summary>The socket the sender is told to write to.</summary>
+        public Socket Current { get; set; }
+
+        /// <summary>Runs inside the report of a failed write, as a session's handlers do.</summary>
+        public Action? OnFailure { get; set; }
 
         public Socket Server { get; }
 
@@ -283,8 +330,8 @@ public sealed class TcpOutputTests
             {
                 stuck = this.SendOneAsync(caller: 0, size: 4000, encrypt: false, ct: default);
                 while (!stuck.IsCompleted
-                    && (this.Client.Poll(0, SelectMode.SelectWrite)
-                        || SpinWait.SpinUntil(() => stuck.IsCompleted || this.Client.Poll(0, SelectMode.SelectWrite), 200)))
+                    && (this.Current.Poll(0, SelectMode.SelectWrite)
+                        || SpinWait.SpinUntil(() => stuck.IsCompleted || this.Current.Poll(0, SelectMode.SelectWrite), 200)))
                 {
                     ct.ThrowIfCancellationRequested();
                     await Task.Yield();
@@ -364,9 +411,12 @@ public sealed class TcpOutputTests
                 _keys.Add(next);
             }
 
-            BufferLease lease = BufferLease.CopyFrom(Payload(RekeyOpCode, 0, 0, BodyOffset + 8));
-            return this.Sender.SendThenAsync(lease, encrypt: true, () => _state.Secret = next, ct);
+            return this.SendRekeyAsync(() => _state.Secret = next, ct);
         }
+
+        /// <summary>Sends the rekey marker, short enough for the output, but written the way a rekey is.</summary>
+        public Task<bool> SendRekeyAsync(Action afterWrite, CancellationToken ct)
+            => this.Sender.SendThenAsync(BufferLease.CopyFrom(Payload(RekeyOpCode, 0, 0, BodyOffset + 8)), encrypt: true, afterWrite, ct);
 
         /// <summary>
         /// Writes a marker, waits for the peer to read it, and compares what arrived with what the callers were told.
