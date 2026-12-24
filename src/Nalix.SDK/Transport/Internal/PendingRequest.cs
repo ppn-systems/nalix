@@ -25,17 +25,26 @@ namespace Nalix.SDK.Transport.Internal;
 /// </summary>
 internal interface IPendingRequestObserver
 {
+    /// <summary>Gets or sets where the table holds this observer. Written by the table only.</summary>
+    int Slot { get; set; }
+
+    /// <summary>Gets which use of a pooled observer is current; the table reads it once and hands it back with each call.</summary>
+    int CurrentUse { get; }
+
     /// <summary>Gets the expected wire opcode for this pending request.</summary>
     ushort OpCode { get; }
 
-    /// <summary>Gets a value indicating whether this request also wants the server's <c>SYSTEM_DIRECTIVE</c> frames.</summary>
-    bool AcceptsDirective { get; }
+    /// <summary>Gets the sequence id an awaited frame must carry; 0 means any.</summary>
+    ushort ExpectedSequenceId { get; }
 
-    /// <summary>Invoked synchronously by the session when an inbound frame with matching opcode arrives.</summary>
-    void OnMessageReceived([Borrowed] IBufferLease buffer);
+    /// <summary>Gets the sequence id of a <c>SYSTEM_DIRECTIVE</c> that may reject the request; 0 means none.</summary>
+    ushort RejectSequenceId { get; }
+
+    /// <summary>Invoked synchronously by the session when an inbound frame the observer may want arrives.</summary>
+    void OnMessageReceived([Borrowed] IBufferLease buffer, int use);
 
     /// <summary>Invoked synchronously by the session when the underlying transport disconnects.</summary>
-    void OnDisconnected(Exception error);
+    void OnDisconnected(Exception error, int use);
 }
 
 /// <summary>
@@ -100,10 +109,18 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     }
 
     /// <inheritdoc/>
+    public int Slot { get; set; }
+
+    /// <inheritdoc/>
     public ushort OpCode => _opcode;
 
     /// <inheritdoc/>
-    public bool AcceptsDirective => _rejectSequenceId != 0;
+    public ushort ExpectedSequenceId => _expectedSequenceId;
+
+    /// <inheritdoc/>
+    public ushort RejectSequenceId => _rejectSequenceId;
+
+    int IPendingRequestObserver.CurrentUse => this.CurrentUse;
 
     /// <summary>
     /// Rents a pooled instance (or allocates one if the pool is empty) and binds it to
@@ -139,6 +156,7 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     internal void Return(bool wasAwaited)
     {
         // Move to the next use, settled: from here no callback of the use being returned can settle anything.
+        // The timer of a settled request is disarmed here and nowhere else: a callback that fires in between is refused.
         bool settled = (Interlocked.Exchange(ref _status, OpenStatus(this.CurrentUse + 1) | 1) & 1) != 0;
         Volatile.Write(ref _deadline, 0);
         this.Unsubscribe();
@@ -269,7 +287,6 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     {
         if (this.TrySettle(use))
         {
-            _ = _timeoutTimer.Change(Timeout.Infinite, Timeout.Infinite);
             this.Unsubscribe();
             _core.SetException(error);
         }
@@ -312,14 +329,16 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         if (this.TrySettle(this.CurrentUse))
         {
             CancellationToken ct = _ct;
-            _ = _timeoutTimer.Change(Timeout.Infinite, Timeout.Infinite);
             this.Unsubscribe();
             _core.SetException(new OperationCanceledException(ct));
         }
     }
 
+    /// <summary>Hands a frame to the current use.</summary>
+    public void OnMessageReceived([Borrowed] IBufferLease buffer) => this.OnMessageReceived(buffer, this.CurrentUse);
+
     /// <inheritdoc/>
-    public void OnMessageReceived([Borrowed] IBufferLease buffer)
+    public void OnMessageReceived([Borrowed] IBufferLease buffer, int use)
     {
         // The session owns the lease and disposes it after this returns; never dispose it here.
         if (buffer.Length < PacketConstants.HeaderSize)
@@ -327,11 +346,11 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
             return;
         }
 
-        // The session invokes observers outside its lock, so this request may be returned and re-rented while
-        // the predicate runs. Remember which use of the instance this frame was dispatched to.
-        int use = this.CurrentUse;
+        // The session invokes observers outside its lock, so this request may have been returned and re-rented since
+        // the frame was dispatched to it, or may be while the predicate runs. The predicate is read before the use is
+        // checked: a predicate of a later use is then never run on this frame.
         Func<TPkt, bool>? predicate = Volatile.Read(ref _predicate);
-        if (predicate is null)
+        if (predicate is null || use != this.CurrentUse)
         {
             return;
         }
@@ -391,7 +410,6 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
                 }
 
                 delivered = true;
-                _ = _timeoutTimer.Change(Timeout.Infinite, Timeout.Infinite);
                 this.Unsubscribe();
 
                 _core.SetResult(typed);
@@ -465,16 +483,16 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     }
 
     /// <inheritdoc/>
-    public void OnDisconnected(Exception error)
+    public void OnDisconnected(Exception error, int use)
         => this.TrySetException(new NetworkException(
             $"Disconnected while waiting for {typeof(TPkt).Name}.",
-            error ?? new InvalidOperationException("The transport session was disconnected.")));
+            error ?? new InvalidOperationException("The transport session was disconnected.")), use);
 
     private void OnMessageReceivedEvent(object? sender, [Borrowed] IBufferLease buffer)
         => this.OnMessageReceived(buffer);
 
     private void OnDisconnectedEvent(object? sender, Exception error)
-        => this.OnDisconnected(error);
+        => this.OnDisconnected(error, this.CurrentUse);
 
     private int CurrentUse => (int)(Volatile.Read(ref _status) >>> 32);
 

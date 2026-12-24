@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
@@ -12,6 +13,7 @@ using Nalix.Abstractions.Primitives;
 using Nalix.Environment.Memory;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
+using Nalix.SDK.Transport.Internal.Tcp;
 using Xunit;
 
 namespace Nalix.SDK.Tests.Transport;
@@ -48,6 +50,20 @@ public sealed class TransportSessionSerializeLeaseTests : IDisposable
             : session.SendAsync(packet, encrypt: false, CancellationToken.None));
 
         Assert.Same(ThrowingPacket.Error, error);
+        _ = Assert.Single(_pool.Rented);
+        Assert.Empty(_pool.Outstanding);
+    }
+
+    [Fact]
+    public async Task SendAsync_WhenPayloadIsPlaintext_CopiesItIntoOneBuffer()
+    {
+        using Socket unconnected = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using TcpFrameSender sender = new(() => unconnected, new TransportOptions { CompressionEnabled = false }, new SessionState(), static (_, _) => { });
+
+        _pool.TrackBareLength = true;
+
+        _ = await sender.SendAsync(new byte[PacketLength], encrypt: false, TestContext.Current.CancellationToken);
+
         _ = Assert.Single(_pool.Rented);
         Assert.Empty(_pool.Outstanding);
     }
@@ -92,6 +108,9 @@ public sealed class TransportSessionSerializeLeaseTests : IDisposable
 
     private sealed class TrackingPool : IBufferPoolManager
     {
+        /// <summary>Also tracks a rent without headroom, which a copy made before the headroom one would be.</summary>
+        public bool TrackBareLength { get; set; }
+
         public ConcurrentDictionary<byte[], byte> Rented { get; } = new(ReferenceEqualityComparer.Instance);
 
         public ConcurrentDictionary<byte[], byte> Outstanding { get; } = new(ReferenceEqualityComparer.Instance);
@@ -99,7 +118,7 @@ public sealed class TransportSessionSerializeLeaseTests : IDisposable
         public byte[] Rent(int minimumLength = 256)
         {
             byte[] array = ArrayPool<byte>.Shared.Rent(minimumLength);
-            if (minimumLength == PacketLength)
+            if (minimumLength == PacketLength + BufferLease.TransportHeadroom || (this.TrackBareLength && minimumLength == PacketLength))
             {
                 _ = this.Rented.TryAdd(array, 0);
                 _ = this.Outstanding.TryAdd(array, 0);
