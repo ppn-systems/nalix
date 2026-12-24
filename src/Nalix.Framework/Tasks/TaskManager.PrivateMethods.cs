@@ -521,12 +521,14 @@ public partial class TaskManager
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
             failure = ex;
-            _metrics.WorkerFailed();
-
-            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
-            {
-                DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"worker-error id={id} name={name}", ex));
-            }
+            this.RECORD_WORKER_FAILURE(id, name, ex);
+        }
+        catch (Exception ex) when (!ExceptionClassifier.IsNonFatal(ex))
+        {
+            // Recorded as a failure like any other, but never swallowed: it faults the worker's task.
+            failure = ex;
+            this.RECORD_WORKER_FAILURE(id, name, ex);
+            throw;
         }
         finally
         {
@@ -604,6 +606,17 @@ public partial class TaskManager
             {
                 this.RELEASE_GLOBAL_GATE();
             }
+        }
+    }
+
+    /// <summary>Counts a worker whose work threw and reports it.</summary>
+    private void RECORD_WORKER_FAILURE(ISnowflake id, string name, Exception ex)
+    {
+        _metrics.WorkerFailed();
+
+        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Tasks.Failed))
+        {
+            DiagnosticsEvents.Write(DiagnosticsEvents.Tasks.Failed, new DiagnosticLog("FW.TaskManager:Internal", $"worker-error id={id} name={name}", ex));
         }
     }
 
