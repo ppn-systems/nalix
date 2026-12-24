@@ -16,19 +16,21 @@ namespace Nalix.Network.Listeners.Tcp;
 
 public abstract partial class TcpListenerBase
 {
-    [SuppressMessage("Style", "IDE1006:Naming Styles", Justification = "<Pending>")]
-    private static readonly SocketOptionName ReusePortOption = (SocketOptionName)15;
-
     [DebuggerStepThrough]
     private void ConfigureListenerSocket(Socket listener)
     {
         listener.Blocking = true;
-        listener.ExclusiveAddressUse = OperatingSystem.IsWindows() || !_config.ReuseAddress;
         listener.LingerState = new LingerOption(false, 0);
 
-        // ReuseAddress MUST be set BEFORE Bind.
-        // WHY: Allows binding the port again immediately after the server restart (avoid "Address already in use").
-        listener.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, _config.ReuseAddress && !OperatingSystem.IsWindows() ? 1 : 0);
+        // Windows: bind exclusively, so no other socket can take over the port.
+        // Unix: set neither option here. .NET turns both ExclusiveAddressUse = false and ReuseAddress = 1 into
+        // SO_REUSEPORT + SO_REUSEADDR, which lets a second server bind the port and take part of the connections.
+        // A restart over TIME_WAIT needs neither: .NET sets SO_REUSEADDR itself when it binds a TCP socket.
+        if (OperatingSystem.IsWindows())
+        {
+            listener.ExclusiveAddressUse = true;
+            listener.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, 0);
+        }
 
         // Buffer sizes: set on listener socket so that they are inherited by accepted sockets on Windows and Linux.
         // WHY: Setting Send/Receive buffer sizes on the listening socket propagates the defaults to all accepted sockets,
@@ -67,7 +69,7 @@ public abstract partial class TcpListenerBase
             }
         }
 
-        // SO_REUSEPORT - multi-thread/process load balancing.
+        // SO_REUSEPORT - multi-thread/process load balancing. This is the only place that shares the port on Unix.
         // Must be configured on the listener socket before Bind.
         if (_config.ReusePort)
         {
@@ -75,7 +77,9 @@ public abstract partial class TcpListenerBase
             {
                 if (OperatingSystem.IsLinux())
                 {
-                    listener.SetSocketOption(SocketOptionLevel.Socket, ReusePortOption, 1);
+                    // On Unix .NET maps ReuseAddress to SO_REUSEPORT + SO_REUSEADDR. It rejects the raw
+                    // SO_REUSEPORT number (15) as an unknown option name, so that number cannot be passed here.
+                    listener.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, 1);
                 }
             }
             catch (SocketException ex) when (ex.SocketErrorCode is SocketError.OperationNotSupported or SocketError.ProtocolNotSupported)

@@ -88,9 +88,15 @@ public sealed partial class NetworkSocketOptions : ConfigurationLoader, IValidat
     public bool KeepAlive { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets whether the TCP listener may reuse an address in TIME_WAIT state.
+    /// Gets or sets the address-reuse preference. It has no effect on the TCP or WebSocket listener on any platform
+    /// and is kept so that existing configuration files still load.
     /// </summary>
-    [IniComment("Allow reuse of a local address in TIME_WAIT state (recommended: true)")]
+    /// <remarks>
+    /// On Linux and macOS a listener can always bind again over connections in TIME_WAIT, because .NET sets
+    /// SO_REUSEADDR itself when it binds a TCP socket. On Windows the listener always binds exclusively.
+    /// This option never shares the port between sockets; see <see cref="ReusePort"/> for that.
+    /// </remarks>
+    [IniComment("No effect on any platform (restart over TIME_WAIT already works on Linux/macOS); does not share the port, see ReusePort")]
     public bool ReuseAddress { get; set; } = true;
 
     /// <summary>
@@ -130,6 +136,7 @@ public sealed partial class NetworkSocketOptions : ConfigurationLoader, IValidat
     /// Gets or sets whether the TCP listener may share its port with other sockets (SO_REUSEPORT on Linux).
     /// Disabled by default: on Linux a process running under the same user can otherwise bind the same port
     /// and receive a share of incoming connections. Enable only for an explicit multi-socket load-balancing setup.
+    /// Every socket that shares the port must enable it. It has no effect on other platforms.
     /// </summary>
     [IniComment("Allow multiple sockets to bind to the same port for load balancing; can let another local process of the same user share the port (default: false)")]
     public bool ReusePort { get; set; } = false;

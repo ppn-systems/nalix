@@ -188,7 +188,7 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
         }
     }
 
-    [Fact(Skip = "Second bind can crash/hang the Linux test host; cover this with a lower-level listener test.")]
+    [Fact]
     public async Task BindSamePort_TwoApps_FailsClearly()
     {
         int port = TestUtils.GetFreePort();
@@ -204,7 +204,8 @@ public sealed class NetworkApplicationLifecycleTests : IDisposable
             builder2.MapTcp<TestUtils.IntegrationTestProtocol>().OnPort((ushort)port);
             using NetworkApplication app2 = builder2.Build();
 
-            await Assert.ThrowsAnyAsync<Exception>(() => app2.ActivateAsync().WaitAsync(TestUtils.Timeout));
+            SocketException error = await Assert.ThrowsAsync<SocketException>(() => app2.ActivateAsync().WaitAsync(TestUtils.Timeout));
+            Assert.Equal(SocketError.AddressAlreadyInUse, error.SocketErrorCode);
         }
         finally
         {
