@@ -179,7 +179,8 @@ public sealed class PacketContext<TPacket> : IPacketContext<TPacket>, IPoolable,
         bool encryptedOnWire, bool ownsPacket = true, CancellationToken token = default,
         Nalix.Abstractions.Injection.IPacketScope? scope = null)
     {
-        _ = Interlocked.Exchange(ref _state, (int)PacketContextState.InUse);
+        // Plain publications: the renter, and later the pool, is the only owner here. Return guards against a double one.
+        Volatile.Write(ref _state, (int)PacketContextState.InUse);
 
         ArgumentNullException.ThrowIfNull(packet);
         ArgumentNullException.ThrowIfNull(connection);
@@ -242,16 +243,19 @@ public sealed class PacketContext<TPacket> : IPacketContext<TPacket>, IPoolable,
                 disposablePacket.Dispose();
             }
 
-            if (_ownsPacket && this.Scope is IDisposable disposableScope)
+            if (_ownsPacket)
             {
-                disposableScope.Dispose();
                 if (ReferenceEquals(this.Scope, _scope))
                 {
-                    _scope.ResetForPool();
+                    _scope.ResetForPool(); // Disposes first.
                 }
-                else if (this.Scope is PacketScope pooledScope)
+                else if (this.Scope is IDisposable disposableScope)
                 {
-                    s_pool.Return(pooledScope);
+                    disposableScope.Dispose();
+                    if (this.Scope is PacketScope pooledScope)
+                    {
+                        s_pool.Return(pooledScope);
+                    }
                 }
             }
 
@@ -271,7 +275,7 @@ public sealed class PacketContext<TPacket> : IPacketContext<TPacket>, IPoolable,
             _isInitialized = false;
         }
 
-        _ = Interlocked.Exchange(ref _state, (int)PacketContextState.Pooled);
+        Volatile.Write(ref _state, (int)PacketContextState.Pooled);
     }
 
     /// <inheritdoc/>

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -16,6 +17,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
+using Nalix.Runtime.Internal.Pooling;
 using Nalix.Runtime.Internal.Statistics;
 using Nalix.Runtime.Routing;
 
@@ -34,7 +36,8 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
     private readonly List<MiddlewareEntry> _inbound = [];
     private readonly List<MiddlewareEntry> _outbound = [];
     private readonly List<MiddlewareEntry> _outboundAlways = [];
-    private readonly Dictionary<IPacketMiddleware<TPacket>, int> _registeredMiddlewares = [];
+    private readonly HashSet<IPacketMiddleware<TPacket>> _registeredMiddlewares = [];
+    private readonly List<MiddlewareStatistics> _middlewareStatistics = [];
 
     private bool _isSorted;
     private bool _continueOnError;
@@ -45,10 +48,15 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
     private static readonly ConcurrentDictionary<Type, MiddlewareMetadata> s_metadataCache = new();
     private static readonly ObjectPoolManager s_pool = ObjectPoolManager.Shared;
 
-    // Instance-level local pool for pipeline contexts to bypass global pool management.
-    // 32 slots is sufficient for high concurrency within a single packet pipeline.
-    private readonly PooledPipelineContext[] _localPool = new PooledPipelineContext[32];
-    private long _localPoolMask;
+    // A free runner is with a thread, in the set of free runners or in the object pool. A thread keeps the one it used
+    // last, so that a packet it dispatches and ends costs no shared write.
+    [ThreadStatic]
+    [SuppressMessage("Style", "IDE1006:Naming Styles", Justification = "Thread-static fields are prefixed t_.")]
+    private static PooledPipelineContext? t_runner;
+
+    // For the runners that do not go back to the thread they came from: a handler completed elsewhere, or a pipeline
+    // that runs inside another on the same thread. No slot belongs to a thread, so a thread that ends takes none.
+    private static readonly FreeSlots<PooledPipelineContext> s_freeRunners = new();
 
     private long _totalErrors;
 
@@ -64,7 +72,8 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
     /// <summary>
     /// Gets the metrics for each individual middleware instance.
     /// </summary>
-    public ReadOnlySpan<PerMiddlewareMetrics> MiddlewareMetrics => Volatile.Read(ref _snapshot).Metrics;
+    public ReadOnlySpan<PerMiddlewareMetrics> MiddlewareMetrics
+        => Array.ConvertAll(Volatile.Read(ref _snapshot).Statistics, static statistics => statistics.Read());
 
     /// <summary>
     /// Gets the aggregated metrics for the pipeline.
@@ -94,6 +103,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             _outbound.Clear();
             _outboundAlways.Clear();
             _registeredMiddlewares.Clear();
+            _middlewareStatistics.Clear();
             _isSorted = true;
             Volatile.Write(ref _snapshot, PipelineSnapshot.Empty);
         }
@@ -112,15 +122,17 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
         lock (_lock)
         {
-            if (!_registeredMiddlewares.TryAdd(middleware, _registeredMiddlewares.Count))
+            if (!_registeredMiddlewares.Add(middleware))
             {
                 throw new InternalErrorException(
                     $"Middleware '{middleware.GetType().FullName}' already registered");
             }
 
-            int metricIndex = _registeredMiddlewares[middleware];
+            MiddlewareStatistics statistics = new(middleware.GetType());
+            _middlewareStatistics.Add(statistics);
+
             MiddlewareMetadata metadata = GetMiddlewareMetadata(middleware.GetType());
-            MiddlewareEntry entry = new(middleware, metadata.Order, metricIndex);
+            MiddlewareEntry entry = new(middleware, metadata.Order, statistics);
 
             switch (metadata.Stage)
             {
@@ -202,21 +214,19 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             return AwaitPendingEmptyAsync(handlerPending, statistics, startTicks);
         }
 
-        PooledPipelineContext? runner = this.ACQUIRE_RUNNER();
-        runner ??= s_pool.Get<PooledPipelineContext>();
+        PooledPipelineContext runner = RENT_RUNNER();
 
         // Initialize for full pipeline execution.
         // Terminal handler info is stored as typed fields — no delegate allocation.
         ValueTask pending;
         try
         {
-            runner.Initialize(this, snapshot, context, dispatch, descriptor, ct);
+            runner.Initialize(this, snapshot, context, dispatch, descriptor, startTicks, ct);
             pending = runner.RunAsync();
         }
         catch
         {
-            this.RETURN_RUNNER_SYNC(runner);
-            RECORD_EXECUTION(statistics, startTicks);
+            RECORD_EXECUTION(statistics, startTicks, RETURN_RUNNER(runner));
             throw;
         }
 
@@ -230,16 +240,15 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             }
             finally
             {
-                this.RETURN_RUNNER_SYNC(runner);
-                RECORD_EXECUTION(statistics, startTicks);
+                RECORD_EXECUTION(statistics, startTicks, RETURN_RUNNER(runner));
             }
 
             return ValueTask.CompletedTask;
         }
 
-        return AwaitPendingAsync(this, pending, runner, statistics, startTicks);
+        return AwaitPendingAsync(pending, runner, statistics, startTicks);
 
-        static async ValueTask AwaitPendingAsync(MiddlewarePipeline<TPacket> owner, ValueTask operation, PooledPipelineContext pooledRunner, HandlerStatistics statistics, long startTicks)
+        static async ValueTask AwaitPendingAsync(ValueTask operation, PooledPipelineContext pooledRunner, HandlerStatistics statistics, long startTicks)
         {
             try
             {
@@ -247,8 +256,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             }
             finally
             {
-                owner.RETURN_RUNNER_SYNC(pooledRunner);
-                RECORD_EXECUTION(statistics, startTicks);
+                RECORD_EXECUTION(statistics, startTicks, RETURN_RUNNER(pooledRunner));
             }
         }
 
@@ -299,25 +307,10 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         });
     }
 
+    // endTicks is zero when no reading taken for a middleware marks the end of the execution.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void RECORD_EXECUTION(HandlerStatistics statistics, long startTicks)
-        => statistics.Record(Stopwatch.GetElapsedTime(startTicks).Ticks);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void UPDATE_MAX_TICKS(ref long maxField, long elapsed)
-    {
-        long max = Volatile.Read(ref maxField);
-        while (elapsed > max)
-        {
-            long prev = Interlocked.CompareExchange(ref maxField, elapsed, max);
-            if (prev == max)
-            {
-                break;
-            }
-
-            max = prev;
-        }
-    }
+    private static void RECORD_EXECUTION(HandlerStatistics statistics, long startTicks, long endTicks = 0)
+        => statistics.Record(Stopwatch.GetElapsedTime(startTicks, endTicks != 0 ? endTicks : Stopwatch.GetTimestamp()).Ticks);
 
     private static CancellationTokenSource? CREATE_EXECUTION_TOKEN(CancellationToken inboundToken, CancellationToken rootToken, out CancellationToken effectiveToken)
     {
@@ -338,39 +331,35 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         return null;
     }
 
-    private PooledPipelineContext? ACQUIRE_RUNNER()
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static PooledPipelineContext RENT_RUNNER()
     {
-        for (int i = 0; i < 32; i++)
+        PooledPipelineContext? runner = t_runner;
+        if (runner is null)
         {
-            long bit = 1L << i;
-            if ((Interlocked.Read(ref _localPoolMask) & bit) == 0)
-            {
-                if ((Interlocked.Or(ref _localPoolMask, bit) & bit) == 0)
-                {
-                    ref PooledPipelineContext r = ref _localPool[i];
-                    r ??= new PooledPipelineContext();
-                    return r;
-                }
-            }
+            return s_freeRunners.Take() ?? s_pool.Get<PooledPipelineContext>();
         }
-        return null;
+
+        t_runner = null;
+        return runner;
     }
 
-    private void RETURN_RUNNER_SYNC(PooledPipelineContext runner)
+    // Returns the end of the execution as the runner read it, or zero.
+    private static long RETURN_RUNNER(PooledPipelineContext runner)
     {
-        for (int i = 0; i < 32; i++)
+        long endTicks = runner.EndTicks;
+        runner.ResetForPool(); // Before another thread can see it.
+
+        if (t_runner is null)
         {
-            if (ReferenceEquals(_localPool[i], runner))
-            {
-                long bit = 1L << i;
-                _localPool[i].ResetForPool();
-                _ = Interlocked.And(ref _localPoolMask, ~bit);
-                return;
-            }
+            t_runner = runner;
+        }
+        else if (!s_freeRunners.TryPut(runner))
+        {
+            s_pool.Return<PooledPipelineContext>(runner);
         }
 
-        // If it wasn't from our local pool, return to global.
-        s_pool.Return<PooledPipelineContext>(runner);
+        return endTicks;
     }
 
     private void ENSURE_SORTED_UNSAFE()
@@ -390,44 +379,8 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
     {
         this.ENSURE_SORTED_UNSAFE();
 
-        MiddlewareEntry[] inbound = new MiddlewareEntry[_inbound.Count];
-        for (int i = 0; i < inbound.Length; i++)
-        {
-            inbound[i] = _inbound[i];
-        }
-
-        MiddlewareEntry[] outbound = new MiddlewareEntry[_outbound.Count];
-        for (int i = 0; i < outbound.Length; i++)
-        {
-            outbound[i] = _outbound[i];
-        }
-
-        MiddlewareEntry[] outboundAlways = new MiddlewareEntry[_outboundAlways.Count];
-        for (int i = 0; i < outboundAlways.Length; i++)
-        {
-            outboundAlways[i] = _outboundAlways[i];
-        }
-
-        // Carry the counts already recorded over to the new snapshot: Use and ConfigureErrorHandling rebuild it,
-        // and a fresh array would reset every registered middleware's metrics to zero.
-        PerMiddlewareMetrics[] previous = Volatile.Read(ref _snapshot).Metrics;
-        PerMiddlewareMetrics[] metrics = new PerMiddlewareMetrics[_registeredMiddlewares.Count];
-        foreach (KeyValuePair<IPacketMiddleware<TPacket>, int> kvp in _registeredMiddlewares)
-        {
-            int index = kvp.Value;
-            metrics[index] = index < previous.Length
-                ? new PerMiddlewareMetrics
-                {
-                    _middlewareType = kvp.Key.GetType(),
-                    _totalErrors = previous[index].TotalErrors,
-                    _totalExecutions = previous[index].TotalExecutions,
-                    _totalExecutionTicks = previous[index].TotalExecutionTicks,
-                    _maxExecutionTicks = previous[index].MaxExecutionTicks,
-                }
-                : new PerMiddlewareMetrics { _middlewareType = kvp.Key.GetType() };
-        }
-
-        PipelineSnapshot snapshot = new(inbound, outbound, outboundAlways, _continueOnError, _errorHandler, metrics);
+        PipelineSnapshot snapshot = new(
+            [.. _inbound], [.. _outbound], [.. _outboundAlways], _continueOnError, _errorHandler, [.. _middlewareStatistics]);
 
         Volatile.Write(ref _snapshot, snapshot);
     }
@@ -436,7 +389,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
     #region Nested Types
 
-    private readonly record struct MiddlewareEntry(IPacketMiddleware<TPacket> Middleware, int Order, int MetricIndex);
+    private readonly record struct MiddlewareEntry(IPacketMiddleware<TPacket> Middleware, int Order, MiddlewareStatistics Statistics);
 
     private readonly record struct MiddlewareMetadata(int Order, MiddlewareStage Stage, bool AlwaysExecute);
 
@@ -450,14 +403,14 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
         #region Constructors
 
-        public PipelineSnapshot(MiddlewareEntry[] inbound, MiddlewareEntry[] outbound, MiddlewareEntry[] outboundAlways, bool continueOnError, Action<Exception, Type>? errorHandler, PerMiddlewareMetrics[] metrics)
+        public PipelineSnapshot(MiddlewareEntry[] inbound, MiddlewareEntry[] outbound, MiddlewareEntry[] outboundAlways, bool continueOnError, Action<Exception, Type>? errorHandler, MiddlewareStatistics[] statistics)
         {
             this.Inbound = inbound;
             this.Outbound = outbound;
             this.OutboundAlways = outboundAlways;
             this.ContinueOnError = continueOnError;
             this.ErrorHandler = errorHandler;
-            this.Metrics = metrics;
+            this.Statistics = statistics;
         }
 
         #endregion Constructors
@@ -474,7 +427,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
         public Action<Exception, Type>? ErrorHandler { get; }
 
-        public PerMiddlewareMetrics[] Metrics { get; }
+        public MiddlewareStatistics[] Statistics { get; }
 
         public bool IsEmpty => this.Inbound.Length == 0 && this.Outbound.Length == 0 && this.OutboundAlways.Length == 0;
 
@@ -503,6 +456,11 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         // failing middleware already called next, so the rest of the chain is not run a second time.
         private long _stepEntries;
 
+        // The start of the execution, which is also the start of a middleware that is the first step. That middleware
+        // ends last, so its end is the end of the execution: kept here, zero while there is none.
+        private long _startTicks;
+        private long _endTicks;
+
         // The failure that came out of the end of the current stage (the handler, or the stage after it).
         // continueOnError only covers a middleware's own failure: a middleware that just passes this one
         // along must neither swallow it nor be blamed for it.
@@ -523,12 +481,15 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 
         #region APIs
 
+        public long EndTicks => _endTicks;
+
         public void Initialize(
             MiddlewarePipeline<TPacket> owner,
             PipelineSnapshot snapshot,
             PacketContext<TPacket> context,
             PacketDispatchOptions<TPacket> dispatch,
             PacketHandler<TPacket> handler,
+            long startTicks,
             CancellationToken ct)
         {
             _owner = owner;
@@ -538,6 +499,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
 #pragma warning restore NALIX076
             _dispatch = dispatch;
             _handler = handler;
+            _startTicks = startTicks;
             _rootCt = ct;
             _startToken = ct;
             _continueOnError = snapshot.ContinueOnError;
@@ -552,6 +514,8 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             _context = null;
             _final = null;
             _stepEntries = 0;
+            _startTicks = 0;
+            _endTicks = 0;
             _downstreamFailure = null;
             _startToken = default;
             _rootCt = default;
@@ -646,20 +610,14 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             MiddlewareEntry entry = _middlewares[index];
             Func<CancellationToken, ValueTask> next = _steps[index + 1];
 
-            long startTicks = Stopwatch.GetTimestamp();
+            long startTicks = stepEntry == 1 ? _startTicks : Stopwatch.GetTimestamp();
 
             try
             {
                 ValueTask pending = entry.Middleware.InvokeAsync(context, next);
                 if (pending.IsCompletedSuccessfully)
                 {
-                    long elapsed = Stopwatch.GetElapsedTime(startTicks).Ticks;
-                    if (_snapshot is not null)
-                    {
-                        _ = Interlocked.Add(ref _snapshot.Metrics[entry.MetricIndex]._totalExecutionTicks, elapsed);
-                        _ = Interlocked.Increment(ref _snapshot.Metrics[entry.MetricIndex]._totalExecutions);
-                        UPDATE_MAX_TICKS(ref _snapshot.Metrics[entry.MetricIndex]._maxExecutionTicks, elapsed);
-                    }
+                    this.RECORD(entry.Statistics, startTicks, stepEntry);
                     return pending;
                 }
 
@@ -678,11 +636,7 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                     return ValueTask.FromException(ex);
                 }
 
-                if (_snapshot is not null)
-                {
-                    _ = Interlocked.Increment(ref _snapshot.Metrics[entry.MetricIndex]._totalErrors);
-                }
-                _owner?.RecordError();
+                this.RECORD_FAILURE(entry.Statistics);
 
                 if (!_continueOnError)
                 {
@@ -712,30 +666,12 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             switch (_currentStage)
             {
                 case PipelineStage.Inbound:
-                    {
-                        ValueTask pending = this.EXECUTE_HANDLER_FULL_ASYNC(token);
-                        if (pending.IsCompletedSuccessfully)
-                        {
-#pragma warning disable CA1849
-                            pending.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-                            return default;
-                        }
-                        return AWAIT_TRANSITION_INBOUND_ASYNC(pending);
-                    }
+                    return this.EXECUTE_HANDLER_FULL_ASYNC(token);
                 case PipelineStage.OutboundAlways:
                     if (!_context!.SkipOutbound && !token.IsCancellationRequested)
                     {
                         this.SET_STAGE(PipelineStage.Outbound);
-                        ValueTask pending = this.RunAsync();
-                        if (pending.IsCompletedSuccessfully)
-                        {
-#pragma warning disable CA1849
-                            pending.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-                            return default;
-                        }
-                        return AWAIT_TRANSITION_OUTBOUND_ASYNC(pending);
+                        return this.RunAsync();
                     }
                     else
                     {
@@ -752,10 +688,6 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                 default:
                     return default;
             }
-
-            static async ValueTask AWAIT_TRANSITION_INBOUND_ASYNC(ValueTask pending) => await pending.ConfigureAwait(false);
-
-            static async ValueTask AWAIT_TRANSITION_OUTBOUND_ASYNC(ValueTask pending) => await pending.ConfigureAwait(false);
         }
 
         private ValueTask EXECUTE_HANDLER_FULL_ASYNC(CancellationToken inboundCt)
@@ -782,20 +714,10 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                 linkedCts?.Dispose();
 
                 this.SET_STAGE(PipelineStage.OutboundAlways);
-                ValueTask outboundPending = this.RunAsync();
-                if (outboundPending.IsCompletedSuccessfully)
-                {
-#pragma warning disable CA1849
-                    outboundPending.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-                    return default;
-                }
-                return AWAIT_OUTBOUND_ASYNC(outboundPending);
+                return this.RunAsync();
             }
 
             return AWAIT_HANDLER_AND_OUTBOUND_ASYNC(this, handlerPending, handlerCt, linkedCts);
-
-            static async ValueTask AWAIT_OUTBOUND_ASYNC(ValueTask outbound) => await outbound.ConfigureAwait(false);
 
             static async ValueTask AWAIT_HANDLER_AND_OUTBOUND_ASYNC(
                 PooledPipelineContext runner, ValueTask handler, CancellationToken handlerCt, CancellationTokenSource? linkedCts)
@@ -849,25 +771,13 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
             try
             {
                 await pending.ConfigureAwait(false);
-
-                long elapsed = Stopwatch.GetElapsedTime(startTicks).Ticks;
-                if (runner._snapshot is not null)
-                {
-                    _ = Interlocked.Add(ref runner._snapshot.Metrics[entry.MetricIndex]._totalExecutionTicks, elapsed);
-                    _ = Interlocked.Increment(ref runner._snapshot.Metrics[entry.MetricIndex]._totalExecutions);
-                    UPDATE_MAX_TICKS(ref runner._snapshot.Metrics[entry.MetricIndex]._maxExecutionTicks, elapsed);
-                }
+                runner.RECORD(entry.Statistics, startTicks, stepEntry);
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex) && !ReferenceEquals(ex, runner._downstreamFailure))
             {
                 // A failure that only passed through this middleware from the handler or a later stage is
                 // not filtered here and keeps propagating, so callers (e.g. TimeoutMiddleware) can see it.
-                if (runner._snapshot is not null)
-                {
-                    _ = Interlocked.Increment(ref runner._snapshot.Metrics[entry.MetricIndex]._totalErrors);
-                }
-                runner._owner?.RecordError();
-
+                runner.RECORD_FAILURE(entry.Statistics);
                 runner._errorHandler?.Invoke(ex, entry.Middleware.GetType());
 
                 // Skip only the failing middleware: if it already entered next, the rest of the chain has run.
@@ -903,23 +813,32 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
                 // next: a failure further down the chain was already counted where it happened.
                 if (runner._stepEntries == stepEntry)
                 {
-                    if (runner._snapshot is not null)
-                    {
-                        _ = Interlocked.Increment(ref runner._snapshot.Metrics[entry.MetricIndex]._totalErrors);
-                    }
-                    runner._owner?.RecordError();
+                    runner.RECORD_FAILURE(entry.Statistics);
                 }
 
                 throw;
             }
 
-            long elapsed = Stopwatch.GetElapsedTime(startTicks).Ticks;
-            if (runner._snapshot is not null)
+            runner.RECORD(entry.Statistics, startTicks, stepEntry);
+        }
+
+        // A middleware that finished without failing: its execution, and for the first step also the end of the whole.
+        private void RECORD(MiddlewareStatistics statistics, long startTicks, long stepEntry)
+        {
+            long endTicks = Stopwatch.GetTimestamp();
+            statistics.Record(Stopwatch.GetElapsedTime(startTicks, endTicks).Ticks);
+
+            if (stepEntry == 1)
             {
-                _ = Interlocked.Add(ref runner._snapshot.Metrics[entry.MetricIndex]._totalExecutionTicks, elapsed);
-                _ = Interlocked.Increment(ref runner._snapshot.Metrics[entry.MetricIndex]._totalExecutions);
-                UPDATE_MAX_TICKS(ref runner._snapshot.Metrics[entry.MetricIndex]._maxExecutionTicks, elapsed);
+                _endTicks = endTicks;
             }
+        }
+
+        // A failure of a middleware's own counts for it and for the whole pipeline.
+        private void RECORD_FAILURE(MiddlewareStatistics statistics)
+        {
+            statistics.RecordError();
+            _owner?.RecordError();
         }
 
         #endregion Private Methods

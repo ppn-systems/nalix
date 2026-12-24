@@ -24,18 +24,7 @@ public sealed class MiddlewarePipelineTests
 {
     private static MiddlewarePipeline<IPacket> CreatePipeline() => new();
     private static PacketDispatchOptions<IPacket> CreateDispatch() => new();
-    private static PacketContext<IPacket> CreateContext() =>
-        PacketContextFactory.Create<IPacket>(new Nalix.Codec.ProtocolFrames.SessionResume(), new FakeConnection());
-    private static PacketHandler<IPacket> CreateHandler(Func<PacketContext<IPacket>, ValueTask<object?>> invoker)
-    {
-        PacketMetadata metadata = new(
-            new PacketOpcodeAttribute(0x0001), timeout: null,
-            permission: new PacketPermissionAttribute(PermissionLevel.NONE),
-            encryption: null, rateLimit: null);
-        return new PacketHandler<IPacket>(0x0001, metadata, null, "TestHandler", typeof(void),
-            (obj, ctx) => invoker(ctx), null);
-    }
-    private static PacketHandler<IPacket> CreateNoopHandler() => CreateHandler(_ => default);
+    private static PacketHandler<IPacket> CreateNoopHandler() => PipelineFactory.Handler(_ => default);
 
     [Fact]
     public async Task ExecuteAsync_WhenMiddlewareTakesAboutFiftyMilliseconds_ReportsTimesInTimeSpanTicks()
@@ -44,7 +33,7 @@ public sealed class MiddlewarePipelineTests
         PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new DelayMiddleware());
 
-        await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
+        await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, CreateNoopHandler(), CancellationToken.None);
 
         // Stopwatch.Frequency is 1 GHz on Linux and macOS, so raw Stopwatch ticks read as TimeSpan ticks
         // would turn a 50 ms run into about 5 s.
@@ -69,7 +58,7 @@ public sealed class MiddlewarePipelineTests
         pipeline.Use(new OrderC_Middleware(order));
         pipeline.Use(new OrderA_Middleware(order));
         pipeline.Use(new OrderB_Middleware(order));
-        PacketContext<IPacket> ctx = CreateContext();
+        PacketContext<IPacket> ctx = PipelineFactory.Context();
         pipeline.ExecuteAsync(ctx, dispatch, CreateNoopHandler(), CancellationToken.None).GetAwaiter().GetResult();
         order.Should().Equal("A", "B", "C");
     }
@@ -84,9 +73,9 @@ public sealed class MiddlewarePipelineTests
         pipeline.Use(new OrderA_Middleware(order));
         pipeline.Use(new ShortCircuitMiddleware());
         pipeline.Use(new OrderC_Middleware(order));
-        PacketContext<IPacket> ctx = CreateContext();
+        PacketContext<IPacket> ctx = PipelineFactory.Context();
         bool handlerCalled = false;
-        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; return default; });
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ => { handlerCalled = true; return default; });
         pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
         order.Should().Equal("A");
         handlerCalled.Should().BeFalse();
@@ -98,7 +87,7 @@ public sealed class MiddlewarePipelineTests
         MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
         PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new ThrowingMiddleware());
-        PacketContext<IPacket> ctx = CreateContext();
+        PacketContext<IPacket> ctx = PipelineFactory.Context();
         Action act = () => pipeline.ExecuteAsync(ctx, dispatch, CreateNoopHandler(), CancellationToken.None).GetAwaiter().GetResult();
         act.Should().Throw<InvalidOperationException>().WithMessage("*test-exception*");
     }
@@ -110,8 +99,8 @@ public sealed class MiddlewarePipelineTests
         MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
         PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         bool handlerExecuted = false;
-        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerExecuted = true; return default; });
-        PacketContext<IPacket> ctx = CreateContext();
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ => { handlerExecuted = true; return default; });
+        PacketContext<IPacket> ctx = PipelineFactory.Context();
         pipeline.ExecuteAsync(ctx, dispatch, handler, cts.Token).GetAwaiter().GetResult();
         handlerExecuted.Should().BeTrue("the pipeline should execute the handler");
     }
@@ -124,9 +113,9 @@ public sealed class MiddlewarePipelineTests
         PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new AsyncYieldingMiddleware(order));
         pipeline.Use(new OrderB_Middleware(order));
-        PacketContext<IPacket> ctx = CreateContext();
+        PacketContext<IPacket> ctx = PipelineFactory.Context();
         bool handlerCalled = false;
-        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; return default; });
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ => { handlerCalled = true; return default; });
         await pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None);
         order.Should().Contain("Async1");
         handlerCalled.Should().BeTrue();
@@ -138,8 +127,8 @@ public sealed class MiddlewarePipelineTests
         MiddlewarePipeline<IPacket> pipeline = CreatePipeline();
         PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         bool handlerCalled = false;
-        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; return default; });
-        PacketContext<IPacket> ctx = CreateContext();
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ => { handlerCalled = true; return default; });
+        PacketContext<IPacket> ctx = PipelineFactory.Context();
         pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
         handlerCalled.Should().BeTrue();
     }
@@ -155,8 +144,8 @@ public sealed class MiddlewarePipelineTests
         pipeline.Use(new OrderC_Middleware(order));
         pipeline.Use(new OrderD_Middleware(order));
         bool handlerCalled = false;
-        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; order.Add("Handler"); return default; });
-        PacketContext<IPacket> ctx = CreateContext();
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ => { handlerCalled = true; order.Add("Handler"); return default; });
+        PacketContext<IPacket> ctx = PipelineFactory.Context();
         pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
         order.Should().Equal("A", "B", "C", "D", "Handler");
         handlerCalled.Should().BeTrue();
@@ -178,7 +167,7 @@ public sealed class MiddlewarePipelineTests
         // Warmup both paths
         for (int i = 0; i < 200; i++)
         {
-            PacketContext<IPacket> ctx = CreateContext();
+            PacketContext<IPacket> ctx = PipelineFactory.Context();
             pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
             ctx.Dispose();
         }
@@ -191,7 +180,7 @@ public sealed class MiddlewarePipelineTests
         long baselineBefore = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 10_000; i++)
         {
-            PacketContext<IPacket> ctx = CreateContext();
+            PacketContext<IPacket> ctx = PipelineFactory.Context();
             ctx.Dispose();
         }
         long baselineAfter = GC.GetAllocatedBytesForCurrentThread();
@@ -205,7 +194,7 @@ public sealed class MiddlewarePipelineTests
         long pipelineBefore = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 10_000; i++)
         {
-            PacketContext<IPacket> ctx = CreateContext();
+            PacketContext<IPacket> ctx = PipelineFactory.Context();
             pipeline.ExecuteAsync(ctx, dispatch, handler, CancellationToken.None).GetAwaiter().GetResult();
             ctx.Dispose();
         }
@@ -236,9 +225,9 @@ public sealed class MiddlewarePipelineTests
         pipeline.Use(new ContinueOutboundMiddleware(log));
         pipeline.Use(new ContinueLastOutboundMiddleware(log));
         pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
-        PacketHandler<IPacket> handler = CreateHandler(_ => { log.Add("Handler"); return default; });
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ => { log.Add("Handler"); return default; });
 
-        await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
+        await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, handler, CancellationToken.None);
 
         log.Should().Equal(
             "Failing", "Error:" + nameof(FailingContinueMiddleware), "Inbound", "Handler", "OutboundAlways", "Outbound", "LastOutbound");
@@ -258,9 +247,9 @@ public sealed class MiddlewarePipelineTests
         pipeline.Use(new ContinueOutboundMiddleware(log));
         pipeline.Use(new ContinueLastOutboundMiddleware(log));
         pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
-        PacketHandler<IPacket> handler = CreateHandler(_ => { log.Add("Handler"); return default; });
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ => { log.Add("Handler"); return default; });
 
-        await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
+        await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, handler, CancellationToken.None);
 
         log.Should().Equal(
             "Failing", "Inbound", "Handler", "OutboundAlways", "Outbound", "LastOutbound", "Error:" + nameof(FailingContinueMiddleware));
@@ -277,7 +266,7 @@ public sealed class MiddlewarePipelineTests
         pipeline.Use(new AsyncYieldingMiddleware(log));
         pipeline.Use(failAsynchronously ? new AsyncThrowingMiddleware() : new ThrowingMiddleware());
 
-        Func<Task> act = async () => await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
+        Func<Task> act = async () => await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, CreateNoopHandler(), CancellationToken.None);
 
         _ = await act.Should().ThrowAsync<InvalidOperationException>();
         pipeline.Metrics.TotalErrors.Should().Be(1);
@@ -311,9 +300,9 @@ public sealed class MiddlewarePipelineTests
         pipeline.Use(new NarrowingTokenMiddleware(narrowed.Token));
         pipeline.Use(new OrderA_Middleware(order));
         bool handlerCalled = false;
-        PacketHandler<IPacket> handler = CreateHandler(_ => { handlerCalled = true; return default; });
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ => { handlerCalled = true; return default; });
 
-        Func<Task> act = async () => await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
+        Func<Task> act = async () => await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, handler, CancellationToken.None);
 
         _ = await act.Should().ThrowAsync<OperationCanceledException>(
             "the token an earlier middleware passed to next must still reach the handler");
@@ -331,8 +320,8 @@ public sealed class MiddlewarePipelineTests
         List<string> log = [];
         pipeline.Use(new OrderA_Middleware(log));
 
-        await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
-        await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
+        await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, CreateNoopHandler(), CancellationToken.None);
+        await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, CreateNoopHandler(), CancellationToken.None);
         pipeline.MiddlewareMetrics[0].TotalExecutions.Should().Be(2);
 
         // Both calls rebuild the pipeline snapshot, which used to start every middleware's metrics from zero.
@@ -433,13 +422,13 @@ public sealed class MiddlewarePipelineTests
         pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
 
         using CancellationTokenSource cts = new();
-        PacketHandler<IPacket> handler = CreateHandler(_ =>
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ =>
         {
             cts.Cancel();
             throw new OperationCanceledException(cts.Token);
         });
 
-        await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, cts.Token);
+        await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, handler, cts.Token);
 
         log.Should().Equal("Async1", "Cancelled");
         pipeline.Metrics.TotalErrors.Should().Be(0, "a cancelled handler is not a middleware failure");
@@ -457,9 +446,9 @@ public sealed class MiddlewarePipelineTests
         PacketDispatchOptions<IPacket> dispatch = CreateDispatch();
         pipeline.Use(new AsyncYieldingMiddleware(log));
         pipeline.ConfigureErrorHandling(continueOnError: true, (_, type) => log.Add("Error:" + type.Name));
-        PacketHandler<IPacket> handler = CreateHandler(_ => throw new InvalidOperationException("handler-boom"));
+        PacketHandler<IPacket> handler = PipelineFactory.Handler(_ => throw new InvalidOperationException("handler-boom"));
 
-        Func<Task> act = async () => await pipeline.ExecuteAsync(CreateContext(), dispatch, handler, CancellationToken.None);
+        Func<Task> act = async () => await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, handler, CancellationToken.None);
 
         _ = await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("handler-boom");
         log.Should().Equal("Async1");
@@ -487,7 +476,7 @@ public sealed class MiddlewarePipelineTests
         });
 
         // Everything here completes synchronously, so the failure leaves the outbound stage as a synchronous throw.
-        Func<Task> act = async () => await pipeline.ExecuteAsync(CreateContext(), dispatch, CreateNoopHandler(), CancellationToken.None);
+        Func<Task> act = async () => await pipeline.ExecuteAsync(PipelineFactory.Context(), dispatch, CreateNoopHandler(), CancellationToken.None);
 
         _ = await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("error-handler-boom");
         log.Should().Equal("Inbound", "Error:" + nameof(SyncThrowingOutboundMiddleware));
