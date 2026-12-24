@@ -35,8 +35,4 @@ Designed for latency-sensitive workloads, it emphasizes efficient socket I/O, pr
 		<ProjectReference Include="..\Nalix.Framework\Nalix.Framework.csproj" />
 		<ProjectReference Include="..\Nalix.Abstractions\Nalix.Abstractions.csproj" />
 	</ItemGroup>
-  <ItemGroup>
-    <Compile Include="..\Shared\StripedCounter.cs" Link="Shared\StripedCounter.cs" />
-  </ItemGroup>
-
 </Project>
