@@ -59,6 +59,9 @@ public sealed class MiddlewareNextAnalyzerTests
         "while (A) { try { Work(); } finally { await /*!*/next(ct); } }",
         "while (A) { try { try { await /*!*/next(ct); return; } catch (InvalidOperationException) { return; } } catch (Exception) { } }",
         "while (A) { try { try { await /*!*/next(ct); return; } catch (Exception) when (A) { return; } } catch (Exception) { } }",
+        "while (A) { try { try { await /*!*/next(ct); return; } catch (Exception) { throw; } } catch (Exception) { } }",
+        "while (A) { try { try { await /*!*/next(ct); return; } catch (Exception) { if (A) { throw; } return; } } catch (Exception) { } }",
+        "while (A) { try { await /*!*/next(ct); return; } catch (Exception) when (A) { } }",
     };
 
     public static TheoryData<string> CalledInHandler => new()
@@ -74,6 +77,9 @@ public sealed class MiddlewareNextAnalyzerTests
         "try { await next(ct); } catch (Exception) when (/*!*/next(ct).IsCompleted) { }",
         "try { await next(ct); } finally { await /*!*/next(ct); }",
         "try { await next(ct); } catch (Exception) { } await /*!*/next(ct);",
+        "try { try { await next(ct); } catch (Exception) { throw; } } catch (Exception) { await /*!*/next(ct); }",
+        "try { try { try { await next(ct); throw new InvalidOperationException(); } catch (Exception) { throw; } } finally { Work(); } } catch (Exception) { await /*!*/next(ct); }",
+        "try { await next(Map[0]); } catch (Exception) { await /*!*/next(ct); }",
     };
 
     public static TheoryData<string> Silent => new()
@@ -109,6 +115,15 @@ public sealed class MiddlewareNextAnalyzerTests
         // An exception does not get past a catch of everything.
         "while (A) { try { try { await next(ct); return; } catch (Exception) { return; } } catch (Exception) { } }",
         "while (A) { try { try { await next(ct); return; } catch { return; } } catch (Exception) { } }",
+
+        // A rethrow passes on what was thrown before the call.
+        "try { try { Work(); } catch (Exception) { throw; } await next(ct); } catch (Exception) { } await next(ct);",
+
+        // An indexer argument is work done before the call.
+        "try { await next(Map[int.Parse(\"0\")]); } catch (Exception) { await next(ct); }",
+
+        // A filter that throws counts as false.
+        "while (A) { try { try { await next(ct); return; } catch (OperationCanceledException) when (A) { return; } catch (Exception) { return; } } catch (Exception) { } }",
 
         // Not tracked.
         "await Helper(next, ct); await Helper(next, ct);",
@@ -232,6 +247,8 @@ public sealed class Retry : IPacketMiddleware<IPacket>
     private static int Number => Environment.TickCount;
 
     private static readonly int[] Items = [1, 2];
+
+    private static readonly System.Collections.Generic.Dictionary<int, CancellationToken> Map = [];
 
     private static void Work() { }
 

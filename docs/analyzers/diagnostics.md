@@ -569,6 +569,7 @@ Limits:
 - A call in a loop is reported even when a flag lets it run only once (`if (!sent) { sent = true; await next(ct); }`).
 - Not followed: `next` passed to a method, local function or lambda, calls inside nested functions, and copies of `next` in a local or field. Nothing is reported when the body assigns `next` or passes it by reference.
 - A `catch` or `finally` is not reported when its `try` block does other work before `next`, such as a method call in an argument.
+- Very large bodies, and bodies with very many `try`/`finally` or `using` blocks, are not analysed.
 
 ## Removed diagnostics
 

@@ -251,33 +251,43 @@ internal sealed class NextCallFlow
 
     private static bool IsPlainValue(IOperation value)
     {
-        while (true)
+        Stack<IOperation> pending = new();
+        pending.Push(value);
+        while (pending.Count > 0)
         {
-            switch (value)
+            IOperation current = pending.Pop();
+            switch (current)
             {
                 case ILiteralOperation or IDefaultValueOperation or ILocalReferenceOperation
                     or IParameterReferenceOperation or IInstanceReferenceOperation:
-                    return true;
-                case IConversionOperation { OperatorMethod: null } conversion:
-                    value = conversion.Operand;
                     break;
-                case IMemberReferenceOperation { Instance: { } instance }:
-                    value = instance;
+                case IConversionOperation { OperatorMethod: null } conversion:
+                    pending.Push(conversion.Operand);
                     break;
                 case IFieldReferenceOperation or IPropertyReferenceOperation:
-                    return true;
+                    // The instance, and the arguments of an indexer.
+                    foreach (IOperation child in current.ChildOperations)
+                    {
+                        pending.Push(child is IArgumentOperation argument ? argument.Value : child);
+                    }
+
+                    break;
                 default:
                     return false;
             }
         }
+
+        return true;
     }
 
     private bool IsCall(IInvocationOperation invocation)
         => invocation is { TargetMethod.MethodKind: MethodKind.DelegateInvoke, Instance: { } instance } && this.IsNext(instance);
 
-    // True for the blocks that lowering 'next?.Invoke' leaves ahead of the call, and for empty ones.
+    // True for the blocks that lowering 'next?.Invoke' leaves ahead of the call, and for empty ones, except a bare 'throw;'.
     private bool CannotThrow(BasicBlock block)
-        => block.Operations.All(o => o is IFlowCaptureOperation capture && this.IsNext(capture.Value))
+        => block.FallThroughSuccessor?.Semantics != ControlFlowBranchSemantics.Rethrow
+            && block.ConditionalSuccessor?.Semantics != ControlFlowBranchSemantics.Rethrow
+            && block.Operations.All(o => o is IFlowCaptureOperation capture && this.IsNext(capture.Value))
             && (block.BranchValue is null || (block.BranchValue is IIsNullOperation test && this.IsNext(test.Operand)));
 
     // Reverses the top 'count' entries, so that the first child is popped first.
@@ -417,6 +427,12 @@ internal sealed class NextCallFlow
     {
         for (; region?.EnclosingRegion is { } parent; region = parent)
         {
+            // What a filter throws is swallowed, and the filter counts as false.
+            if (region.Kind == ControlFlowRegionKind.Filter)
+            {
+                return;
+            }
+
             if (region.Kind == ControlFlowRegionKind.Finally)
             {
                 context = _contexts[context].Parent;
