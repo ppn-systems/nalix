@@ -95,7 +95,7 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
     /// <summary>
     /// Initializes the packet for an OIDC <c>id_token</c> authentication request.
     /// </summary>
-    /// <param name="provider">The OIDC provider (<see cref="IdentityProvider.GOOGLE"/> or <see cref="IdentityProvider.MICROSOFT"/>).</param>
+    /// <param name="provider">The OIDC provider (<see cref="IdentityProvider.GOOGLE"/>, <see cref="IdentityProvider.MICROSOFT"/>, <see cref="IdentityProvider.APPLE"/>, or <see cref="IdentityProvider.CUSTOM_OIDC"/>).</param>
     /// <param name="requestedLevel">The permission level requested by the client.</param>
     /// <param name="idToken">The raw OIDC <c>id_token</c> JWT.</param>
     public void InitializeTokenRequest(IdentityProvider provider, PermissionLevel requestedLevel, string idToken)
@@ -256,7 +256,10 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
         bool isValid = this.Stage switch
         {
             IdentityAccessStage.TOKEN_REQUEST =>
-                this.Provider is IdentityProvider.GOOGLE or IdentityProvider.MICROSOFT &&
+                this.Provider is IdentityProvider.GOOGLE
+                    or IdentityProvider.MICROSOFT
+                    or IdentityProvider.APPLE
+                    or IdentityProvider.CUSTOM_OIDC &&
                 this.AccessLevel > PermissionLevel.NONE &&
                 this.Reason == ProtocolReason.NONE &&
                 !string.IsNullOrEmpty(this.TokenOrCode) &&

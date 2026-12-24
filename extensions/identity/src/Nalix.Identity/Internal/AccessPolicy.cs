@@ -67,8 +67,8 @@ internal sealed class AccessPolicy
         }
 
         if (isAlreadyTrimmedAndLower &&
-            (_emailLookup.TryGetValue(span, out LevelMask emailMask) && emailMask.Contains(requestedLevel) ||
-             _domainLookup.TryGetValue(span[(atIndex + 1)..], out LevelMask domainMask) && domainMask.Contains(requestedLevel)))
+            ((_emailLookup.TryGetValue(span, out LevelMask emailMask) && emailMask.Contains(requestedLevel)) ||
+             (_domainLookup.TryGetValue(span[(atIndex + 1)..], out LevelMask domainMask) && domainMask.Contains(requestedLevel))))
         {
             normalizedEmail = verifiedEmail;
             return true;

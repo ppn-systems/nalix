@@ -46,6 +46,10 @@ public sealed class IdentityOptionsTests : IDisposable
         Assert.Equal(string.Empty, options.MicrosoftClientId);
         Assert.Equal(string.Empty, options.MicrosoftTenantId);
         Assert.Equal(string.Empty, options.GitHubClientId);
+        Assert.Equal(string.Empty, options.AppleClientId);
+        Assert.Equal(string.Empty, options.CustomOidcIssuer);
+        Assert.Equal(string.Empty, options.CustomOidcJwksUri);
+        Assert.Equal(string.Empty, options.CustomOidcClientId);
         Assert.Equal(TimeSpan.FromSeconds(60), options.ClockSkew);
         Assert.Equal(TimeSpan.FromHours(1), options.MaxTokenAge);
         Assert.Equal(TimeSpan.FromHours(12), options.JwksCacheDuration);
@@ -67,6 +71,30 @@ public sealed class IdentityOptionsTests : IDisposable
     }
 
     [Fact]
+    public void Validate_WhenCustomOidcPartiallyConfigured_ThrowsValidationException()
+    {
+        IdentityOptions options = new()
+        {
+            CustomOidcIssuer = "https://sso.example.com"
+        };
+
+        _ = Assert.Throws<ValidationException>(options.Validate);
+    }
+
+    [Fact]
+    public void Validate_WhenCustomOidcUsesInsecureHttpScheme_ThrowsValidationException()
+    {
+        IdentityOptions options = new()
+        {
+            CustomOidcIssuer = "http://sso.example.com",
+            CustomOidcJwksUri = "https://sso.example.com/certs",
+            CustomOidcClientId = "nalix-dashboard"
+        };
+
+        _ = Assert.Throws<ValidationException>(options.Validate);
+    }
+
+    [Fact]
     public void Clone_WhenRulesAndClientIdsConfigured_CopiesAllBindableProperties()
     {
         IdentityOptions source = new()
@@ -75,6 +103,10 @@ public sealed class IdentityOptionsTests : IDisposable
             MicrosoftClientId = "m-id",
             MicrosoftTenantId = "11111111-1111-1111-1111-111111111111",
             GitHubClientId = "gh-id",
+            AppleClientId = "com.example.nalix",
+            CustomOidcIssuer = "https://sso.example.com/realms/main",
+            CustomOidcJwksUri = "https://sso.example.com/realms/main/certs",
+            CustomOidcClientId = "nalix-client",
             DefaultPermissionLevel = PermissionLevel.USER,
             MaxFailedAttempts = 9,
             SetConnectionUserId = false
@@ -88,6 +120,10 @@ public sealed class IdentityOptionsTests : IDisposable
         Assert.Equal("m-id", clone.MicrosoftClientId);
         Assert.Equal("11111111-1111-1111-1111-111111111111", clone.MicrosoftTenantId);
         Assert.Equal("gh-id", clone.GitHubClientId);
+        Assert.Equal("com.example.nalix", clone.AppleClientId);
+        Assert.Equal("https://sso.example.com/realms/main", clone.CustomOidcIssuer);
+        Assert.Equal("https://sso.example.com/realms/main/certs", clone.CustomOidcJwksUri);
+        Assert.Equal("nalix-client", clone.CustomOidcClientId);
         Assert.Equal(PermissionLevel.USER, clone.DefaultPermissionLevel);
         Assert.Equal(9, clone.MaxFailedAttempts);
         Assert.False(clone.SetConnectionUserId);
@@ -103,6 +139,10 @@ public sealed class IdentityOptionsTests : IDisposable
             GoogleClientId = google-public-id
             MicrosoftClientId = ms-public-id
             GitHubClientId = gh-public-id
+            AppleClientId = com.example.nalix
+            CustomOidcIssuer = https://sso.company.vn/realms/ops
+            CustomOidcJwksUri = https://sso.company.vn/realms/ops/certs
+            CustomOidcClientId = nalix-dashboard
             DefaultPermissionLevel = OBSERVER
             AllowedEmails = admin@gmail.com; ops@company.com=OBSERVER|USER
             AllowedDomains = company.vn
@@ -113,11 +153,16 @@ public sealed class IdentityOptionsTests : IDisposable
             """);
 
         IdentityOptions loaded = ConfigurationManager.Instance.Get<IdentityOptions>(_tempIniPath, autoReload: false);
+        loaded.Validate();
         AccessPolicy policy = AccessPolicy.Build(loaded);
 
         Assert.Equal("google-public-id", loaded.GoogleClientId);
         Assert.Equal("ms-public-id", loaded.MicrosoftClientId);
         Assert.Equal("gh-public-id", loaded.GitHubClientId);
+        Assert.Equal("com.example.nalix", loaded.AppleClientId);
+        Assert.Equal("https://sso.company.vn/realms/ops", loaded.CustomOidcIssuer);
+        Assert.Equal("https://sso.company.vn/realms/ops/certs", loaded.CustomOidcJwksUri);
+        Assert.Equal("nalix-dashboard", loaded.CustomOidcClientId);
         Assert.Equal(TimeSpan.FromMinutes(2), loaded.ClockSkew);
         Assert.Equal(TimeSpan.FromMinutes(30), loaded.MaxTokenAge);
         Assert.Equal(7, loaded.MaxFailedAttempts);

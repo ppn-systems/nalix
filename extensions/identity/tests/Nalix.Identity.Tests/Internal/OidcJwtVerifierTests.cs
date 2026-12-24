@@ -270,4 +270,79 @@ public sealed class OidcJwtVerifierTests
         Assert.False(rejectedResult.IsSuccess);
         Assert.Equal(ProtocolReason.UNAUTHORIZED, rejectedResult.Reason);
     }
+
+    [Fact]
+    public async Task Verify_WhenAppleEs256TokenValid_ReturnsVerifiedEmail()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateEcP256("apple-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/apple"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.APPLE, cache, "com.example.nalix", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://appleid.apple.com");
+            w.WriteString("aud", "com.example.nalix");
+            w.WriteString("email", "appleuser@icloud.com");
+            w.WriteString("email_verified", "true");
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        OidcVerificationResult result = await verifier.VerifyAsync(jwt);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal("appleuser@icloud.com", result.VerifiedEmail);
+    }
+
+    [Fact]
+    public async Task Verify_WhenCustomOidcIssuerMatches_AcceptsTokenAndRejectsOtherIssuer()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("kc-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://sso.company.vn/certs"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(
+            IdentityProvider.CUSTOM_OIDC,
+            cache,
+            "nalix-dashboard",
+            null,
+            time,
+            TimeSpan.FromSeconds(60),
+            TimeSpan.FromHours(1),
+            expectedCustomIssuer: "https://sso.company.vn/realms/ops");
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string validJwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://sso.company.vn/realms/ops");
+            w.WriteString("aud", "nalix-dashboard");
+            w.WriteString("email", "sre@company.vn");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        string wrongIssuerJwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://evil.example.com/realms/ops");
+            w.WriteString("aud", "nalix-dashboard");
+            w.WriteString("email", "sre@company.vn");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        OidcVerificationResult validResult = await verifier.VerifyAsync(validJwt);
+        OidcVerificationResult wrongResult = await verifier.VerifyAsync(wrongIssuerJwt);
+
+        Assert.True(validResult.IsSuccess);
+        Assert.Equal("sre@company.vn", validResult.VerifiedEmail);
+        Assert.False(wrongResult.IsSuccess);
+        Assert.Equal(ProtocolReason.UNAUTHORIZED, wrongResult.Reason);
+    }
 }

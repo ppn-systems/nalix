@@ -65,6 +65,32 @@ public sealed partial class IdentityOptions : ConfigurationLoader, IValidatableC
     public string GitHubClientId { get; set; } = string.Empty;
 
     /// <summary>
+    /// Gets or sets the public Apple Services ID / App ID used to verify Sign in with Apple OIDC <c>id_token</c> <c>aud</c> claims.
+    /// Empty disables Apple authentication.
+    /// </summary>
+    [IniComment("Public Apple Services ID / Client ID for Sign in with Apple id_token verification (empty = disabled)")]
+    public string AppleClientId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the exact HTTPS issuer (<c>iss</c>) URL for a custom OpenID Connect provider
+    /// (for example Keycloak, Auth0, Okta, Cloudflare Access, or Authentik).
+    /// </summary>
+    [IniComment("Exact HTTPS issuer URL for custom OIDC provider (empty = disabled)")]
+    public string CustomOidcIssuer { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the HTTPS JWKS endpoint URI for the custom OpenID Connect provider.
+    /// </summary>
+    [IniComment("HTTPS JWKS endpoint URI for custom OIDC provider (required when CustomOidcIssuer is set)")]
+    public string CustomOidcJwksUri { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the public Client ID (<c>aud</c>) expected in custom OpenID Connect <c>id_token</c> claims.
+    /// </summary>
+    [IniComment("Public Client ID (aud) for custom OIDC provider (required when CustomOidcIssuer is set)")]
+    public string CustomOidcClientId { get; set; } = string.Empty;
+
+    /// <summary>
     /// Gets or sets the allowed clock skew when validating JWT <c>exp</c>, <c>nbf</c>, and <c>iat</c> timestamps. Defaults to 60 seconds.
     /// </summary>
     [IniComment("Allowed clock skew when validating JWT exp, nbf, and iat timestamps (default: 00:01:00)")]
@@ -162,7 +188,34 @@ public sealed partial class IdentityOptions : ConfigurationLoader, IValidatableC
     /// <summary>
     /// Validates the configuration options.
     /// </summary>
-    public void Validate() => this.ValidateDataAnnotations();
+    public void Validate()
+    {
+        this.ValidateDataAnnotations();
+
+        bool hasIssuer = !string.IsNullOrWhiteSpace(this.CustomOidcIssuer);
+        bool hasJwks = !string.IsNullOrWhiteSpace(this.CustomOidcJwksUri);
+        bool hasClient = !string.IsNullOrWhiteSpace(this.CustomOidcClientId);
+
+        if (hasIssuer || hasJwks || hasClient)
+        {
+            if (!hasIssuer || !hasJwks || !hasClient)
+            {
+                throw new Nalix.Abstractions.Exceptions.ValidationException(
+                    "CustomOidcIssuer, CustomOidcJwksUri, and CustomOidcClientId must all be configured together.");
+            }
+
+            if (!IS_VALID_HTTPS_URI(this.CustomOidcIssuer) || !IS_VALID_HTTPS_URI(this.CustomOidcJwksUri))
+            {
+                throw new Nalix.Abstractions.Exceptions.ValidationException(
+                    "CustomOidcIssuer and CustomOidcJwksUri must be valid HTTPS URIs without embedded credentials.");
+            }
+        }
+    }
+
+    private static bool IS_VALID_HTTPS_URI(string raw)
+        => Uri.TryCreate(raw.Trim(), UriKind.Absolute, out Uri? uri) &&
+           string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+           string.IsNullOrEmpty(uri.UserInfo);
 
     private static string APPEND_RULE(
         string existing,

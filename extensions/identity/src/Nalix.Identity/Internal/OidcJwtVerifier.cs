@@ -17,12 +17,14 @@ internal sealed class OidcJwtVerifier
 
     private static readonly byte[] s_googleIssHttps = "https://accounts.google.com"u8.ToArray();
     private static readonly byte[] s_googleIssBare = "accounts.google.com"u8.ToArray();
+    private static readonly byte[] s_appleIss = "https://appleid.apple.com"u8.ToArray();
     private static readonly byte[] s_msIssPrefix = "https://login.microsoftonline.com/"u8.ToArray();
     private static readonly byte[] s_msIssSuffix = "/v2.0"u8.ToArray();
 
     private readonly JwksCache _jwksCache;
     private readonly IdentityProvider _provider;
     private readonly byte[] _expectedClientIdUtf8;
+    private readonly byte[]? _expectedCustomIssuerUtf8;
     private readonly bool _hasTenantRestriction;
     private readonly Guid _expectedMicrosoftTenantGuid;
     private readonly TimeProvider _timeProvider;
@@ -36,7 +38,8 @@ internal sealed class OidcJwtVerifier
         string? expectedMicrosoftTenantId,
         TimeProvider timeProvider,
         TimeSpan clockSkew,
-        TimeSpan maxTokenAge)
+        TimeSpan maxTokenAge,
+        string? expectedCustomIssuer = null)
     {
         ArgumentNullException.ThrowIfNull(jwksCache);
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedClientId);
@@ -45,6 +48,12 @@ internal sealed class OidcJwtVerifier
         _provider = provider;
         _jwksCache = jwksCache;
         _expectedClientIdUtf8 = Encoding.UTF8.GetBytes(expectedClientId.Trim());
+
+        if (provider == IdentityProvider.CUSTOM_OIDC)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(expectedCustomIssuer);
+            _expectedCustomIssuerUtf8 = Encoding.UTF8.GetBytes(expectedCustomIssuer.Trim());
+        }
 
         if (!string.IsNullOrWhiteSpace(expectedMicrosoftTenantId))
         {
@@ -332,7 +341,7 @@ internal sealed class OidcJwtVerifier
             return ProtocolReason.UNAUTHORIZED;
         }
 
-        if (_provider == IdentityProvider.GOOGLE)
+        if (_provider is IdentityProvider.GOOGLE or IdentityProvider.APPLE or IdentityProvider.CUSTOM_OIDC)
         {
             if (claims.EmailVerifiedState != 1)
             {
@@ -379,6 +388,16 @@ internal sealed class OidcJwtVerifier
         if (_provider == IdentityProvider.GOOGLE)
         {
             return issuerUtf8.SequenceEqual(s_googleIssHttps) || issuerUtf8.SequenceEqual(s_googleIssBare);
+        }
+
+        if (_provider == IdentityProvider.APPLE)
+        {
+            return issuerUtf8.SequenceEqual(s_appleIss);
+        }
+
+        if (_provider == IdentityProvider.CUSTOM_OIDC)
+        {
+            return _expectedCustomIssuerUtf8 is not null && issuerUtf8.SequenceEqual(_expectedCustomIssuerUtf8);
         }
 
         if (_provider == IdentityProvider.MICROSOFT)

@@ -9,10 +9,13 @@ internal sealed class IdentityAuthenticator : IDisposable
 {
     private static readonly Uri s_googleJwksUri = new("https://www.googleapis.com/oauth2/v3/certs", UriKind.Absolute);
     private static readonly Uri s_microsoftJwksUri = new("https://login.microsoftonline.com/common/discovery/v2.0/keys", UriKind.Absolute);
+    private static readonly Uri s_appleJwksUri = new("https://appleid.apple.com/auth/keys", UriKind.Absolute);
 
     private readonly HttpClient? _ownedHttpClient;
     private readonly JwksCache? _googleJwks;
     private readonly JwksCache? _microsoftJwks;
+    private readonly JwksCache? _appleJwks;
+    private readonly JwksCache? _customOidcJwks;
     private bool _disposed;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
@@ -83,6 +86,47 @@ internal sealed class IdentityAuthenticator : IDisposable
                 options.MaxTokenAge);
         }
 
+        if (!string.IsNullOrWhiteSpace(options.AppleClientId))
+        {
+            _appleJwks = new JwksCache(
+                httpClient,
+                s_appleJwksUri,
+                this.TimeProvider,
+                options.JwksCacheDuration,
+                options.JwksRefreshCooldown);
+            this.AppleVerifier = new OidcJwtVerifier(
+                IdentityProvider.APPLE,
+                _appleJwks,
+                options.AppleClientId,
+                null,
+                this.TimeProvider,
+                options.ClockSkew,
+                options.MaxTokenAge);
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.CustomOidcIssuer) &&
+            !string.IsNullOrWhiteSpace(options.CustomOidcJwksUri) &&
+            !string.IsNullOrWhiteSpace(options.CustomOidcClientId) &&
+            Uri.TryCreate(options.CustomOidcJwksUri.Trim(), UriKind.Absolute, out Uri? customJwksUri) &&
+            string.Equals(customJwksUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            _customOidcJwks = new JwksCache(
+                httpClient,
+                customJwksUri,
+                this.TimeProvider,
+                options.JwksCacheDuration,
+                options.JwksRefreshCooldown);
+            this.CustomOidcVerifier = new OidcJwtVerifier(
+                IdentityProvider.CUSTOM_OIDC,
+                _customOidcJwks,
+                options.CustomOidcClientId,
+                null,
+                this.TimeProvider,
+                options.ClockSkew,
+                options.MaxTokenAge,
+                options.CustomOidcIssuer);
+        }
+
         if (!string.IsNullOrWhiteSpace(options.GitHubClientId))
         {
             this.GitHubAuthenticator = new GitHubDeviceAuthenticator(
@@ -106,12 +150,18 @@ internal sealed class IdentityAuthenticator : IDisposable
 
     public OidcJwtVerifier? MicrosoftVerifier { get; }
 
+    public OidcJwtVerifier? AppleVerifier { get; }
+
+    public OidcJwtVerifier? CustomOidcVerifier { get; }
+
     public GitHubDeviceAuthenticator? GitHubAuthenticator { get; }
 
     public OidcJwtVerifier? GetOidcVerifier(IdentityProvider provider) => provider switch
     {
         IdentityProvider.GOOGLE => this.GoogleVerifier,
         IdentityProvider.MICROSOFT => this.MicrosoftVerifier,
+        IdentityProvider.APPLE => this.AppleVerifier,
+        IdentityProvider.CUSTOM_OIDC => this.CustomOidcVerifier,
         IdentityProvider.NONE or IdentityProvider.GITHUB or _ => null
     };
 
@@ -125,6 +175,8 @@ internal sealed class IdentityAuthenticator : IDisposable
         _disposed = true;
         _googleJwks?.Dispose();
         _microsoftJwks?.Dispose();
+        _appleJwks?.Dispose();
+        _customOidcJwks?.Dispose();
         _ownedHttpClient?.Dispose();
     }
 }

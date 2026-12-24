@@ -286,6 +286,84 @@ public sealed class IdentityAccessHandlersTests
         }
     }
 
+    [Fact]
+    public async Task HandleAsync_WhenAppleAndCustomOidcAllowed_GrantObserverWithExpectedProviders()
+    {
+        using JwtTestSigner appleSigner = JwtTestSigner.CreateEcP256("apple-1");
+        using JwtTestSigner customSigner = JwtTestSigner.CreateRsa("kc-1");
+        using FakeHttpMessageHandler http = new((req, _) =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url == "https://appleid.apple.com/auth/keys")
+            {
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, appleSigner.BuildJwksJson());
+            }
+
+            if (url == "https://sso.company.vn/realms/ops/certs")
+            {
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, customSigner.BuildJwksJson());
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using HttpClient httpClient = new(http);
+        ManualTimeProvider time = new(s_now);
+        IdentityOptions options = new()
+        {
+            AppleClientId = "com.example.nalix",
+            CustomOidcIssuer = "https://sso.company.vn/realms/ops",
+            CustomOidcJwksUri = "https://sso.company.vn/realms/ops/certs",
+            CustomOidcClientId = "nalix-dashboard",
+            HttpClient = httpClient,
+            TimeProvider = time
+        };
+        _ = options.AllowEmail("apple@icloud.com", PermissionLevel.OBSERVER);
+        _ = options.AllowDomain("company.vn", PermissionLevel.OBSERVER);
+
+        using IdentityAuthenticator authenticator = new(options);
+        IdentityAccessHandlers handler = new(authenticator);
+        long nowUnix = s_now.ToUnixTimeSeconds();
+
+        IConnection appleConn = CreateConnection();
+        string appleJwt = appleSigner.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://appleid.apple.com");
+            w.WriteString("aud", "com.example.nalix");
+            w.WriteString("email", "apple@icloud.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+        using IdentityAccess appleReq = PacketBase<IdentityAccess>.Create();
+        appleReq.InitializeTokenRequest(IdentityProvider.APPLE, PermissionLevel.OBSERVER, appleJwt);
+        using IdentityAccess appleResp = await handler.HandleAsync(CreateContext(appleReq, appleConn));
+
+        Assert.Equal(ProtocolReason.NONE, appleResp.Reason);
+        Assert.Equal(PermissionLevel.OBSERVER, appleConn.Level);
+        Assert.True(appleConn.TryGetIdentity(out VerifiedIdentity? applePrincipal));
+        Assert.Equal(IdentityProvider.APPLE, applePrincipal.Provider);
+
+        IConnection customConn = CreateConnection();
+        string customJwt = customSigner.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://sso.company.vn/realms/ops");
+            w.WriteString("aud", "nalix-dashboard");
+            w.WriteString("email", "ops@company.vn");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+        using IdentityAccess customReq = PacketBase<IdentityAccess>.Create();
+        customReq.InitializeTokenRequest(IdentityProvider.CUSTOM_OIDC, PermissionLevel.OBSERVER, customJwt);
+        using IdentityAccess customResp = await handler.HandleAsync(CreateContext(customReq, customConn));
+
+        Assert.Equal(ProtocolReason.NONE, customResp.Reason);
+        Assert.Equal(PermissionLevel.OBSERVER, customConn.Level);
+        Assert.True(customConn.TryGetIdentity(out VerifiedIdentity? customPrincipal));
+        Assert.Equal(IdentityProvider.CUSTOM_OIDC, customPrincipal.Provider);
+    }
+
     private static IConnection CreateConnection()
     {
         IConnection connection = Substitute.For<IConnection>();

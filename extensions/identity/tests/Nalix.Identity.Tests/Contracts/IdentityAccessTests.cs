@@ -91,4 +91,18 @@ public sealed class IdentityAccessTests
         Assert.Equal(string.Empty, packet.TokenOrCode);
         Assert.Equal(string.Empty, packet.UriOrEmail);
     }
+
+    [Theory]
+    [InlineData(IdentityProvider.APPLE)]
+    [InlineData(IdentityProvider.CUSTOM_OIDC)]
+    public void Validate_WhenTokenRequestUsesAppleOrCustomOidc_ReturnsTrue(IdentityProvider provider)
+    {
+        using IdentityAccess packet = PacketBase<IdentityAccess>.Create();
+        packet.InitializeTokenRequest(provider, PermissionLevel.OBSERVER, "eyJ.eyJ.sig");
+
+        bool valid = packet.Validate(out string? reason);
+
+        Assert.True(valid);
+        Assert.Null(reason);
+    }
 }

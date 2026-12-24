@@ -91,12 +91,14 @@ public static class IdentityApplicationBuilderExtensions
             IdentityAuthenticator authenticator = lazyAuthenticator.Value;
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "Identity: emails={0}, domains={1}, google={2}, microsoft={3}, github={4}",
+                "Identity: emails={0}, domains={1}, google={2}, microsoft={3}, github={4}, apple={5}, customOidc={6}",
                 authenticator.Policy.EmailRuleCount,
                 authenticator.Policy.DomainRuleCount,
                 authenticator.GoogleVerifier is not null,
                 authenticator.MicrosoftVerifier is not null,
-                authenticator.GitHubAuthenticator is not null);
+                authenticator.GitHubAuthenticator is not null,
+                authenticator.AppleVerifier is not null,
+                authenticator.CustomOidcVerifier is not null);
         }
 
         public void WriteReportData(Utf8JsonWriter writer)
@@ -118,6 +120,8 @@ public static class IdentityApplicationBuilderExtensions
             writer.WriteBoolean("googleEnabled", authenticator.GoogleVerifier is not null);
             writer.WriteBoolean("microsoftEnabled", authenticator.MicrosoftVerifier is not null);
             writer.WriteBoolean("githubEnabled", authenticator.GitHubAuthenticator is not null);
+            writer.WriteBoolean("appleEnabled", authenticator.AppleVerifier is not null);
+            writer.WriteBoolean("customOidcEnabled", authenticator.CustomOidcVerifier is not null);
             writer.WriteEndObject();
         }
 

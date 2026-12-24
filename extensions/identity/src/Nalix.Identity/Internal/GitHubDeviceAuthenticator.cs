@@ -169,7 +169,7 @@ internal sealed class GitHubDeviceAuthenticator
             session.NextPollAllowedUtc = now.AddSeconds(intervalSeconds);
         }
 
-        return this.POLL_HTTP_ASYNC(session, deviceCode!, requestedLevel, intervalSeconds, cancellationToken);
+        return this.POLL_HTTP_ASYNC(session, deviceCode, requestedLevel, intervalSeconds, cancellationToken);
     }
 
     private async ValueTask<GitHubPollResult> POLL_HTTP_ASYNC(
@@ -664,11 +664,11 @@ internal sealed class GitHubDeviceAuthenticator
 
         public void ClearPending()
         {
-            this.DeviceCode = null;
-            this.RequestedLevel = PermissionLevel.NONE;
-            this.IntervalSeconds = 0;
-            this.ExpiresAtUtc = default;
-            this.NextPollAllowedUtc = default;
+            DeviceCode = null;
+            RequestedLevel = PermissionLevel.NONE;
+            IntervalSeconds = 0;
+            ExpiresAtUtc = default;
+            NextPollAllowedUtc = default;
         }
     }
 

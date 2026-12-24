@@ -52,8 +52,9 @@ public sealed class IdentityAccessHandlers
         IdentityAccessStage stage = request.Stage;
         IdentityProvider provider = request.Provider;
         PermissionLevel requestedLevel = request.AccessLevel;
-        string tokenOrCode = request.TokenOrCode;
+
         bool isValid = request.Validate(out _);
+        string tokenOrCode = request.TokenOrCode;
 
         bool isClientStage = stage is IdentityAccessStage.TOKEN_REQUEST
             or IdentityAccessStage.DEVICE_START

@@ -1,7 +1,8 @@
 # Nalix.Identity
 
 Zero-secret, Native-AOT-compatible external identity authentication for Nalix applications. Authenticates verified
-emails directly via **Google OIDC**, **Microsoft Entra v2.0 OIDC**, and **Server-Driven GitHub Device Flow**,
+emails directly via **Google OIDC**, **Microsoft Entra v2.0 OIDC**, **Sign in with Apple OIDC**, **Custom OIDC**
+(Keycloak, Auth0, Okta, Cloudflare Access, Authentik, …), and **Server-Driven GitHub Device Flow**,
 and grants authorized `PermissionLevel`s (including `PermissionLevel.OBSERVER` for `Nalix.Observability`).
 
 ## Protocol
@@ -20,6 +21,10 @@ configuration `.ini` file via `ConfigurationManager.Instance`:
 GoogleClientId = <public-google-client-id>
 MicrosoftClientId = <public-microsoft-client-id>
 GitHubClientId = <public-github-client-id>
+AppleClientId = <public-apple-services-id>
+CustomOidcIssuer = https://sso.company.com/realms/devops
+CustomOidcJwksUri = https://sso.company.com/realms/devops/protocol/openid-connect/certs
+CustomOidcClientId = nalix-dashboard
 DefaultPermissionLevel = OBSERVER
 AllowedEmails = admin@gmail.com; ops@company.com=OBSERVER|USER
 AllowedDomains = company.com

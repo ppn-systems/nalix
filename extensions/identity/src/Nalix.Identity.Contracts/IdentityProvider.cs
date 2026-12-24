@@ -26,5 +26,15 @@ public enum IdentityProvider : byte
     /// <summary>
     /// GitHub OAuth 2.0 Device Authorization Grant (RFC 8628).
     /// </summary>
-    GITHUB = 3
+    GITHUB = 3,
+
+    /// <summary>
+    /// Apple OpenID Connect (Sign in with Apple <c>id_token</c>).
+    /// </summary>
+    APPLE = 4,
+
+    /// <summary>
+    /// Custom OpenID Connect provider configured on the server (for example Keycloak, Auth0, Okta, Cloudflare Access, or Authentik).
+    /// </summary>
+    CUSTOM_OIDC = 5
 }
