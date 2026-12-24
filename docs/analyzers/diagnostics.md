@@ -551,6 +551,26 @@ Limits:
 - Nothing is reported after an `await`, `await foreach` or `await using` of the handler has ended, in source order.
 - A wait on a local is not reported after the handler has read its `IsCompleted`, `IsCompletedSuccessfully`, `IsFaulted`, `IsCanceled` or `Status`. Only the first wait on a local is reported.
 
+### NALIX123
+
+Title: `Middleware calls next more than once` · Severity: `Warning` · Category: `Middleware`
+
+Reported in `InvokeAsync` of `IPacketMiddleware<T>` types, on a call of the `next` parameter (`next(...)` or `next.Invoke(...)`), when:
+
+- every path to the call has already called `next` (the later call is reported);
+- the call can run again after itself, in a loop or through a `catch`, filter or `finally` around it, as in a retry loop;
+- the call stands in a `catch` or `finally` whose `try` block starts by calling `next`, so the first call certainly began.
+
+Once the handler has run, the pipeline has moved on to its outbound stage. A second call does not run the handler again and can complete without an error, so a retry turns a failed handler into an apparent success. Call `next` once, and let the client retry.
+
+Limits:
+
+- Conditions are not evaluated, so a second call that only some paths reach after a first one is not reported: the safe `if (a) await next(ct); if (!a) await next(ct);`, and also the unsafe `if (a) await next(ct); await next(ct);`.
+- A call in a loop is reported even when a flag lets it run only once (`if (!sent) { sent = true; await next(ct); }`).
+- Not followed: `next` passed to a method, local function or lambda, calls inside nested functions, and copies of `next` in a local or field. Nothing is reported when the body assigns `next` or passes it by reference.
+- A `catch` or `finally` is not reported when its `try` block does other work before `next`, such as a method call in an argument.
+- Very large bodies, and bodies with very many `try`/`finally` or `using` blocks, are not analysed.
+
 ## Removed diagnostics
 
 These IDs were removed and must not be used again.

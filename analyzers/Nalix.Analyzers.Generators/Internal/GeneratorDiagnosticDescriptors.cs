@@ -9,7 +9,7 @@ namespace Nalix.Analyzers.Generators.Internal;
 /// Centralized diagnostic descriptors shared across all source generators.
 /// <para>
 /// ID ranges:<br/>
-/// • NALIX001–NALIX058, NALIX071–NALIX078, NALIX100–NALIX121 — <c>Nalix.Analyzers</c> (Roslyn analyzers), with gaps<br/>
+/// • NALIX001–NALIX058, NALIX071–NALIX078, NALIX100–NALIX123 — <c>Nalix.Analyzers</c> (Roslyn analyzers), with gaps<br/>
 /// • NALIX059–NALIX069 — <c>Nalix.Analyzers.Generators</c> (source generators)
 /// </para>
 /// </summary>
