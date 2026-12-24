@@ -136,7 +136,7 @@ public abstract partial class Protocol
     /// <param name="connection">The connection where the error occurred.</param>
     /// <param name="exception">The exception that was thrown.</param>
     protected virtual void OnConnectionError(IConnection connection, Exception exception)
-        => this.CountError();
+        => this.Statistics.CountError();
 
     /// <summary>
     /// Validates the incoming connection before accepting it.

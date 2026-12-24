@@ -72,6 +72,32 @@ public sealed class ProtocolMessageCountTests
     }
 
     [Fact]
+    public async Task WriteReportData_WithAProxyProtocolConnection_CountsItsMessagesAndErrors()
+    {
+        using ConfigurationOptionsScope<ProxyProtocolOptions> proxy = new();
+        proxy.Options.Enabled = true;
+        proxy.Options.RequireTrustedProxy = true;
+        using CountingProtocol protocol = new();
+        using ProtocolServer server = new(TransportKind.Tcp, protocol, proxied: true);
+        (ITestClient client, IConnection connection) = await server.ConnectAsync();
+        Assert.Equal("203.0.113.7", connection.NetworkEndpoint.Address);
+
+        for (int i = 0; i < 3; i++)
+        {
+            await client.SendAsync(s_message);
+        }
+
+        await Wait.UntilAsync(() => protocol.Frames == 3);
+        await connection.Transport.SendAsync(s_message);
+        await connection.Transport.SendAsync(s_message);
+        connection.IncrementErrorCount();
+        await client.ReceiveAsync(2);
+        await Wait.UntilAsync(() => ProtocolCounts.Read(protocol).Sent >= 2);
+
+        Assert.Equal(new ProtocolCounts(3, 2, 1), ProtocolCounts.Read(protocol));
+    }
+
+    [Fact]
     public async Task TotalMessages_WhenAMessageArrivesInFragments_CountsItOnce()
     {
         using CountingProtocol protocol = new();

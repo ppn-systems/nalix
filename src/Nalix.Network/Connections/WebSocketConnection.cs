@@ -285,11 +285,8 @@ public sealed partial class WebSocketConnection :
 
     #region Internal Helpers
 
-    /// <summary>
-    /// Makes <paramref name="protocol"/> count the messages and errors of this connection, when it is a
-    /// <see cref="Protocols.Protocol"/>. Called by the listener before it subscribes the protocol's handlers.
-    /// </summary>
-    internal void AttachProtocol(IProtocol protocol) => Volatile.Read(ref _backing)?.Owner = protocol as Protocols.Protocol;
+    /// <inheritdoc cref="ConnectionBacking.AttachProtocol"/>
+    internal void AttachProtocol(IProtocol protocol) => Volatile.Read(ref _backing)?.AttachProtocol(protocol);
 
     internal void AddBytesSent(long count) => Volatile.Read(ref _backing)?.AddBytesSent(count);
 

@@ -63,8 +63,6 @@ public class ProtocolCounterBenchmarks
             Connection connection = new(listener.Accept(), _protocol);
 
             connection.AttachProtocol(_protocol);
-            connection.MessageProcessed += _protocol.PostProcessMessage;
-            connection.MessageProcessing += _protocol.FrameProcessor.ProcessFrame;
 
             _connections[i] = connection;
             _owned.Add(connection);

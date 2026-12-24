@@ -60,8 +60,14 @@ internal sealed class ProtocolServer : IDisposable
     private readonly string _previousHost;
     private readonly ushort _port;
 
-    public ProtocolServer(TransportKind kind, CountingProtocol protocol)
+    private readonly bool _proxied;
+
+    /// <param name="kind">The transport to serve.</param>
+    /// <param name="protocol">The protocol behind the listener.</param>
+    /// <param name="proxied">TCP only: every client opens with a PROXY header. The options must enable it.</param>
+    public ProtocolServer(TransportKind kind, CountingProtocol protocol, bool proxied = false)
     {
+        _proxied = proxied;
         _kind = kind;
         _protocol = protocol;
 
@@ -70,6 +76,7 @@ internal sealed class ProtocolServer : IDisposable
 
         IConnectionGuard guard = Substitute.For<IConnectionGuard>();
         _ = guard.TryAccept(Arg.Any<IPEndPoint>()).Returns(true);
+        _ = guard.IsTrustedProxy(Arg.Any<IPEndPoint>()).Returns(true);
 
         switch (kind)
         {
@@ -100,7 +107,7 @@ internal sealed class ProtocolServer : IDisposable
         int accepted = _protocol.Accepted.Count;
         ITestClient client = _kind switch
         {
-            TransportKind.Tcp => await TcpTestClient.ConnectAsync(_port),
+            TransportKind.Tcp => await TcpTestClient.ConnectAsync(_port, _proxied),
             TransportKind.WebSocket => await WebSocketTestClient.ConnectAsync(_port),
             _ => DatagramTestClient.Connect(_datagram!, _port)
         };
@@ -155,10 +162,16 @@ internal sealed class TcpTestClient : ITestClient
 
     private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
 
-    public static async Task<TcpTestClient> ConnectAsync(ushort port)
+    public static async Task<TcpTestClient> ConnectAsync(ushort port, bool proxied = false)
     {
         TcpTestClient client = new();
         await client._socket.ConnectAsync(IPAddress.Loopback, port).WaitAsync(ProtocolServer.Timeout);
+        if (proxied)
+        {
+            byte[] header = "PROXY TCP4 203.0.113.7 198.51.100.1 40000 443\r\n"u8.ToArray();
+            _ = await client._socket.SendAsync(header, SocketFlags.None).WaitAsync(ProtocolServer.Timeout);
+        }
+
         return client;
     }
 

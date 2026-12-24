@@ -584,8 +584,6 @@ public abstract partial class WebSocketListenerBase
             }
 
             connection.AttachProtocol(_protocol);
-            connection.MessageProcessed += _protocol.PostProcessMessage;
-            connection.MessageProcessing += _protocol.FrameProcessor.ProcessFrame;
 
             if (_config.EnableTimeout)
             {

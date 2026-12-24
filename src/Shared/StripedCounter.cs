@@ -5,7 +5,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
-namespace Nalix.Network.Internal.Metrics;
+namespace Nalix.Shared;
 
 /// <summary>
 /// A counter for hot paths: one cell per processor, so threads on different cores do not take the same cache line

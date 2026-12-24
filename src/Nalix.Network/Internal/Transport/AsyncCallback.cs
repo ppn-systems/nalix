@@ -13,9 +13,9 @@ using Nalix.Abstractions.Networking;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Time;
 using Nalix.Framework.Memory.Objects;
-using Nalix.Network.Internal.Metrics;
 using Nalix.Network.Internal.Pooling;
 using Nalix.Network.Options;
+using Nalix.Shared;
 
 namespace Nalix.Network.Internal.Transport;
 

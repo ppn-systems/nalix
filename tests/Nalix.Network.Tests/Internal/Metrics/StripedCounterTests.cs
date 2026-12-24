@@ -1,10 +1,12 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+extern alias NalixNetwork;
+
 using System;
 using System.Threading;
-using Nalix.Network.Internal.Metrics;
 using Xunit;
+using StripedCounter = NalixNetwork::Nalix.Shared.StripedCounter;
 
 namespace Nalix.Network.Tests.Internal.Metrics;
 

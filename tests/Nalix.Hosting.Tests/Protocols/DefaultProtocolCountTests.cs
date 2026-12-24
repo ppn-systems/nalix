@@ -87,7 +87,7 @@ public sealed class DefaultProtocolCountTests : IDisposable
             .GetField("_backing", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(connection)!;
 
-        Assert.Same(protocol, backing.Owner);
+        Assert.Same(protocol.Statistics, backing.Statistics);
         Assert.True(TransportAsyncCallback.CanRunInline(backing.MessageProcessing));
         Assert.True(TransportAsyncCallback.CanPostProcessInline(backing.MessageProcessed));
     }

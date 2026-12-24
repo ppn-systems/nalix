@@ -11,6 +11,7 @@ using Nalix.Environment.Sequencing;
 using Nalix.Environment.Time;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Network.Connections;
+using Nalix.Network.Internal.Metrics;
 using Nalix.Network.Internal.Pooling;
 using Nalix.Network.Internal.Transport;
 using Nalix.Network.Options;
@@ -32,10 +33,10 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     public SocketConnection? Socket;
 
     /// <summary>
-    /// The protocol whose counters this connection feeds, set by the listener that wired it. <see langword="null"/>
-    /// for a connection without one, which counts nowhere.
+    /// The counters this connection feeds, set by <see cref="AttachProtocol"/>. <see langword="null"/> for a connection
+    /// no listener wired, or wired to an <see cref="IProtocol"/> that is not a <see cref="Protocols.Protocol"/>.
     /// </summary>
-    public Protocols.Protocol? Owner;
+    public ProtocolStatistics? Statistics;
 
     // Sequence counters are pooled with the backing so a connection that is not pooled itself
     // (Connection / WebSocketConnection) owns no per-connection counter objects.
@@ -74,6 +75,22 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     }
 
     /// <summary>
+    /// Wires the connection to <paramref name="protocol"/>: its counters, its post-processing and its frame processor.
+    /// Called by a listener before the connection can receive.
+    /// </summary>
+    /// <remarks>
+    /// The method groups are subscribed themselves: the inline checks of <c>AsyncCallback</c> need exactly one
+    /// target, the protocol or the frame processor, so a lambda or a wrapper would send every message through the
+    /// thread pool.
+    /// </remarks>
+    public void AttachProtocol(IProtocol protocol)
+    {
+        Statistics = (protocol as Protocols.Protocol)?.Statistics;
+        MessageProcessed += protocol.PostProcessMessage;
+        MessageProcessing += protocol.FrameProcessor.ProcessFrame;
+    }
+
+    /// <summary>
     /// Records one error at <paramref name="nowTicks"/> and returns the count within the current error window.
     /// When <paramref name="windowTicks"/> has elapsed since the window opened, the count restarts at this error.
     /// </summary>
@@ -103,7 +120,7 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     {
         long windowTicks = (long)(options.ErrorWindow.TotalSeconds * Clock.TicksPerSecond);
         int count = this.RecordError(nowTicks, windowTicks);
-        Owner?.CountError();
+        Statistics?.CountError();
 
         return options.MaxErrorThreshold > 0 && count >= options.MaxErrorThreshold;
     }
@@ -216,7 +233,7 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     public void ResetForPool()
     {
         Socket = null;
-        Owner = null;
+        Statistics = null;
 
         SendSequence.Reset(0);
         ReceiveSequence.Reset(0);

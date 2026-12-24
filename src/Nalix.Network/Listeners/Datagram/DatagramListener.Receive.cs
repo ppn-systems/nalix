@@ -221,8 +221,6 @@ public sealed partial class DatagramListener
         {
             connection.ConnectionClosed += this.HandleConnectionClosed;
             connection.AttachProtocol(_protocol);
-            connection.MessageProcessed += _protocol.PostProcessMessage;
-            connection.MessageProcessing += _protocol.FrameProcessor.ProcessFrame;
 
             onAccepted?.Invoke(connection);
             _protocol.OnAccept(connection, _cts?.Token ?? CancellationToken.None);

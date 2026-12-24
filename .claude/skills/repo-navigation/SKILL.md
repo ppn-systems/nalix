@@ -25,6 +25,7 @@ description: >-
 | Path | Owns | Solution / Packaging |
 | :--- | :--- | :--- |
 | `src/Nalix.*` | 8 core NuGet libraries (`net10.0;net11.0`, `IsPackable=true`, `IsAotCompatible=true`) | `src/Nalix.sln` (`nuget.yml`) |
+| `src/Shared` | Internal source files linked into more than one library; no public types | No project of its own (`<Compile Include Link>`) |
 | `analyzers/Nalix.Analyzers*` | Roslyn diagnostic analyzer, MEF code fixes, and 7 incremental source generators (`netstandard2.0`) | `analyzers/Nalix.Analyzers.sln` (packed inside `Nalix.Abstractions`) |
 | `extensions/traversal/` (`src/`, `tests/`) | NAT hole-punch signaling (`Nalix.Traversal`), shared contracts (`Nalix.Traversal.Contracts`), client SDK traversal (`Nalix.SDK.Traversal`), and both test suites (`IsPackable=false`) | `extensions/traversal/Nalix.Traversal.sln` |
 | `extensions/observability/`, `extensions/tunneling/` (`src/`, `tests/`) | Runtime observability and reverse TCP raw-socket tunneling + contracts & tests (`IsPackable=false` — shipped as release zip assets) | `extensions/observability/Nalix.Observability.sln`, `extensions/tunneling/Nalix.Tunneling.sln` |

@@ -9,6 +9,7 @@ using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Environment.Memory;
 using Nalix.Network.Connections;
+using Nalix.Network.Internal.Metrics;
 using Nalix.Network.Internal.Transport;
 using AsyncCallback = Nalix.Network.Internal.Transport.AsyncCallback;
 
@@ -45,8 +46,8 @@ internal static class ConnectionEventDispatch
             if (backing?.MessageProcessing is { } processing)
             {
                 // Read before the handler runs: it may close the connection, and the backing then serves another one.
-                Protocols.Protocol? owner = backing.Owner;
-                owner?.CountReceivedMessage();
+                ProtocolStatistics? statistics = backing.Statistics;
+                statistics?.CountReceived();
 
                 try
                 {
@@ -54,7 +55,7 @@ internal static class ConnectionEventDispatch
                 }
                 catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
                 {
-                    owner?.CountError();
+                    statistics?.CountError();
                     throw;
                 }
             }

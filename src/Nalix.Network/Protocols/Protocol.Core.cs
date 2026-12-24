@@ -67,7 +67,7 @@ public abstract partial class Protocol : IProtocol
              * 2. Invoke the derived protocol's post-processing hook.
              * 3. Handle connection teardown if KeepConnectionOpen is false.
              */
-            _totalMessagesSent.Increment();
+            this.Statistics.CountSent();
             this.OnPostProcess(args);
 
             if (!this.KeepConnectionOpen)
@@ -91,7 +91,7 @@ public abstract partial class Protocol : IProtocol
     {
         if (args.Connection == null)
         {
-            this.CountError();
+            this.Statistics.CountError();
             return;
         }
 
