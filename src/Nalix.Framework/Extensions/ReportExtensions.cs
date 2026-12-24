@@ -4,6 +4,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Environment.IO;
@@ -124,6 +125,36 @@ public static class ReportExtensions
     }
 
     #endregion Dashboard Utilities
+
+    #region Report Data
+
+    /// <summary>Writes the number, or JSON <c>null</c> for a figure that was not measured.</summary>
+    internal static void WriteNumberOrNull(this Utf8JsonWriter writer, string name, long? value)
+    {
+        if (value is long number)
+        {
+            writer.WriteNumber(name, number);
+        }
+        else
+        {
+            writer.WriteNull(name);
+        }
+    }
+
+    /// <inheritdoc cref="WriteNumberOrNull(Utf8JsonWriter, string, long?)"/>
+    internal static void WriteNumberOrNull(this Utf8JsonWriter writer, string name, double? value)
+    {
+        if (value is double number)
+        {
+            writer.WriteNumber(name, number);
+        }
+        else
+        {
+            writer.WriteNull(name);
+        }
+    }
+
+    #endregion Report Data
 
     private static readonly string s_reportDir;
 

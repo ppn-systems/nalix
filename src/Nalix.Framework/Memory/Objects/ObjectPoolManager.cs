@@ -385,9 +385,8 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
                 _ = _activeSentinels.Remove(obj);
 
                 long elapsedTicks = Stopwatch.GetTimestamp() - sentinel.RentTimestamp;
-                _ = Interlocked.Add(ref metrics.TotalLifetimeTicks, elapsedTicks);
-                _ = Interlocked.Increment(ref metrics.MeasuredReturns);
 
+                // Maximum, count, ticks, sample, in this order: see PoolMetrics.ReadLifetime.
                 long currentMax;
                 while (elapsedTicks > (currentMax = Interlocked.Read(ref metrics.MaxLifetimeTicks)))
                 {
@@ -396,6 +395,9 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
                         break;
                     }
                 }
+
+                _ = Interlocked.Increment(ref metrics.MeasuredReturns);
+                _ = Interlocked.Add(ref metrics.TotalLifetimeTicks, elapsedTicks);
 
                 // Update reservoir for p95
                 if (metrics.LifetimeReservoir == null)
@@ -406,7 +408,7 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
                 if (metrics.LifetimeReservoir != null)
                 {
                     int index = (int)((uint)(Interlocked.Increment(ref metrics.ReservoirIndex) - 1) % (uint)metrics.LifetimeReservoir.Length);
-                    metrics.LifetimeReservoir[index] = elapsedTicks;
+                    Volatile.Write(ref metrics.LifetimeReservoir[index], elapsedTicks);
                 }
             }
         }
@@ -606,12 +608,10 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
 
             if (_config.EnableDiagnostics)
             {
-                double avgMs = metrics.AverageLifetimeMs ?? 0;
-                double maxMs = metrics.MaxLifetimeTicks / (double)Stopwatch.Frequency * 1000.0;
-
-                info["AvgLifetimeMs"] = avgMs;
-                info["MaxLifetimeMs"] = maxMs;
-                info["p95LifetimeMs"] = this.CALCULATE_P95(metrics);
+                LifetimeStats lifetime = metrics.ReadLifetime() ?? default;
+                info["AvgLifetimeMs"] = lifetime.AvgMs;
+                info["MaxLifetimeMs"] = lifetime.MaxMs;
+                info["p95LifetimeMs"] = lifetime.P95Ms;
             }
         }
 
@@ -975,33 +975,6 @@ public sealed partial class ObjectPoolManager : IObjectPoolManager, IDisposable
             DiagnosticsEvents.Write(DiagnosticsEvents.Memory.PoolExpanded, new DiagnosticLog("FW.ObjectPoolManager:Prealloc",
                 $"prealloc type={FORMAT_TYPE_NAME(typeof(T))} requested={count} allocated={allocated}"));
         }
-    }
-
-    private double CALCULATE_P95(PoolMetrics metrics)
-    {
-        long[]? reservoir = metrics.LifetimeReservoir;
-        if (reservoir == null)
-        {
-            return 0;
-        }
-
-        // Only the slots written so far hold samples: until the reservoir wraps, the rest are still zero and
-        // would drag the percentile down. Each sample increments ReservoirIndex once, starting from 0.
-        uint written = (uint)Volatile.Read(ref metrics.ReservoirIndex);
-        int count = written >= (uint)reservoir.Length ? reservoir.Length : (int)written;
-        if (count == 0)
-        {
-            return 0;
-        }
-
-        // Copy and sort for percentile calculation (diagnostic only, so allocation is OK)
-        long[] samples = new long[count];
-        Array.Copy(reservoir, samples, count);
-        Array.Sort(samples);
-
-        // Find the 95th percentile
-        int index = (int)(samples.Length * 0.95);
-        return samples[index] / (double)Stopwatch.Frequency * 1000.0;
     }
 
     #endregion Private Methods

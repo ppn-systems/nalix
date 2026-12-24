@@ -130,7 +130,15 @@ public sealed partial class ObjectPoolManager
     private readonly record struct PoolRow
     {
         public Type Type { get; init; }
-        public PoolMetrics? Metrics { get; init; }
+        /// <summary>Whether the type had its counts when the row was read.</summary>
+        public bool IsCounted { get; init; }
+
+        /// <summary>Whether the row says how long objects were out: diagnostics are on and the type has returns.</summary>
+        public bool IsDiagnosed { get; init; }
+
+        /// <summary><see langword="null"/> when nothing was measured.</summary>
+        public LifetimeStats? Lifetime { get; init; }
+
         public int Available { get; init; }
         public int MaxCapacity { get; init; }
         public bool IsActive { get; init; }
@@ -170,6 +178,7 @@ public sealed partial class ObjectPoolManager
             List<PoolRow> unhealthy = [];
             PoolTotals sum = default;
             long netObjects = 0;
+            bool diagnosed = manager._config.EnableDiagnostics;
 
             // The dictionary itself, not Values (see SumOverTypes). A pool gets its metrics after it is added here,
             // so every counted type has a row.
@@ -194,7 +203,9 @@ public sealed partial class ObjectPoolManager
 
                     row = row with
                     {
-                        Metrics = metrics,
+                        IsCounted = true,
+                        IsDiagnosed = diagnosed && counts.Returns > 0,
+                        Lifetime = diagnosed ? metrics.ReadLifetime() : null,
                         Counts = counts,
                         Health = metrics.Health,
                         Outstanding = outstanding,
@@ -320,11 +331,9 @@ public sealed partial class ObjectPoolManager
 
                 _ = sb.AppendLine(CultureInfo.InvariantCulture, $"{typeName} | {storage,-17} | {usage,-17} | {traffic,-17} | {row.Counts.Misses.FormatCompact(),-8} | {row.Trimmed.FormatCompact(),-7} | {hitPercent,5:F1}% | {status}");
 
-                if (this.Manager._config.EnableDiagnostics && row.Metrics is { } metrics && metrics.AverageLifetimeMs is double avgMs)
+                if (row.Lifetime is { } lifetime)
                 {
-                    double maxMs = metrics.MaxLifetimeTicks / (double)Stopwatch.Frequency * 1000.0;
-                    double p95Ms = this.Manager.CALCULATE_P95(metrics);
-                    _ = sb.AppendLine(CultureInfo.InvariantCulture, $"                             | Lifetime (ms): Avg={avgMs:F2}, p95={p95Ms:F2}, Max={maxMs:F2}");
+                    _ = sb.AppendLine(CultureInfo.InvariantCulture, $"                             | Lifetime (ms): Avg={lifetime.AvgMs:F2}, p95={lifetime.P95Ms:F2}, Max={lifetime.MaxMs:F2}");
                 }
             }
 
@@ -368,14 +377,14 @@ public sealed partial class ObjectPoolManager
             writer.WriteNumber(nameof(ObjectPoolManager.UnhealthyPoolCount), this.Unhealthy.Count);
             writer.WriteNumber("DefaultMaxPoolSize", this.Manager._defaultMaxPoolSize);
             writer.WriteString(nameof(this.StartTime), this.StartTime);
-            WRITE_NUMBER_OR_NULL(writer, "LastHealthCheckTicks", this.LastHealthCheckTicks == 0 ? null : this.LastHealthCheckTicks);
+            writer.WriteNumberOrNull("LastHealthCheckTicks", this.LastHealthCheckTicks == 0 ? null : this.LastHealthCheckTicks);
             writer.WriteNumber(nameof(ObjectPoolManager.TotalGetOperations), totals.Gets);
             writer.WriteNumber(nameof(ObjectPoolManager.TotalReturnOperations), totals.Returns);
             writer.WriteNumber(nameof(ObjectPoolManager.TotalCacheHits), totals.Hits);
             writer.WriteNumber(nameof(ObjectPoolManager.TotalCacheMisses), totals.Misses);
             writer.WriteNumber("TotalCreated", this.Totals.Created);
             writer.WriteNumber("TotalDisposed", this.Totals.Disposed);
-            WRITE_NUMBER_OR_NULL(writer, "TotalLeaked", this.TotalLeaked);
+            writer.WriteNumberOrNull("TotalLeaked", this.TotalLeaked);
             writer.WriteNumber(nameof(ObjectPoolManager.CacheHitRate), totals.HitRate);
             writer.WriteNumber(nameof(this.Throughput), this.Throughput);
             writer.WriteNumber(nameof(this.CreationRate), this.CreationRate);
@@ -390,7 +399,7 @@ public sealed partial class ObjectPoolManager
                 writer.WriteNumber("MaxCapacity", row.MaxCapacity);
                 writer.WriteBoolean("IsActive", row.IsActive);
 
-                if (row.Metrics is { } metrics)
+                if (row.IsCounted)
                 {
                     writer.WriteNumber("Gets", row.Counts.Gets);
                     writer.WriteNumber("Hits", row.Counts.Hits);
@@ -405,14 +414,12 @@ public sealed partial class ObjectPoolManager
                     writer.WriteNumber("ConsecutiveFailures", row.Health.ConsecutiveFailures);
                     writer.WriteString("Status", row.Health.Status(row.Counts.Gets, row.Counts.Misses));
 
-                    if (this.Manager._config.EnableDiagnostics && row.Counts.Returns > 0)
+                    if (row.IsDiagnosed)
                     {
                         // Null, not 0, when none of the returns had a sentinel to measure it with.
-                        double? avgMs = metrics.AverageLifetimeMs;
-                        bool measured = avgMs.HasValue;
-                        WRITE_NUMBER_OR_NULL(writer, "LifetimeAvgMs", avgMs);
-                        WRITE_NUMBER_OR_NULL(writer, "LifetimeP95Ms", measured ? this.Manager.CALCULATE_P95(metrics) : null);
-                        WRITE_NUMBER_OR_NULL(writer, "LifetimeMaxMs", measured ? metrics.MaxLifetimeTicks / (double)Stopwatch.Frequency * 1000.0 : null);
+                        writer.WriteNumberOrNull("LifetimeAvgMs", row.Lifetime?.AvgMs);
+                        writer.WriteNumberOrNull("LifetimeP95Ms", row.Lifetime?.P95Ms);
+                        writer.WriteNumberOrNull("LifetimeMaxMs", row.Lifetime?.MaxMs);
                     }
                 }
                 writer.WriteEndObject();
@@ -435,30 +442,6 @@ public sealed partial class ObjectPoolManager
             }
 
             writer.WriteEndObject();
-        }
-
-        private static void WRITE_NUMBER_OR_NULL(System.Text.Json.Utf8JsonWriter writer, string name, long? value)
-        {
-            if (value is long number)
-            {
-                writer.WriteNumber(name, number);
-            }
-            else
-            {
-                writer.WriteNull(name);
-            }
-        }
-
-        private static void WRITE_NUMBER_OR_NULL(System.Text.Json.Utf8JsonWriter writer, string name, double? value)
-        {
-            if (value is double number)
-            {
-                writer.WriteNumber(name, number);
-            }
-            else
-            {
-                writer.WriteNull(name);
-            }
         }
     }
 }

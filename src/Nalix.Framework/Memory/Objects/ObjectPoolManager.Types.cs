@@ -212,18 +212,57 @@ public sealed partial class ObjectPoolManager
         /// <summary>The returns <see cref="TotalLifetimeTicks"/> covers: only objects that had a sentinel.</summary>
         public long MeasuredReturns;
 
-        /// <summary>Gets the average lifetime of the measured returns, or <see langword="null"/> when none was measured.</summary>
-        public double? AverageLifetimeMs
+        /// <summary>
+        /// Gets the lifetimes of the measured returns, or <see langword="null"/> when none was measured.
+        /// </summary>
+        /// <remarks>
+        /// The average and the p95 never exceed the maximum, because of the order: a return raises the maximum, then
+        /// counts itself, then adds its ticks and its sample (see <c>ReturnCore</c>); here the ticks are read first,
+        /// then the count, then the samples, and the maximum last.
+        /// </remarks>
+        public LifetimeStats? ReadLifetime()
         {
-            get
+            long ticks = System.Threading.Interlocked.Read(ref this.TotalLifetimeTicks);
+            long measured = System.Threading.Interlocked.Read(ref this.MeasuredReturns);
+            if (measured == 0)
             {
-                long measured = System.Threading.Interlocked.Read(ref this.MeasuredReturns);
-                return measured > 0
-                    ? System.Threading.Interlocked.Read(ref this.TotalLifetimeTicks) / (double)measured
-                        / System.Diagnostics.Stopwatch.Frequency * 1000.0
-                    : null;
+                return null;
             }
+
+            long p95 = this.ReadP95Ticks();
+            long max = System.Threading.Interlocked.Read(ref this.MaxLifetimeTicks);
+            return new LifetimeStats(Milliseconds(ticks / (double)measured), Milliseconds(p95), Milliseconds(max));
+
+            static double Milliseconds(double timestampTicks) => timestampTicks / System.Diagnostics.Stopwatch.Frequency * 1000.0;
         }
+
+        private long ReadP95Ticks()
+        {
+            long[]? reservoir = this.LifetimeReservoir;
+            if (reservoir == null)
+            {
+                return 0;
+            }
+
+            // Only the slots written so far hold samples: until the reservoir wraps, the rest are still zero and
+            // would drag the percentile down. Each sample increments ReservoirIndex once, starting from 0.
+            uint written = (uint)System.Threading.Volatile.Read(ref this.ReservoirIndex);
+            int count = written >= (uint)reservoir.Length ? reservoir.Length : (int)written;
+            if (count == 0)
+            {
+                return 0;
+            }
+
+            // Copy and sort for percentile calculation (diagnostic only, so allocation is OK)
+            long[] samples = new long[count];
+            System.Array.Copy(reservoir, samples, count);
+            System.Array.Sort(samples);
+
+            // Find the 95th percentile
+            int index = (int)(samples.Length * 0.95);
+            return samples[index];
+        }
+
         public long MaxLifetimeTicks;
         public long[]? LifetimeReservoir;
         public int ReservoirIndex;
@@ -259,6 +298,9 @@ public sealed partial class ObjectPoolManager
         [System.Runtime.InteropServices.FieldOffset(16)]
         public long Misses;
     }
+
+    /// <summary>How long the measured returns of a type were out, in milliseconds.</summary>
+    private readonly record struct LifetimeStats(double AvgMs, double P95Ms, double MaxMs);
 
     /// <summary>The counts of one type, or their sum over the types.</summary>
     private readonly record struct TypeCounts(long Returns, long Hits, long Misses)

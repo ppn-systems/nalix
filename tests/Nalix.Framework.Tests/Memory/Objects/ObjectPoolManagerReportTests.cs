@@ -36,7 +36,12 @@ public sealed class ObjectPoolManagerReportTests
         const int Workers = 4;
         const int Reports = 400;
 
-        using ObjectPoolManager manager = CreateManager();
+        using ObjectPoolManager manager = new(new ObjectPoolOptions
+        {
+            EnableObjectTrimming = false,
+            DefaultPreallocate = 0,
+            EnableDiagnostics = true, // Lifetimes are measured while the reports are written.
+        });
         _ = manager.SetMaxCapacity<GenericPoolable<int>>(64);
         _ = manager.SetMaxCapacity<GenericPoolable<long>>(2); // Full most of the time: returns are dropped.
         _ = manager.SetMaxCapacity<GenericPoolable<byte>>(64);
@@ -80,6 +85,7 @@ public sealed class ObjectPoolManagerReportTests
         Assert.Equal(rented[1], Row<GenericPoolable<long>>(root).GetProperty("Gets").GetInt64());
         Assert.Equal(rented[2], Row<GenericPoolable<byte>>(root).GetProperty("Gets").GetInt64());
         AssertEveryObjectAccountedFor(root);
+        Assert.Equal(JsonValueKind.Number, Row<GenericPoolable<int>>(root).GetProperty("LifetimeAvgMs").ValueKind);
     }
 
     [Fact]
@@ -370,6 +376,15 @@ public sealed class ObjectPoolManagerReportTests
             long total = report.GetProperty(s_totals[i]).GetInt64();
             Assert.True(total >= previous[i], $"{s_totals[i]} fell from {previous[i]} to {total}");
             previous[i] = total;
+        }
+
+        foreach (JsonElement row in rows)
+        {
+            if (row.TryGetProperty("LifetimeMaxMs", out JsonElement max) && max.ValueKind == JsonValueKind.Number)
+            {
+                Assert.True(row.GetProperty("LifetimeAvgMs").GetDouble() <= max.GetDouble(), $"Average above the maximum: {row}");
+                Assert.True(row.GetProperty("LifetimeP95Ms").GetDouble() <= max.GetDouble(), $"p95 above the maximum: {row}");
+            }
         }
 
         foreach (JsonElement element in rows.Append(report))
