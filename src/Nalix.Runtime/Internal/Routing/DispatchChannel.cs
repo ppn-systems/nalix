@@ -323,9 +323,8 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
             // Claim succeeded — open the connection's session.
             // The connection is NOT re-enqueued here; that happens when the
             // session is disposed (via Release) if packets remain.
-            DispatchSession claimed = state.Session ??= new DispatchSession(state, this);
-            claimed.Open();
-            session = claimed;
+            state.Session.Open();
+            session = state.Session;
             return true;
         }
 
@@ -796,7 +795,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
                     : null;
             }
 
-            ConnectionState createdState = new(connection, _boundedPerPriorityMode, _boundedPerPriorityCapacity);
+            ConnectionState createdState = new(this, connection, _boundedPerPriorityMode, _boundedPerPriorityCapacity);
 
             if (tombstone is not null)
             {
@@ -1217,9 +1216,12 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
 
         #region Constructor
 
-        public ConnectionState(IConnection connection, bool boundedMode, int boundedCapacity)
+        public ConnectionState(DispatchChannel<TPacket> owner, IConnection connection, bool boundedMode, int boundedCapacity)
         {
             _activeFlag = 1;
+            // Allocated here, next to its state: sessions made by the claiming workers instead measured
+            // slower with several of them.
+            this.Session = new DispatchSession(this, owner);
 
             _connection = connection;
             _boundedMode = boundedMode;
@@ -1240,8 +1242,8 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
 
         public bool IsReady => Volatile.Read(ref _readyFlag) == 1;
 
-        /// <summary>Made at the first claim; touched by the holder of the claim only.</summary>
-        public DispatchSession? Session { get; set; }
+        /// <summary>The one session of this connection, open while a worker holds the claim.</summary>
+        public DispatchSession Session { get; }
 
         #endregion Properties
 
