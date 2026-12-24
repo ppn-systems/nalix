@@ -568,8 +568,8 @@ These IDs were removed and must not be used again.
 | ID | Former title | Reason |
 | :--- | :--- | :--- |
 | NALIX007 | Buffer middleware ignores stage attribute | `INetworkBufferMiddleware` was removed. |
-| NALIX009 | Registered packet type is missing static Deserialize | No Nalix library has a `PacketRegistryFactory`, so the rule never reported. |
-| NALIX018 | Registered packet type must be concrete | No Nalix library has a `PacketRegistryFactory`, so the rule never reported. |
+| NALIX009 | Registered packet type is missing static Deserialize | `PacketRegistryFactory` was removed after `Nalix.Codec` 12.2.1. |
+| NALIX018 | Registered packet type must be concrete | `PacketRegistryFactory` was removed after `Nalix.Codec` 12.2.1. |
 | NALIX019 | Buffer middleware type invalid | `INetworkBufferMiddleware` was removed. |
 | NALIX025 | Packet metadata provider clears Opcode | `IPacketMetadataProvider` and `PacketMetadataBuilder` were removed. |
 | NALIX026 | Packet metadata provider overwrites Opcode without guard | `IPacketMetadataProvider` and `PacketMetadataBuilder` were removed. |
