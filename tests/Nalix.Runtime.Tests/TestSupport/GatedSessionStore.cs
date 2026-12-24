@@ -19,6 +19,18 @@ internal sealed class GatedSessionStore : ISessionStore
 
     public bool HoldSaves { get; set; }
 
+    /// <summary>Names the request a read belongs to; it flows with the caller's execution context.</summary>
+    public static AsyncLocal<string?> Caller { get; } = new();
+
+    /// <summary>Awaited before a read with a predicate runs.</summary>
+    public Func<string?, Task>? BeforeRead { get; set; }
+
+    /// <summary>Awaited after a read with a predicate ran, before it answers.</summary>
+    public Func<string?, Task>? AfterRead { get; set; }
+
+    /// <summary>Fails every consume without a predicate, which is how a stored copy is removed.</summary>
+    public bool FailRemovals { get; set; }
+
     /// <summary>Fails every save.</summary>
     public bool FailSaves { get; set; }
 
@@ -46,14 +58,31 @@ internal sealed class GatedSessionStore : ISessionStore
         await _inner.StoreAsync(entry, cancellationToken).ConfigureAwait(false);
     }
 
-    public ValueTask<SessionScope> ConsumeAsync(
+    public async ValueTask<SessionScope> ConsumeAsync(
         ulong sessionToken, Func<SessionEntry, bool>? predicate = null, CancellationToken cancellationToken = default)
     {
         Action? before = this.BeforeConsume;
         this.BeforeConsume = null;
         before?.Invoke();
 
-        return _inner.ConsumeAsync(sessionToken, predicate, cancellationToken);
+        if (predicate is null && this.FailRemovals)
+        {
+            throw new IOException("store down");
+        }
+
+        if (predicate is not null && this.BeforeRead is { } beforeRead)
+        {
+            await beforeRead(Caller.Value).ConfigureAwait(false);
+        }
+
+        SessionScope scope = await _inner.ConsumeAsync(sessionToken, predicate, cancellationToken).ConfigureAwait(false);
+
+        if (predicate is not null && this.AfterRead is { } afterRead)
+        {
+            await afterRead(Caller.Value).ConfigureAwait(false);
+        }
+
+        return scope;
     }
 
     /// <summary>Completes every held save and lets the following ones through.</summary>

@@ -38,12 +38,22 @@ internal static class SessionLedger
 
     private static readonly ConcurrentDictionary<ulong, Entry> s_entries = new();
     private static int s_additions;
+    private static int s_kept;
 
     /// <summary>The longest a resume waits for a save in flight.</summary>
     private static readonly TimeSpan s_saveWait = TimeSpan.FromSeconds(2);
 
     /// <summary>Gets the number of entries.</summary>
     internal static int Count => s_entries.Count;
+
+    /// <summary>Gets the number of entries kept past the close of their connection.</summary>
+    internal static int KeptCount => Volatile.Read(ref s_kept);
+
+    /// <summary>
+    /// Gets or sets how many entries may be kept past the close of their connection. Entries of live connections do
+    /// not count.
+    /// </summary>
+    internal static int KeptLimit { get; set; } = InMemorySessionStore.DefaultMaxSessions;
 
     /// <summary>Gets the entry of a token, or <see langword="null"/> when this process has none.</summary>
     internal static Entry? Find(ulong sessionToken) => s_entries.TryGetValue(sessionToken, out Entry? entry) ? entry : null;
@@ -75,6 +85,8 @@ internal static class SessionLedger
                 {
                     continue;
                 }
+
+                existing.ReleaseKept();
             }
 
             break;
@@ -183,6 +195,7 @@ internal static class SessionLedger
         private bool _retired;
         private bool _finalStored;
         private long _keepUntil;
+        private bool _kept;
         private int _version;
         private Bytes32 _closingSecret;
         private CipherSuiteType _closingAlgorithm;
@@ -254,14 +267,16 @@ internal static class SessionLedger
         }
 
         /// <summary>
-        /// Checks a resume proof against the key this process holds for the session, for when the stored copy is not
-        /// there to check it against.
+        /// Marks the token used when the proof matches the key this process holds for the session, for a resume that
+        /// cannot wait for the stored copy to check it against. Check and mark are one step, so the entry, which holds
+        /// the key, cannot go away between them.
         /// </summary>
-        internal bool IsProvenBy(Bytes32 proof)
+        /// <returns><see langword="true"/> when this call marked the token.</returns>
+        internal bool TryUseIfProvenBy(Bytes32 proof)
         {
-            SessionSnapshot key;
             lock (_gate)
             {
+                SessionSnapshot key;
                 if (_finalDone is not null)
                 {
                     key = new SessionSnapshot { Secret = _closingSecret, Algorithm = _closingAlgorithm };
@@ -274,9 +289,9 @@ internal static class SessionLedger
                 {
                     return false;
                 }
-            }
 
-            return SessionResumeProof.IsRequestValid(key, token, proof);
+                return SessionResumeProof.IsRequestValid(key, token, proof) && this.TryUse();
+            }
         }
 
         /// <summary>Marks the token used. Only the first caller succeeds.</summary>
@@ -568,21 +583,61 @@ internal static class SessionLedger
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
-                // The older copy may still be stored: keep refusing the token until it has expired.
+                // The older copy may still be stored.
                 dropped = false;
-                TimeSpan ttl = ConfigurationManager.Instance.Get<SessionStoreOptions>().SessionTtl;
-                lock (_gate)
-                {
-                    _used = true;
-                    _retired = true;
-                    _keepUntil = s_entries.Count <= InMemorySessionStore.DefaultMaxSessions
-                        ? System.Environment.TickCount64 + (long)ttl.TotalMilliseconds
-                        : 0;
-                }
+                this.Keep();
             }
 
             this.TryRemove();
             return dropped;
+        }
+
+        /// <summary>
+        /// Keeps refusing the token until a stored copy of it has expired, putting the entry back when it has already
+        /// left the ledger. Nothing is kept beyond <see cref="KeptLimit"/>.
+        /// </summary>
+        private void Keep()
+        {
+            long ttl = (long)ConfigurationManager.Instance.Get<SessionStoreOptions>().SessionTtl.TotalMilliseconds;
+            Entry current;
+            lock (_gate)
+            {
+                _used = true;
+                _retired = true;
+
+                if (!_kept)
+                {
+                    if (Interlocked.Increment(ref s_kept) > KeptLimit)
+                    {
+                        _ = Interlocked.Decrement(ref s_kept);
+                        return;
+                    }
+
+                    _kept = true;
+                }
+
+                _keepUntil = System.Environment.TickCount64 + ttl;
+                current = s_entries.GetOrAdd(token, this);
+            }
+
+            if (!ReferenceEquals(current, this))
+            {
+                // Another entry took the token's place: it does the refusing.
+                this.ReleaseKept();
+                current.Keep();
+            }
+        }
+
+        internal void ReleaseKept()
+        {
+            lock (_gate)
+            {
+                if (_kept)
+                {
+                    _kept = false;
+                    _ = Interlocked.Decrement(ref s_kept);
+                }
+            }
         }
 
         private void TryRemove()
@@ -594,9 +649,13 @@ internal static class SessionLedger
                 {
                     return;
                 }
-            }
 
-            _ = s_entries.TryRemove(new KeyValuePair<ulong, Entry>(token, this));
+                // Removed under the lock, so that an entry being kept at the same time is not dropped after all.
+                if (s_entries.TryRemove(new KeyValuePair<ulong, Entry>(token, this)))
+                {
+                    this.ReleaseKept();
+                }
+            }
         }
     }
 }

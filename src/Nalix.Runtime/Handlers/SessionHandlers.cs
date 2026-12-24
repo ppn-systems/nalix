@@ -81,7 +81,7 @@ public static partial class SessionHandlers
         (SessionScope consumed, int version, bool isFinal) = await ConsumeAsync(entry, packet.SessionToken, packet.Proof).ConfigureAwait(false);
         using SessionScope scope = consumed;
         SessionEntry? session = scope.Value;
-        if (session == null || (entry is not null && !entry.TryUse()))
+        if (session == null)
         {
             await HandleFailureAsync(context, ProtocolReason.SESSION_EXPIRED).ConfigureAwait(false);
             return;
@@ -188,18 +188,34 @@ public static partial class SessionHandlers
             while (idle && !reading);
         }
 
+        // Whether this request holds the token. Only a valid proof claims it, and only one request can.
+        bool claimed = used;
         int version = entry?.Version ?? 0;
         SessionScope scope;
         try
         {
+            // Giving up on a save in flight: the proof is checked before the read, while the key is still at hand,
+            // because that save may complete before the read answers.
+            if (!claimed && !idle)
+            {
+                claimed = entry!.TryUseIfProvenBy(proof);
+            }
+
             // SEC-33: Atomically consume the token only after SEC-16 proof validation succeeds.
             // Two parallel valid requests with the same token: only one predicate-accepted remove wins.
             // Invalid proofs must not remove the entry, otherwise an observer could burn a resume token.
+            // The claim is made here, before the read ends, so no other request can take a later copy from this one.
 #pragma warning disable NALIX037 // One closure per session resume request, not per packet of an established session.
             scope = await s_sessionService.ConsumeAsync(
                 sessionToken,
-                session => SessionResumeProof.IsRequestValid(session.Snapshot, sessionToken, proof)).ConfigureAwait(false);
+                session => SessionResumeProof.IsRequestValid(session.Snapshot, sessionToken, proof)
+                    && (claimed || entry is null || (claimed = entry.TryUse()))).ConfigureAwait(false);
 #pragma warning restore NALIX037
+        }
+        catch when (claimed && !used)
+        {
+            await entry!.RetireAsync(version).ConfigureAwait(false);
+            throw;
         }
         finally
         {
@@ -209,10 +225,11 @@ public static partial class SessionHandlers
             }
         }
 
-        // Giving up on a save in flight: a valid request still uses the token, so what that save stores is removed.
-        if (!scope.IsValid && !idle && entry!.IsProvenBy(proof))
+        // Refused although the token was claimed: nothing stays stored under it. A second read (used) leaves this to
+        // the caller, which retires the token whatever the outcome.
+        if (!scope.IsValid && claimed && !used)
         {
-            await entry.RetireAsync(version).ConfigureAwait(false);
+            await entry!.RetireAsync(version).ConfigureAwait(false);
         }
 
         return (scope, version, isFinal && reading);

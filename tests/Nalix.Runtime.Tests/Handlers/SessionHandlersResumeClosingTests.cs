@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
@@ -19,6 +20,7 @@ using Nalix.Framework.Injection;
 using Nalix.Network.Connections;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Handlers;
+using Nalix.Runtime.Internal.Sessions;
 using Nalix.Runtime.Sessions;
 using Nalix.Runtime.Tests.TestSupport;
 using Xunit;
@@ -188,6 +190,180 @@ public sealed class SessionHandlersResumeClosingTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task HandleAsync_WhenTwoRequestsOverlapAClose_ResumesExactlyOne(bool firstReadHasRun)
+    {
+        (FakeConnection original, Bytes32 secret) = await this.EstablishAsync();
+        Exchange(original);
+        TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int firstReads = 0;
+
+        // The first request is held in its first read; a later read of its own waits until the second is answered.
+        Func<string?, Task> hold = async caller =>
+        {
+            if (caller == "first" && Interlocked.Increment(ref firstReads) == 1)
+            {
+                reached.SetResult();
+                await released.Task;
+            }
+        };
+        _store.BeforeRead = async caller =>
+        {
+            if (!firstReadHasRun)
+            {
+                await hold(caller);
+            }
+
+            if (caller == "first" && Volatile.Read(ref firstReads) > 1)
+            {
+                await secondDone.Task;
+            }
+        };
+        _store.AfterRead = firstReadHasRun ? hold : null;
+
+        FakeConnection first = this.NewConnection();
+        Task resumeFirst = ResumeAsAsync("first", first, secret, original.ConnectionId);
+        await reached.Task.WaitAsync(s_timeout);
+        original.RaiseConnectionClosed();
+
+        FakeConnection second = this.NewConnection();
+        Task resumeSecond = ResumeAsAsync("second", second, secret, original.ConnectionId);
+        released.SetResult();
+        await resumeSecond.WaitAsync(s_timeout);
+        secondDone.SetResult();
+        await resumeFirst.WaitAsync(s_timeout);
+
+        AssertContinues(first, secret);
+        Assert.True(second.Secret.IsZero);
+        await WaitUntilAbsentAsync(original.ConnectionId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HandleAsync_WhenFinalSaveCompletesDuringARefusedResume_OldTokenIsUnknown(bool removalFails)
+    {
+        (FakeConnection original, Bytes32 secret) = await this.EstablishAsync();
+        Exchange(original);
+        _store.HoldSaves = true;
+        original.RaiseConnectionClosed();
+        (Task reached, TaskCompletionSource answer) = this.HoldAnswer(read: 1);
+
+        FakeConnection resumed = this.NewConnection();
+        Task resume = ResumeAsync(resumed, secret, original.ConnectionId);
+        await reached.WaitAsync(s_timeout);
+        _store.Release();
+        await WaitUntilStoredAsync(original.ConnectionId);
+
+        // The same request again, while the first one is still waiting for its answer.
+        FakeConnection repeated = this.NewConnection();
+        await ResumeAsync(repeated, secret, original.ConnectionId).WaitAsync(s_timeout);
+        _store.FailRemovals = removalFails;
+        answer.SetResult();
+        await resume.WaitAsync(s_timeout);
+        _store.FailRemovals = false;
+
+        Assert.True(resumed.Secret.IsZero);
+        Assert.True(repeated.Secret.IsZero);
+        await this.AssertRefusedAsync(secret, original.ConnectionId);
+        if (!removalFails)
+        {
+            await WaitUntilAbsentAsync(original.ConnectionId);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HandleAsync_WhenFinalSaveCompletesDuringASecondRead_OldTokenIsUnknown(bool removalFails)
+    {
+        (FakeConnection original, Bytes32 secret) = await this.EstablishAsync();
+        Exchange(original);
+        _store.BeforeConsume = () =>
+        {
+            _store.HoldSaves = true;
+            original.RaiseConnectionClosed();
+        };
+        (Task reached, TaskCompletionSource answer) = this.HoldAnswer(read: 2);
+
+        FakeConnection resumed = this.NewConnection();
+        Task resume = ResumeAsync(resumed, secret, original.ConnectionId);
+        await reached.WaitAsync(s_timeout);
+        _store.Release();
+        await WaitUntilStoredAsync(original.ConnectionId);
+        _store.FailRemovals = removalFails;
+        answer.SetResult();
+        await resume.WaitAsync(s_timeout);
+        _store.FailRemovals = false;
+
+        Assert.True(resumed.Secret.IsZero);
+        await this.AssertRefusedAsync(secret, original.ConnectionId);
+        if (!removalFails)
+        {
+            await WaitUntilAbsentAsync(original.ConnectionId);
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenReadFailsAfterGivingUp_OldTokenIsUnknown()
+    {
+        (FakeConnection original, Bytes32 secret) = await this.EstablishAsync();
+        Exchange(original);
+        _store.HoldSaves = true;
+        original.RaiseConnectionClosed();
+        _store.AfterRead = _ => Task.FromException(new IOException("store down"));
+
+        _ = await Assert.ThrowsAsync<IOException>(() => ResumeAsync(this.NewConnection(), secret, original.ConnectionId).WaitAsync(s_timeout));
+        _store.AfterRead = null;
+        _store.Release();
+
+        await this.AssertRefusedAsync(secret, original.ConnectionId);
+        await WaitUntilAbsentAsync(original.ConnectionId);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenRemovalFailsAmongManyLiveSessions_RefusesResume()
+    {
+        int limit = SessionLedger.KeptLimit;
+        // Room for one more kept entry, and more live entries than that.
+        SessionLedger.KeptLimit = SessionLedger.KeptCount + 1;
+        try
+        {
+            int live = SessionLedger.KeptLimit + 1;
+            for (int i = 0; i < live; i++)
+            {
+                _ = await this.EstablishAsync();
+            }
+
+            (FakeConnection original, Bytes32 secret) = await this.EstablishAsync();
+            Exchange(original);
+            _store.FailRemovals = true;
+            original.RaiseConnectionClosed();
+            _store.FailRemovals = false;
+
+            Assert.Equal(SessionLedger.KeptLimit, SessionLedger.KeptCount);
+            await this.AssertRefusedAsync(secret, original.ConnectionId);
+        }
+        finally
+        {
+            SessionLedger.KeptLimit = limit;
+        }
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenOriginalWasDestroyedWithoutCloseEvent_RefusesResume()
+    {
+        (FakeConnection original, Bytes32 secret) = await this.EstablishAsync();
+        Exchange(original);
+        original.Dispose();
+
+        await this.AssertRefusedAsync(secret, original.ConnectionId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task HandleAsync_WhenProofIsInvalid_ChangesNothing(bool closing)
     {
         (FakeConnection original, Bytes32 secret) = await this.EstablishAsync();
@@ -223,6 +399,49 @@ public sealed class SessionHandlersResumeClosingTests : IDisposable
         await ResumeAsync(resumed, secret, elsewhere.ConnectionId);
 
         AssertContinues(resumed, secret);
+    }
+
+    private async Task AssertRefusedAsync(Bytes32 secret, ulong token)
+    {
+        FakeConnection connection = this.NewConnection();
+        await ResumeAsync(connection, secret, token).WaitAsync(s_timeout);
+
+        Assert.True(connection.Secret.IsZero);
+        Assert.True(connection.Disconnected);
+    }
+
+    /// <summary>Holds the answer of the given read, counted from 1.</summary>
+    private (Task Reached, TaskCompletionSource Answer) HoldAnswer(int read)
+    {
+        TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int reads = 0;
+        _store.AfterRead = async _ =>
+        {
+            if (Interlocked.Increment(ref reads) == read)
+            {
+                reached.SetResult();
+                await answer.Task;
+            }
+        };
+
+        return (reached.Task, answer);
+    }
+
+    private async Task WaitUntilStoredAsync(ulong token)
+    {
+        using CancellationTokenSource deadline = new(s_timeout);
+        while (!await _store.ContainsAsync(token))
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+    }
+
+    private static async Task ResumeAsAsync(string caller, FakeConnection connection, Bytes32 secret, ulong token)
+    {
+        GatedSessionStore.Caller.Value = caller;
+        await ResumeAsync(connection, secret, token);
     }
 
     private async Task<(FakeConnection Original, Bytes32 Secret)> EstablishAsync()
