@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Nalix.Abstractions;
+using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
@@ -14,6 +15,7 @@ using Nalix.Hosting;
 using Nalix.SDK.Options;
 using Nalix.SDK.Tests.TestSupport;
 using Nalix.SDK.Transport;
+using Nalix.SDK.Transport.Extensions;
 
 namespace Nalix.SDK.Tests.Transport.Internal;
 
@@ -142,6 +144,101 @@ public sealed class ReconnectSupervisorTests : IDisposable
         Assert.Equal(1 + 3, Volatile.Read(ref session.ConnectCalls));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReconnectLoop_WhenCallbackThrowsObjectDisposedOnce_BecomesReadyOnNextAttempt(bool resume)
+    {
+        await using CallbackScenario scenario = await CallbackScenario.StartAsync(resume, maxAttempts: 7);
+        TransportSession session = scenario.Session;
+        int calls = 0;
+        TaskCompletionSource<Task> readyDuringReconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetCallback(session, resume, ct =>
+        {
+            _ = readyDuringReconnect.TrySetResult(session.WaitUntilReadyAsync(CancellationToken.None));
+            return Interlocked.Increment(ref calls) == 1
+                ? Task.FromException(new ObjectDisposedException("applicationResource"))
+                : Task.CompletedTask;
+        });
+
+        scenario.Drop();
+        Task ready = await readyDuringReconnect.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, Volatile.Read(ref calls));
+        Assert.True(session.IsConnected);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReconnectLoop_WhenCallbackAlwaysThrowsObjectDisposed_GivesUpAfterMaxAttempts(bool resume)
+    {
+        await using CallbackScenario scenario = await CallbackScenario.StartAsync(resume, maxAttempts: 3);
+        TransportSession session = scenario.Session;
+        int calls = 0;
+        ObjectDisposedException failure = new("applicationResource");
+        TaskCompletionSource<Task> readyDuringReconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetCallback(session, resume, ct =>
+        {
+            _ = readyDuringReconnect.TrySetResult(session.WaitUntilReadyAsync(CancellationToken.None));
+            _ = Interlocked.Increment(ref calls);
+            return Task.FromException(failure);
+        });
+
+        scenario.Drop();
+        Task ready = await readyDuringReconnect.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Exception? error = await Record.ExceptionAsync(
+            () => ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+        TimeoutException timeout = Assert.IsType<TimeoutException>(error);
+        Assert.Equal("Auto-reconnect gave up after 3 attempt(s).", timeout.Message);
+        Assert.Equal(3, Volatile.Read(ref calls));
+        Assert.Equal(3, _diagnostics.Events.Count(e => e.Name == DiagnosticsEvents.Reconnect.AttemptFailed && ReferenceEquals(e.Log.Exception, failure)));
+        Assert.Contains(_diagnostics.Events, e => e.Name == DiagnosticsEvents.Reconnect.GaveUp);
+    }
+
+    [Fact]
+    public async Task ReconnectLoop_WhenSessionDisposedWhileCallbackRuns_EndsWithoutAnotherConnect()
+    {
+        using FlappingSession session = new(maxAttempts: 3, dropsBeforeStable: 0);
+        session.State.SessionToken = 42;
+        session.State.Secret = Bytes32.Parse(new string('5', 64));
+        TaskCompletionSource<Task> readyDuringReconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.OnResumedAsync = async ct =>
+        {
+            _ = readyDuringReconnect.TrySetResult(session.WaitUntilReadyAsync(CancellationToken.None));
+            await release.Task;
+            throw new ObjectDisposedException("applicationResource");
+        };
+
+        await session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+        session.RaiseDrop();
+        Task ready = await readyDuringReconnect.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        session.Dispose();
+        release.SetResult();
+        Exception? error = await Record.ExceptionAsync(
+            () => ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+        _ = Assert.IsType<OperationCanceledException>(error);
+        Assert.Equal(1 + 1, Volatile.Read(ref session.ConnectCalls));
+    }
+
+    // A resumed reconnect runs OnResumedAsync; a fresh handshake runs OnReauthenticateAsync.
+    private static void SetCallback(TransportSession session, bool resume, Func<CancellationToken, Task> callback)
+    {
+        if (resume)
+        {
+            session.OnResumedAsync = callback;
+        }
+        else
+        {
+            session.OnReauthenticateAsync = callback;
+        }
+    }
+
     private static NetworkApplication BuildSecureServer(int port)
     {
         NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
@@ -160,6 +257,59 @@ public sealed class ReconnectSupervisorTests : IDisposable
     {
         _diagnostics.Dispose();
         Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    }
+
+    /// <summary>
+    /// A connected session whose next reconnect runs the chosen callback. The resume case uses
+    /// <see cref="FlappingSession"/>, so the resume answer is under the test's control; the handshake case
+    /// uses a real server with resume turned off.
+    /// </summary>
+    private sealed class CallbackScenario(TransportSession session, Action drop, NetworkApplication? server) : IAsyncDisposable
+    {
+        public TransportSession Session { get; } = session;
+
+        public void Drop() => drop();
+
+        public static async Task<CallbackScenario> StartAsync(bool resume, int maxAttempts)
+        {
+            if (resume)
+            {
+                FlappingSession flapping = new(maxAttempts, dropsBeforeStable: 0);
+                flapping.State.SessionToken = 42;
+                flapping.State.Secret = Bytes32.Parse(new string('5', 64));
+                await flapping.ConnectAsync(ct: TestContext.Current.CancellationToken);
+                return new CallbackScenario(flapping, flapping.RaiseDrop, server: null);
+            }
+
+            int port = TestEnvironment.GetFreePort();
+            NetworkApplication app = BuildSecureServer(port);
+            await app.ActivateAsync(TestContext.Current.CancellationToken);
+
+            TcpSession tcp = new(new TransportOptions
+            {
+                Address = "127.0.0.1",
+                Port = (ushort)port,
+                ServerPublicKey = TestEnvironment.GetServerPublicKey(),
+                AutoReconnectEnabled = true,
+                ResumeEnabled = false,
+                ReconnectMaxAttempts = maxAttempts,
+                ReconnectBaseDelayMillis = 20,
+                ReconnectMaxDelayMillis = 20,
+            });
+            await tcp.ConnectWithResumeAsync(ct: TestContext.Current.CancellationToken);
+            return new CallbackScenario(tcp, () => tcp.ReconnectSupervisor.HandleTransportDisconnected(new NetworkException("drop")), app);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await this.Session.DisconnectAsync();
+            this.Session.Dispose();
+            if (server is not null)
+            {
+                await server.DeactivateAsync(TestContext.Current.CancellationToken);
+                server.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -267,7 +417,13 @@ public sealed class ReconnectSupervisorTests : IDisposable
 
         public override void ResetSequenceCounters() { }
 
-        protected override void Dispose(bool disposing) { }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                this.MarkIntentionalDisconnect();
+            }
+        }
 
         private void RespondToResume()
         {

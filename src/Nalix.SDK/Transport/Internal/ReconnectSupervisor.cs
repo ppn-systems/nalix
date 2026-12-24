@@ -166,6 +166,9 @@ internal sealed class ReconnectSupervisor
 
                 attempt++;
 
+                // Set while application code runs, so its ObjectDisposedException is not read as the session's own.
+                bool inCallback = false;
+
                 int shift = Math.Min(attempt - 1, 30);
                 int delay = (int)Math.Min(maxDelay, baseDelay * (1L << shift));
                 delay = (int)(delay * (0.8 + (_jitter.NextDouble() * 0.4))); // +/-20% jitter
@@ -197,12 +200,16 @@ internal sealed class ReconnectSupervisor
                         {
                             if (_session.OnResumedAsync is { } onResumed)
                             {
+                                inCallback = true;
                                 await onResumed(loopCt).ConfigureAwait(false);
+                                inCallback = false;
                             }
                         }
                         else if (_session.OnReauthenticateAsync is { } reauth)
                         {
+                            inCallback = true;
                             await reauth(loopCt).ConfigureAwait(false);
+                            inCallback = false;
                         }
                     }
                     finally
@@ -243,7 +250,7 @@ internal sealed class ReconnectSupervisor
                 {
                     break;
                 }
-                catch (ObjectDisposedException ex)
+                catch (ObjectDisposedException ex) when (!inCallback)
                 {
                     // The session was disposed while reconnecting; retrying can never succeed.
                     _readyTcs = null;
