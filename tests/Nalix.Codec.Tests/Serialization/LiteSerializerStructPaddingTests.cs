@@ -263,7 +263,7 @@ public sealed partial class LiteSerializerStructPaddingTests : IDisposable
     }
 
     private static void AssertNewArray<T>(T value, IEqualityComparer<T>? comparer = null)
-        {
+    {
         ClearStack();
         byte[] wire = LiteSerializer.Serialize(value);
 
