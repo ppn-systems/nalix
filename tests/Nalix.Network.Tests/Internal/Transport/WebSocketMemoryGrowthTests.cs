@@ -19,6 +19,7 @@ using Nalix.Environment.Memory;
 using Nalix.Network.Connections;
 using Nalix.Network.Internal.Transport;
 using Nalix.Network.Options;
+using Nalix.Network.Tests.TestSupport;
 
 namespace Nalix.Network.Tests.Internal.Transport;
 
@@ -66,20 +67,6 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
             }
         }
 
-        public string GenerateReport() => "";
-        public void WriteReportData(System.Text.Json.Utf8JsonWriter writer) { }
-    }
-
-    private sealed class DefaultBufferPoolManager : IBufferPoolManager
-    {
-        public byte[] Rent(int minimumLength = 256) => ArrayPool<byte>.Shared.Rent(minimumLength);
-        public void Return(byte[]? array, bool arrayClear = false)
-        {
-            if (array != null)
-            {
-                ArrayPool<byte>.Shared.Return(array, arrayClear);
-            }
-        }
         public string GenerateReport() => "";
         public void WriteReportData(System.Text.Json.Utf8JsonWriter writer) { }
     }
