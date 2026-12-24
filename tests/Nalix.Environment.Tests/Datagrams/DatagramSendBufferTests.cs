@@ -138,24 +138,4 @@ public sealed class DatagramSendBufferTests : IDisposable
         {
         }
     }
-
-    /// <summary>The default backend, restored after each test.</summary>
-    private sealed class SharedPool : IBufferPoolManager
-    {
-        public byte[] Rent(int minimumLength = 256) => ArrayPool<byte>.Shared.Rent(minimumLength);
-
-        public void Return(byte[]? array, bool arrayClear = false)
-        {
-            if (array is not null)
-            {
-                ArrayPool<byte>.Shared.Return(array, arrayClear);
-            }
-        }
-
-        public string GenerateReport() => string.Empty;
-
-        public void WriteReportData(System.Text.Json.Utf8JsonWriter writer)
-        {
-        }
-    }
 }

@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace Nalix.Environment.Time;
@@ -36,13 +37,13 @@ public static partial class Clock
     /// <summary>
     /// Gets the current synchronization offset applied to <see cref="NowUtc"/>.
     /// </summary>
-    public static TimeSpan SynchronizationOffset => TimeSpan.FromTicks(Interlocked.Read(ref s_offsetTicks));
+    public static TimeSpan SynchronizationOffset => TimeSpan.FromTicks(Volatile.Read(ref s_offsetTicks));
 
     /// <summary>
     /// Gets the current synchronization offset in milliseconds applied to <see cref="NowUtc"/>.
     /// </summary>
     public static double SynchronizationOffsetMilliseconds
-        => (double)Interlocked.Read(ref s_offsetTicks) / TimeSpan.TicksPerMillisecond;
+        => (double)Volatile.Read(ref s_offsetTicks) / TimeSpan.TicksPerMillisecond;
 
     /// <summary>
     /// Gets a <see cref="System.TimeProvider"/> backed by <see cref="NowUtc"/> and <see cref="MonoTicksNow"/>.
@@ -137,7 +138,24 @@ public static partial class Clock
     }
 
     internal static long ScaleStopwatchTicksToDateTimeTicks(long elapsedTicks, long frequency)
-        => (long)((Int128)elapsedTicks * TimeSpan.TicksPerSecond / frequency);
+        => ScaleTimestamp(elapsedTicks, TimeSpan.TicksPerSecond, frequency);
+
+    /// <summary>
+    /// <c>timestamp * unitsPerSecond / frequency</c> for a timestamp that is not negative, without the 128-bit division:
+    /// whole seconds and the remainder are scaled apart.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static long ScaleTimestamp(long timestamp, long unitsPerSecond, long frequency)
+    {
+        // The remainder is below the frequency. Above this limit remainder * unitsPerSecond could leave 64 bits.
+        if (frequency > long.MaxValue / unitsPerSecond)
+        {
+            return (long)((Int128)timestamp * unitsPerSecond / frequency);
+        }
+
+        (long seconds, long remainder) = Math.DivRem(timestamp, frequency);
+        return (seconds * unitsPerSecond) + (remainder * unitsPerSecond / frequency);
+    }
 
     private static long GetUnsynchronizedUtcTicks()
         => s_utcBaseTicks + ScaleStopwatchTicksToDateTimeTicks(s_utcStopwatch.ElapsedTicks, Stopwatch.Frequency);

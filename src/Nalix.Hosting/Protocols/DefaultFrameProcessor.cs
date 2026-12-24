@@ -12,6 +12,7 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Datagrams;
+using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
@@ -19,6 +20,7 @@ using Nalix.Codec.Pooling;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Transforms;
 using Nalix.Environment.Configuration;
+using Nalix.Environment.Extensions;
 using Nalix.Environment.Options;
 using Nalix.Hosting.Internal;
 using Nalix.Hosting.Internal.Exceptions;
@@ -148,12 +150,15 @@ public sealed class DefaultFrameProcessor : IFrameProcessor
 
         try
         {
+            // Only an encrypted frame uses the key. A frame shorter than a header has no flags to look at.
+            bool encrypted = current.Length >= PacketHeader.Size && (current.Span.AsHeaderRef().Flags & PacketFlags.ENCRYPTED) != 0;
+
             // Before the handshake the connection holds the all-zero secret, which is not a key. Passed as 32 zero
             // bytes it would decrypt any frame "encrypted" with zeros: the frame would count as encrypted on the
             // wire and advance the receive sequence, which then rejects every frame of the real session. An empty
             // secret makes an encrypted frame that arrives before the key fail like any frame that does not decrypt.
-            Bytes32 secret = args.Connection.Secret;
-            ReadOnlySpan<byte> key = secret.IsZero ? [] : secret.AsSpan();
+            Bytes32 secret = encrypted ? args.Connection.Secret : default;
+            ReadOnlySpan<byte> key = !encrypted || secret.IsZero ? [] : secret.AsSpan();
 
             if (!FramePipeline.TryProcessInbound(ref current, key, args.Connection.Algorithm, out seq))
             {
