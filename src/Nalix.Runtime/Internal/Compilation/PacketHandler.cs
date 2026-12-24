@@ -10,6 +10,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
 using Nalix.Runtime.Dispatching;
+using Nalix.Runtime.Internal.Statistics;
 
 namespace Nalix.Runtime.Internal.Compilation;
 
@@ -78,9 +79,18 @@ internal readonly struct PacketHandler<TPacket>(
     /// </summary>
     public readonly Type? ExpectedPacketType = expectedPacketType;
 
+    /// <summary>
+    /// The counters of the handler slot, or <see langword="null"/> before the handler has one.
+    /// </summary>
+    public HandlerStatistics? Statistics { get; private init; }
+
     #endregion Fields
 
     #region Methods
+
+    /// <summary>Returns this record with the counters of its handler slot.</summary>
+    public PacketHandler<TPacket> WithStatistics(HandlerStatistics value)
+        => this with { Statistics = value };
 
     /// <summary>
     /// Executes the handler using the compiled delegate for maximum performance.

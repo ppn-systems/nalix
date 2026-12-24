@@ -17,6 +17,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Framework.Injection;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
+using Nalix.Runtime.Internal.Statistics;
 
 namespace Nalix.Runtime.Routing;
 
@@ -274,6 +275,9 @@ public sealed partial class PacketDispatchOptions<TPacket>
             foreach (PacketHandler<TPacket> handler in batch.Handlers)
             {
                 added[count] = this.ADD_HANDLER(in handler);
+
+                // A static controller has no instance to take the name from.
+                added[count].Handler.Statistics!.ControllerName = controllerType.Name;
                 count++;
             }
         }
@@ -285,6 +289,7 @@ public sealed partial class PacketDispatchOptions<TPacket>
                 if (Interlocked.CompareExchange(ref _handlerTable[slot.Handler.OpCode], null, slot) == slot)
                 {
                     _ = Interlocked.Decrement(ref _handlerCount);
+                    _pipeline.Statistics.Untrack(slot.Handler.Statistics!);
                 }
             }
 
@@ -295,13 +300,15 @@ public sealed partial class PacketDispatchOptions<TPacket>
     private HandlerSlot ADD_HANDLER(in PacketHandler<TPacket> handler)
     {
         ushort opCode = handler.OpCode;
-        HandlerSlot slot = new(handler);
+        HandlerStatistics statistics = new(opCode, handler.Instance?.GetType().Name ?? string.Empty, handler.MethodName);
+        HandlerSlot slot = new(handler.WithStatistics(statistics));
         if (Interlocked.CompareExchange(ref _handlerTable[opCode], slot, null) is not null)
         {
             throw new InternalErrorException($"OpCode '{opCode}' has already been registered.");
         }
 
         _ = Interlocked.Increment(ref _handlerCount);
+        _pipeline.Statistics.Track(statistics);
 
         Type? expectedPacketType = handler.ExpectedPacketType;
         if (expectedPacketType is not null && expectedPacketType != typeof(TPacket))
