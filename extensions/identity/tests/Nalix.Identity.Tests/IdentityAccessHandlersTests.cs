@@ -1,0 +1,303 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.Net;
+using Nalix.Abstractions;
+using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Abstractions.Security;
+using Nalix.Codec.DataFrames;
+using Nalix.Framework.Memory.Objects;
+using Nalix.Identity.Contracts;
+using Nalix.Identity.Internal;
+using Nalix.Identity.Tests.TestSupport;
+using Nalix.Observability;
+using Nalix.Observability.Contracts;
+using NSubstitute;
+
+namespace Nalix.Identity.Tests;
+
+public sealed class IdentityAccessHandlersTests
+{
+    private static readonly DateTimeOffset s_now = new(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task HandleAsync_WhenGoogleTokenAllowed_GrantsObserverAndSetsUserIdAndIdentity()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler http = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(http);
+        ManualTimeProvider time = new(s_now);
+
+        IdentityOptions options = new()
+        {
+            GoogleClientId = "n12d-google",
+            HttpClient = httpClient,
+            TimeProvider = time
+        };
+        _ = options.AllowEmail("admin@gmail.com", PermissionLevel.OBSERVER);
+
+        using IdentityAuthenticator authenticator = new(options);
+        IdentityAccessHandlers handler = new(authenticator);
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "n12d-google");
+            w.WriteString("email", "Admin@Gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        IConnection connection = CreateConnection();
+        using IdentityAccess request = PacketBase<IdentityAccess>.Create();
+        request.InitializeTokenRequest(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER, jwt);
+
+        using IdentityAccess response = await handler.HandleAsync(CreateContext(request, connection));
+
+        Assert.Equal(IdentityAccessStage.RESPONSE, response.Stage);
+        Assert.Equal(ProtocolReason.NONE, response.Reason);
+        Assert.Equal(PermissionLevel.OBSERVER, response.AccessLevel);
+        Assert.Equal("admin@gmail.com", response.UriOrEmail);
+        Assert.Equal(PermissionLevel.OBSERVER, connection.Level);
+        Assert.Equal("admin@gmail.com", connection.UserId);
+        Assert.True(connection.TryGetIdentity(out VerifiedIdentity? identity));
+        Assert.Equal(IdentityProvider.GOOGLE, identity.Provider);
+        Assert.Equal("admin@gmail.com", identity.Email);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenGitHubDeviceFlowCompletes_GrantsObserverWithoutLeakingSecrets()
+    {
+        int tokenPollCount = 0;
+        using FakeHttpMessageHandler http = new((req, _) =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url == "https://github.com/login/device/code")
+            {
+                return FakeHttpMessageHandler.Json(
+                    HttpStatusCode.OK,
+                    """{"device_code":"secret-device-code","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}""");
+            }
+
+            if (url == "https://github.com/login/oauth/access_token")
+            {
+                tokenPollCount++;
+                if (tokenPollCount == 1)
+                {
+                    return FakeHttpMessageHandler.Json(HttpStatusCode.OK, """{"error":"authorization_pending"}""");
+                }
+
+                if (tokenPollCount == 2)
+                {
+                    return FakeHttpMessageHandler.Json(HttpStatusCode.OK, """{"error":"slow_down"}""");
+                }
+
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, """{"access_token":"gho_secret_token","token_type":"bearer","scope":"user:email"}""");
+            }
+
+            if (url == "https://api.github.com/user/emails")
+            {
+                return FakeHttpMessageHandler.Json(
+                    HttpStatusCode.OK,
+                    """[{"email":"unverified@evil.com","primary":true,"verified":false},{"email":"dev@company.vn","primary":false,"verified":true}]""");
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using HttpClient httpClient = new(http);
+        ManualTimeProvider time = new(s_now);
+        IdentityOptions options = new()
+        {
+            GitHubClientId = "Iv1.publicclientid",
+            HttpClient = httpClient,
+            TimeProvider = time
+        };
+        _ = options.AllowDomain("company.vn", PermissionLevel.OBSERVER);
+
+        using IdentityAuthenticator authenticator = new(options);
+        IdentityAccessHandlers handler = new(authenticator);
+        IConnection connection = CreateConnection();
+
+        using IdentityAccess startReq = PacketBase<IdentityAccess>.Create();
+        startReq.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        using IdentityAccess challenge = await handler.HandleAsync(CreateContext(startReq, connection));
+
+        Assert.Equal(IdentityAccessStage.DEVICE_CHALLENGE, challenge.Stage);
+        Assert.Equal("WDJB-MJHT", challenge.TokenOrCode);
+        Assert.Equal("https://github.com/login/device", challenge.UriOrEmail);
+        Assert.DoesNotContain("secret-device-code", challenge.TokenOrCode, StringComparison.Ordinal);
+
+        // Premature poll before interval elapses must not hit GitHub.
+        using IdentityAccess earlyPollReq = PacketBase<IdentityAccess>.Create();
+        earlyPollReq.InitializeDevicePoll(IdentityProvider.GITHUB);
+        using IdentityAccess earlyPending = await handler.HandleAsync(CreateContext(earlyPollReq, connection));
+        Assert.Equal(IdentityAccessStage.DEVICE_PENDING, earlyPending.Stage);
+        Assert.Equal(1, http.CallCount);
+
+        // First real poll -> authorization_pending.
+        time.Advance(TimeSpan.FromSeconds(5));
+        using IdentityAccess poll1Req = PacketBase<IdentityAccess>.Create();
+        poll1Req.InitializeDevicePoll(IdentityProvider.GITHUB);
+        using IdentityAccess poll1Resp = await handler.HandleAsync(CreateContext(poll1Req, connection));
+        Assert.Equal(IdentityAccessStage.DEVICE_PENDING, poll1Resp.Stage);
+        Assert.Equal((ushort)5, poll1Resp.IntervalSeconds);
+
+        // Second real poll -> slow_down bumps interval by +5s to 10s.
+        time.Advance(TimeSpan.FromSeconds(5));
+        using IdentityAccess poll2Req = PacketBase<IdentityAccess>.Create();
+        poll2Req.InitializeDevicePoll(IdentityProvider.GITHUB);
+        using IdentityAccess poll2Resp = await handler.HandleAsync(CreateContext(poll2Req, connection));
+        Assert.Equal(IdentityAccessStage.DEVICE_PENDING, poll2Resp.Stage);
+        Assert.Equal((ushort)10, poll2Resp.IntervalSeconds);
+
+        // Third real poll after 10s -> approved and matched against verified secondary email.
+        time.Advance(TimeSpan.FromSeconds(10));
+        using IdentityAccess poll3Req = PacketBase<IdentityAccess>.Create();
+        poll3Req.InitializeDevicePoll(IdentityProvider.GITHUB);
+        using IdentityAccess finalResp = await handler.HandleAsync(CreateContext(poll3Req, connection));
+
+        Assert.Equal(IdentityAccessStage.RESPONSE, finalResp.Stage);
+        Assert.Equal(ProtocolReason.NONE, finalResp.Reason);
+        Assert.Equal(PermissionLevel.OBSERVER, finalResp.AccessLevel);
+        Assert.Equal("dev@company.vn", finalResp.UriOrEmail);
+        Assert.Equal(PermissionLevel.OBSERVER, connection.Level);
+        Assert.Equal("dev@company.vn", connection.UserId);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenEmailNotAllowed_ReturnsForbiddenAndRateLimitsAfterMaxFailures()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler http = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(http);
+        ManualTimeProvider time = new(s_now);
+
+        IdentityOptions options = new()
+        {
+            GoogleClientId = "n12d-google",
+            MaxFailedAttempts = 5,
+            HttpClient = httpClient,
+            TimeProvider = time
+        };
+        _ = options.AllowEmail("owner@gmail.com", PermissionLevel.OBSERVER);
+
+        using IdentityAuthenticator authenticator = new(options);
+        IdentityAccessHandlers handler = new(authenticator);
+        IConnection connection = CreateConnection();
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "n12d-google");
+            w.WriteString("email", "stranger@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        for (int i = 0; i < 5; i++)
+        {
+            using IdentityAccess badReq = PacketBase<IdentityAccess>.Create();
+            badReq.InitializeTokenRequest(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER, jwt);
+            using IdentityAccess badResp = await handler.HandleAsync(CreateContext(badReq, connection));
+            Assert.Equal(ProtocolReason.FORBIDDEN, badResp.Reason);
+        }
+
+        using IdentityAccess blockedReq = PacketBase<IdentityAccess>.Create();
+        blockedReq.InitializeTokenRequest(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER, jwt);
+        using IdentityAccess blockedResp = await handler.HandleAsync(CreateContext(blockedReq, connection));
+        Assert.Equal(ProtocolReason.RATE_LIMITED, blockedResp.Reason);
+        Assert.Equal(PermissionLevel.NONE, connection.Level);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenProviderDisabled_ReturnsOperationUnsupported()
+    {
+        IdentityOptions options = new();
+        _ = options.AllowEmail("admin@gmail.com", PermissionLevel.OBSERVER);
+
+        using IdentityAuthenticator authenticator = new(options);
+        IdentityAccessHandlers handler = new(authenticator);
+        IConnection connection = CreateConnection();
+
+        using IdentityAccess request = PacketBase<IdentityAccess>.Create();
+        request.InitializeTokenRequest(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER, "a.b.c");
+        using IdentityAccess response = await handler.HandleAsync(CreateContext(request, connection));
+
+        Assert.Equal(ProtocolReason.OPERATION_UNSUPPORTED, response.Reason);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenGrantedObserver_SatisfiesObservabilityExactMatch()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("ms-1");
+        using FakeHttpMessageHandler http = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(http);
+        ManualTimeProvider time = new(s_now);
+
+        IdentityOptions options = new()
+        {
+            MicrosoftClientId = "n12d-ms",
+            HttpClient = httpClient,
+            TimeProvider = time
+        };
+        _ = options.AllowEmail("ops@company.com", PermissionLevel.OBSERVER);
+
+        using IdentityAuthenticator authenticator = new(options);
+        IdentityAccessHandlers handler = new(authenticator);
+        IConnection connection = CreateConnection();
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://login.microsoftonline.com/22222222-2222-2222-2222-222222222222/v2.0");
+            w.WriteString("aud", "n12d-ms");
+            w.WriteString("email", "ops@company.com");
+            w.WriteBoolean("xms_edov", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        using IdentityAccess authReq = PacketBase<IdentityAccess>.Create();
+        authReq.InitializeTokenRequest(IdentityProvider.MICROSOFT, PermissionLevel.OBSERVER, jwt);
+        using IdentityAccess authResp = await handler.HandleAsync(CreateContext(authReq, connection));
+        Assert.Equal(ProtocolReason.NONE, authResp.Reason);
+        Assert.Equal(PermissionLevel.OBSERVER, connection.Level);
+
+        using RuntimeObservation obsReq = PacketBase<RuntimeObservation>.Create();
+        obsReq.Initialize(RuntimeObservationStage.REQUEST, RuntimeObservationTargets.PROCESS);
+        IPacketContext<RuntimeObservation> obsCtx = Substitute.For<IPacketContext<RuntimeObservation>>();
+        obsCtx.Packet.Returns(obsReq);
+        obsCtx.Connection.Returns(connection);
+
+        await foreach (RuntimeObservation chunk in RuntimeObservationHandlers.HandleAsync(obsCtx))
+        {
+            using (chunk)
+            {
+                Assert.Equal(RuntimeObservationStage.RESPONSE, chunk.Stage);
+                Assert.Equal(ProtocolReason.NONE, chunk.Reason);
+            }
+        }
+    }
+
+    private static IConnection CreateConnection()
+    {
+        IConnection connection = Substitute.For<IConnection>();
+        connection.Attributes.Returns(new ObjectMap<AttributeKey, object>());
+        return connection;
+    }
+
+    private static IPacketContext<IdentityAccess> CreateContext(IdentityAccess packet, IConnection connection)
+    {
+        IPacketContext<IdentityAccess> context = Substitute.For<IPacketContext<IdentityAccess>>();
+        context.Packet.Returns(packet);
+        context.Connection.Returns(connection);
+        return context;
+    }
+}

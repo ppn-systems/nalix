@@ -1,0 +1,87 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.Net;
+using Nalix.Identity.Internal;
+using Nalix.Identity.Tests.TestSupport;
+
+namespace Nalix.Identity.Tests.Internal;
+
+public sealed class JwksCacheTests
+{
+    [Fact]
+    public async Task GetKey_WhenKeyIsCached_DoesNotRefetchBeforeTtlExpires()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("k1");
+        string jwks = signer.BuildJwksJson();
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, jwks));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero));
+        using JwksCache cache = new(
+            httpClient,
+            new Uri("https://jwks.example.test/certs"),
+            time,
+            TimeSpan.FromHours(12),
+            TimeSpan.FromMinutes(5));
+
+        JwksKey? first = await cache.GetKeyAsync("k1");
+        time.Advance(TimeSpan.FromHours(1));
+        JwksKey? second = await cache.GetKeyAsync("k1");
+
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task GetKey_WhenUnknownKidRepeatedInsideCooldown_ThrottlesOutboundFetches()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("k1");
+        string jwks = signer.BuildJwksJson();
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, jwks));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero));
+        using JwksCache cache = new(
+            httpClient,
+            new Uri("https://jwks.example.test/certs"),
+            time,
+            TimeSpan.FromHours(12),
+            TimeSpan.FromMinutes(5));
+
+        Assert.NotNull(await cache.GetKeyAsync("k1"));
+        Assert.Null(await cache.GetKeyAsync("unknown-1"));
+        Assert.Null(await cache.GetKeyAsync("unknown-2"));
+        Assert.Equal(1, handler.CallCount);
+
+        time.Advance(TimeSpan.FromMinutes(6));
+        Assert.Null(await cache.GetKeyAsync("unknown-3"));
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task GetKey_WhenTtlExpires_RefreshesKeysFromEndpoint()
+    {
+        using JwtTestSigner signer1 = JwtTestSigner.CreateRsa("k1");
+        using JwtTestSigner signer2 = JwtTestSigner.CreateEcP256("k2");
+        string currentJwks = signer1.BuildJwksJson();
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, currentJwks));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero));
+        using JwksCache cache = new(
+            httpClient,
+            new Uri("https://jwks.example.test/certs"),
+            time,
+            TimeSpan.FromHours(2),
+            TimeSpan.FromMinutes(5));
+
+        Assert.NotNull(await cache.GetKeyAsync("k1"));
+
+        currentJwks = signer2.BuildJwksJson();
+        time.Advance(TimeSpan.FromHours(3));
+        JwksKey? refreshed = await cache.GetKeyAsync("k2");
+
+        Assert.NotNull(refreshed);
+        Assert.False(refreshed.IsRsa);
+        Assert.Equal(2, handler.CallCount);
+    }
+}

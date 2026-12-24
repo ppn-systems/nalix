@@ -1,0 +1,129 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using Nalix.Abstractions.Exceptions;
+using Nalix.Abstractions.Security;
+using Nalix.Environment.Configuration;
+using Nalix.Environment.IO;
+using Nalix.Identity.Internal;
+
+namespace Nalix.Identity.Tests;
+
+[Collection(TestCollections.IdentityConfiguration)]
+public sealed class IdentityOptionsTests : IDisposable
+{
+    private readonly string _previousConfigPath;
+    private readonly string _tempIniPath;
+
+    public IdentityOptionsTests()
+    {
+        _previousConfigPath = ConfigurationManager.Instance.ConfigFilePath;
+        _ = Directory.CreateDirectory(Directories.ConfigurationDirectory);
+        _tempIniPath = Path.Combine(
+            Directories.ConfigurationDirectory,
+            $"identity-test-{Guid.NewGuid():N}.ini");
+    }
+
+    public void Dispose()
+    {
+        _ = ConfigurationManager.Instance.Remove<IdentityOptions>();
+        ConfigurationManager.Instance.SetConfigFilePath(_previousConfigPath, autoReload: false);
+        if (File.Exists(_tempIniPath))
+        {
+            File.Delete(_tempIniPath);
+        }
+    }
+
+    [Fact]
+    public void Ctor_WhenCreated_UsesDocumentedDefaults()
+    {
+        IdentityOptions options = new();
+
+        Assert.Equal(string.Empty, options.AllowedEmails);
+        Assert.Equal(string.Empty, options.AllowedDomains);
+        Assert.Equal(PermissionLevel.OBSERVER, options.DefaultPermissionLevel);
+        Assert.Equal(string.Empty, options.GoogleClientId);
+        Assert.Equal(string.Empty, options.MicrosoftClientId);
+        Assert.Equal(string.Empty, options.MicrosoftTenantId);
+        Assert.Equal(string.Empty, options.GitHubClientId);
+        Assert.Equal(TimeSpan.FromSeconds(60), options.ClockSkew);
+        Assert.Equal(TimeSpan.FromHours(1), options.MaxTokenAge);
+        Assert.Equal(TimeSpan.FromHours(12), options.JwksCacheDuration);
+        Assert.Equal(TimeSpan.FromMinutes(5), options.JwksRefreshCooldown);
+        Assert.Equal(TimeSpan.FromMinutes(5), options.DeviceFlowTimeout);
+        Assert.Equal(5, options.MaxFailedAttempts);
+        Assert.True(options.SetConnectionUserId);
+    }
+
+    [Fact]
+    public void Validate_WhenMaxFailedAttemptsOutOfRange_ThrowsValidationException()
+    {
+        IdentityOptions options = new()
+        {
+            MaxFailedAttempts = 0
+        };
+
+        _ = Assert.Throws<ValidationException>(options.Validate);
+    }
+
+    [Fact]
+    public void Clone_WhenRulesAndClientIdsConfigured_CopiesAllBindableProperties()
+    {
+        IdentityOptions source = new()
+        {
+            GoogleClientId = "g-id",
+            MicrosoftClientId = "m-id",
+            MicrosoftTenantId = "11111111-1111-1111-1111-111111111111",
+            GitHubClientId = "gh-id",
+            DefaultPermissionLevel = PermissionLevel.USER,
+            MaxFailedAttempts = 9,
+            SetConnectionUserId = false
+        };
+        _ = source.AllowEmail("admin@example.com", PermissionLevel.OBSERVER);
+        _ = source.AllowDomain("company.com", PermissionLevel.USER);
+
+        IdentityOptions clone = source.Clone<IdentityOptions>();
+
+        Assert.Equal("g-id", clone.GoogleClientId);
+        Assert.Equal("m-id", clone.MicrosoftClientId);
+        Assert.Equal("11111111-1111-1111-1111-111111111111", clone.MicrosoftTenantId);
+        Assert.Equal("gh-id", clone.GitHubClientId);
+        Assert.Equal(PermissionLevel.USER, clone.DefaultPermissionLevel);
+        Assert.Equal(9, clone.MaxFailedAttempts);
+        Assert.False(clone.SetConnectionUserId);
+        Assert.Equal("admin@example.com=OBSERVER", clone.AllowedEmails);
+        Assert.Equal("company.com=USER", clone.AllowedDomains);
+    }
+
+    [Fact]
+    public void Get_WhenIniFileContainsIdentitySection_BindsEmailsDomainsAndDurations()
+    {
+        File.WriteAllText(_tempIniPath, """
+            [Identity]
+            GoogleClientId = google-public-id
+            MicrosoftClientId = ms-public-id
+            GitHubClientId = gh-public-id
+            DefaultPermissionLevel = OBSERVER
+            AllowedEmails = admin@gmail.com; ops@company.com=OBSERVER|USER
+            AllowedDomains = company.vn
+            ClockSkew = 00:02:00
+            MaxTokenAge = 00:30:00
+            MaxFailedAttempts = 7
+            SetConnectionUserId = false
+            """);
+
+        IdentityOptions loaded = ConfigurationManager.Instance.Get<IdentityOptions>(_tempIniPath, autoReload: false);
+        AccessPolicy policy = AccessPolicy.Build(loaded);
+
+        Assert.Equal("google-public-id", loaded.GoogleClientId);
+        Assert.Equal("ms-public-id", loaded.MicrosoftClientId);
+        Assert.Equal("gh-public-id", loaded.GitHubClientId);
+        Assert.Equal(TimeSpan.FromMinutes(2), loaded.ClockSkew);
+        Assert.Equal(TimeSpan.FromMinutes(30), loaded.MaxTokenAge);
+        Assert.Equal(7, loaded.MaxFailedAttempts);
+        Assert.False(loaded.SetConnectionUserId);
+        Assert.True(policy.IsAllowed("admin@gmail.com", PermissionLevel.OBSERVER, out _));
+        Assert.True(policy.IsAllowed("ops@company.com", PermissionLevel.USER, out _));
+        Assert.True(policy.IsAllowed("member@company.vn", PermissionLevel.OBSERVER, out _));
+    }
+}

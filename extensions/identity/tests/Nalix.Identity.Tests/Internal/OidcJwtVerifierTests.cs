@@ -1,0 +1,225 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.Net;
+using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Identity.Contracts;
+using Nalix.Identity.Internal;
+using Nalix.Identity.Tests.TestSupport;
+
+namespace Nalix.Identity.Tests.Internal;
+
+public sealed class OidcJwtVerifierTests
+{
+    private static readonly DateTimeOffset s_now = new(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task Verify_WhenGoogleRs256TokenValid_ReturnsVerifiedEmail()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/google"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.GOOGLE, cache, "client-123", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "client-123");
+            w.WriteString("email", "Admin@Gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix - 10);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        OidcVerificationResult result = await verifier.VerifyAsync(jwt);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal("Admin@Gmail.com", result.VerifiedEmail);
+    }
+
+    [Fact]
+    public async Task Verify_WhenEs256SignatureValid_ReturnsVerifiedEmail()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateEcP256("ec-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/google"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.GOOGLE, cache, "client-123", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "accounts.google.com");
+            w.WriteString("aud", "client-123");
+            w.WriteString("email", "ops@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        OidcVerificationResult result = await verifier.VerifyAsync(jwt);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal("ops@gmail.com", result.VerifiedEmail);
+    }
+
+    [Fact]
+    public async Task Verify_WhenPayloadTampered_ReturnsSignatureInvalid()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/google"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.GOOGLE, cache, "client-123", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "client-123");
+            w.WriteString("email", "user@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        string[] parts = jwt.Split('.');
+        string forgedPayload = System.Buffers.Text.Base64Url.EncodeToString(
+            System.Text.Encoding.UTF8.GetBytes(
+                $$"""{"iss":"https://accounts.google.com","aud":"client-123","email":"hacker@gmail.com","email_verified":true,"iat":{{nowUnix}},"exp":{{nowUnix + 300}}}"""));
+        string tampered = $"{parts[0]}.{forgedPayload}.{parts[2]}";
+
+        OidcVerificationResult result = await verifier.VerifyAsync(tampered);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(ProtocolReason.SIGNATURE_INVALID, result.Reason);
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("HS256")]
+    public async Task Verify_WhenAlgorithmUnsupported_ReturnsCryptoUnsupported(string alg)
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/google"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.GOOGLE, cache, "client-123", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "client-123");
+            w.WriteString("email", "user@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        }, overrideAlg: alg);
+
+        OidcVerificationResult result = await verifier.VerifyAsync(jwt);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(ProtocolReason.CRYPTO_UNSUPPORTED, result.Reason);
+    }
+
+    [Fact]
+    public async Task Verify_WhenAudienceMismatches_ReturnsUnauthorized()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/google"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.GOOGLE, cache, "client-123", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "evil-app-999");
+            w.WriteString("email", "user@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        OidcVerificationResult result = await verifier.VerifyAsync(jwt);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(ProtocolReason.UNAUTHORIZED, result.Reason);
+    }
+
+    [Fact]
+    public async Task Verify_WhenTokenExpired_ReturnsTokenExpired()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/google"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.GOOGLE, cache, "client-123", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string jwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "client-123");
+            w.WriteString("email", "user@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix - 600);
+            w.WriteNumber("exp", nowUnix - 120);
+        });
+
+        OidcVerificationResult result = await verifier.VerifyAsync(jwt);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(ProtocolReason.TOKEN_EXPIRED, result.Reason);
+    }
+
+    [Fact]
+    public async Task Verify_WhenMicrosoftXmsEdovFalseOrMissing_RejectsUnverifiedDomainClaim()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("ms-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/ms"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.MICROSOFT, cache, "ms-client", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string spoofedJwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0");
+            w.WriteString("aud", "ms-client");
+            w.WriteString("email", "victim@company.com");
+            w.WriteBoolean("xms_edov", false);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        string verifiedJwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0");
+            w.WriteString("aud", "ms-client");
+            w.WriteString("email", "victim@company.com");
+            w.WriteString("xms_edov", "true");
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        OidcVerificationResult spoofedResult = await verifier.VerifyAsync(spoofedJwt);
+        OidcVerificationResult verifiedResult = await verifier.VerifyAsync(verifiedJwt);
+
+        Assert.False(spoofedResult.IsSuccess);
+        Assert.Equal(ProtocolReason.UNAUTHORIZED, spoofedResult.Reason);
+        Assert.True(verifiedResult.IsSuccess);
+        Assert.Equal("victim@company.com", verifiedResult.VerifiedEmail);
+    }
+}
