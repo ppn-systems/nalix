@@ -6,7 +6,8 @@ git blob id of every tracked file that can change its result:
 
   - the directories of its projects and of everything they reference (ProjectReference, transitively);
   - the shared build files: every tracked file outside a project directory that is not listed in NOT_INPUT;
-  - the source generator project, which the Directory.Build.props files add to every project.
+  - the source generator project, which the Directory.Build.props files add to every project;
+  - the files matched by the shard's `inputs`, even when NOT_INPUT lists them.
 
 A shard that passes saves an Actions cache entry named after its key. A later run skips the shard when such an
 entry exists and was saved from the default branch or from the run's own ref, so a pull request can never be
@@ -48,7 +49,9 @@ SHARDS = [
     {"name": "sdk", "kind": "test", "os": "ubuntu-latest", "coverage": True, "projects": [
         "tests/Nalix.SDK.Tests"]},
     {"name": "analyzers", "kind": "test", "os": "ubuntu-latest", "coverage": False, "projects": [
-        "tests/Nalix.Analyzers.Tests"]},
+        "tests/Nalix.Analyzers.Tests"],
+        # DiagnosticReferenceTests reads the rule reference.
+        "inputs": ["docs/analyzers/*"]},
     {"name": "extensions", "kind": "test", "os": "ubuntu-latest", "coverage": False, "projects": [
         "extensions/*/tests/*"]},
     # The client-side libraries (Nalix.SDK and what it ships with) also run on Windows.
@@ -133,9 +136,10 @@ class Repo:
             return sorted(p for p in self.files if matches(p, shard["inputs"]))
         roots = [d + "/" for d in self.closure(self.expand(shard["projects"]) + [GENERATORS])]
         every_project = tuple(d + "/" for d in self.projects)
+        read_by_tests = shard.get("inputs", ())
         selected = []
         for path in self.files:
-            if matches(path, NOT_INPUT) and not matches(path, CI_FILES):
+            if matches(path, NOT_INPUT) and not matches(path, CI_FILES) and not matches(path, read_by_tests):
                 continue
             if path.startswith(every_project):
                 if any(path.startswith(root) for root in roots):
