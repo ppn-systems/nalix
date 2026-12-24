@@ -1,1 +1,2 @@
 #nullable enable
+static Nalix.Environment.Memory.DataWriter.WriteZeroPadded<T>(ref byte destination, T value) -> void

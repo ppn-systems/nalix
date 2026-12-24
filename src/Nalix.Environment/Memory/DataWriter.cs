@@ -275,6 +275,10 @@ public ref struct DataWriter
     /// <summary>
     /// Writes any unmanaged value directly to the buffer.
     /// </summary>
+    /// <remarks>
+    /// The value takes <c>Unsafe.SizeOf&lt;T&gt;()</c> bytes, the padding of a struct included, and the earlier content of
+    /// the buffer does not show through that padding.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write<T>(T value) where T : unmanaged
     {
@@ -286,8 +290,33 @@ public ref struct DataWriter
         }
 
         ref byte ptr = ref Unsafe.Add(ref MemoryMarshal.GetReference(_span), this.WrittenCount);
-        Unsafe.WriteUnaligned(ref ptr, value);
+        WriteZeroPadded(ref ptr, value);
         this.WrittenCount = needed;
+    }
+
+    /// <summary>
+    /// Stores the in-memory image of <paramref name="value"/> at <paramref name="destination"/>, without
+    /// letting the earlier content of the destination show through the padding of a struct.
+    /// </summary>
+    /// <typeparam name="T">A type that holds no references.</typeparam>
+    /// <param name="destination">The first of at least <c>Unsafe.SizeOf&lt;T&gt;()</c> writable bytes. It is not bounds-checked.</param>
+    /// <param name="value">The value to store.</param>
+    /// <remarks>
+    /// The JIT may store a struct field by field and skip its padding, so the range is cleared before the store.
+    /// Primitives and enums have no padding and are stored directly.
+    /// </remarks>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void WriteZeroPadded<T>(ref byte destination, T value)
+    {
+        Debug.Assert(!RuntimeHelpers.IsReferenceOrContainsReferences<T>(), "T must not hold references.");
+
+        if (!typeof(T).IsPrimitive && !typeof(T).IsEnum)
+        {
+            Unsafe.InitBlockUnaligned(ref destination, 0, (uint)Unsafe.SizeOf<T>());
+        }
+
+        Unsafe.WriteUnaligned(ref destination, value);
     }
 
     /// <summary>

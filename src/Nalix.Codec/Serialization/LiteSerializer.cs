@@ -68,7 +68,7 @@ public static class LiteSerializer
         if (TypeMetadata.IsUnmanaged<T>())
         {
             byte[] array = GC.AllocateUninitializedArray<byte>(TypeMetadata.SizeOf<T>());
-            Unsafe.WriteUnaligned(
+            DataWriter.WriteZeroPadded(
                 ref MemoryMarshal.GetArrayDataReference(array), value);
 
             return array;
@@ -130,7 +130,7 @@ public static class LiteSerializer
                 Throw.BufferTooSmall();
             }
 
-            Unsafe.WriteUnaligned(
+            DataWriter.WriteZeroPadded(
                 ref MemoryMarshal.GetArrayDataReference(buffer), value);
 
             return size;
@@ -174,7 +174,7 @@ public static class LiteSerializer
                 Throw.BufferTooSmall();
             }
 
-            Unsafe.WriteUnaligned(
+            DataWriter.WriteZeroPadded(
                 ref MemoryMarshal.GetReference(buffer), value);
 
             return size;
