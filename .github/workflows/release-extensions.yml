@@ -79,6 +79,9 @@ jobs:
           dotnet build extensions/observability/src/Nalix.Observability.Contracts/Nalix.Observability.Contracts.csproj --configuration Release /p:NalixInternalsVisibleTo=false -o ./output/observability_contracts
           dotnet build extensions/observability/src/Nalix.Observability/Nalix.Observability.csproj --configuration Release /p:NalixInternalsVisibleTo=false -o ./output/observability
 
+          dotnet build extensions/rbac/src/Nalix.Rbac.Contracts/Nalix.Rbac.Contracts.csproj --configuration Release /p:NalixInternalsVisibleTo=false -o ./output/rbac_contracts
+          dotnet build extensions/rbac/src/Nalix.Rbac/Nalix.Rbac.csproj --configuration Release /p:NalixInternalsVisibleTo=false -o ./output/rbac
+
           dotnet build extensions/traversal/src/Nalix.Traversal.Contracts/Nalix.Traversal.Contracts.csproj --configuration Release /p:NalixInternalsVisibleTo=false -o ./output/traversal_contracts
           dotnet build extensions/traversal/src/Nalix.Traversal/Nalix.Traversal.csproj --configuration Release /p:NalixInternalsVisibleTo=false -o ./output/traversal
 
@@ -90,6 +93,7 @@ jobs:
         run: |
           mkdir -p release_assets/identity
           mkdir -p release_assets/observability
+          mkdir -p release_assets/rbac
           mkdir -p release_assets/traversal
           mkdir -p release_assets/tunneling
 
@@ -98,6 +102,9 @@ jobs:
 
           cp output/observability_contracts/Nalix.Observability.Contracts.* release_assets/observability/ 2>/dev/null || true
           cp output/observability/Nalix.Observability.* release_assets/observability/ 2>/dev/null || true
+
+          cp output/rbac_contracts/Nalix.Rbac.Contracts.* release_assets/rbac/ 2>/dev/null || true
+          cp output/rbac/Nalix.Rbac.* release_assets/rbac/ 2>/dev/null || true
 
           cp output/traversal_contracts/Nalix.Traversal.Contracts.* release_assets/traversal/ 2>/dev/null || true
           cp output/traversal/Nalix.Traversal.* release_assets/traversal/ 2>/dev/null || true
@@ -111,6 +118,10 @@ jobs:
 
           cd release_assets/observability
           zip -r ../Nalix.Observability.zip ./*
+          cd ../..
+
+          cd release_assets/rbac
+          zip -r ../Nalix.Rbac.zip ./*
           cd ../..
 
           cd release_assets/traversal
@@ -186,6 +197,7 @@ jobs:
           files: |
             release_assets/Nalix.Identity.zip
             release_assets/Nalix.Observability.zip
+            release_assets/Nalix.Rbac.zip
             release_assets/Nalix.Traversal.zip
             release_assets/Nalix.Tunneling.zip
             release_assets/Nalix.Extensions.spdx.json
