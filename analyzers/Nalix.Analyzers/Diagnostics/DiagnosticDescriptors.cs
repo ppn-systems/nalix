@@ -82,16 +82,6 @@ internal static class DiagnosticDescriptors
         description: "Nalix requires PacketHandlerAttribute on controller types registered through PacketDispatchOptions.WithHandler.",
         helpLinkUri: HelpLink("NALIX008"));
 
-    public static readonly DiagnosticDescriptor PacketRegistryPacketMissingDeserializer = new(
-        id: "NALIX009",
-        title: "Registered packet type is missing static Deserialize",
-        messageFormat: "Packet type '{0}' is registered with PacketRegistryFactory.RegisterPacket, but it does not implement IPacketDeserializer<{0}>",
-        category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true,
-        description: "Nalix packet registry only binds packet types that expose the required static Deserialize(ReadOnlySpan<byte>) member.",
-        helpLinkUri: HelpLink("NALIX009"));
-
     public static readonly DiagnosticDescriptor PacketBaseSelfTypeMismatch = new(
         id: "NALIX010",
         title: "PacketBase<TSelf> should use the containing packet type",
@@ -171,16 +161,6 @@ internal static class DiagnosticDescriptors
         isEnabledByDefault: true,
         description: "Nalix packet types should expose a public static Deserialize(ReadOnlySpan<byte>) helper with the packet type as return value.",
         helpLinkUri: HelpLink("NALIX017"));
-
-    public static readonly DiagnosticDescriptor PacketRegistryPacketMustBeConcrete = new(
-        id: "NALIX018",
-        title: "Registered packet type must be concrete",
-        messageFormat: "Packet type '{0}' is registered with PacketRegistryFactory.RegisterPacket, but it is not a concrete non-generic type",
-        category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true,
-        description: "Nalix packet registry should register only concrete, non-abstract, non-generic packet types.",
-        helpLinkUri: HelpLink("NALIX018"));
 
     // NALIX019 — removed. NetworkBufferMiddlewareType was intentionally dropped from Nalix.
 

@@ -34,7 +34,6 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.HandlerPacketTypeMismatch,
             DiagnosticDescriptors.MiddlewareTypeMismatch,
             DiagnosticDescriptors.ControllerMissingPacketHandlerAttribute,
-            DiagnosticDescriptors.PacketRegistryPacketMissingDeserializer,
             DiagnosticDescriptors.PacketBaseSelfTypeMismatch,
             DiagnosticDescriptors.PacketDeserializerSelfTypeMismatch,
             DiagnosticDescriptors.PacketBaseMissingDeserializeMethod,
@@ -43,7 +42,6 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.SerializeIgnoreConflictsWithOrder,
             DiagnosticDescriptors.SerializeDynamicSizeOnFixedMember,
             DiagnosticDescriptors.PacketDeserializeSignatureInvalid,
-            DiagnosticDescriptors.PacketRegistryPacketMustBeConcrete,
             DiagnosticDescriptors.ResetForPoolShouldCallBase,
             DiagnosticDescriptors.NegativeSerializeOrder,
             DiagnosticDescriptors.ReservedPacketHeaderSlot,
@@ -279,16 +277,6 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
 
         RequestOptionsRules.AnalyzeRequestOptionsInvocation(context, invocation, symbols);
 
-        if (SymbolMatching.IsSymbol(targetMethod.ContainingType, symbols.PacketRegistryFactoryType))
-        {
-            if (targetMethod.Name == "RegisterPacket")
-            {
-                PacketRegistrationRules.AnalyzeRegisterPacketInvocation(context, invocation, symbols);
-            }
-
-            return;
-        }
-
         if (SymbolMatching.IsNetworkApplicationBuilder(targetMethod.ContainingType, symbols.NetworkApplicationBuilderType))
         {
             if (targetMethod.Name == "Build")
@@ -317,10 +305,6 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
         {
             MiddlewareRules.AnalyzeWithMiddlewareInvocation(context, invocation, symbols);
             MiddlewareRules.AnalyzeMiddlewareRegistrationDuplicateOrder(context, invocation, symbols);
-        }
-        else if (methodName == "RegisterPacket")
-        {
-            PacketRegistrationRules.AnalyzeRegisterPacketInvocation(context, invocation, symbols);
         }
         else if (methodName == "WithDispatchLoopCount")
         {

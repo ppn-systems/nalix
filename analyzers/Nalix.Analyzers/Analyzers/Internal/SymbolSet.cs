@@ -27,7 +27,6 @@ internal sealed class SymbolSet
         INamedTypeSymbol? packetContextInterface,
         INamedTypeSymbol? connectionType,
         INamedTypeSymbol? packetDispatchOptionsType,
-        INamedTypeSymbol? packetRegistryFactoryType,
         INamedTypeSymbol? packetDeserializerType,
         INamedTypeSymbol? packetMiddlewareType,
         INamedTypeSymbol? networkApplicationBuilderType,
@@ -82,7 +81,6 @@ internal sealed class SymbolSet
         this.PacketContextInterface = packetContextInterface;
         this.ConnectionType = connectionType;
         this.PacketDispatchOptionsType = packetDispatchOptionsType;
-        this.PacketRegistryFactoryType = packetRegistryFactoryType;
         this.PacketDeserializerType = packetDeserializerType;
         this.PacketMiddlewareType = packetMiddlewareType;
         this.NetworkApplicationBuilderType = networkApplicationBuilderType;
@@ -138,7 +136,6 @@ internal sealed class SymbolSet
     public INamedTypeSymbol? PacketContextInterface { get; }
     public INamedTypeSymbol? ConnectionType { get; }
     public INamedTypeSymbol? PacketDispatchOptionsType { get; }
-    public INamedTypeSymbol? PacketRegistryFactoryType { get; }
     public INamedTypeSymbol? PacketDeserializerType { get; }
     public INamedTypeSymbol? PacketMiddlewareType { get; }
     public INamedTypeSymbol? NetworkApplicationBuilderType { get; }
@@ -200,7 +197,6 @@ internal sealed class SymbolSet
         INamedTypeSymbol? packetDispatchOptionsType = compilation.GetTypeByMetadataName("Nalix.Network.Routing.PacketDispatchOptions`1")
             ?? compilation.GetTypeByMetadataName("Nalix.Runtime.Dispatching.PacketDispatchOptions`1")
             ?? compilation.GetTypeByMetadataName("Nalix.Runtime.Routing.PacketDispatchOptions`1");
-        INamedTypeSymbol? packetRegistryFactoryType = compilation.GetTypeByMetadataName("Nalix.Codec.DataFrames.PacketRegistryFactory");
         INamedTypeSymbol? packetDeserializerType = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.IPacketDeserializer`1");
         INamedTypeSymbol? packetMiddlewareType = compilation.GetTypeByMetadataName("Nalix.Abstractions.Middleware.IPacketMiddleware`1");
         INamedTypeSymbol? networkApplicationBuilderType = compilation.GetTypeByMetadataName("Nalix.Hosting.NetworkApplicationBuilder");
@@ -290,7 +286,6 @@ internal sealed class SymbolSet
                 packetContextInterface,
                 connectionType,
                 packetDispatchOptionsType,
-                packetRegistryFactoryType,
                 packetDeserializerType,
                 packetMiddlewareType,
                 networkApplicationBuilderType,

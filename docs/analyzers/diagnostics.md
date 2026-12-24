@@ -52,12 +52,6 @@ Title: `Registered handler controller is missing PacketHandler` · Severity: `Wa
 
 Reported when `PacketDispatchOptions.WithHandler<C>()` registers a class without `[PacketHandler]`. The code fix **Add [PacketHandler]** adds the attribute when `C` is declared in the same file.
 
-### NALIX009
-
-Title: `Registered packet type is missing static Deserialize` · Severity: `Warning` · Category: `Usage`
-
-Reported at `PacketRegistryFactory.RegisterPacket<T>()` when `T` does not implement `IPacketDeserializer<T>`. The rule checks the interface, not whether a static `Deserialize` method exists. The current Nalix libraries have no `PacketRegistryFactory`, so it is not reported against them. The code fix **Add Deserialize(ReadOnlySpan&lt;byte&gt;)** adds the method but not the interface, so add the interface yourself.
-
 ### NALIX010
 
 Title: `PacketBase<TSelf> should use the containing packet type` · Severity: `Warning` · Category: `Usage`
@@ -105,12 +99,6 @@ Reported when `[SerializeDynamicSize]` is on a member whose type is a value type
 Title: `Packet Deserialize signature is invalid` · Severity: `Warning` · Category: `Usage`
 
 Reported on a type whose direct base is `PacketBase<Self>` when it declares `Deserialize` methods that take a `ReadOnlySpan<byte>` first, but none of them is `public static`, has that single parameter and returns the type. Fix the signature of the method.
-
-### NALIX018
-
-Title: `Registered packet type must be concrete` · Severity: `Warning` · Category: `Usage`
-
-Reported at `PacketRegistryFactory.RegisterPacket<T>()` when `T` is abstract, generic, or not a class or struct. The current Nalix libraries have no `PacketRegistryFactory`, so it is not reported against them. Register a concrete packet type.
 
 ### NALIX020
 
@@ -447,7 +435,7 @@ Reported once per compilation, without a location, when `PacketOpcodeAttribute`,
 
 Title: `Packet StaticOpCode is already used by another packet` · Severity: `Error` · Category: `Usage`
 
-Reported when two `[Packet]` types that derive directly from `PacketBase<Self>` declare the same constant `StaticOpCode`, or when a `RegisterPacket<T>()` chain registers such a clash (the current libraries have no `RegisterPacket`). Change one value. The source generator reports [NALIX068](#nalix068) for the same clash.
+Reported when two `[Packet]` types that derive directly from `PacketBase<Self>` declare the same constant `StaticOpCode`. Change one value. The source generator reports [NALIX068](#nalix068) for the same clash.
 
 ### NALIX107
 
@@ -580,6 +568,8 @@ These IDs were removed and must not be used again.
 | ID | Former title | Reason |
 | :--- | :--- | :--- |
 | NALIX007 | Buffer middleware ignores stage attribute | `INetworkBufferMiddleware` was removed. |
+| NALIX009 | Registered packet type is missing static Deserialize | No Nalix library has a `PacketRegistryFactory`, so the rule never reported. |
+| NALIX018 | Registered packet type must be concrete | No Nalix library has a `PacketRegistryFactory`, so the rule never reported. |
 | NALIX019 | Buffer middleware type invalid | `INetworkBufferMiddleware` was removed. |
 | NALIX025 | Packet metadata provider clears Opcode | `IPacketMetadataProvider` and `PacketMetadataBuilder` were removed. |
 | NALIX026 | Packet metadata provider overwrites Opcode without guard | `IPacketMetadataProvider` and `PacketMetadataBuilder` were removed. |

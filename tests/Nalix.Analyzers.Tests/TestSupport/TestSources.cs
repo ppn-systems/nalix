@@ -171,11 +171,6 @@ namespace Nalix.Codec.DataFrames
         public virtual void ResetForPool() { }
         public static TSelf Deserialize(ReadOnlySpan<byte> buffer) => default!;
     }
-
-    public sealed class PacketRegistryFactory
-    {
-        public PacketRegistryFactory RegisterPacket<TPacket>() where TPacket : IPacket => this;
-    }
 }
 
 namespace Nalix.SDK.Transport

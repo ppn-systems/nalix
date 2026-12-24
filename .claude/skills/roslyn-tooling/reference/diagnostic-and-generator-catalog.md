@@ -23,7 +23,7 @@ Generated files emit under `build/obj/<Project>/<Configuration>/<TFM>/generated/
 - **`NALIX040–NALIX058`, `NALIX071–NALIX078`:** Hosting, handler and packet checks, crypto/logging/pooling/AOT rules.
 - **`NALIX059–NALIX069`:** Source generator diagnostics, including duplicate `StaticOpCode` (`NALIX068`).
 - **`NALIX100–NALIX105`:** `[RpcService]` shapes, `[Inject]` fields and unresolved required symbols.
-- **`NALIX106`:** Duplicate opcode registration in `RegisterPacket<T>()` chains.
+- **`NALIX106`:** Two `[Packet]` types declare the same `StaticOpCode`.
 - **`NALIX107`, `NALIX120`, `NALIX121`:** `ResetForPool()` completeness on `PacketBase<T>` (`107`) and all `IPoolable` types (`120`), plus post-`Return` use (`121`).
 - **`NALIX111–NALIX114` (`Rules/HandlerPolicyRules.cs`):** Missing `[PacketPermission]`, invalid `[PacketRateLimit]`/`[PacketTimeout]`, or policy attribute without matching middleware.
 - **`NALIX115–NALIX116` (`Rules/RequestOptionsRules.cs`, `Rules/SubscriptionRules.cs`):** Retrying a packet without `[PacketIdempotent]`; discarding `On`/`OnExact`/`SubscribeTemp` `IDisposable`.
@@ -38,4 +38,4 @@ Generated files emit under `build/obj/<Project>/<Configuration>/<TFM>/generated/
 - If a test defines a local stub for a Nalix attribute/interface, the stub shadows the real type; any Nalix type **not** stubbed in that test source still resolves to the real `Nalix.Abstractions` symbol!
 - Therefore, adding a new analyzer rule keyed on a real `Nalix.Abstractions` attribute (for example `[PacketPermission]`) will also fire inside older test fixtures whose minimal handler snippets omitted that attribute — either isolate new-rule stubs (`PolicyTestSources`) or update affected fixtures deliberately.
 - Info-level diagnostics do not print to standard `dotnet build` console output; pass `-p:ErrorLog=out.sarif` when inspecting `DiagnosticSeverity.Info` rules from CLI builds.
-- **Full reference and removed IDs (007, 019, 025, 026, 029, 031, 043, 053):** `docs/analyzers/diagnostics.md`.
+- **Full reference and removed IDs (007, 009, 018, 019, 025, 026, 029, 031, 043, 053):** `docs/analyzers/diagnostics.md`.
