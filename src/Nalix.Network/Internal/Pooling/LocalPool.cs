@@ -13,14 +13,14 @@ namespace Nalix.Network.Internal.Pooling;
 ///
 /// <para>
 /// This pool acts as a <b>local cache layer</b> on top of a global <see cref="ObjectPoolManager"/>.
-/// It minimizes contention and allocations by keeping a fixed-size array of reusable objects
-/// bound to a specific connection.
+/// It minimizes contention and allocations by keeping two reusable objects bound to a specific
+/// connection.
 /// </para>
 ///
 /// <para>
 /// <b>Design characteristics:</b>
 /// <list type="bullet">
-/// <item><description>Fixed-size pool (2 slots); one word holds its whole state.</description></item>
+/// <item><description>Two slots, each a field; one word holds the whole state.</description></item>
 /// <item><description>Lock-free acquisition using <see cref="Interlocked"/> operations.</description></item>
 /// <item><description>Safe fallback to global pool when local pool is unavailable or destroyed.</description></item>
 /// <item><description>No object-level awareness of pool ownership (pool is externally managed).</description></item>
@@ -32,15 +32,16 @@ namespace Nalix.Network.Internal.Pooling;
 /// </typeparam>
 internal struct LocalPool<T> where T : class, IPoolRentable, new()
 {
-    /// <summary>
-    /// The fixed number of slots in the local pool.
-    /// </summary>
-    private const int Size = 2;
-
-    // The bits of _state. The low Size bits tell which slots are taken; the bits above the flags count the uses of
+    // The bits of _state. The two low bits tell which slots are taken; the bits above the flags count the uses of
     // the pool, so a compare-and-swap that starts from a word of an earlier use fails.
-    private const int AllSlots = (1 << Size) - 1;
-    private const int FillingBit = 1 << Size;
+    //
+    // That word is what guards the two item fields: read the word, then the field, then swap. A swap that succeeds
+    // shows that nothing happened to the pool in between, so the object read belongs to this use. Destroy() sets its
+    // bit before it empties the fields.
+    private const int FirstSlot = 1;
+    private const int SecondSlot = 2;
+    private const int AllSlots = FirstSlot | SecondSlot;
+    private const int FillingBit = 4;
     private const int ReadyBit = FillingBit << 1;
     private const int DestroyedBit = ReadyBit << 1;
     private const int OneUse = DestroyedBit << 1;
@@ -50,11 +51,9 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
     /// </summary>
     private readonly ObjectPoolManager _globalPool;
 
-    /// <summary>
-    /// Backing storage for pooled items. Null indicates the pool has not been filled
-    /// or has been destroyed.
-    /// </summary>
-    private T[]? _items;
+    // The pooled items. Null until the pool is filled, and again once it is destroyed.
+    private T? _first;
+    private T? _second;
 
     /// <summary>
     /// The use of the pool, whether it is being filled, ready or destroyed, and which slots are taken.
@@ -68,7 +67,8 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
     public LocalPool(ObjectPoolManager globalPool)
     {
         _globalPool = globalPool;
-        _items = null;
+        _first = null;
+        _second = null;
         _state = 0;
     }
 
@@ -84,35 +84,19 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T? Acquire()
     {
+        // The usual rent: the pool is ready and nothing is taken.
         int seen = Volatile.Read(ref _state);
-        if ((seen & (ReadyBit | DestroyedBit)) == 0)
+        if ((seen & (ReadyBit | DestroyedBit | AllSlots)) == ReadyBit)
         {
-            seen = this.Fill();
-        }
-
-        while ((seen & (ReadyBit | DestroyedBit)) == ReadyBit && (seen & AllSlots) != AllSlots)
-        {
-            // Read before the slot is taken: Destroy() may drop the array right after.
-            T[]? items = _items;
-            if (items == null)
+            T? item = _first;
+            if (Interlocked.CompareExchange(ref _state, seen | FirstSlot, seen) == seen)
             {
-                break;
-            }
-
-            int index = seen & 1; // Two slots, and one is free: slot 1 exactly when slot 0 is taken.
-            int slot = 1 << index;
-            int previous = Interlocked.CompareExchange(ref _state, seen | slot, seen);
-            if (previous == seen)
-            {
-                T item = items[index];
-                item.OnRent();
+                item!.OnRent();
                 return item;
             }
-
-            seen = previous;
         }
 
-        return null;
+        return this.AcquireOther();
     }
 
     /// <summary>
@@ -128,43 +112,20 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Return(T item)
     {
-        // Read before the array, so the word and the slot belong to the same use of the pool.
+        // Read before the field, so the word and the slot belong to the same use of the pool.
         int seen = Volatile.Read(ref _state);
-        T[]? items = _items;
-        if (items != null && (seen & DestroyedBit) == 0)
+        if (ReferenceEquals(item, _first) && (seen & DestroyedBit) == 0)
         {
-            for (int i = 0; i < Size; i++)
+            item.ResetForPool();
+            if (Interlocked.CompareExchange(ref _state, seen & ~FirstSlot, seen) != seen)
             {
-                if (!ReferenceEquals(items[i], item))
-                {
-                    continue;
-                }
-
-                item.ResetForPool();
-
-                while (true)
-                {
-                    int previous = Interlocked.CompareExchange(ref _state, seen & ~(1 << i), seen);
-                    if (previous == seen)
-                    {
-                        return;
-                    }
-
-                    // Only the other slots may have changed: not the use, and the pool is not destroyed.
-                    if (((previous ^ seen) & ~AllSlots) != 0)
-                    {
-                        break;
-                    }
-
-                    seen = previous;
-                }
-
-                break;
+                this.Release(item, FirstSlot, seen);
             }
+
+            return;
         }
 
-        // Pool destroyed or foreign object. The global pool resets what it takes back.
-        _globalPool.Return(item);
+        this.ReturnOther(item, seen);
     }
 
     /// <summary>
@@ -219,15 +180,87 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
             seen = previous;
         }
 
-        T[]? items = Interlocked.Exchange(ref _items, null);
-        if (items != null)
+        T? first = _first;
+        T? second = _second;
+        _first = null;
+        _second = null;
+
+        // A taken one goes to the global pool when it is returned.
+        if (first is not null && (seen & FirstSlot) == 0)
         {
-            this.GiveBack(items, taken: seen);
+            _globalPool.Return(first);
         }
 
-        // The slot array is intentionally NOT returned to ArrayPool: an Acquire() that read it just before
-        // Destroy() may still read items[i], and a recycled array would be cleared or refilled by another
-        // connection's pool.
+        if (second is not null && (seen & SecondSlot) == 0)
+        {
+            _globalPool.Return(second);
+        }
+    }
+
+    // A second object in flight, a lost race, or a pool that is new, being filled, full or destroyed.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private T? AcquireOther()
+    {
+        int seen = Volatile.Read(ref _state);
+        if ((seen & (ReadyBit | DestroyedBit)) == 0)
+        {
+            seen = this.Fill();
+        }
+
+        while ((seen & (ReadyBit | DestroyedBit)) == ReadyBit && (seen & AllSlots) != AllSlots)
+        {
+            bool first = (seen & FirstSlot) == 0;
+            T? item = first ? _first : _second;
+            int previous = Interlocked.CompareExchange(ref _state, seen | (first ? FirstSlot : SecondSlot), seen);
+            if (previous == seen)
+            {
+                item!.OnRent();
+                return item;
+            }
+
+            seen = previous;
+        }
+
+        return null;
+    }
+
+    // Not the first object, or the pool is destroyed.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReturnOther(T item, int seen)
+    {
+        if (ReferenceEquals(item, _second) && (seen & DestroyedBit) == 0)
+        {
+            item.ResetForPool();
+            this.Release(item, SecondSlot, seen);
+            return;
+        }
+
+        // Pool destroyed or foreign object. The global pool resets what it takes back.
+        _globalPool.Return(item);
+    }
+
+    // Frees the slot of an object that was just reset, unless the pool was destroyed or used again meanwhile.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Release(T item, int slot, int seen)
+    {
+        while (true)
+        {
+            int previous = Interlocked.CompareExchange(ref _state, seen & ~slot, seen);
+            if (previous == seen)
+            {
+                return;
+            }
+
+            // Only the other slot may have changed: not the use, and the pool is not destroyed.
+            if (((previous ^ seen) & ~AllSlots) != 0)
+            {
+                break;
+            }
+
+            seen = previous;
+        }
+
+        _globalPool.Return(item);
     }
 
     /// <summary>
@@ -251,36 +284,28 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
             return seen;
         }
 
-        T[] items = new T[Size];
+        T? first = null;
+        T second;
         try
         {
-            for (int i = 0; i < Size; i++)
-            {
-                items[i] = _globalPool.Get<T>();
-            }
+            first = _globalPool.Get<T>();
+            second = _globalPool.Get<T>();
         }
         catch
         {
-            this.GiveBack(items, taken: 0);
+            if (first is not null)
+            {
+                _globalPool.Return(first);
+            }
+
             Volatile.Write(ref _state, unused);
             throw;
         }
 
         // Only this thread writes the word while it says filling.
-        _items = items;
+        _first = first;
+        _second = second;
         Volatile.Write(ref _state, unused | ReadyBit);
         return unused | ReadyBit;
-    }
-
-    // Hands every filled slot that is not taken to the global pool.
-    private readonly void GiveBack(T[] items, int taken)
-    {
-        for (int i = 0; i < Size; i++)
-        {
-            if (items[i] != null && (taken & (1 << i)) == 0)
-            {
-                _globalPool.Return(items[i]);
-            }
-        }
     }
 }

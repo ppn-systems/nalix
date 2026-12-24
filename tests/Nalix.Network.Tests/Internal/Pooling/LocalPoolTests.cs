@@ -196,6 +196,122 @@ public sealed class LocalPoolTests
         _ = manager.TotalReturnOperations.Should().Be(manager.TotalGetOperations, "both slots are back in the shared pool");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Return_WithTwoInFlight_FreesEachSlotInEitherOrder(bool secondFirst)
+    {
+        using ObjectPoolManager manager = new();
+        Holder holder = new(manager);
+        Item one = holder.Pool.Acquire()!;
+        Item two = holder.Pool.Acquire()!;
+        _ = two.Should().NotBeSameAs(one);
+        _ = holder.Pool.Acquire().Should().BeNull();
+
+        holder.Pool.Return(secondFirst ? two : one);
+        _ = holder.Pool.Acquire().Should().BeSameAs(secondFirst ? two : one, "that slot is the free one");
+        _ = holder.Pool.Acquire().Should().BeNull();
+
+        holder.Pool.Return(secondFirst ? one : two);
+        _ = holder.Pool.Acquire().Should().BeSameAs(secondFirst ? one : two);
+        holder.Pool.Return(one);
+        holder.Pool.Return(two);
+        _ = manager.TotalReturnOperations.Should().Be(0, "both went back to their slots");
+    }
+
+    [Theory]
+    [Trait("Category", "Stress")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Acquire_WhenTwoCallersRace_GivesTheLoserTheOtherSlotOrNothing(bool secondSlotTaken)
+    {
+        const int Rounds = 20_000;
+        using ObjectPoolManager manager = new();
+        Holder holder = new(manager);
+        Item one = holder.Pool.Acquire()!;
+        Item two = holder.Pool.Acquire()!;
+        holder.Pool.Return(one);
+        if (!secondSlotTaken)
+        {
+            holder.Pool.Return(two);
+        }
+
+        Item?[] got = new Item?[2];
+        int wrong = 0;
+        using Barrier start = new(2);
+        using Barrier end = new(2, _ =>
+        {
+            Item? a = got[0];
+            Item? b = got[1];
+            bool right = secondSlotTaken
+                ? (a ?? b) == one && (a is null || b is null)
+                : a is not null && b is not null && a != b;
+            wrong += right ? 0 : 1;
+            foreach (Item? item in got)
+            {
+                if (item is not null)
+                {
+                    holder.Pool.Return(item);
+                }
+            }
+        });
+
+        void Race(int index)
+        {
+            for (int round = 0; round < Rounds; round++)
+            {
+                start.SignalAndWait();
+                got[index] = holder.Pool.Acquire();
+                end.SignalAndWait();
+            }
+        }
+
+        Thread other = new(() => Race(1)) { IsBackground = true };
+        other.Start();
+        Race(0);
+        other.Join();
+
+        _ = wrong.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Return_AfterDestroy_GivesEitherSlotToTheSharedPool(int slot)
+    {
+        using ObjectPoolManager manager = new();
+        Holder holder = new(manager);
+        Item[] items = [holder.Pool.Acquire()!, holder.Pool.Acquire()!];
+        holder.Pool.Destroy();
+        int before = items[slot].Resets;
+
+        holder.Pool.Return(items[slot]);
+
+        _ = (items[slot].Resets - before).Should().Be(1);
+        _ = manager.TotalReturnOperations.Should().Be(1);
+        _ = holder.Pool.Acquire().Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Return_AfterTheNextUseHasBegun_LeavesItsSlotsTaken(int slot)
+    {
+        using ObjectPoolManager manager = new();
+        Holder holder = new(manager);
+        Item[] old = [holder.Pool.Acquire()!, holder.Pool.Acquire()!];
+        holder.Pool.Destroy();
+        holder.Pool.Reuse();
+        Item one = holder.Pool.Acquire()!;
+        Item two = holder.Pool.Acquire()!;
+
+        holder.Pool.Return(old[slot]);
+
+        _ = manager.TotalReturnOperations.Should().Be(1);
+        _ = holder.Pool.Acquire().Should().BeNull("both slots of the new use are still taken");
+        _ = old.Should().NotContain(one).And.NotContain(two);
+    }
+
     [Fact]
     public async Task Acquire_WhenConstructorThrows_GivesBackWhatItTookAndFillsLater()
     {
