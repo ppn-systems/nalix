@@ -50,8 +50,10 @@ public sealed class WebSocketConnectionCancellationTests
         }
     }
 
-    [Fact]
-    public async Task BeginReceive_WhenTokenIsCancelledInsideAnInlineHandler_SendsNormalClosure()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(40_000)] // Larger than the receive buffer: several reads.
+    public async Task BeginReceive_WhenTokenIsCancelledInsideAnInlineHandler_SendsNormalClosure(int size)
     {
         using Socket accept = WebSocketPair.Listen();
         using CancellationTokenSource listener = new();
@@ -60,7 +62,7 @@ public sealed class WebSocketConnectionCancellationTests
         pair.OnFrame = listener.Cancel;
         pair.Receive(listener.Token);
 
-        await pair.SendAsync([1], deadline.Token);
+        await pair.SendAsync(new byte[size], deadline.Token);
         WebSocketCloseStatus? status = await pair.ReadCloseAsync(deadline.Token);
 
         Assert.Equal(WebSocketCloseStatus.NormalClosure, status);
@@ -127,6 +129,7 @@ public sealed class WebSocketConnectionCancellationTests
         await socket.Released.WaitAsync(s_timeout);
 
         Assert.True(socket.Aborted);
+        Assert.False(socket.SentClose);
         Assert.Equal(1, socket.Reads);
     }
 
@@ -139,6 +142,8 @@ public sealed class WebSocketConnectionCancellationTests
         public int Reads { get; private set; }
 
         public bool Aborted { get; private set; }
+
+        public bool SentClose { get; private set; }
 
         public Task Released => _released.Task;
 
@@ -170,7 +175,10 @@ public sealed class WebSocketConnectionCancellationTests
             => Task.CompletedTask;
 
         public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
-            => Task.CompletedTask;
+        {
+            this.SentClose = true;
+            return Task.CompletedTask;
+        }
 
         public override void Dispose() => _released.TrySetResult();
     }

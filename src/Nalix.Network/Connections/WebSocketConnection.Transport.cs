@@ -418,7 +418,7 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
             // and every connection of a listener takes the lock of that one token source.
             using (cancellationToken.UnsafeRegister(ABORT_PENDING_READ, this))
             {
-                while (!cancellationToken.IsCancellationRequested && webSocket.State == WebSocketState.Open && !owner.IsDisposed)
+                while (webSocket.State == WebSocketState.Open && !owner.IsDisposed)
                 {
                     if (!owner.TRY_BEGIN_READ(cancellationToken))
                     {

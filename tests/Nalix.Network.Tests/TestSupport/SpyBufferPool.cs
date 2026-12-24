@@ -5,7 +5,6 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Text.Json;
-using System.Threading;
 using Nalix.Abstractions;
 using Nalix.Environment.Memory;
 
@@ -18,8 +17,6 @@ namespace Nalix.Network.Tests.TestSupport;
 internal sealed class SpyBufferPool : IBufferPoolManager, IDisposable
 {
     private readonly ConcurrentDictionary<byte[], byte> _out = new();
-    private int _rents;
-    private int _returns;
 
     private SpyBufferPool()
     {
@@ -28,11 +25,11 @@ internal sealed class SpyBufferPool : IBufferPoolManager, IDisposable
     /// <summary>Buffers rented from this pool and not returned yet.</summary>
     public int Outstanding => _out.Count;
 
-    /// <summary>Buffers ever rented from this pool.</summary>
-    public int Rents => Volatile.Read(ref _rents);
+    /// <summary>The size asked for by every rent.</summary>
+    public ConcurrentBag<int> RentedSizes { get; } = [];
 
-    /// <summary>Returns ever made to this pool.</summary>
-    public int Returns => Volatile.Read(ref _returns);
+    /// <summary>Every buffer returned, once per return.</summary>
+    public ConcurrentBag<byte[]> ReturnedBuffers { get; } = [];
 
     /// <summary>Runs before every rent.</summary>
     public Action? OnRent { get; set; }
@@ -49,7 +46,7 @@ internal sealed class SpyBufferPool : IBufferPoolManager, IDisposable
         this.OnRent?.Invoke();
         byte[] array = ArrayPool<byte>.Shared.Rent(minimumLength);
         _out[array] = 0;
-        _ = Interlocked.Increment(ref _rents);
+        this.RentedSizes.Add(minimumLength);
         return array;
     }
 
@@ -57,7 +54,7 @@ internal sealed class SpyBufferPool : IBufferPoolManager, IDisposable
     {
         if (array is not null)
         {
-            _ = Interlocked.Increment(ref _returns);
+            this.ReturnedBuffers.Add(array);
             _ = _out.TryRemove(array, out _);
             ArrayPool<byte>.Shared.Return(array, arrayClear);
         }

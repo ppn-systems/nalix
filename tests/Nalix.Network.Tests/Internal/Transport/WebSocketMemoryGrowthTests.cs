@@ -2,8 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
-using System.Buffers;
-using System.Collections.Concurrent;
 using System.Linq;
 using System.Net;
 using System.Net.WebSockets;
@@ -15,7 +13,6 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Security;
 using Nalix.Environment.Configuration;
-using Nalix.Environment.Memory;
 using Nalix.Network.Connections;
 using Nalix.Network.Internal.Transport;
 using Nalix.Network.Options;
@@ -24,9 +21,8 @@ using Nalix.Network.Tests.TestSupport;
 namespace Nalix.Network.Tests.Internal.Transport;
 
 [Collection(TestCollections.NetworkConfig)]
-public sealed class WebSocketMemoryGrowthTests : IDisposable
+public sealed class WebSocketMemoryGrowthTests
 {
-    private readonly DefaultBufferPoolManager _defaultManager = new();
     private readonly NetworkWebSocketOptions _options;
 
     public WebSocketMemoryGrowthTests()
@@ -36,39 +32,9 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
         _options.MaxMessageSize = 1024 * 1024; // 1MB
     }
 
-    public void Dispose()
-    {
-        // Restore default pool manager
-        BufferLease.ByteArrayPool.Configure(_defaultManager);
-    }
-
     private sealed class StubOpCodeExtractor : Nalix.Abstractions.Networking.Protocols.IOpCodeExtractor
     {
         public ushort Extract(ReadOnlySpan<byte> payload) => 0;
-    }
-
-    private sealed class SpyBufferPoolManager : IBufferPoolManager
-    {
-        public ConcurrentBag<int> RentedSizes { get; } = new();
-        public ConcurrentBag<byte[]> ReturnedBuffers { get; } = new();
-
-        public byte[] Rent(int minimumLength = 256)
-        {
-            RentedSizes.Add(minimumLength);
-            return ArrayPool<byte>.Shared.Rent(minimumLength);
-        }
-
-        public void Return(byte[]? array, bool arrayClear = false)
-        {
-            if (array != null)
-            {
-                ReturnedBuffers.Add(array);
-                ArrayPool<byte>.Shared.Return(array, arrayClear);
-            }
-        }
-
-        public string GenerateReport() => "";
-        public void WriteReportData(System.Text.Json.Utf8JsonWriter writer) { }
     }
 
     private sealed class StubWebSocket : System.Net.WebSockets.WebSocket
@@ -126,8 +92,7 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
     public async Task HandleLargeMessage_WithSmallPayload_DoesNotRentMaxMessageSizeUpfront()
     {
         // Arrange
-        SpyBufferPoolManager spy = new SpyBufferPoolManager();
-        BufferLease.ByteArrayPool.Configure(spy);
+        using SpyBufferPool spy = SpyBufferPool.Install();
 
         StubWebSocket socket = new StubWebSocket();
         // First fragment: 1KB. Total message is 2KB.
@@ -157,8 +122,7 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
     public async Task HandleLargeMessage_WhenExceedingMaxMessageSize_ThrowsException()
     {
         // Arrange
-        SpyBufferPoolManager spy = new SpyBufferPoolManager();
-        BufferLease.ByteArrayPool.Configure(spy);
+        using SpyBufferPool spy = SpyBufferPool.Install();
 
         _options.MaxMessageSize = 2048; // Set max size to 2KB
 
@@ -185,8 +149,7 @@ public sealed class WebSocketMemoryGrowthTests : IDisposable
     public async Task HandleLargeMessage_WhenExceptionBeforeOwnershipTransfer_ReturnsBuffer()
     {
         // Arrange
-        SpyBufferPoolManager spy = new SpyBufferPoolManager();
-        BufferLease.ByteArrayPool.Configure(spy);
+        using SpyBufferPool spy = SpyBufferPool.Install();
 
         _options.MaxMessageSize = 2000;
 

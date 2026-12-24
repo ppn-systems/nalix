@@ -79,7 +79,7 @@ public sealed class CoalescingWriteStreamReadTests
         await peer.Cork.DisposeAsync();
 
         Assert.Equal(1, held);
-        Assert.Equal(1, pool.Returns);
+        _ = Assert.Single(pool.ReturnedBuffers);
         Assert.Equal(0, pool.Outstanding);
     }
 
