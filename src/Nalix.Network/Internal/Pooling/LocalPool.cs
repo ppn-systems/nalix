@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions;
@@ -100,11 +99,12 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
                 break;
             }
 
-            int slot = ~seen & (seen + 1); // The lowest free slot.
+            int index = seen & 1; // Two slots, and one is free: slot 1 exactly when slot 0 is taken.
+            int slot = 1 << index;
             int previous = Interlocked.CompareExchange(ref _state, seen | slot, seen);
             if (previous == seen)
             {
-                T item = items[BitOperations.TrailingZeroCount(slot)];
+                T item = items[index];
                 item.OnRent();
                 return item;
             }
