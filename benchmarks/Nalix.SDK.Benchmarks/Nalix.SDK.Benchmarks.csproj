@@ -6,7 +6,6 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <!-- Sessions and pooled requests live for one row and are released with it. -->
     <NoWarn>$(NoWarn);CA2000</NoWarn>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

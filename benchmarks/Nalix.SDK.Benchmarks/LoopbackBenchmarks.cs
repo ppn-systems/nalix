@@ -15,9 +15,8 @@ namespace Nalix.SDK.Benchmarks;
 
 /// <summary>One real <see cref="TcpSession"/> over loopback. Time is wall time per request or per frame.</summary>
 /// <remarks>
-/// The request and send rows add, after ns and bytes: processor time per request of this process (µs), socket writes
-/// per frame and replies per socket read (both need <c>SocketCalls.c</c>), and the share of sends that found the send
-/// lock held.
+/// The request and send rows add, after ns and bytes: processor time per request of this process (µs) and the share of
+/// sends that found the send lock held.
 /// </remarks>
 internal static class LoopbackBenchmarks
 {
@@ -40,20 +39,16 @@ internal static class LoopbackBenchmarks
             using TcpSession session = await server.ConnectAsync().ConfigureAwait(false);
             _ = await RunAsync(session, inFlight, tryRequest, 500, null).ConfigureAwait(false);
 
-            long writes = Counters.SocketWrites;
-            long reads = Counters.SocketReads;
             TimeSpan processor = Counters.ProcessorTime;
             (long count, double seconds, long bytes) = await RunAsync(session, inFlight, tryRequest, MeasureMs, null).ConfigureAwait(false);
             processor = Counters.ProcessorTime - processor;
-            writes = Counters.SocketWrites - writes;
-            reads = Counters.SocketReads - reads;
 
             // A run of its own: looking at the lock before every request would be part of the time measured above.
             Probe probe = new(Counters.SendLock(session));
             (long probed, _, _) = await RunAsync(session, inFlight, tryRequest, 500, probe).ConfigureAwait(false);
 
             Measure.Print(name, inFlight, seconds * 1e9 / count, (double)bytes / count,
-                Counters.Format(processor.TotalMicroseconds / count, writes, reads, count, count, (double)probe.Held / probed));
+                Counters.Format(processor.TotalMicroseconds / count, (double)probe.Held / probed));
         }
     }
 
@@ -75,17 +70,15 @@ internal static class LoopbackBenchmarks
                 using TcpSession session = await server.ConnectAsync().ConfigureAwait(false);
                 _ = await SendAsync(session, size, senders, 500, null).ConfigureAwait(false);
 
-                long writes = Counters.SocketWrites;
                 TimeSpan processor = Counters.ProcessorTime;
                 (long count, double seconds, long bytes) = await SendAsync(session, size, senders, MeasureMs, null).ConfigureAwait(false);
                 processor = Counters.ProcessorTime - processor;
-                writes = Counters.SocketWrites - writes;
 
                 Probe probe = new(Counters.SendLock(session));
                 (long probed, _, _) = await SendAsync(session, size, senders, 500, probe).ConfigureAwait(false);
 
                 Measure.Print(name, senders, seconds * 1e9 / count, (double)bytes / count,
-                    Counters.Format(processor.TotalMicroseconds / count, writes, 0, count, 0, (double)probe.Held / probed));
+                    Counters.Format(processor.TotalMicroseconds / count, (double)probe.Held / probed));
             }
         }
     }
