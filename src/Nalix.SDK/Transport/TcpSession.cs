@@ -472,6 +472,7 @@ public class TcpSession : TransportSession
     /// <summary>
     /// Sends raw binary data synchronously (zero-allocation friendly for native).
     /// </summary>
+    /// <remarks>The frame is with the socket when the call returns: a synchronous send is not held in the output.</remarks>
     public void Send(ReadOnlySpan<byte> data, bool encrypt = true) => _sender.Send(data, encrypt);
 
     /// <inheritdoc/>
@@ -628,11 +629,19 @@ public class TcpSession : TransportSession
         {
             DiagnosticsEvents.Write(DiagnosticsEvents.Session.TransportError, new DiagnosticLog("SDK.TcpSession:HandleError", "transport-error", ex));
         }
-        this.DispatchEvent(this.OnError, ex);
-        // Do not go through the public DisconnectAsync() path — that marks the disconnect as
-        // intentional (app-initiated), which would suppress auto-reconnect for what is actually
-        // an unexpected fault.
-        _ = this.DisconnectInternalAsync(expectedSocket: originatingSocket, raiseDisconnected: !this.IsDisconnectSuppressed, cause: ex);
+        try
+        {
+            this.DispatchEvent(this.OnError, ex);
+        }
+        finally
+        {
+            // In a finally: the socket is already marked as reported, so a handler that throws would otherwise leave
+            // nobody to disconnect it.
+            // Do not go through the public DisconnectAsync() path — that marks the disconnect as
+            // intentional (app-initiated), which would suppress auto-reconnect for what is actually
+            // an unexpected fault.
+            _ = this.DisconnectInternalAsync(expectedSocket: originatingSocket, raiseDisconnected: !this.IsDisconnectSuppressed, cause: ex);
+        }
     }
 
     /// <summary>

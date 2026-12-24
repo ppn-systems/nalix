@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
 using Nalix.Codec.Transforms;
@@ -31,6 +32,9 @@ public sealed class TcpOutputTests
 {
     private const ushort DataOpCode = 0x5A10;
     private const ushort RekeyOpCode = 0x5A11;
+
+    // Used by one test only, which picks its own send out of the process-wide diagnostic events by it.
+    private const ushort CancelledOpCode = 0x5A12;
     private const int Senders = 6;
     private const int BodyOffset = PacketConstants.HeaderSize;
 
@@ -91,7 +95,7 @@ public sealed class TcpOutputTests
         Task[] load = [.. Enumerable.Range(0, Senders).Select(caller => Task.Run(async () =>
         {
             Random random = new(caller);
-            while (!stop.IsCancellationRequested)
+            while (!stop.IsCancellationRequested && !deadline.IsCancellationRequested)
             {
                 await link.SendManyAsync(caller, 8, random, ct: default, encryptAll: true);
             }
@@ -123,6 +127,7 @@ public sealed class TcpOutputTests
         Task<bool> forRoom;
         while (true)
         {
+            deadline.Token.ThrowIfCancellationRequested();
             forRoom = link.SendOneAsync(caller: 1, size: 4000, encrypt: false, waiting.Token);
             if (!forRoom.IsCompleted)
             {
@@ -153,34 +158,146 @@ public sealed class TcpOutputTests
     }
 
     [Fact]
-    public async Task SendAsync_WhenWriteOfHeldFramesFails_ReportsItOnceWithItsSocket()
+    public async Task Release_WhenWriteOfHeldFramesFails_ReportsItOnceWithItsSocket()
+    {
+        using CancellationTokenSource deadline = Deadline();
+        using FramePeer peer = new();
+        (Socket client, Socket server) = await peer.ConnectAsync(deadline.Token);
+        List<Socket?> reports = [];
+        TaskCompletionSource reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TcpOutput output = new((error, socket) =>
+        {
+            reports.Add(socket);
+            _ = reported.TrySetResult();
+        });
+        byte[] frame = new byte[1000];
+
+        // The test is the writer, so what it leaves behind is written only once the connection is already broken.
+        Assert.Equal(TcpOutput.Admission.Write, output.Offer(client, frame, out _));
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.Equal(TcpOutput.Admission.Accepted, output.Offer(client, frame, out _));
+        }
+
+        await ResetAsync(server, client, deadline.Token);
+        output.Release();
+        await reported.Task.WaitAsync(deadline.Token);
+
+        // The output is given up after the report.
+        if (output.WhenIdle() is { } busy)
+        {
+            await busy.WaitAsync(deadline.Token);
+        }
+
+        Assert.Same(client, Assert.Single(reports));
+        Assert.Equal(0, output.HeldBytes);
+        Assert.Equal(TcpOutput.Admission.Write, output.Offer(client, frame, out _));
+    }
+
+    [Fact]
+    public async Task Offer_WhenAnotherSocketHasTheWriter_HoldsNothingUntilTheWriterIsDone()
+    {
+        using CancellationTokenSource deadline = Deadline();
+        using FramePeer peer = new();
+        (Socket first, _) = await peer.ConnectAsync(deadline.Token);
+        (Socket second, _) = await peer.ConnectAsync(deadline.Token);
+        TcpOutput output = new(static (_, _) => { });
+        byte[] frame = new byte[16];
+        Assert.Equal(TcpOutput.Admission.Write, output.Offer(first, frame, out _));
+
+        TcpOutput.Admission admission = output.Offer(second, frame, out Task? change);
+
+        Assert.Equal(TcpOutput.Admission.Wait, admission);
+        Assert.Equal(0, output.HeldBytes);
+        Assert.False(change!.IsCompleted);
+        output.Release();
+        Assert.True(change.IsCompletedSuccessfully);
+        Assert.Equal(TcpOutput.Admission.Write, output.Offer(second, frame, out _));
+    }
+
+    [Fact]
+    public async Task SendThenAsync_WhenItsWriteFails_DoesNotRunAfterWrite()
     {
         using CancellationTokenSource deadline = Deadline();
         using FramePeer peer = new();
         await using Link link = await Link.OpenAsync(peer, compression: false, deadline.Token);
-        link.Pause();
-        Task<bool> stuck = await link.FillUntilStuckAsync(deadline.Token);
-        while (link.Sender.HeldBytes < TcpOutput.Capacity - 4096)
-        {
-            Assert.True(await link.SendOneAsync(caller: 1, size: 4000, encrypt: false, ct: default));
-        }
+        await ResetAsync(link.Server, link.Current, deadline.Token);
+        bool ran = false;
 
-        // Read just far enough for the stuck frame to leave; what was held is then being written, and stays stuck.
-        while (!stuck.IsCompleted)
-        {
-            _ = await FramePeer.ReadFrameAsync(link.Server, deadline.Token);
-        }
+        bool sent = await link.SendRekeyAsync(() => ran = true, deadline.Token);
 
-        link.Server.LingerState = new LingerOption(true, 0);
-        link.Server.Close();
-
-        (Exception _, Socket? socket) = await link.FirstError.WaitAsync(deadline.Token);
-        Assert.Same(link.Current, socket);
-
-        // The output is free again: a later send finds the socket broken and says so, rather than waiting or being held.
-        Assert.False(await link.SendOneAsync(caller: 1, size: 100, encrypt: false, ct: default).WaitAsync(deadline.Token));
-        Assert.Equal(0, link.Sender.HeldBytes);
+        Assert.False(sent);
         _ = Assert.Single(link.Errors);
+        Assert.False(ran);
+    }
+
+    [Fact]
+    public async Task SendAsync_WhenCancelledAfterItsFrameIsBuilt_WritesNothing()
+    {
+        using CancellationTokenSource deadline = Deadline();
+        using FramePeer peer = new();
+        await using Link link = await Link.OpenAsync(peer, compression: false, deadline.Token);
+        using CancellationTokenSource cancel = new();
+        byte[] cancelled = new byte[64];
+        BinaryPrimitives.WriteUInt16LittleEndian(cancelled, CancelledOpCode);
+        byte[] after = [1, 2, 3];
+
+        // The event is written after the lock is taken and the frame is encrypted, and before it is written.
+        using DiagnosticCapture capture = new(DiagnosticsEvents.Frames.Sent, log =>
+        {
+            if (log.Message.Contains($"opcode=0x{CancelledOpCode:X4}", StringComparison.Ordinal))
+            {
+                cancel.Cancel();
+            }
+        });
+
+        bool sent = await link.Sender.SendAsync(cancelled, encrypt: false, cancel.Token);
+
+        Assert.False(sent);
+        Assert.Empty(link.Errors);
+        Assert.True(await link.Sender.SendAsync(after, encrypt: false, deadline.Token));
+        Assert.Equal(after, await FramePeer.ReadFrameAsync(link.Server, deadline.Token));
+    }
+
+    [Fact]
+    public async Task Send_WhenCalledFromManyPoolThreads_CompletesEveryCall()
+    {
+        using CancellationTokenSource deadline = Deadline();
+        using FramePeer peer = new();
+        await using Link link = await Link.OpenAsync(peer, compression: false, deadline.Token);
+
+        // The peer reads on a thread of its own: the pool threads are all inside Send().
+        Thread reader = new(() =>
+        {
+            byte[] sink = new byte[64 * 1024];
+            try
+            {
+                while (link.Server.Receive(sink) > 0)
+                {
+                }
+            }
+            catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+            {
+            }
+        })
+        { IsBackground = true };
+        reader.Start();
+
+        byte[] payload = new byte[4000];
+        int left = 300;
+        TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        for (int i = left; i > 0; i--)
+        {
+            _ = ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (link.Sender.Send(payload, encrypt: false) && Interlocked.Decrement(ref left) == 0)
+                {
+                    _ = done.TrySetResult();
+                }
+            });
+        }
+
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(30), deadline.Token);
     }
 
     public enum LongSend
@@ -216,7 +333,10 @@ public sealed class TcpOutputTests
         link.Server.Close();
 
         Assert.False(await waiting.WaitAsync(deadline.Token));
-        Assert.False(await stuck.WaitAsync(deadline.Token));
+
+        // Windows may end a write that waits in the kernel without an error although the connection is gone.
+        bool stuckSent = await stuck.WaitAsync(deadline.Token);
+        Assert.True(!stuckSent || OperatingSystem.IsWindows());
         Assert.False(switched);
 
         byte[] after = [1, 2, 3];
@@ -263,6 +383,20 @@ public sealed class TcpOutputTests
         CancellationTokenSource source = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         source.CancelAfter(TimeSpan.FromSeconds(60));
         return source;
+    }
+
+    /// <summary>Resets the connection from the peer's end and returns once the reset has arrived.</summary>
+    private static async Task ResetAsync(Socket server, Socket client, CancellationToken ct)
+    {
+        server.LingerState = new LingerOption(true, 0);
+        server.Close();
+
+        // Poll, unlike a receive, leaves Socket.Connected as it is, so a sender still writes to the socket.
+        while (!client.Poll(0, SelectMode.SelectRead))
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
     }
 
     private static bool IsTheEndOf(LongSend kind, byte[] frame) => kind switch
@@ -360,40 +494,23 @@ public sealed class TcpOutputTests
         }
 
         /// <summary>
-        /// Sends until one send stays pending with the socket full, then holds half the output behind it, and returns
-        /// that send. With so much held, whoever writes cannot finish before the peer reads again.
+        /// Sends until a write stays stuck with half the output held behind it, and returns that send. With so much
+        /// held, whoever writes cannot finish before the peer reads again.
         /// </summary>
         public async Task<Task<bool>> FillUntilStuckAsync(CancellationToken ct)
         {
-            Task<bool> stuck;
-            while (true)
-            {
-                stuck = this.SendOneAsync(caller: 0, size: 4000, encrypt: false, ct: default);
-                while (!stuck.IsCompleted
-                    && (this.Current.Poll(0, SelectMode.SelectWrite)
-                        || SpinWait.SpinUntil(() => stuck.IsCompleted || this.Current.Poll(0, SelectMode.SelectWrite), 200)))
+            (_, Task<bool> stuck) = await StuckSend.FillAsync(
+                () => this.SendOneAsync(caller: 0, size: 4000, encrypt: false, ct: default),
+                _ => this.Sender.HeldBytes >= TcpOutput.Capacity / 2,
+                async sends =>
                 {
-                    ct.ThrowIfCancellationRequested();
-                    await Task.Yield();
-                }
-
-                if (!stuck.IsCompleted)
-                {
-                    break;
-                }
-
-                Assert.True(await stuck);
-            }
-
-            while (this.Sender.HeldBytes < TcpOutput.Capacity / 2)
-            {
-                Task<bool> more = this.SendOneAsync(caller: 0, size: 4000, encrypt: false, ct: default);
-                if (!more.IsCompleted)
-                {
-                    stuck = more;
-                }
-            }
-
+                    // A long frame is written only once the output is empty, so after it nothing is left behind.
+                    this.Resume();
+                    Assert.True(await this.SendOneAsync(caller: 0, size: 5000, encrypt: false, ct: default).WaitAsync(ct));
+                    _ = await Task.WhenAll(sends);
+                    this.Pause();
+                },
+                ct);
             return stuck;
         }
 

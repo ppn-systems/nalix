@@ -14,8 +14,8 @@ namespace Nalix.SDK.Transport.Internal.Tcp;
 /// The output of a TCP session: the right to write to the socket, and the frames accepted while somebody else writes.
 /// </summary>
 /// <remarks>
-/// One writer at a time. A sender that finds nobody writing writes its own frame. A sender that finds somebody writing
-/// leaves a copy here and is done; when the writer's frame is out, one work item (this object) writes what has
+/// One writer at a time. A sender that finds nobody writing writes its own frame. An asynchronous sender of a short
+/// frame that finds somebody writing leaves a copy here and is done; when the writer's frame is out, one work item (this object) writes what has
 /// gathered with one call, until nothing is left. Every byte held belongs to the socket the current writer claimed.
 /// <para>
 /// <see cref="Offer"/> and <see cref="WhenIdle"/> are only called under the send lock, which is what makes their order
@@ -27,8 +27,9 @@ internal sealed class TcpOutput : IThreadPoolWorkItem
     /// <summary>A longer frame is not copied: its sender waits for the output to empty and writes it itself.</summary>
     internal const int MaxFrameLength = 4 * 1024;
 
-    // The most bytes held. One write of this size is already cheap per frame, and more would only let a peer that reads
-    // slowly keep more memory, and more of what was reported as sent, on this side of the socket.
+    // The most bytes that gather; a second buffer of this size can be on its way to the socket at the same time. One
+    // write of this size is already cheap per frame, and more would only let a peer that reads slowly keep more memory,
+    // and more of what was reported as sent, on this side of the socket.
     internal const int Capacity = 64 * 1024;
 
     // How long a disconnect waits for the frames held to reach the socket; a peer that does not read ends the wait.

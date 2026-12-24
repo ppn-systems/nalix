@@ -71,13 +71,13 @@ public sealed class TcpSessionOutputTests
         (TcpSession session, Socket server) = await ConnectAsync(peer, deadline.Token);
         using (session)
         {
-            (List<int> sent, Task stuck) = await FillAsync(session, deadline.Token);
+            (List<int> sent, List<int> received, List<Task> sends) = await FillAsync(session, server, deadline.Token);
 
             // Dispose() blocks its caller while it drains, so it runs beside the reading peer.
             Task closing = Task.Run(() => CloseAsync(session, close), deadline.Token);
-            List<int> received = await ReadToEndAsync(server, deadline.Token);
+            received.AddRange(await ReadToEndAsync(server, deadline.Token));
             await closing.WaitAsync(deadline.Token);
-            await stuck.WaitAsync(deadline.Token);
+            await Task.WhenAll(sends).WaitAsync(deadline.Token);
 
             Assert.Equal(sent, received);
         }
@@ -91,15 +91,20 @@ public sealed class TcpSessionOutputTests
     {
         using CancellationTokenSource deadline = Deadline();
         using FramePeer peer = new();
-        (TcpSession session, Socket _) = await ConnectAsync(peer, deadline.Token);
+        (TcpSession session, Socket server) = await ConnectAsync(peer, deadline.Token);
         using (session)
         {
-            (_, Task stuck) = await FillAsync(session, deadline.Token);
+            (_, _, List<Task> sends) = await FillAsync(session, server, deadline.Token);
 
             await Task.Run(() => CloseAsync(session, close), deadline.Token).WaitAsync(TimeSpan.FromSeconds(10), deadline.Token);
 
             Assert.False(session.IsConnected);
-            _ = await Assert.ThrowsAsync<NetworkException>(() => stuck.WaitAsync(deadline.Token));
+            // Windows may end a write that waits in the kernel without an error although the connection is gone.
+            Exception? failure = await Record.ExceptionAsync(() => Task.WhenAll(sends).WaitAsync(deadline.Token));
+            if (failure is not null || !OperatingSystem.IsWindows())
+            {
+                _ = Assert.IsType<NetworkException>(failure);
+            }
         }
     }
 
@@ -111,14 +116,14 @@ public sealed class TcpSessionOutputTests
         (TcpSession session, Socket server) = await ConnectAsync(peer, deadline.Token);
         using (session)
         {
-            (List<int> sent, Task stuck) = await FillAsync(session, deadline.Token);
+            (List<int> sent, List<int> received, List<Task> sends) = await FillAsync(session, server, deadline.Token);
 
             Task disconnect = session.DisconnectAsync();
             Task late = session.SendAsync(Frame(-7, 64), encrypt: false, deadline.Token);
             bool acceptedAtOnce = late.IsCompletedSuccessfully;
-            List<int> received = await ReadToEndAsync(server, deadline.Token);
+            received.AddRange(await ReadToEndAsync(server, deadline.Token));
             await disconnect.WaitAsync(deadline.Token);
-            await stuck.WaitAsync(deadline.Token);
+            await Task.WhenAll(sends).WaitAsync(deadline.Token);
             await late.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
             Assert.False(acceptedAtOnce);
@@ -148,26 +153,56 @@ public sealed class TcpSessionOutputTests
             ping.Initialize(ControlType.PING);
             Task<Control> request = session.RequestAsync<Control>(ping, RequestOptions.Default.WithTimeout(30_000), ct: deadline.Token).AsTask();
             Assert.NotNull(await FramePeer.ReadFrameAsync(server, deadline.Token));
-            (_, Task stuck) = await FillAsync(session, deadline.Token);
+            (_, _, List<Task> sends) = await FillAsync(session, server, deadline.Token);
 
             server.LingerState = new LingerOption(true, 0);
             server.Close();
             await disconnected.Task.WaitAsync(deadline.Token);
             _ = await Assert.ThrowsAnyAsync<NetworkException>(() => request.WaitAsync(deadline.Token));
-            await stuck.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await Task.WhenAll(sends).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
             Task<Socket> accept = peer.AcceptAsync(deadline.Token);
             await session.ConnectAsync("127.0.0.1", peer.Port, deadline.Token);
             using Socket next = await accept;
-            (List<int> sent, Task stuckAgain) = await FillAsync(session, deadline.Token, first: 1000);
+            (List<int> sent, List<int> received, List<Task> sendsAgain) = await FillAsync(session, next, deadline.Token, first: 1000);
             Task closing = session.DisconnectAsync();
-            List<int> received = await ReadToEndAsync(next, deadline.Token);
+            received.AddRange(await ReadToEndAsync(next, deadline.Token));
             await closing.WaitAsync(deadline.Token);
-            await stuckAgain.WaitAsync(deadline.Token);
+            await Task.WhenAll(sendsAgain).WaitAsync(deadline.Token);
 
             Assert.Equal(sent, received);
             Assert.Equal(1, errors);
             Assert.Equal(2, disconnects);
+        }
+    }
+
+    [Fact]
+    public async Task OnError_WhenHandlerThrows_StillDisconnectsOnce()
+    {
+        using CancellationTokenSource deadline = Deadline();
+        using FramePeer peer = new();
+        (TcpSession session, Socket server) = await ConnectAsync(peer, deadline.Token);
+        using (session)
+        {
+            int disconnects = 0;
+            TaskCompletionSource disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.OnError += static (_, _) => throw new InvalidOperationException("A handler that fails.");
+            session.OnDisconnected += (_, _) =>
+            {
+                _ = Interlocked.Increment(ref disconnects);
+                _ = disconnected.TrySetResult();
+            };
+            using Control ping = new();
+            ping.Initialize(ControlType.PING);
+            Task<Control> request = session.RequestAsync<Control>(ping, RequestOptions.Default.WithTimeout(30_000), ct: deadline.Token).AsTask();
+            Assert.NotNull(await FramePeer.ReadFrameAsync(server, deadline.Token));
+
+            server.LingerState = new LingerOption(true, 0);
+            server.Close();
+
+            await disconnected.Task.WaitAsync(deadline.Token);
+            _ = await Assert.ThrowsAnyAsync<NetworkException>(() => request.WaitAsync(deadline.Token));
+            Assert.Equal(1, disconnects);
         }
     }
 
@@ -203,33 +238,34 @@ public sealed class TcpSessionOutputTests
     }
 
     /// <summary>
-    /// Sends to a peer that does not read until a write stays stuck, then adds frames behind it. Returns every frame
-    /// in order, the stuck one included, and the stuck send.
+    /// Sends to a peer that does not read until a write stays stuck with 8 frames behind it. Returns every frame sent,
+    /// in order, those the peer read on the way there, and the sends.
     /// </summary>
-    private static async Task<(List<int> Sent, Task Stuck)> FillAsync(TcpSession session, CancellationToken ct, int first = 0)
+    private static async Task<(List<int> Sent, List<int> Read, List<Task> Sends)> FillAsync(
+        TcpSession session, Socket server, CancellationToken ct, int first = 0)
     {
         List<int> sent = [];
-        Task stuck;
-        while (true)
-        {
-            sent.Add(first + sent.Count);
-            stuck = session.SendAsync(Frame(sent[^1], 4000), encrypt: false, ct);
-            if (!stuck.IsCompleted && !SpinWait.SpinUntil(() => stuck.IsCompleted, 300))
+        List<int> read = [];
+        (List<Task> sends, _) = await StuckSend.FillAsync(
+            () =>
             {
-                break;
-            }
+                sent.Add(first + sent.Count);
+                return session.SendAsync(Frame(sent[^1], 4000), encrypt: false, ct);
+            },
+            static accepted => accepted >= 8,
+            async made =>
+            {
+                while (read.Count < sent.Count)
+                {
+                    byte[]? frame = await FramePeer.ReadFrameAsync(server, ct);
+                    Assert.NotNull(frame);
+                    read.Add(Number(frame));
+                }
 
-            await stuck;
-        }
-
-        for (int i = 0; i < 8; i++)
-        {
-            sent.Add(first + sent.Count);
-            Task held = session.SendAsync(Frame(sent[^1], 4000), encrypt: false, ct);
-            Assert.True(held.IsCompletedSuccessfully);
-        }
-
-        return (sent, stuck);
+                await Task.WhenAll(made).WaitAsync(ct);
+            },
+            ct);
+        return (sent, read, sends);
     }
 
     private static byte[] Frame(int number, int size)
@@ -239,12 +275,14 @@ public sealed class TcpSessionOutputTests
         return payload;
     }
 
+    private static int Number(byte[] frame) => BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(frame.Length - 4));
+
     private static async Task<List<int>> ReadToEndAsync(Socket socket, CancellationToken ct)
     {
         List<int> numbers = [];
         while (await FramePeer.ReadFrameAsync(socket, ct).ConfigureAwait(false) is { } frame)
         {
-            numbers.Add(BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(frame.Length - 4)));
+            numbers.Add(Number(frame));
         }
 
         return numbers;

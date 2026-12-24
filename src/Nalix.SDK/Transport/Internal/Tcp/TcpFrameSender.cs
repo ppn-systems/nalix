@@ -173,12 +173,23 @@ internal sealed class TcpFrameSender : IDisposable
                 return false;
             }
 
-            if (afterWrite is not null || current.Length >= _fragmentOptions.MaxChunkSize || HeaderSize + current.Length > TcpOutput.MaxFrameLength)
+            if (sync || afterWrite is not null || current.Length >= _fragmentOptions.MaxChunkSize || HeaderSize + current.Length > TcpOutput.MaxFrameLength)
             {
-                // Written from this sender's own buffer, with the send lock held and nothing left in the output.
+                // Written from this sender's own buffer, with the send lock held and nothing left in the output. A
+                // synchronous send always goes here: what it left in the output would be written by a work item, and
+                // pool threads blocked in Send() would keep that work item from ever running.
                 while (_output.WhenIdle() is { } busy)
                 {
-                    await WAIT(busy, sync, ct).ConfigureAwait(false);
+                    if (sync)
+                    {
+#pragma warning disable CA1849 // The synchronous Send() API takes this path; it must not await.
+                        busy.Wait(ct);
+#pragma warning restore CA1849
+                    }
+                    else
+                    {
+                        await busy.WaitAsync(ct).ConfigureAwait(false);
+                    }
                 }
 
                 if (!this.MAY_WRITE(originatingSocket, ct))
@@ -223,7 +234,7 @@ internal sealed class TcpFrameSender : IDisposable
 
                 if (admission == TcpOutput.Admission.Wait)
                 {
-                    await WAIT(change!, sync, ct).ConfigureAwait(false);
+                    await change!.WaitAsync(ct).ConfigureAwait(false);
                     continue;
                 }
 
@@ -233,9 +244,7 @@ internal sealed class TcpFrameSender : IDisposable
                 lockTaken = false;
                 _ = _sendLock.Release();
 
-                _ = sync
-                    ? SEND_LOOP(originatingSocket, frame)
-                    : await SEND_LOOP_ASYNC(originatingSocket, frame, ct).ConfigureAwait(false);
+                _ = await SEND_LOOP_ASYNC(originatingSocket, frame, ct).ConfigureAwait(false);
 
                 isWriter = false;
                 _output.Release();
@@ -276,19 +285,6 @@ internal sealed class TcpFrameSender : IDisposable
 
             lease.Dispose();
         }
-    }
-
-    private static Task WAIT(Task change, bool sync, CancellationToken ct)
-    {
-        if (!sync)
-        {
-            return change.WaitAsync(ct);
-        }
-
-#pragma warning disable CA1849 // The synchronous Send() API takes this path; it must not await.
-        change.Wait(ct);
-#pragma warning restore CA1849
-        return Task.CompletedTask;
     }
 
     // The frame as it goes on the wire: the length, written into the headroom in front of the payload. A lease that
