@@ -1,11 +1,11 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers;
 using System.Buffers.Text;
 using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Identity.Internal;
 
@@ -150,12 +150,12 @@ internal sealed class JwksCache : IDisposable
                 return;
             }
 
-            using PooledPayload payload = await HttpPayloadBuffer.ReadBoundedAsync(
+            using BufferLease? payload = await HttpPayloadBuffer.ReadBoundedAsync(
                 response.Content,
                 MaxJwksPayloadBytes,
                 zeroOnDispose: false,
                 cancellationToken).ConfigureAwait(false);
-            if (!payload.IsValid)
+            if (payload is null)
             {
                 return;
             }
@@ -397,26 +397,20 @@ internal sealed class JwksCache : IDisposable
                 return null;
             }
 
-            byte[] rented = ArrayPool<byte>.Shared.Rent(maxDecodedBytes + 4);
-            try
+            using BufferLease lease = BufferLease.Rent(maxDecodedBytes + 4);
+            Span<byte> scratch = lease.SpanFull;
+            if (!Base64Url.TryDecodeFromUtf8(utf8, scratch, out int written) || written == 0 || written > maxDecodedBytes)
             {
-                if (!Base64Url.TryDecodeFromUtf8(utf8, rented, out int written) || written == 0 || written > maxDecodedBytes)
-                {
-                    return null;
-                }
-
-                ReadOnlySpan<byte> decoded = rented.AsSpan(0, written);
-                if (stripLeadingZero && decoded.Length > 1 && decoded[0] == 0)
-                {
-                    decoded = decoded[1..];
-                }
-
-                return decoded.ToArray();
+                return null;
             }
-            finally
+
+            ReadOnlySpan<byte> decoded = scratch[..written];
+            if (stripLeadingZero && decoded.Length > 1 && decoded[0] == 0)
             {
-                ArrayPool<byte>.Shared.Return(rented);
+                decoded = decoded[1..];
             }
+
+            return decoded.ToArray();
         }
 
         string? text = reader.GetString();
@@ -425,26 +419,20 @@ internal sealed class JwksCache : IDisposable
             return null;
         }
 
-        byte[] fallbackRented = ArrayPool<byte>.Shared.Rent(maxDecodedBytes + 4);
-        try
+        using BufferLease fallbackLease = BufferLease.Rent(maxDecodedBytes + 4);
+        Span<byte> fallbackScratch = fallbackLease.SpanFull;
+        if (!Base64Url.TryDecodeFromChars(text, fallbackScratch, out int fallbackWritten) || fallbackWritten == 0 || fallbackWritten > maxDecodedBytes)
         {
-            if (!Base64Url.TryDecodeFromChars(text, fallbackRented, out int written) || written == 0 || written > maxDecodedBytes)
-            {
-                return null;
-            }
-
-            ReadOnlySpan<byte> decoded = fallbackRented.AsSpan(0, written);
-            if (stripLeadingZero && decoded.Length > 1 && decoded[0] == 0)
-            {
-                decoded = decoded[1..];
-            }
-
-            return decoded.ToArray();
+            return null;
         }
-        finally
+
+        ReadOnlySpan<byte> fallbackDecoded = fallbackScratch[..fallbackWritten];
+        if (stripLeadingZero && fallbackDecoded.Length > 1 && fallbackDecoded[0] == 0)
         {
-            ArrayPool<byte>.Shared.Return(fallbackRented);
+            fallbackDecoded = fallbackDecoded[1..];
         }
+
+        return fallbackDecoded.ToArray();
     }
 
     private sealed class JwksSnapshot : IDisposable

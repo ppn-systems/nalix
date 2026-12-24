@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Environment.Memory;
 using Nalix.Identity.Contracts;
 
 namespace Nalix.Identity.Internal;
@@ -110,26 +111,26 @@ internal sealed class OidcJwtVerifier
         int jsonScratchSize = Math.Max(headerMaxBytes, payloadMaxBytes);
         int totalWorkspace = secondDot + sigMaxBytes + jsonScratchSize;
 
-        byte[] workspace = ArrayPool<byte>.Shared.Rent(totalWorkspace);
         string? kidForRefresh;
         string? emailForRefresh;
         bool isRs256;
 
-        try
+        using (BufferLease workspaceLease = BufferLease.Rent(totalWorkspace))
         {
-            Span<byte> signedBytes = workspace.AsSpan(0, secondDot);
+            Span<byte> workspace = workspaceLease.SpanFull;
+            Span<byte> signedBytes = workspace[..secondDot];
             if (Ascii.FromUtf16(tokenSpan[..secondDot], signedBytes, out _) != OperationStatus.Done)
             {
                 return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
             }
 
-            Span<byte> sigScratch = workspace.AsSpan(secondDot, sigMaxBytes);
+            Span<byte> sigScratch = workspace.Slice(secondDot, sigMaxBytes);
             if (!Base64Url.TryDecodeFromChars(tokenSpan[(secondDot + 1)..], sigScratch, out int sigLen) || sigLen == 0)
             {
                 return new ValueTask<OidcVerificationResult>(OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET));
             }
 
-            Span<byte> jsonScratch = workspace.AsSpan(secondDot + sigMaxBytes, jsonScratchSize);
+            Span<byte> jsonScratch = workspace.Slice(secondDot + sigMaxBytes, jsonScratchSize);
 
             if (!Base64Url.TryDecodeFromUtf8(signedBytes[..firstDot], jsonScratch, out int headerLen) || headerLen == 0)
             {
@@ -189,10 +190,6 @@ internal sealed class OidcJwtVerifier
                     OidcVerificationResult.Success(new string(emailBuffer[..claims.EmailLength])));
             }
         }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(workspace);
-        }
 
         return this.VERIFY_AFTER_REFRESH_ASYNC(
             idToken,
@@ -219,30 +216,24 @@ internal sealed class OidcJwtVerifier
 
         ReadOnlySpan<char> tokenSpan = idToken.AsSpan();
         int sigMaxBytes = Base64Url.GetMaxDecodedLength(idToken.Length - secondDot - 1);
-        byte[] workspace = ArrayPool<byte>.Shared.Rent(secondDot + sigMaxBytes);
+        using BufferLease workspaceLease = BufferLease.Rent(secondDot + sigMaxBytes);
+        Span<byte> workspace = workspaceLease.SpanFull;
 
-        try
+        Span<byte> signedBytes = workspace[..secondDot];
+        if (Ascii.FromUtf16(tokenSpan[..secondDot], signedBytes, out _) != OperationStatus.Done)
         {
-            Span<byte> signedBytes = workspace.AsSpan(0, secondDot);
-            if (Ascii.FromUtf16(tokenSpan[..secondDot], signedBytes, out _) != OperationStatus.Done)
-            {
-                return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
-            }
-
-            Span<byte> sigScratch = workspace.AsSpan(secondDot, sigMaxBytes);
-            if (!Base64Url.TryDecodeFromChars(tokenSpan[(secondDot + 1)..], sigScratch, out int sigLen) || sigLen == 0)
-            {
-                return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
-            }
-
-            return VERIFY_SIGNATURE(refreshed, isRs256, signedBytes, sigScratch[..sigLen])
-                ? OidcVerificationResult.Success(candidateEmail)
-                : OidcVerificationResult.Fail(ProtocolReason.SIGNATURE_INVALID);
+            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
         }
-        finally
+
+        Span<byte> sigScratch = workspace.Slice(secondDot, sigMaxBytes);
+        if (!Base64Url.TryDecodeFromChars(tokenSpan[(secondDot + 1)..], sigScratch, out int sigLen) || sigLen == 0)
         {
-            ArrayPool<byte>.Shared.Return(workspace);
+            return OidcVerificationResult.Fail(ProtocolReason.MALFORMED_PACKET);
         }
+
+        return VERIFY_SIGNATURE(refreshed, isRs256, signedBytes, sigScratch[..sigLen])
+            ? OidcVerificationResult.Success(candidateEmail)
+            : OidcVerificationResult.Fail(ProtocolReason.SIGNATURE_INVALID);
     }
 
     private ProtocolReason VALIDATE_CLAIMS(JwtClaims claims, ReadOnlySpan<char> emailBuffer)

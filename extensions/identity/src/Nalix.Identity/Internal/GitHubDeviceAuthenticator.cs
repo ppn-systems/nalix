@@ -8,7 +8,7 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
-using Nalix.Codec.Security.Primitives;
+using Nalix.Environment.Memory;
 using Nalix.Identity.Contracts;
 
 namespace Nalix.Identity.Internal;
@@ -95,12 +95,12 @@ internal sealed class GitHubDeviceAuthenticator
             return GitHubStartResult.Fail(ProtocolReason.DEPENDENCY_FAILURE);
         }
 
-        using PooledPayload payload = await HttpPayloadBuffer.ReadBoundedAsync(
+        using BufferLease? payload = await HttpPayloadBuffer.ReadBoundedAsync(
             response.Content,
             MaxGitHubResponseBytes,
             zeroOnDispose: true,
             cancellationToken).ConfigureAwait(false);
-        if (!payload.IsValid || !TRY_PARSE_DEVICE_CODE_RESPONSE(
+        if (payload is null || !TRY_PARSE_DEVICE_CODE_RESPONSE(
                 payload.Span,
                 out string? deviceCode,
                 out string? userCode,
@@ -180,14 +180,16 @@ internal sealed class GitHubDeviceAuthenticator
         ushort intervalSeconds,
         CancellationToken cancellationToken)
     {
-        byte[] pollBuffer = ArrayPool<byte>.Shared.Rent(256 + _clientId.Length + deviceCode.Length);
         HttpResponseMessage tokenResponse;
-        try
+        byte[] pollBuffer = BufferLease.ByteArrayPool.Rent(256 + ((_clientId.Length + deviceCode.Length) * 3));
+        using (BufferLease pollLease = BufferLease.FromRented(pollBuffer, 0, zeroOnDispose: true))
         {
             int pollLen = WRITE_ACCESS_TOKEN_REQUEST(_clientId, deviceCode, pollBuffer);
+            pollLease.CommitLength(pollLen);
+
             using HttpRequestMessage tokenRequest = new(HttpMethod.Post, s_accessTokenUri);
             tokenRequest.Headers.Accept.Add(s_acceptJson);
-            ReadOnlyMemoryContent tokenContent = new(pollBuffer.AsMemory(0, pollLen));
+            ReadOnlyMemoryContent tokenContent = new(pollLease.Memory);
             tokenContent.Headers.ContentType = s_jsonMediaType;
             tokenRequest.Content = tokenContent;
 
@@ -195,11 +197,6 @@ internal sealed class GitHubDeviceAuthenticator
                 tokenRequest,
                 HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            MemorySecurity.ZeroMemory(pollBuffer);
-            ArrayPool<byte>.Shared.Return(pollBuffer);
         }
 
         string? accessToken;
@@ -210,12 +207,12 @@ internal sealed class GitHubDeviceAuthenticator
                 return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
             }
 
-            using PooledPayload tokenPayload = await HttpPayloadBuffer.ReadBoundedAsync(
+            using BufferLease? tokenPayload = await HttpPayloadBuffer.ReadBoundedAsync(
                 tokenResponse.Content,
                 MaxGitHubResponseBytes,
                 zeroOnDispose: true,
                 cancellationToken).ConfigureAwait(false);
-            if (!tokenPayload.IsValid || !TRY_PARSE_TOKEN_RESPONSE(tokenPayload.Span, out accessToken, out int errorKind))
+            if (tokenPayload is null || !TRY_PARSE_TOKEN_RESPONSE(tokenPayload.Span, out accessToken, out int errorKind))
             {
                 return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
             }
@@ -286,12 +283,12 @@ internal sealed class GitHubDeviceAuthenticator
             return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
         }
 
-        using PooledPayload emailsPayload = await HttpPayloadBuffer.ReadBoundedAsync(
+        using BufferLease? emailsPayload = await HttpPayloadBuffer.ReadBoundedAsync(
             emailsResponse.Content,
             MaxGitHubResponseBytes,
             zeroOnDispose: true,
             cancellationToken).ConfigureAwait(false);
-        if (!emailsPayload.IsValid)
+        if (emailsPayload is null)
         {
             return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
         }
@@ -438,16 +435,24 @@ internal sealed class GitHubDeviceAuthenticator
 
     private static byte[] BUILD_DEVICE_CODE_REQUEST(string clientId)
     {
-        ArrayBufferWriter<byte> buffer = new(128);
-        using (Utf8JsonWriter writer = new(buffer))
+        byte[] scratch = BufferLease.ByteArrayPool.Rent(128 + (clientId.Length * 3));
+        try
         {
-            writer.WriteStartObject();
-            writer.WriteString("client_id", clientId);
-            writer.WriteString("scope", "user:email");
-            writer.WriteEndObject();
-        }
+            FixedArrayBufferWriter writerTarget = new(scratch);
+            using (Utf8JsonWriter writer = new(writerTarget))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("client_id", clientId);
+                writer.WriteString("scope", "user:email");
+                writer.WriteEndObject();
+            }
 
-        return buffer.WrittenSpan.ToArray();
+            return scratch.AsSpan(0, writerTarget.WrittenCount).ToArray();
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(scratch);
+        }
     }
 
     private static int WRITE_ACCESS_TOKEN_REQUEST(string clientId, string deviceCode, byte[] destination)

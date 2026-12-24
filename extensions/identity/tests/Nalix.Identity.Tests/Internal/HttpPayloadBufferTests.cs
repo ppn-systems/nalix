@@ -3,6 +3,7 @@
 
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using Nalix.Environment.Memory;
 using Nalix.Identity.Internal;
 
 namespace Nalix.Identity.Tests.Internal;
@@ -16,18 +17,16 @@ public sealed class HttpPayloadBufferTests
         RandomNumberGenerator.Fill(expected);
         using StreamContent content = new(new ChunkedMemoryStream(expected, chunkSize: 1024));
 
-        PooledPayload payload = await HttpPayloadBuffer.ReadBoundedAsync(
+        using BufferLease? payload = await HttpPayloadBuffer.ReadBoundedAsync(
             content,
             maxBytes: 16 * 1024,
             zeroOnDispose: true,
             CancellationToken.None);
 
-        using (payload)
-        {
-            Assert.True(payload.IsValid);
-            Assert.Equal(expected.Length, payload.Length);
-            Assert.True(payload.Span.SequenceEqual(expected));
-        }
+        Assert.NotNull(payload);
+        Assert.True(payload.ZeroOnDispose);
+        Assert.Equal(expected.Length, payload.Length);
+        Assert.True(payload.Span.SequenceEqual(expected));
     }
 
     [Fact]
@@ -37,13 +36,13 @@ public sealed class HttpPayloadBufferTests
         using ByteArrayContent content = new(data);
         content.Headers.ContentLength = 256;
 
-        using PooledPayload payload = await HttpPayloadBuffer.ReadBoundedAsync(
+        using BufferLease? payload = await HttpPayloadBuffer.ReadBoundedAsync(
             content,
             maxBytes: 128,
             zeroOnDispose: false,
             CancellationToken.None);
 
-        Assert.False(payload.IsValid);
+        Assert.Null(payload);
     }
 
     [Fact]
@@ -53,13 +52,13 @@ public sealed class HttpPayloadBufferTests
         using StreamContent content = new(new ChunkedMemoryStream(data, chunkSize: 1000));
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using PooledPayload payload = await HttpPayloadBuffer.ReadBoundedAsync(
+        using BufferLease? payload = await HttpPayloadBuffer.ReadBoundedAsync(
             content,
             maxBytes: 5000,
             zeroOnDispose: true,
             CancellationToken.None);
 
-        Assert.False(payload.IsValid);
+        Assert.Null(payload);
     }
 
     private sealed class ChunkedMemoryStream(byte[] data, int chunkSize) : Stream

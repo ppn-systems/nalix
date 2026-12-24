@@ -1,48 +1,14 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers;
 using Nalix.Codec.Security.Primitives;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Identity.Internal;
 
-internal readonly struct PooledPayload : IDisposable
-{
-    private readonly byte[]? _buffer;
-    private readonly bool _zeroOnDispose;
-
-    public PooledPayload(byte[]? buffer, int length, bool zeroOnDispose)
-    {
-        _buffer = buffer;
-        this.Length = length;
-        _zeroOnDispose = zeroOnDispose;
-    }
-
-    public int Length { get; }
-
-    public bool IsValid => _buffer is not null;
-
-    public ReadOnlySpan<byte> Span => _buffer is null ? ReadOnlySpan<byte>.Empty : _buffer.AsSpan(0, this.Length);
-
-    public void Dispose()
-    {
-        if (_buffer is null)
-        {
-            return;
-        }
-
-        if (_zeroOnDispose && this.Length > 0)
-        {
-            MemorySecurity.ZeroMemory(_buffer.AsSpan(0, this.Length));
-        }
-
-        ArrayPool<byte>.Shared.Return(_buffer);
-    }
-}
-
 internal static class HttpPayloadBuffer
 {
-    public static async ValueTask<PooledPayload> ReadBoundedAsync(
+    public static async ValueTask<BufferLease?> ReadBoundedAsync(
         HttpContent content,
         int maxBytes,
         bool zeroOnDispose,
@@ -52,7 +18,7 @@ internal static class HttpPayloadBuffer
 
         if (content.Headers.ContentLength is long contentLength && contentLength > maxBytes)
         {
-            return default;
+            return null;
         }
 
         int cap = maxBytes + 1;
@@ -60,7 +26,7 @@ internal static class HttpPayloadBuffer
             ? Math.Min((int)cl, cap)
             : Math.Min(4096, cap);
 
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+        byte[] buffer = BufferLease.ByteArrayPool.Rent(initialCapacity);
         int totalRead = 0;
 
         try
@@ -73,7 +39,7 @@ internal static class HttpPayloadBuffer
                     if (totalRead == buffer.Length)
                     {
                         int nextSize = Math.Min(buffer.Length * 2, cap);
-                        byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
+                        byte[] grown = BufferLease.ByteArrayPool.Rent(nextSize);
                         buffer.AsSpan(0, totalRead).CopyTo(grown);
                         SCRUB_AND_RETURN(buffer, totalRead, zeroOnDispose);
                         buffer = grown;
@@ -91,14 +57,14 @@ internal static class HttpPayloadBuffer
                     {
                         SCRUB_AND_RETURN(buffer, totalRead, zeroOnDispose);
                         buffer = null!;
-                        return default;
+                        return null;
                     }
                 }
             }
 
             byte[] completed = buffer;
             buffer = null!;
-            return new PooledPayload(completed, totalRead, zeroOnDispose);
+            return BufferLease.FromRented(completed, totalRead, zeroOnDispose);
         }
         finally
         {
@@ -116,6 +82,6 @@ internal static class HttpPayloadBuffer
             MemorySecurity.ZeroMemory(buffer.AsSpan(0, length));
         }
 
-        ArrayPool<byte>.Shared.Return(buffer);
+        BufferLease.ByteArrayPool.Return(buffer);
     }
 }
