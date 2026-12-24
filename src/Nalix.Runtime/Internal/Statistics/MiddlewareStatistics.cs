@@ -4,8 +4,8 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using Nalix.Environment.Diagnostics;
 using Nalix.Runtime.Middleware;
-using Nalix.Shared;
 
 namespace Nalix.Runtime.Internal.Statistics;
 
@@ -16,8 +16,8 @@ namespace Nalix.Runtime.Internal.Statistics;
 /// <param name="middlewareType">The type of the middleware.</param>
 internal sealed class MiddlewareStatistics(Type middlewareType)
 {
-    private readonly StripedCounter _executions = new();
-    private readonly StripedCounter _ticks = new();
+    private readonly ShardedCounter _executions = new();
+    private readonly ShardedCounter _ticks = new();
     private long _maxTicks;
     private long _errors;
 
