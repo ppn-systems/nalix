@@ -141,21 +141,15 @@ public static partial class Clock
         => ScaleTimestamp(elapsedTicks, TimeSpan.TicksPerSecond, frequency);
 
     /// <summary>
-    /// <c>timestamp * unitsPerSecond / frequency</c> for a timestamp that is not negative, without the 128-bit division:
-    /// whole seconds and the remainder are scaled apart.
+    /// <c>timestamp * unitsPerSecond / frequency</c> for a timestamp that is not negative. Linux counts 1,000,000,000
+    /// a second and Windows 10,000,000, whole multiples of the unit: there one division is exact, and it costs a
+    /// multiplication when the compiler knows the frequency. Every other frequency takes the 128-bit division.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static long ScaleTimestamp(long timestamp, long unitsPerSecond, long frequency)
-    {
-        // The remainder is below the frequency. Above this limit remainder * unitsPerSecond could leave 64 bits.
-        if (frequency > long.MaxValue / unitsPerSecond)
-        {
-            return (long)((Int128)timestamp * unitsPerSecond / frequency);
-        }
-
-        (long seconds, long remainder) = Math.DivRem(timestamp, frequency);
-        return (seconds * unitsPerSecond) + (remainder * unitsPerSecond / frequency);
-    }
+        => frequency % unitsPerSecond == 0
+            ? timestamp / (frequency / unitsPerSecond)
+            : (long)((Int128)timestamp * unitsPerSecond / frequency);
 
     private static long GetUnsynchronizedUtcTicks()
         => s_utcBaseTicks + ScaleStopwatchTicksToDateTimeTicks(s_utcStopwatch.ElapsedTicks, Stopwatch.Frequency);

@@ -34,6 +34,8 @@ public sealed class ClockScalingTests
             long frequency = Math.Max(1, random.NextInt64() >> random.Next(63));
 
             AssertScales(timestamp, frequency);
+            // A whole multiple of both units takes the one-division branch.
+            AssertScales(timestamp, TimeSpan.TicksPerSecond * random.Next(1, 1_000_000));
         }
     }
 
