@@ -16,17 +16,17 @@ internal sealed class JwksCache : IDisposable
     private const int MaxRsaModulusBytes = 1024;
     private const int MaxRsaExponentBytes = 16;
 
-    private readonly HttpClient _httpClient;
     private readonly Uri _jwksUri;
-    private readonly TimeProvider _timeProvider;
+    private readonly HttpClient _httpClient;
     private readonly TimeSpan _cacheDuration;
     private readonly TimeSpan _refreshCooldown;
+    private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
-    private volatile JwksSnapshot _snapshot = JwksSnapshot.Empty;
+    private JwksSnapshot _snapshot = JwksSnapshot.Empty;
+    private bool _disposed;
     private long _expiresAtUtcTicks;
     private long _nextForcedRefreshUtcTicks;
-    private bool _disposed;
 
     public JwksCache(
         HttpClient httpClient,
@@ -59,7 +59,7 @@ internal sealed class JwksCache : IDisposable
 
         long nowTicks = _timeProvider.GetUtcNow().UtcTicks;
         long expiresTicks = Volatile.Read(ref _expiresAtUtcTicks);
-        JwksSnapshot snapshot = _snapshot;
+        JwksSnapshot snapshot = Volatile.Read(ref _snapshot);
 
         if (nowTicks < expiresTicks && snapshot.Lookup.TryGetValue(kid, out key))
         {
@@ -101,6 +101,8 @@ internal sealed class JwksCache : IDisposable
         }
 
         _disposed = true;
+        _snapshot.Dispose();
+        _snapshot = JwksSnapshot.Empty;
         _refreshLock.Dispose();
     }
 
@@ -121,7 +123,7 @@ internal sealed class JwksCache : IDisposable
 
             long nowTicks = _timeProvider.GetUtcNow().UtcTicks;
             await this.REFRESH_CORE_ASYNC(nowTicks, cancellationToken).ConfigureAwait(false);
-            return _snapshot.Keys.TryGetValue(kid, out JwksKey? refreshed) ? refreshed : null;
+            return Volatile.Read(ref _snapshot).Keys.TryGetValue(kid, out JwksKey? refreshed) ? refreshed : null;
         }
         finally
         {
@@ -161,8 +163,10 @@ internal sealed class JwksCache : IDisposable
             FrozenDictionary<string, JwksKey> parsed = ParseJwks(payload.Span);
             if (parsed.Count > 0)
             {
-                _snapshot = new JwksSnapshot(parsed);
+                JwksSnapshot next = new(parsed);
+                JwksSnapshot previous = Interlocked.Exchange(ref _snapshot, next);
                 Volatile.Write(ref _expiresAtUtcTicks, _timeProvider.GetUtcNow().UtcTicks + _cacheDuration.Ticks);
+                previous.Dispose();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -175,6 +179,9 @@ internal sealed class JwksCache : IDisposable
         }
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Reliability", "CA2000:Dispose objects before losing scope",
+        Justification = "Ownership of created JwksKey instances transfers to the returned FrozenDictionary and JwksSnapshot.")]
     internal static FrozenDictionary<string, JwksKey> ParseJwks(ReadOnlySpan<byte> json)
     {
         Dictionary<string, JwksKey> map = new(StringComparer.Ordinal);
@@ -225,6 +232,11 @@ internal sealed class JwksCache : IDisposable
 
                 if (TRY_READ_KEY(ref reader, out string? kid, out JwksKey? key))
                 {
+                    if (map.TryGetValue(kid!, out JwksKey? superseded))
+                    {
+                        superseded.Dispose();
+                    }
+
                     map[kid!] = key!;
                 }
             }
@@ -435,7 +447,7 @@ internal sealed class JwksCache : IDisposable
         }
     }
 
-    private sealed class JwksSnapshot
+    private sealed class JwksSnapshot : IDisposable
     {
         public static readonly JwksSnapshot Empty = new(FrozenDictionary<string, JwksKey>.Empty);
 
@@ -448,15 +460,31 @@ internal sealed class JwksCache : IDisposable
             this.Keys = keys;
             this.Lookup = keys.GetAlternateLookup<ReadOnlySpan<char>>();
         }
+
+        public void Dispose()
+        {
+            if (ReferenceEquals(this, Empty))
+            {
+                return;
+            }
+
+            foreach (JwksKey key in this.Keys.Values)
+            {
+                key.Dispose();
+            }
+        }
     }
 }
 
-internal sealed class JwksKey
+internal sealed class JwksKey : IDisposable
 {
     private readonly byte[]? _modulus;
     private readonly byte[]? _exponent;
     private readonly byte[]? _x;
     private readonly byte[]? _y;
+    private RSA? _pooledRsa;
+    private ECDsa? _pooledEcdsa;
+    private int _disposed;
 
     private JwksKey(bool isRsa, byte[]? modulus, byte[]? exponent, byte[]? x, byte[]? y)
     {
@@ -475,13 +503,86 @@ internal sealed class JwksKey
 
     public static JwksKey CreateEcP256(byte[] x, byte[] y) => new(false, null, null, x, y);
 
-    public RSAParameters ToRsaParameters() => new()
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Reliability", "CA2000:Dispose objects before losing scope",
+        Justification = "Checked-out RSA/ECDsa handle is returned to the single-slot pool or disposed in finally.")]
+    public bool VerifyHash(ReadOnlySpan<byte> sha256Hash, ReadOnlySpan<byte> signature)
+    {
+        if (signature.Length != this.ExpectedSignatureBytes)
+        {
+            return false;
+        }
+
+        if (this.IsRsa)
+        {
+            RSA? rsa = Interlocked.Exchange(ref _pooledRsa, null);
+            if (rsa is null)
+            {
+                rsa = RSA.Create();
+                rsa.ImportParameters(this.TO_RSA_PARAMETERS());
+            }
+
+            try
+            {
+                return rsa.VerifyHash(sha256Hash, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            }
+            catch (CryptographicException)
+            {
+                return false;
+            }
+            finally
+            {
+                if (Volatile.Read(ref _disposed) != 0 ||
+                    Interlocked.CompareExchange(ref _pooledRsa, rsa, null) is not null)
+                {
+                    rsa.Dispose();
+                }
+            }
+        }
+
+        ECDsa? ecdsa = Interlocked.Exchange(ref _pooledEcdsa, null);
+        if (ecdsa is null)
+        {
+            ecdsa = ECDsa.Create();
+            ecdsa.ImportParameters(this.TO_EC_PARAMETERS());
+        }
+
+        try
+        {
+            return ecdsa.VerifyHash(sha256Hash, signature, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (Volatile.Read(ref _disposed) != 0 ||
+                Interlocked.CompareExchange(ref _pooledEcdsa, ecdsa, null) is not null)
+            {
+                ecdsa.Dispose();
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _pooledRsa, null)?.Dispose();
+        Interlocked.Exchange(ref _pooledEcdsa, null)?.Dispose();
+    }
+
+    private RSAParameters TO_RSA_PARAMETERS() => new()
     {
         Modulus = _modulus,
         Exponent = _exponent
     };
 
-    public ECParameters ToEcParameters() => new()
+    private ECParameters TO_EC_PARAMETERS() => new()
     {
         Curve = ECCurve.NamedCurves.nistP256,
         Q = new ECPoint

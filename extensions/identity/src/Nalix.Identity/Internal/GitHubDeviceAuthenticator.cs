@@ -169,10 +169,11 @@ internal sealed class GitHubDeviceAuthenticator
             session.NextPollAllowedUtc = now.AddSeconds(intervalSeconds);
         }
 
-        return this.POLL_HTTP_ASYNC(session, deviceCode, requestedLevel, intervalSeconds, cancellationToken);
+        return this.POLL_HTTP_ASYNC(connection, session, deviceCode, requestedLevel, intervalSeconds, cancellationToken);
     }
 
     private async ValueTask<GitHubPollResult> POLL_HTTP_ASYNC(
+        IConnection connection,
         GitHubDeviceSession session,
         string deviceCode,
         PermissionLevel requestedLevel,
@@ -295,7 +296,13 @@ internal sealed class GitHubDeviceAuthenticator
             return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
         }
 
-        return this.EVALUATE_VERIFIED_EMAILS(emailsPayload.Span, requestedLevel);
+        GitHubPollResult result = this.EVALUATE_VERIFIED_EMAILS(emailsPayload.Span, requestedLevel);
+        if (result.IsSuccess)
+        {
+            _ = connection.Attributes?.Remove(s_deviceSessionKey);
+        }
+
+        return result;
     }
 
     private GitHubPollResult EVALUATE_VERIFIED_EMAILS(ReadOnlySpan<byte> json, PermissionLevel requestedLevel)

@@ -7,9 +7,9 @@ namespace Nalix.Identity.Internal;
 
 internal sealed class IdentityAuthenticator : IDisposable
 {
+    private static readonly Uri s_appleJwksUri = new("https://appleid.apple.com/auth/keys", UriKind.Absolute);
     private static readonly Uri s_googleJwksUri = new("https://www.googleapis.com/oauth2/v3/certs", UriKind.Absolute);
     private static readonly Uri s_microsoftJwksUri = new("https://login.microsoftonline.com/common/discovery/v2.0/keys", UriKind.Absolute);
-    private static readonly Uri s_appleJwksUri = new("https://appleid.apple.com/auth/keys", UriKind.Absolute);
 
     private readonly HttpClient? _ownedHttpClient;
     private readonly JwksCache? _googleJwks;
@@ -39,8 +39,13 @@ internal sealed class IdentityAuthenticator : IDisposable
         {
             SocketsHttpHandler handler = new()
             {
+                UseCookies = false,
                 AllowAutoRedirect = false,
-                MaxResponseHeadersLength = 16
+                MaxResponseHeadersLength = 16,
+                ConnectTimeout = TimeSpan.FromSeconds(5),
+                AutomaticDecompression = System.Net.DecompressionMethods.None,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2)
             };
             _ownedHttpClient = new HttpClient(handler, disposeHandler: true)
             {

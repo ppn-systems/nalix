@@ -345,4 +345,85 @@ public sealed class OidcJwtVerifierTests
         Assert.False(wrongResult.IsSuccess);
         Assert.Equal(ProtocolReason.UNAUTHORIZED, wrongResult.Reason);
     }
+
+    [Fact]
+    public async Task Verify_WhenNotBeforeInFutureOrIatTooOldOrMalformed_ReturnsExpectedReasons()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/google"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(IdentityProvider.GOOGLE, cache, "client-123", null, time, TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(10));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string futureNbf = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "client-123");
+            w.WriteString("email", "user@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("nbf", nowUnix + 600);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 1200);
+        });
+
+        string staleIat = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "client-123");
+            w.WriteString("email", "user@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix - 1200);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        Assert.Equal(ProtocolReason.UNAUTHORIZED, (await verifier.VerifyAsync(futureNbf)).Reason);
+        Assert.Equal(ProtocolReason.TOKEN_EXPIRED, (await verifier.VerifyAsync(staleIat)).Reason);
+        Assert.Equal(ProtocolReason.MALFORMED_PACKET, (await verifier.VerifyAsync("non-ascii-\u00E9.b.c")).Reason);
+        Assert.Equal(ProtocolReason.MALFORMED_PACKET, (await verifier.VerifyAsync("a.b.c.d")).Reason);
+        Assert.Equal(ProtocolReason.MALFORMED_PACKET, (await verifier.VerifyAsync("onlytwo.parts")).Reason);
+    }
+
+    [Fact]
+    public async Task Verify_WhenMicrosoftTenantIdRestricted_EnforcesExactTenantGuid()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("ms-1");
+        using FakeHttpMessageHandler handler = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(s_now);
+        using JwksCache cache = new(httpClient, new Uri("https://jwks.example.test/ms"), time, TimeSpan.FromHours(12), TimeSpan.FromMinutes(5));
+        OidcJwtVerifier verifier = new(
+            IdentityProvider.MICROSOFT,
+            cache,
+            "ms-client",
+            "11111111-1111-1111-1111-111111111111",
+            time,
+            TimeSpan.FromSeconds(60),
+            TimeSpan.FromHours(1));
+
+        long nowUnix = s_now.ToUnixTimeSeconds();
+        string matchingTenant = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0");
+            w.WriteString("aud", "ms-client");
+            w.WriteString("email", "ops@company.com");
+            w.WriteBoolean("xms_edov", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        string otherTenant = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://login.microsoftonline.com/22222222-2222-2222-2222-222222222222/v2.0");
+            w.WriteString("aud", "ms-client");
+            w.WriteString("email", "ops@company.com");
+            w.WriteBoolean("xms_edov", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+
+        Assert.True((await verifier.VerifyAsync(matchingTenant)).IsSuccess);
+        Assert.Equal(ProtocolReason.UNAUTHORIZED, (await verifier.VerifyAsync(otherTenant)).Reason);
+    }
 }

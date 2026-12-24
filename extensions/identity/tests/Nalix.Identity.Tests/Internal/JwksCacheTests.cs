@@ -99,4 +99,51 @@ public sealed class JwksCacheTests
 
         Assert.Empty(parsed);
     }
+
+    [Fact]
+    public async Task GetKey_WhenKeyHasNonSigUseOrServerReturnsError_SkipsNonSigAndSurvivesRefreshFailure()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("sig-1");
+        System.Security.Cryptography.RSAParameters p = default;
+        using (System.Security.Cryptography.RSA temp = System.Security.Cryptography.RSA.Create(2048))
+        {
+            p = temp.ExportParameters(includePrivateParameters: false);
+        }
+
+        string encN = System.Buffers.Text.Base64Url.EncodeToString(p.Modulus!);
+        string encE = System.Buffers.Text.Base64Url.EncodeToString(p.Exponent!);
+        string mixedJwks = $$"""
+            {
+              "keys": [
+                {"kid":"enc-1","kty":"RSA","use":"enc","n":"{{encN}}","e":"{{encE}}"}
+              ]
+            }
+            """;
+
+        bool failServer = false;
+        using FakeHttpMessageHandler handler = new((_, _) =>
+            failServer
+                ? FakeHttpMessageHandler.Json(HttpStatusCode.InternalServerError, "{}")
+                : FakeHttpMessageHandler.Json(HttpStatusCode.OK, mixedJwks));
+        using HttpClient httpClient = new(handler);
+        ManualTimeProvider time = new(new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero));
+        using JwksCache cache = new(
+            httpClient,
+            new Uri("https://jwks.example.test/certs"),
+            time,
+            TimeSpan.FromHours(1),
+            TimeSpan.FromMinutes(1));
+
+        Assert.Null(await cache.GetKeyAsync("enc-1"));
+
+        mixedJwks = signer.BuildJwksJson();
+        time.Advance(TimeSpan.FromMinutes(2));
+        Assert.NotNull(await cache.GetKeyAsync("sig-1"));
+
+        failServer = true;
+        time.Advance(TimeSpan.FromHours(2));
+        Assert.NotNull(await cache.GetKeyAsync("sig-1"));
+        Assert.Null(await cache.GetKeyAsync("missing-kid"));
+        Assert.Null(await cache.GetKeyAsync(""));
+    }
 }

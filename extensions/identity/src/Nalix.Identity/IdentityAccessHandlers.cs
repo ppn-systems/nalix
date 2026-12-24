@@ -268,11 +268,9 @@ public sealed class IdentityAccessHandlers
 
     private static void RESET_FAILURE_COUNT(IConnection connection)
     {
-        if (connection.Attributes is { } attrs &&
-            attrs.TryGetValue(s_failedAttemptsKey, out object? val) &&
-            val is FailedAttemptCounter counter)
+        if (connection.Attributes is { } attrs)
         {
-            Volatile.Write(ref counter.Count, 0);
+            _ = attrs.Remove(s_failedAttemptsKey);
         }
     }
 

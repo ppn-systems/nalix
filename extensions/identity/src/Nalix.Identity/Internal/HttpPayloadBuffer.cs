@@ -55,9 +55,10 @@ internal static class HttpPayloadBuffer
             return default;
         }
 
+        int cap = maxBytes + 1;
         int initialCapacity = content.Headers.ContentLength is long cl && cl > 0
-            ? Math.Min((int)cl, maxBytes)
-            : Math.Min(4096, maxBytes);
+            ? Math.Min((int)cl, cap)
+            : Math.Min(4096, cap);
 
         byte[] buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
         int totalRead = 0;
@@ -71,29 +72,14 @@ internal static class HttpPayloadBuffer
                 {
                     if (totalRead == buffer.Length)
                     {
-                        if (buffer.Length >= maxBytes)
-                        {
-                            // Probe one more byte to detect payloads exceeding maxBytes without allocating above maxBytes.
-                            byte[] probe = new byte[1];
-                            int extra = await stream.ReadAsync(probe, cancellationToken).ConfigureAwait(false);
-                            if (extra > 0)
-                            {
-                                SCRUB_AND_RETURN(buffer, totalRead, zeroOnDispose);
-                                buffer = null!;
-                                return default;
-                            }
-
-                            break;
-                        }
-
-                        int nextSize = Math.Min(buffer.Length * 2, maxBytes);
+                        int nextSize = Math.Min(buffer.Length * 2, cap);
                         byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
                         buffer.AsSpan(0, totalRead).CopyTo(grown);
                         SCRUB_AND_RETURN(buffer, totalRead, zeroOnDispose);
                         buffer = grown;
                     }
 
-                    int bytesToRead = Math.Min(buffer.Length - totalRead, maxBytes - totalRead);
+                    int bytesToRead = buffer.Length - totalRead;
                     int read = await stream.ReadAsync(buffer.AsMemory(totalRead, bytesToRead), cancellationToken).ConfigureAwait(false);
                     if (read == 0)
                     {
@@ -101,6 +87,12 @@ internal static class HttpPayloadBuffer
                     }
 
                     totalRead += read;
+                    if (totalRead > maxBytes)
+                    {
+                        SCRUB_AND_RETURN(buffer, totalRead, zeroOnDispose);
+                        buffer = null!;
+                        return default;
+                    }
                 }
             }
 

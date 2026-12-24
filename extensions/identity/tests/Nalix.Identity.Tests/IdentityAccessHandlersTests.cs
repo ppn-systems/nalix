@@ -364,6 +364,89 @@ public sealed class IdentityAccessHandlersTests
         Assert.Equal(IdentityProvider.CUSTOM_OIDC, customPrincipal.Provider);
     }
 
+    [Fact]
+    public async Task HandleAsync_WhenGitHubDeviceFlowErrorsOrTimesOut_ReturnsExpectedReasons()
+    {
+        string tokenResponseJson = """{"error":"access_denied"}""";
+        using FakeHttpMessageHandler http = new((req, _) =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url == "https://github.com/login/device/code")
+            {
+                return FakeHttpMessageHandler.Json(
+                    HttpStatusCode.OK,
+                    """{"device_code":"dc-1","user_code":"AAAA-BBBB","verification_uri":"https://github.com/login/device","expires_in":30,"interval":5}""");
+            }
+
+            if (url == "https://github.com/login/oauth/access_token")
+            {
+                return FakeHttpMessageHandler.Json(HttpStatusCode.OK, tokenResponseJson);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using HttpClient httpClient = new(http);
+        ManualTimeProvider time = new(s_now);
+        IdentityOptions options = new()
+        {
+            GitHubClientId = "Iv1.public",
+            DeviceFlowTimeout = TimeSpan.FromSeconds(30),
+            HttpClient = httpClient,
+            TimeProvider = time
+        };
+        _ = options.AllowEmail("dev@company.vn", PermissionLevel.OBSERVER);
+
+        using IdentityAuthenticator authenticator = new(options);
+        IdentityAccessHandlers handler = new(authenticator);
+        IConnection connection = CreateConnection();
+
+        // Poll before DEVICE_START -> STATE_VIOLATION.
+        using IdentityAccess prematurePoll = PacketBase<IdentityAccess>.Create();
+        prematurePoll.InitializeDevicePoll(IdentityProvider.GITHUB);
+        Assert.Equal(ProtocolReason.STATE_VIOLATION, (await handler.HandleAsync(CreateContext(prematurePoll, connection))).Reason);
+
+        // Start + access_denied -> UNAUTHORIZED.
+        using IdentityAccess start1 = PacketBase<IdentityAccess>.Create();
+        start1.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        _ = await handler.HandleAsync(CreateContext(start1, connection));
+        time.Advance(TimeSpan.FromSeconds(5));
+        using IdentityAccess pollDenied = PacketBase<IdentityAccess>.Create();
+        pollDenied.InitializeDevicePoll(IdentityProvider.GITHUB);
+        Assert.Equal(ProtocolReason.UNAUTHORIZED, (await handler.HandleAsync(CreateContext(pollDenied, connection))).Reason);
+
+        // Start + expired_token from GitHub -> TOKEN_EXPIRED.
+        tokenResponseJson = """{"error":"expired_token"}""";
+        using IdentityAccess start2 = PacketBase<IdentityAccess>.Create();
+        start2.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        _ = await handler.HandleAsync(CreateContext(start2, connection));
+        time.Advance(TimeSpan.FromSeconds(5));
+        using IdentityAccess pollExpired = PacketBase<IdentityAccess>.Create();
+        pollExpired.InitializeDevicePoll(IdentityProvider.GITHUB);
+        Assert.Equal(ProtocolReason.TOKEN_EXPIRED, (await handler.HandleAsync(CreateContext(pollExpired, connection))).Reason);
+
+        // Start + local DeviceFlowTimeout expiry -> TOKEN_EXPIRED without calling GitHub.
+        using IdentityAccess start3 = PacketBase<IdentityAccess>.Create();
+        start3.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        _ = await handler.HandleAsync(CreateContext(start3, connection));
+        time.Advance(TimeSpan.FromSeconds(60));
+        using IdentityAccess pollLocalTimeout = PacketBase<IdentityAccess>.Create();
+        pollLocalTimeout.InitializeDevicePoll(IdentityProvider.GITHUB);
+        Assert.Equal(ProtocolReason.TOKEN_EXPIRED, (await handler.HandleAsync(CreateContext(pollLocalTimeout, connection))).Reason);
+
+        // Exhaust MaxStartsPerConnection (5) -> 6th returns RATE_LIMITED.
+        for (int i = 3; i < 5; i++)
+        {
+            using IdentityAccess extraStart = PacketBase<IdentityAccess>.Create();
+            extraStart.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+            Assert.Equal(IdentityAccessStage.DEVICE_CHALLENGE, (await handler.HandleAsync(CreateContext(extraStart, connection))).Stage);
+        }
+
+        using IdentityAccess cappedStart = PacketBase<IdentityAccess>.Create();
+        cappedStart.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        Assert.Equal(ProtocolReason.RATE_LIMITED, (await handler.HandleAsync(CreateContext(cappedStart, connection))).Reason);
+    }
+
     private static IConnection CreateConnection()
     {
         IConnection connection = Substitute.For<IConnection>();
