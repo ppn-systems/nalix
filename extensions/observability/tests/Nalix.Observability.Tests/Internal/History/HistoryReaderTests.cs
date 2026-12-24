@@ -40,7 +40,7 @@ public sealed class HistoryReaderTests : IDisposable
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            samples += reader.Kind == HistoryFormat.SampleRecord ? 1 : 0;
+            samples += reader.IsSample ? 1 : 0;
         }
 
         Assert.Equal(1, samples);

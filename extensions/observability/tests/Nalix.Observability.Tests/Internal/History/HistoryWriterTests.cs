@@ -7,7 +7,7 @@ using Nalix.Observability.Tests.TestSupport;
 namespace Nalix.Observability.Tests.Internal.History;
 
 /// <summary>
-/// Verifies what <see cref="HistoryWriter"/> persists: change-only sample writes and stable column ids across reopen.
+/// Verifies what <see cref="HistoryWriter"/> persists: one sample per tick holding what changed and stable column ids across reopen.
 /// </summary>
 [Collection(TestCollections.ObservabilityState)]
 public sealed class HistoryWriterTests : IDisposable
@@ -37,7 +37,7 @@ public sealed class HistoryWriterTests : IDisposable
         Assert.True(reader.IsValid);
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.SampleRecord)
+            if (reader.IsSample)
             {
                 samples.Add((reader.SampleTime, reader.PairCount));
             }
@@ -61,7 +61,7 @@ public sealed class HistoryWriterTests : IDisposable
         }
 
         List<string> columns = [];
-        List<(long Time, ushort Id, float Value)> pairs = [];
+        List<(long Time, ushort Id, double Value)> pairs = [];
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
@@ -69,18 +69,18 @@ public sealed class HistoryWriterTests : IDisposable
             {
                 columns.Add(reader.ColumnId + ":" + reader.ColumnName);
             }
-            else if (reader.Kind == HistoryFormat.SampleRecord)
+            else if (reader.IsSample)
             {
                 for (int i = 0; i < reader.PairCount; i++)
                 {
-                    (ushort id, float value) = reader.GetPair(i);
+                    (ushort id, double value) = reader.GetPair(i);
                     pairs.Add((reader.SampleTime, id, value));
                 }
             }
         }
 
         Assert.Equal(["0:A.Value"], columns);
-        Assert.Equal([(s_day + 1000, (ushort)0, 1f)], pairs);
+        Assert.Equal([(s_day + 1000, (ushort)0, 1d)], pairs);
     }
 
     [Fact]
@@ -133,17 +133,17 @@ public sealed class HistoryWriterTests : IDisposable
             HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A", 2));
         }
 
-        List<(long Time, float Value)> samples = [];
+        List<(long Time, double Value)> samples = [];
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.SampleRecord)
+            if (reader.IsSample)
             {
                 samples.Add((reader.SampleTime, reader.GetPair(0).Value));
             }
         }
 
-        Assert.Equal([(s_day, 1f), (s_day + 1000, 2f)], samples);
+        Assert.Equal([(s_day, 1d), (s_day + 1000, 2d)], samples);
     }
 
     [Fact]
@@ -159,17 +159,17 @@ public sealed class HistoryWriterTests : IDisposable
             HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A", 2));
         }
 
-        List<(long Time, float Value)> samples = [];
+        List<(long Time, double Value)> samples = [];
         using HistoryReader reader = new(_directory.DayFile(s_day));
         Assert.True(reader.IsValid);
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.SampleRecord)
+            if (reader.IsSample)
             {
                 samples.Add((reader.SampleTime, reader.GetPair(0).Value));
             }
         }
 
-        Assert.Equal([(s_day + 1000, 2f)], samples);
+        Assert.Equal([(s_day + 1000, 2d)], samples);
     }
 }

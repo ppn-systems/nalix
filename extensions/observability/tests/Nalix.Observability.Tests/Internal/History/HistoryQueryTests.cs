@@ -26,11 +26,12 @@ public sealed class HistoryQueryTests : IDisposable
     {
         using (HistoryWriter writer = new(_directory.FullPath))
         {
-            // A.Value: 10, 20 in bucket 0; carried 20 then 40 in bucket 1. B.Value written once, carried forward.
+            // A.Value: 10, 20 in bucket 0; 20 then 40 in bucket 1. B.Value never changes, so only the first
+            // sample stores it and the query carries it forward.
             HistoryTestSupport.WriteSample(writer, s_day + 0, ("A.Value", 10), ("B.Value", 7));
-            HistoryTestSupport.WriteSample(writer, s_day + 1_000, ("A.Value", 20));
-            HistoryTestSupport.WriteSample(writer, s_day + 10_000, ("A.Value", 20), ("C.Other", 1));
-            HistoryTestSupport.WriteSample(writer, s_day + 11_000, ("A.Value", 40));
+            HistoryTestSupport.WriteSample(writer, s_day + 1_000, ("A.Value", 20), ("B.Value", 7));
+            HistoryTestSupport.WriteSample(writer, s_day + 10_000, ("A.Value", 20), ("B.Value", 7), ("C.Other", 1));
+            HistoryTestSupport.WriteSample(writer, s_day + 11_000, ("A.Value", 40), ("B.Value", 7));
         }
 
         using HistoryRecorder recorder = _directory.CreateRecorder();

@@ -18,7 +18,9 @@ namespace Nalix.Observability.Contracts;
 /// <c>t</c> holds each bucket's start and a bucket without samples is <c>null</c>. The server lowers <c>points</c>
 /// when needed so the response fits its payload budget; read the actual count from <c>t</c>.</para>
 /// <para>Metric names are dot paths of numeric report fields (<c>Connections.TotalConnections</c>) plus the derived
-/// <c>Process.CpuPercent</c>, <c>Process.AllocationBytesPerSecond</c> and <c>Process.GcPerSecond</c>.</para>
+/// <c>Process.CpuPercent</c>, <c>Process.AllocationBytesPerSecond</c>, <c>Process.GcPerSecond</c>,
+/// <c>Buffers.RentsPerSecond</c>, <c>Buffers.BytesRentedPerSecond</c>, <c>Dispatch.ExecutionsPerSecond</c> and
+/// <c>Dispatch.ErrorsPerSecond</c>.</para>
 /// </remarks>
 public static class RuntimeObservationHistory
 {

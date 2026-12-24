@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers.Binary;
 using System.Text.Json;
 using Nalix.Environment.Memory;
 using Nalix.Observability.Contracts;
@@ -27,9 +28,15 @@ internal static class HistoryQuery
     private static readonly JsonWriterOptions s_options = new() { Indented = false, SkipValidation = true };
 
     // Worst-case JSON bytes per bucket: one time value plus avg and max for every metric.
-    // A float is written in up to 15 characters (e.g. -1.02125844E-22), plus the separating comma.
+    // A float is written in up to 15 characters (e.g. -1.02125844E-22), and so is a whole number (see WRITE_VALUE),
+    // plus the separating comma.
     private const int BytesPerTime = 15;
     private const int BytesPerValue = 16;
+
+    // Values from here up are written as whole numbers while they fit in 15 characters; a float would round them.
+    private const double WholeFrom = 16_777_216;
+    private const double MaxWhole = 999_999_999_999_999;
+    private const double MinWhole = -99_999_999_999_999;
 
     // JSON bytes around each metric's name in a series response: quotes, colon, {"avg":[],"max":[]} and a comma (23), rounded up.
     private const int BytesPerMetricFrame = 32;
@@ -250,9 +257,9 @@ internal static class HistoryQuery
         int buckets = (int)Math.Min(points, ((to - from) / step) + 1);
 
         double[] sum = new double[metricCount * buckets];
-        float[] max = new float[metricCount * buckets];
+        double[] max = new double[metricCount * buckets];
         int[] count = new int[metricCount * buckets];
-        float[] current = new float[metricCount];
+        double[] current = new double[metricCount];
         Dictionary<string, int> wanted = new(metricCount, StringComparer.Ordinal);
         for (int m = 0; m < metricCount; m++)
         {
@@ -264,7 +271,7 @@ internal static class HistoryQuery
         {
             // Column ids and carried values are per file: every day starts from an empty state.
             Array.Fill(map, -1);
-            Array.Fill(current, float.NaN);
+            Array.Fill(current, double.NaN);
 
             using HistoryReader reader = new(path);
             while (reader.Next())
@@ -279,15 +286,13 @@ internal static class HistoryQuery
                     continue;
                 }
 
-                for (int i = 0; i < reader.PairCount; i++)
+                // A FULL sample says all that is known: whatever it does not list is unknown from here on.
+                if (reader.IsFull)
                 {
-                    (ushort id, float value) = reader.GetPair(i);
-                    int metric = id < map.Length ? map[id] : -1;
-                    if (metric >= 0)
-                    {
-                        current[metric] = value;
-                    }
+                    Array.Fill(current, double.NaN);
                 }
+
+                APPLY(reader, map, current);
 
                 long time = reader.SampleTime;
                 if (time < from || time > to)
@@ -298,8 +303,8 @@ internal static class HistoryQuery
                 int bucket = (int)Math.Min(buckets - 1, (time - from) / step);
                 for (int m = 0; m < metricCount; m++)
                 {
-                    float value = current[m];
-                    if (float.IsNaN(value))
+                    double value = current[m];
+                    if (double.IsNaN(value))
                     {
                         continue;
                     }
@@ -339,7 +344,7 @@ internal static class HistoryQuery
                 }
                 else
                 {
-                    writer.WriteNumberValue((float)(sum[index] / count[index]));
+                    WRITE_VALUE(writer, sum[index] / count[index]);
                 }
             }
 
@@ -354,7 +359,7 @@ internal static class HistoryQuery
                 }
                 else
                 {
-                    writer.WriteNumberValue(max[index]);
+                    WRITE_VALUE(writer, max[index]);
                 }
             }
 
@@ -366,6 +371,42 @@ internal static class HistoryQuery
         writer.WriteEndObject();
         writer.Flush();
         return buffer.ExtractLease();
+    }
+
+    // Takes over the values of the wanted metrics; walks the raw pairs, as this runs for every pair on disk.
+    private static void APPLY(HistoryReader reader, int[] map, double[] current)
+    {
+        ReadOnlySpan<byte> narrow = reader.NarrowPairs;
+        for (int at = 0; at < narrow.Length; at += HistoryFormat.PairSize)
+        {
+            int id = BinaryPrimitives.ReadUInt16LittleEndian(narrow[at..]);
+            if (id < map.Length && map[id] >= 0)
+            {
+                current[map[id]] = BinaryPrimitives.ReadSingleLittleEndian(narrow[(at + 2)..]);
+            }
+        }
+
+        ReadOnlySpan<byte> wide = reader.WidePairs;
+        for (int at = 0; at < wide.Length; at += HistoryFormat.WidePairSize)
+        {
+            int id = BinaryPrimitives.ReadUInt16LittleEndian(wide[at..]);
+            if (id < map.Length && map[id] >= 0)
+            {
+                current[map[id]] = BinaryPrimitives.ReadDoubleLittleEndian(wide[(at + 2)..]);
+            }
+        }
+    }
+
+    private static void WRITE_VALUE(Utf8JsonWriter writer, double value)
+    {
+        if (value is (>= WholeFrom and <= MaxWhole) or (>= MinWhole and <= -WholeFrom))
+        {
+            writer.WriteNumberValue((long)Math.Round(value));
+        }
+        else
+        {
+            writer.WriteNumberValue((float)value);
+        }
     }
 
     // Day files whose UTC date overlaps [from, to], oldest first. Enumerates what exists rather than walking

@@ -23,6 +23,8 @@ internal sealed class HistoryReader : IDisposable
     private int _start;
     private int _end;
     private int _pairsOffset;
+    private int _narrowCount;
+    private byte _flags;
     private bool _eof;
 
     public HistoryReader(string path)
@@ -50,14 +52,36 @@ internal sealed class HistoryReader : IDisposable
     /// <summary>Gets the time of the current sample record, Unix milliseconds.</summary>
     public long SampleTime { get; private set; }
 
+    /// <summary>Gets a value indicating whether the current record is a sample, of either kind.</summary>
+    public bool IsSample => this.Kind is HistoryFormat.SampleRecord or HistoryFormat.Sample2Record;
+
+    /// <summary>Gets a value indicating whether the current sample lists every metric known at its time.</summary>
+    public bool IsFull => this.IsSample && (_flags & HistoryFormat.FullFlag) != 0;
+
+    /// <summary>Gets the monotonic milliseconds since the previous sample of the same run; 0 when not recorded.</summary>
+    public uint Elapsed { get; private set; }
+
     /// <summary>Gets the number of (id, value) pairs in the current sample record.</summary>
     public int PairCount { get; private set; }
 
-    /// <summary>Reads pair <paramref name="index"/> of the current sample record.</summary>
-    public (ushort Id, float Value) GetPair(int index)
+    /// <summary>Gets the raw (id:u16, value:f32) pairs of the current sample record, valid until <see cref="Next"/>.</summary>
+    public ReadOnlySpan<byte> NarrowPairs => _buffer.AsSpan(_pairsOffset, _narrowCount * HistoryFormat.PairSize);
+
+    /// <summary>Gets the raw (id:u16, value:f64) pairs of the current sample record, valid until <see cref="Next"/>.</summary>
+    public ReadOnlySpan<byte> WidePairs => _buffer.AsSpan(
+        _pairsOffset + (_narrowCount * HistoryFormat.PairSize), (this.PairCount - _narrowCount) * HistoryFormat.WidePairSize);
+
+    /// <summary>Reads pair <paramref name="index"/> of the current sample record, the narrow ones first.</summary>
+    public (ushort Id, double Value) GetPair(int index)
     {
-        ReadOnlySpan<byte> span = _buffer.AsSpan(_pairsOffset + (index * HistoryFormat.PairSize), HistoryFormat.PairSize);
-        return (BinaryPrimitives.ReadUInt16LittleEndian(span), BinaryPrimitives.ReadSingleLittleEndian(span[2..]));
+        if (index < _narrowCount)
+        {
+            ReadOnlySpan<byte> narrow = this.NarrowPairs[(index * HistoryFormat.PairSize)..];
+            return (BinaryPrimitives.ReadUInt16LittleEndian(narrow), BinaryPrimitives.ReadSingleLittleEndian(narrow[2..]));
+        }
+
+        ReadOnlySpan<byte> wide = this.WidePairs[((index - _narrowCount) * HistoryFormat.WidePairSize)..];
+        return (BinaryPrimitives.ReadUInt16LittleEndian(wide), BinaryPrimitives.ReadDoubleLittleEndian(wide[2..]));
     }
 
     /// <summary>Advances to the next complete record.</summary>
@@ -85,8 +109,8 @@ internal sealed class HistoryReader : IDisposable
                     return false;
                 }
 
-                ColumnId = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan(_start + 1));
-                ColumnName = Encoding.UTF8.GetString(_buffer, _start + 4, length);
+                this.ColumnId = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan(_start + 1));
+                this.ColumnName = Encoding.UTF8.GetString(_buffer, _start + 4, length);
                 _start += 4 + length;
                 break;
             }
@@ -105,9 +129,37 @@ internal sealed class HistoryReader : IDisposable
                     return false;
                 }
 
-                SampleTime = BinaryPrimitives.ReadInt64LittleEndian(_buffer.AsSpan(_start + 1));
-                PairCount = count;
+                this.SampleTime = BinaryPrimitives.ReadInt64LittleEndian(_buffer.AsSpan(_start + 1));
+                this.PairCount = count;
+                _narrowCount = count;
+                _flags = 0;
+                this.Elapsed = 0;
                 _pairsOffset = _start + HistoryFormat.SampleHeaderSize;
+                _start += size;
+                break;
+            }
+
+            case HistoryFormat.Sample2Record:
+            {
+                if (!ENSURE(HistoryFormat.Sample2HeaderSize))
+                {
+                    return false;
+                }
+
+                int narrow = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan(_start + 14));
+                int wide = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan(_start + 16));
+                int size = HistoryFormat.Sample2HeaderSize + (narrow * HistoryFormat.PairSize) + (wide * HistoryFormat.WidePairSize);
+                if (!ENSURE(size))
+                {
+                    return false;
+                }
+
+                _flags = _buffer[_start + 1];
+                this.SampleTime = BinaryPrimitives.ReadInt64LittleEndian(_buffer.AsSpan(_start + 2));
+                this.Elapsed = BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(_start + 10));
+                this.PairCount = narrow + wide;
+                _narrowCount = narrow;
+                _pairsOffset = _start + HistoryFormat.Sample2HeaderSize;
                 _start += size;
                 break;
             }
@@ -116,7 +168,7 @@ internal sealed class HistoryReader : IDisposable
                 return false;
         }
 
-        Kind = kind;
+        this.Kind = kind;
         return true;
     }
 

@@ -24,8 +24,8 @@ public sealed class HistoryRecorderTests : IDisposable
     {
         using HistoryRecorder recorder = _directory.CreateRecorder();
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        recorder.Sample(now);
-        recorder.Sample(now + 1_000);
+        recorder.Sample(now, 0);
+        recorder.Sample(now + 1_000, 1_000);
 
         using BufferLease lease = HistoryQuery.Catalog(recorder, now - 1, now + 2_000);
         using JsonDocument json = JsonDocument.Parse(lease.Memory);
@@ -45,9 +45,9 @@ public sealed class HistoryRecorderTests : IDisposable
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
         int before = GC.CollectionCount(0);
-        recorder.Sample(now);
+        recorder.Sample(now, 0);
         GC.Collect(2, GCCollectionMode.Forced, blocking: true);
-        recorder.Sample(now + 1_000);
+        recorder.Sample(now + 1_000, 1_000);
         int collections = GC.CollectionCount(0) - before;
 
         using BufferLease lease = HistoryQuery.Series(recorder, now, now + 1_999, 1, ["Process.GcPerSecond"]);
@@ -64,9 +64,9 @@ public sealed class HistoryRecorderTests : IDisposable
     {
         using HistoryRecorder recorder = _directory.CreateRecorder(targets: RuntimeObservationTargets.CONNECTIONS);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        recorder.Sample(now);
-        recorder.Sample(now + 1_000);
-        recorder.Sample(now + 2_000);
+        recorder.Sample(now, 0);
+        recorder.Sample(now + 1_000, 1_000);
+        recorder.Sample(now + 2_000, 2_000);
 
         using BufferLease lease = HistoryQuery.Catalog(recorder, now - 1, now + 3_000);
         using JsonDocument json = JsonDocument.Parse(lease.Memory);

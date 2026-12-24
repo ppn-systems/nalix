@@ -17,6 +17,9 @@ namespace Nalix.Observability.Internal.History;
 /// Per tick: one <see cref="ObservationWriter.Write"/> into a pooled buffer, one forward-only
 /// <see cref="Utf8JsonReader"/> pass that builds metric paths in a reused char buffer (no strings for known
 /// metrics), and one file write. Nothing is retained in memory beyond the column table and the last values.
+/// A metric that a tick does not record (a section that is gone or failed, a JSON <c>null</c>, a rate that cannot
+/// be computed) is written as unknown. Fields whose name ends in <c>Ticks</c> are points in time, not
+/// measurements, and are not recorded.
 /// </remarks>
 internal sealed class HistoryRecorder : IDisposable
 {
@@ -48,7 +51,7 @@ internal sealed class HistoryRecorder : IDisposable
     private double _prevBufferBytesRented = double.NaN;
     private double _prevDispatchExecutions = double.NaN;
     private double _prevDispatchErrors = double.NaN;
-    private long _prevTime;
+    private long? _prevClock;
 
     internal HistoryRecorder(ObservabilityOptions options)
     {
@@ -100,7 +103,12 @@ internal sealed class HistoryRecorder : IDisposable
     }
 
     /// <summary>Takes one sample at <paramref name="unixMs"/> and appends it.</summary>
-    public void Sample(long unixMs)
+    public void Sample(long unixMs) => this.Sample(unixMs, System.Environment.TickCount64);
+
+    /// <summary>Takes one sample with both times given.</summary>
+    /// <param name="unixMs">The wall clock time of the sample, Unix milliseconds.</param>
+    /// <param name="monotonicMs">The same moment on a monotonic clock, in milliseconds; rates are computed from it.</param>
+    internal void Sample(long unixMs, long monotonicMs)
     {
         lock (_gate)
         {
@@ -112,13 +120,13 @@ internal sealed class HistoryRecorder : IDisposable
             PRUNE(HistoryFormat.DayOf(unixMs));
 
             using BufferLease payload = ObservationWriter.Write(_targets, out _);
-            _writer.Begin(unixMs);
+            _writer.Begin(unixMs, monotonicMs);
             _cpuMs = _cores = _allocated = double.NaN;
             _bufferRents = _bufferBytesRented = _dispatchExecutions = _dispatchErrors = double.NaN;
             _collections = double.NaN;
 
             FLATTEN(payload.Span);
-            DERIVE(unixMs);
+            DERIVE(monotonicMs);
             _writer.End();
         }
     }
@@ -226,6 +234,12 @@ internal sealed class HistoryRecorder : IDisposable
 
     private void RECORD(ReadOnlySpan<char> path, double value)
     {
+        // A point in time (e.g. ObjectPools.LastHealthCheckTicks) is not a measurement to average.
+        if (path.EndsWith("Ticks", StringComparison.Ordinal))
+        {
+            return;
+        }
+
         _writer.Write(path, value);
 
         if (path.SequenceEqual("Process.CpuTimeMs"))
@@ -265,10 +279,11 @@ internal sealed class HistoryRecorder : IDisposable
     }
 
     // Rates derived from cumulative counters, so history charts show CPU % rather than CPU time.
-    private void DERIVE(long unixMs)
+    // The interval is monotonic: a correction of the wall clock must not change a rate.
+    private void DERIVE(long monotonicMs)
     {
-        double elapsed = unixMs - _prevTime;
-        bool hasPrevious = _prevTime > 0 && elapsed > 0;
+        double elapsed = _prevClock is long previous ? monotonicMs - previous : 0;
+        bool hasPrevious = elapsed > 0;
 
         if (hasPrevious && !double.IsNaN(_cpuMs) && _cores > 0 && _cpuMs >= _prevCpuMs)
         {
@@ -312,7 +327,7 @@ internal sealed class HistoryRecorder : IDisposable
         _prevBufferBytesRented = _bufferBytesRented;
         _prevDispatchExecutions = _dispatchExecutions;
         _prevDispatchErrors = _dispatchErrors;
-        _prevTime = unixMs;
+        _prevClock = monotonicMs;
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
