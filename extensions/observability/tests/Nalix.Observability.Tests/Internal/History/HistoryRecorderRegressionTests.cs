@@ -22,7 +22,9 @@ public sealed class HistoryRecorderRegressionTests : IDisposable
     private static readonly long s_day = HistoryTestSupport.Day;
 
     private readonly TempHistoryDirectory _directory = new();
-    private readonly SwitchableReportable _report = new();
+    private readonly FakeReportable _report = new();
+
+    public HistoryRecorderRegressionTests() => _report.Fields.Clear();
 
     public void Dispose()
     {
@@ -45,12 +47,12 @@ public sealed class HistoryRecorderRegressionTests : IDisposable
         using HistoryRecorder recorder = _directory.CreateRecorder();
         recorder.Sample(afternoon, 0);
 
-        Assert.NotNull(SeriesJson.Query(recorder, morning + 10_000, morning + 10_999, 1, "Process.CpuPercent").Maximum[0]);
-        Assert.Null(SeriesJson.Query(recorder, afternoon, afternoon + 999, 1, "Process.CpuPercent").Maximum[0]);
+        Assert.NotNull(HistoryTestSupport.Query(recorder, morning + 10_000, morning + 10_999, 1, "Process.CpuPercent").Maximum[0]);
+        Assert.Null(HistoryTestSupport.Query(recorder, afternoon, afternoon + 999, 1, "Process.CpuPercent").Maximum[0]);
 
         recorder.Sample(afternoon + 10_000, 10_000);
 
-        Assert.NotNull(SeriesJson.Query(recorder, afternoon + 10_000, afternoon + 10_999, 1, "Process.CpuPercent").Maximum[0]);
+        Assert.NotNull(HistoryTestSupport.Query(recorder, afternoon + 10_000, afternoon + 10_999, 1, "Process.CpuPercent").Maximum[0]);
     }
 
     [Fact]
@@ -118,7 +120,7 @@ public sealed class HistoryRecorderRegressionTests : IDisposable
         _report.Fields["RentCount"] = 2_000;
         recorder.Sample(s_day + 110_000 + jump, 10_000);
 
-        Assert.Equal(100d, SeriesJson.Query(recorder, s_day, s_day + 200_000, 1, "Buffers.RentsPerSecond").Maximum[0]);
+        Assert.Equal(100d, HistoryTestSupport.Query(recorder, s_day, s_day + 200_000, 1, "Buffers.RentsPerSecond").Maximum[0]);
     }
 
     // Four ticks 10 s apart: on, off, off and unchanged, on again with the same value.
@@ -131,6 +133,6 @@ public sealed class HistoryRecorderRegressionTests : IDisposable
             recorder.Sample(s_day + (i * 10_000), i * 10_000);
         }
 
-        return SeriesJson.Query(recorder, s_day, s_day + 39_999, 4, "Sessions.Active").Average;
+        return HistoryTestSupport.Query(recorder, s_day, s_day + 39_999, 4, "Sessions.Active").Average;
     }
 }

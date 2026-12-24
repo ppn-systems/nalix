@@ -33,8 +33,8 @@ public sealed class HistoryQueryRegressionTests : IDisposable
         }
 
         using HistoryRecorder recorder = _directory.CreateRecorder();
-        double?[] one = SeriesJson.Query(recorder, s_day, s_day + 59_999, 1, "A.Value").Average;
-        double?[] six = SeriesJson.Query(recorder, s_day, s_day + 59_999, 6, "A.Value").Average;
+        double?[] one = HistoryTestSupport.Query(recorder, s_day, s_day + 59_999, 1, "A.Value").Average;
+        double?[] six = HistoryTestSupport.Query(recorder, s_day, s_day + 59_999, 6, "A.Value").Average;
         using BufferLease lease = HistoryQuery.Catalog(recorder, s_day, s_day + 59_999);
         using JsonDocument catalog = JsonDocument.Parse(lease.Memory);
 
@@ -53,11 +53,11 @@ public sealed class HistoryQueryRegressionTests : IDisposable
         }
 
         using HistoryRecorder recorder = _directory.CreateRecorder();
-        (double?[] average, double?[] maximum) = SeriesJson.Query(recorder, s_day, s_day + 19_999, 2, "A.Value");
+        (double?[] average, double?[] maximum) = HistoryTestSupport.Query(recorder, s_day, s_day + 19_999, 2, "A.Value");
 
         Assert.Equal([100_000_000_001d, 100_000_000_003d], average);
         Assert.Equal([100_000_000_001d, 100_000_000_003d], maximum);
-        Assert.Equal(100_000_000_002d, SeriesJson.Query(recorder, s_day, s_day + 19_999, 1, "A.Value").Average[0]);
+        Assert.Equal(100_000_000_002d, HistoryTestSupport.Query(recorder, s_day, s_day + 19_999, 1, "A.Value").Average[0]);
     }
 
     [Theory]
@@ -85,7 +85,7 @@ public sealed class HistoryQueryRegressionTests : IDisposable
         JsonElement last = json.RootElement.GetProperty("series").GetProperty(metrics[^1]);
 
         Assert.True(lease.Length <= Budget, $"{points} points for {MetricCount} metrics produced {lease.Length} bytes");
-        Assert.All(SeriesJson.Buckets(last.GetProperty("avg")), v => Assert.Equal(longest, v));
-        Assert.All(SeriesJson.Buckets(last.GetProperty("max")), v => Assert.Equal(longest, v));
+        Assert.All(HistoryTestSupport.Buckets(last.GetProperty("avg")), v => Assert.Equal(longest, v));
+        Assert.All(HistoryTestSupport.Buckets(last.GetProperty("max")), v => Assert.Equal(longest, v));
     }
 }

@@ -24,7 +24,7 @@ namespace Nalix.Observability.Internal.History;
 /// over a day change and over a sample that failed.
 /// </para>
 /// <para>
-/// With flag bit 0 (<see cref="FullFlag"/>) set, the record lists every metric known at that time, and a metric
+/// With flag bit 0 (0x01) set, the record lists every metric known at that time, and a metric
 /// it does not list is unknown from there on. The first sample after a file is opened is FULL, and so is at least
 /// every <see cref="FullInterval"/>th one after it. Without the flag, a metric that is not listed is unchanged and
 /// a value of NaN means "unknown from here on".
@@ -46,17 +46,12 @@ namespace Nalix.Observability.Internal.History;
 /// </remarks>
 internal static class HistoryFormat
 {
-    public const byte ColumnRecord = 0x01;
-    public const byte SampleRecord = 0x02;
-    public const byte Sample2Record = 0x03;
-    public const byte FullFlag = 0x01;
+    public const byte ColumnTag = 0x01;
+    public const byte OldSampleTag = 0x02;
+    public const byte SampleTag = 0x03;
     public const int FullInterval = 64;
     public const int MaxColumns = 4096;
     public const int MaxNameBytes = 255;
-    public const int PairSize = sizeof(ushort) + sizeof(float);
-    public const int SampleHeaderSize = 1 + sizeof(long) + sizeof(ushort);
-    public const int WidePairSize = sizeof(ushort) + sizeof(double);
-    public const int Sample2HeaderSize = 2 + sizeof(long) + sizeof(uint) + (2 * sizeof(ushort));
     public const string Extension = ".nxh";
 
     public static ReadOnlySpan<byte> Magic => "NXH1"u8;
@@ -65,10 +60,6 @@ internal static class HistoryFormat
 
     public static bool TryParseDay(string path, out DateOnly day)
         => DateOnly.TryParseExact(Path.GetFileNameWithoutExtension(path), "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day);
-
-    /// <summary>Whether <paramref name="value"/> has to be stored as a 64-bit float to come back exactly.</summary>
-    public static bool IsWide(double value)
-        => Math.Abs(value) >= 16_777_216d && value == Math.Truncate(value) && (float)value != value;
 
     public static DateOnly DayOf(long unixMs) => DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(unixMs).UtcDateTime);
 

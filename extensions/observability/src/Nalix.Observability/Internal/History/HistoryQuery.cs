@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers.Binary;
 using System.Text.Json;
 using Nalix.Environment.Memory;
 using Nalix.Observability.Contracts;
@@ -191,14 +190,14 @@ internal static class HistoryQuery
             {
                 while (reader.Next())
                 {
-                    if (reader.Kind == HistoryFormat.ColumnRecord)
+                    if (reader.Kind == HistoryFormat.ColumnTag)
                     {
-                        _ = metrics.Add(reader.ColumnName);
+                        _ = metrics.Add(reader.Column.Name);
                     }
                     else
                     {
-                        first = samples == 0 ? reader.SampleTime : first;
-                        last = reader.SampleTime;
+                        first = samples == 0 ? reader.Sample.Time : first;
+                        last = reader.Sample.Time;
                         samples++;
                     }
                 }
@@ -259,7 +258,7 @@ internal static class HistoryQuery
         double[] sum = new double[metricCount * buckets];
         double[] max = new double[metricCount * buckets];
         int[] count = new int[metricCount * buckets];
-        double[] current = new double[metricCount];
+        KnownValues current = new(metricCount);
         Dictionary<string, int> wanted = new(metricCount, StringComparer.Ordinal);
         for (int m = 0; m < metricCount; m++)
         {
@@ -271,40 +270,37 @@ internal static class HistoryQuery
         {
             // Column ids and carried values are per file: every day starts from an empty state.
             Array.Fill(map, -1);
-            Array.Fill(current, double.NaN);
+            current.Clear();
 
             using HistoryReader reader = new(path);
             while (reader.Next())
             {
-                if (reader.Kind == HistoryFormat.ColumnRecord)
+                if (reader.Kind == HistoryFormat.ColumnTag)
                 {
-                    if (wanted.TryGetValue(reader.ColumnName, out int metric) && reader.ColumnId < map.Length)
+                    ColumnRecord column = reader.Column;
+                    if (wanted.TryGetValue(column.Name, out int metric) && column.Id < map.Length)
                     {
-                        map[reader.ColumnId] = metric;
+                        map[column.Id] = metric;
                     }
 
                     continue;
                 }
 
-                // A FULL sample says all that is known: whatever it does not list is unknown from here on.
-                if (reader.IsFull)
-                {
-                    Array.Fill(current, double.NaN);
-                }
+                SampleRecord sample = reader.Sample;
+                current.Apply(in sample, map);
 
-                APPLY(reader, map, current);
-
-                long time = reader.SampleTime;
+                long time = sample.Time;
                 if (time < from || time > to)
                 {
                     continue;
                 }
 
                 int bucket = (int)Math.Min(buckets - 1, (time - from) / step);
+                ReadOnlySpan<MetricValue> known = current.Values;
                 for (int m = 0; m < metricCount; m++)
                 {
-                    double value = current[m];
-                    if (double.IsNaN(value))
+                    double value = known[m].Number;
+                    if (!known[m].IsKnown)
                     {
                         continue;
                     }
@@ -371,30 +367,6 @@ internal static class HistoryQuery
         writer.WriteEndObject();
         writer.Flush();
         return buffer.ExtractLease();
-    }
-
-    // Takes over the values of the wanted metrics; walks the raw pairs, as this runs for every pair on disk.
-    private static void APPLY(HistoryReader reader, int[] map, double[] current)
-    {
-        ReadOnlySpan<byte> narrow = reader.NarrowPairs;
-        for (int at = 0; at < narrow.Length; at += HistoryFormat.PairSize)
-        {
-            int id = BinaryPrimitives.ReadUInt16LittleEndian(narrow[at..]);
-            if (id < map.Length && map[id] >= 0)
-            {
-                current[map[id]] = BinaryPrimitives.ReadSingleLittleEndian(narrow[(at + 2)..]);
-            }
-        }
-
-        ReadOnlySpan<byte> wide = reader.WidePairs;
-        for (int at = 0; at < wide.Length; at += HistoryFormat.WidePairSize)
-        {
-            int id = BinaryPrimitives.ReadUInt16LittleEndian(wide[at..]);
-            if (id < map.Length && map[id] >= 0)
-            {
-                current[map[id]] = BinaryPrimitives.ReadDoubleLittleEndian(wide[(at + 2)..]);
-            }
-        }
     }
 
     private static void WRITE_VALUE(Utf8JsonWriter writer, double value)

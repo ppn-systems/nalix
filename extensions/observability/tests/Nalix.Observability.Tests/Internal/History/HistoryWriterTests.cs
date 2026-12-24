@@ -39,7 +39,7 @@ public sealed class HistoryWriterTests : IDisposable
         {
             if (reader.IsSample)
             {
-                samples.Add((reader.SampleTime, reader.PairCount));
+                samples.Add((reader.Sample.Time, reader.Sample.Count));
             }
         }
 
@@ -65,16 +65,16 @@ public sealed class HistoryWriterTests : IDisposable
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.ColumnRecord)
+            if (reader.Kind == HistoryFormat.ColumnTag)
             {
-                columns.Add(reader.ColumnId + ":" + reader.ColumnName);
+                columns.Add(reader.Column.Id + ":" + reader.Column.Name);
             }
             else if (reader.IsSample)
             {
-                for (int i = 0; i < reader.PairCount; i++)
+                for (int i = 0; i < reader.Sample.Count; i++)
                 {
-                    (ushort id, double value) = reader.GetPair(i);
-                    pairs.Add((reader.SampleTime, id, value));
+                    (ushort id, MetricValue value) = reader.Sample[i];
+                    pairs.Add((reader.Sample.Time, id, value.Number));
                 }
             }
         }
@@ -105,9 +105,9 @@ public sealed class HistoryWriterTests : IDisposable
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.ColumnRecord)
+            if (reader.Kind == HistoryFormat.ColumnTag)
             {
-                columns.Add(reader.ColumnId + ":" + reader.ColumnName);
+                columns.Add(reader.Column.Id + ":" + reader.Column.Name);
             }
         }
 
@@ -125,7 +125,7 @@ public sealed class HistoryWriterTests : IDisposable
         // A crash mid-write leaves the record tag and part of the timestamp of the next sample.
         using (FileStream file = new(_directory.DayFile(s_day), FileMode.Append))
         {
-            file.Write([HistoryFormat.SampleRecord, 0x10, 0x27, 0x00]);
+            file.Write([HistoryFormat.OldSampleTag, 0x10, 0x27, 0x00]);
         }
 
         using (HistoryWriter writer = new(_directory.FullPath))
@@ -139,7 +139,7 @@ public sealed class HistoryWriterTests : IDisposable
         {
             if (reader.IsSample)
             {
-                samples.Add((reader.SampleTime, reader.GetPair(0).Value));
+                samples.Add((reader.Sample.Time, reader.Sample[0].Value.Number));
             }
         }
 
@@ -166,7 +166,7 @@ public sealed class HistoryWriterTests : IDisposable
         {
             if (reader.IsSample)
             {
-                samples.Add((reader.SampleTime, reader.GetPair(0).Value));
+                samples.Add((reader.Sample.Time, reader.Sample[0].Value.Number));
             }
         }
 

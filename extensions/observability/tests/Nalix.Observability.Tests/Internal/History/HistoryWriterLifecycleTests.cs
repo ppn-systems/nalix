@@ -113,7 +113,7 @@ public sealed class HistoryWriterLifecycleTests : IDisposable
         using HistoryRecorder recorder = _directory.CreateRecorder();
         foreach ((string metric, double?[] expected) in new[] { ("A", a), ("B", b), ("C", c), ("D", d) })
         {
-            Assert.Equal(expected, SeriesJson.Query(recorder, s_day, s_day + 39_999, 2, metric).Average);
+            Assert.Equal(expected, HistoryTestSupport.Query(recorder, s_day, s_day + 39_999, 2, metric).Average);
         }
     }
 
@@ -125,7 +125,14 @@ public sealed class HistoryWriterLifecycleTests : IDisposable
         {
             if (reader.IsSample)
             {
-                records.Add((reader.IsFull, reader.Elapsed, [.. Enumerable.Range(0, reader.PairCount).Select(reader.GetPair)]));
+                SampleRecord sample = reader.Sample;
+                List<(ushort, double)> pairs = [];
+                for (int i = 0; i < sample.Count; i++)
+                {
+                    pairs.Add((sample[i].Column, sample[i].Value.Number));
+                }
+
+                records.Add((sample.IsFull, sample.Elapsed, pairs));
             }
         }
 

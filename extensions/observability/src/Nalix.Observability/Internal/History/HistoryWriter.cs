@@ -1,7 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Nalix.Observability.Internal.History;
@@ -20,20 +20,18 @@ internal sealed class HistoryWriter : IDisposable
     private readonly Dictionary<string, ushort> _columns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ushort>.AlternateLookup<ReadOnlySpan<char>> _lookup;
 
-    // By column id, as stored: what the file says now, and what the open sample has written. NaN: not known.
-    private double[] _last = new double[64];
-    private double[] _current = new double[64];
+    // By column id: what the file says now, and what the open sample has measured.
+    private readonly KnownValues _written = new(64);
+    private readonly KnownValues _open = new(64);
     private int _idLimit;
     private byte[] _buffer = new byte[4096];
-    private readonly List<int> _wide = [];
+    private readonly List<ushort> _listed = [];
     private int _length;
     private long _sampleTime;
     private long _sampleClock;
     private bool _full;
     private int _sinceFull;
-
-    // The monotonic time of the last written sample, advanced by exactly the elapsed values written.
-    private long? _writtenClock;
+    private HistoryRun _run;
     private FileStream? _file;
     private DateOnly _day;
 
@@ -45,8 +43,6 @@ internal sealed class HistoryWriter : IDisposable
     {
         _directory = directory;
         _lookup = _columns.GetAlternateLookup<ReadOnlySpan<char>>();
-        Array.Fill(_last, double.NaN);
-        Array.Fill(_current, double.NaN);
     }
 
     /// <summary>Gets the size of the current day file in bytes.</summary>
@@ -96,59 +92,18 @@ internal sealed class HistoryWriter : IDisposable
             RESERVE(id);
         }
 
-        _current[id] = !double.IsFinite(value) ? double.NaN : HistoryFormat.IsWide(value) ? value : (float)value;
+        _open[id] = MetricValue.Measured(value);
     }
 
     /// <summary>Writes the buffered column definitions and the sample record in one write call.</summary>
     public void End()
     {
-        // At least 1 after the first sample of the run, even if the clock has not moved.
-        uint elapsed = _writtenClock is long written ? (uint)Math.Clamp(_sampleClock - written, 1, uint.MaxValue) : 0;
-
-        ENSURE(HistoryFormat.Sample2HeaderSize + (_idLimit * HistoryFormat.WidePairSize));
-        Span<byte> span = _buffer.AsSpan(_length);
-        int offset = HistoryFormat.Sample2HeaderSize;
-        int narrow = 0;
-        _wide.Clear();
-        for (int id = 0; id < _idLimit; id++)
-        {
-            double value = _current[id];
-            _current[id] = double.NaN;
-
-            // A FULL sample lists what is known; any other lists what differs, NaN for what is no longer known.
-            bool listed = _full ? !double.IsNaN(value) : BitConverter.DoubleToInt64Bits(value) != BitConverter.DoubleToInt64Bits(_last[id]);
-            _last[id] = value;
-            if (!listed)
-            {
-                continue;
-            }
-
-            if (HistoryFormat.IsWide(value))
-            {
-                _wide.Add(id);
-                continue;
-            }
-
-            BinaryPrimitives.WriteUInt16LittleEndian(span[offset..], (ushort)id);
-            BinaryPrimitives.WriteSingleLittleEndian(span[(offset + 2)..], (float)value);
-            offset += HistoryFormat.PairSize;
-            narrow++;
-        }
-
-        foreach (int id in _wide)
-        {
-            BinaryPrimitives.WriteUInt16LittleEndian(span[offset..], (ushort)id);
-            BinaryPrimitives.WriteDoubleLittleEndian(span[(offset + 2)..], _last[id]);
-            offset += HistoryFormat.WidePairSize;
-        }
-
-        span[0] = HistoryFormat.Sample2Record;
-        span[1] = _full ? HistoryFormat.FullFlag : (byte)0;
-        BinaryPrimitives.WriteInt64LittleEndian(span[2..], _sampleTime);
-        BinaryPrimitives.WriteUInt32LittleEndian(span[10..], elapsed);
-        BinaryPrimitives.WriteUInt16LittleEndian(span[14..], (ushort)narrow);
-        BinaryPrimitives.WriteUInt16LittleEndian(span[16..], (ushort)_wide.Count);
-        _length += offset;
+        uint elapsed = _run.ElapsedAt(_sampleClock);
+        _written.MoveTo(_open, _idLimit, _full, _listed);
+        _open.Clear();
+        ENSURE(SampleRecord.MaxLength(_listed.Count));
+        _length += SampleRecord.Write(
+            _buffer.AsSpan(_length), _sampleTime, elapsed, _full, CollectionsMarshal.AsSpan(_listed), _written);
 
         if (_file is not null)
         {
@@ -156,7 +111,7 @@ internal sealed class HistoryWriter : IDisposable
             _file.Flush();
 
             // Only a sample that reached the file counts for the next elapsed value and FULL record.
-            _writtenClock = _writtenClock is long previous ? previous + elapsed : _sampleClock;
+            _run = _run.After(_sampleClock);
             _sinceFull = _full ? 1 : _sinceFull + 1;
             _full = _sinceFull >= HistoryFormat.FullInterval;
         }
@@ -207,8 +162,8 @@ internal sealed class HistoryWriter : IDisposable
         }
 
         // What the file already holds is not carried over: the first sample is FULL and says it all again.
-        Array.Fill(_last, double.NaN);
-        Array.Fill(_current, double.NaN);
+        _written.Clear();
+        _open.Clear();
         _full = true;
         _day = day;
     }
@@ -219,10 +174,10 @@ internal sealed class HistoryWriter : IDisposable
         using HistoryReader reader = new(path);
         while (reader.Next())
         {
-            if (reader.Kind == HistoryFormat.ColumnRecord && reader.ColumnId < HistoryFormat.MaxColumns &&
-                _columns.TryAdd(reader.ColumnName, reader.ColumnId))
+            if (reader.Kind == HistoryFormat.ColumnTag && reader.Column.Id < HistoryFormat.MaxColumns &&
+                _columns.TryAdd(reader.Column.Name, reader.Column.Id))
             {
-                RESERVE(reader.ColumnId);
+                RESERVE(reader.Column.Id);
             }
         }
 
@@ -232,29 +187,15 @@ internal sealed class HistoryWriter : IDisposable
     // Makes room for column `id` and counts it in.
     private void RESERVE(int id)
     {
-        if (id >= _last.Length)
-        {
-            int length = _last.Length;
-            int size = Math.Max(length * 2, id + 1);
-            Array.Resize(ref _last, size);
-            Array.Resize(ref _current, size);
-            Array.Fill(_last, double.NaN, length, size - length);
-            Array.Fill(_current, double.NaN, length, size - length);
-        }
-
         _idLimit = Math.Max(_idLimit, id + 1);
+        _written.Reserve(_idLimit);
+        _open.Reserve(_idLimit);
     }
 
     private void APPEND_COLUMN(ushort id, string name)
     {
-        int byteCount = Encoding.UTF8.GetByteCount(name);
-        ENSURE(1 + sizeof(ushort) + 1 + byteCount);
-        Span<byte> span = _buffer.AsSpan(_length);
-        span[0] = HistoryFormat.ColumnRecord;
-        BinaryPrimitives.WriteUInt16LittleEndian(span[1..], id);
-        span[3] = (byte)byteCount;
-        _ = Encoding.UTF8.GetBytes(name, span[4..]);
-        _length += 4 + byteCount;
+        ENSURE(ColumnRecord.HeaderSize + Encoding.UTF8.GetByteCount(name));
+        _length += ColumnRecord.Write(_buffer.AsSpan(_length), id, name);
     }
 
     private void ENSURE(int extra)

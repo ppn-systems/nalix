@@ -36,22 +36,7 @@ internal sealed class HistoryRecorder : IDisposable
     private char[] _path = new char[256];
     private IDisposable? _job;
     private DateOnly _lastRetentionDay;
-    private double _cpuMs = double.NaN;
-    private double _cores = double.NaN;
-    private double _allocated = double.NaN;
-    private double _collections = double.NaN;
-    private double _bufferRents = double.NaN;
-    private double _bufferBytesRented = double.NaN;
-    private double _dispatchExecutions = double.NaN;
-    private double _dispatchErrors = double.NaN;
-    private double _prevCpuMs = double.NaN;
-    private double _prevAllocated = double.NaN;
-    private double _prevCollections = double.NaN;
-    private double _prevBufferRents = double.NaN;
-    private double _prevBufferBytesRented = double.NaN;
-    private double _prevDispatchExecutions = double.NaN;
-    private double _prevDispatchErrors = double.NaN;
-    private long? _prevClock;
+    private readonly HistoryRates _rates = new();
 
     internal HistoryRecorder(ObservabilityOptions options)
     {
@@ -121,12 +106,9 @@ internal sealed class HistoryRecorder : IDisposable
 
             using BufferLease payload = ObservationWriter.Write(_targets, out _);
             _writer.Begin(unixMs, monotonicMs);
-            _cpuMs = _cores = _allocated = double.NaN;
-            _bufferRents = _bufferBytesRented = _dispatchExecutions = _dispatchErrors = double.NaN;
-            _collections = double.NaN;
 
             FLATTEN(payload.Span);
-            DERIVE(monotonicMs);
+            _rates.WriteTo(_writer, monotonicMs);
             _writer.End();
         }
     }
@@ -241,93 +223,7 @@ internal sealed class HistoryRecorder : IDisposable
         }
 
         _writer.Write(path, value);
-
-        if (path.SequenceEqual("Process.CpuTimeMs"))
-        {
-            _cpuMs = value;
-        }
-        else if (path.SequenceEqual("Process.ProcessorCount"))
-        {
-            _cores = value;
-        }
-        else if (path.SequenceEqual("Process.TotalAllocatedBytes"))
-        {
-            _allocated = value;
-        }
-        else if (path.SequenceEqual("Process.Gen0Collections"))
-        {
-            // GC.CollectionCount(0) already counts every collection, since a gen1 or gen2 GC also collects gen0.
-            // Adding the gen1 and gen2 counts on top counted one full GC three times.
-            _collections = value;
-        }
-        else if (path.SequenceEqual("Buffers.RentCount"))
-        {
-            _bufferRents = value;
-        }
-        else if (path.SequenceEqual("Buffers.TotalBytesRented"))
-        {
-            _bufferBytesRented = value;
-        }
-        else if (path.SequenceEqual("Dispatch.PipelineMetrics.TotalExecutions"))
-        {
-            _dispatchExecutions = value;
-        }
-        else if (path.SequenceEqual("Dispatch.PipelineMetrics.TotalErrors"))
-        {
-            _dispatchErrors = value;
-        }
-    }
-
-    // Rates derived from cumulative counters, so history charts show CPU % rather than CPU time.
-    // The interval is monotonic: a correction of the wall clock must not change a rate.
-    private void DERIVE(long monotonicMs)
-    {
-        double elapsed = _prevClock is long previous ? monotonicMs - previous : 0;
-        bool hasPrevious = elapsed > 0;
-
-        if (hasPrevious && !double.IsNaN(_cpuMs) && _cores > 0 && _cpuMs >= _prevCpuMs)
-        {
-            _writer.Write("Process.CpuPercent", Math.Clamp((_cpuMs - _prevCpuMs) / (elapsed * _cores) * 100, 0, 100));
-        }
-
-        if (hasPrevious && !double.IsNaN(_allocated) && _allocated >= _prevAllocated)
-        {
-            _writer.Write("Process.AllocationBytesPerSecond", (_allocated - _prevAllocated) * 1000 / elapsed);
-        }
-
-        if (hasPrevious && !double.IsNaN(_collections) && _collections >= _prevCollections)
-        {
-            _writer.Write("Process.GcPerSecond", (_collections - _prevCollections) * 1000 / elapsed);
-        }
-
-        if (hasPrevious && !double.IsNaN(_bufferRents) && _bufferRents >= _prevBufferRents)
-        {
-            _writer.Write("Buffers.RentsPerSecond", (_bufferRents - _prevBufferRents) * 1000 / elapsed);
-        }
-
-        if (hasPrevious && !double.IsNaN(_bufferBytesRented) && _bufferBytesRented >= _prevBufferBytesRented)
-        {
-            _writer.Write("Buffers.BytesRentedPerSecond", (_bufferBytesRented - _prevBufferBytesRented) * 1000 / elapsed);
-        }
-
-        if (hasPrevious && !double.IsNaN(_dispatchExecutions) && _dispatchExecutions >= _prevDispatchExecutions)
-        {
-            _writer.Write("Dispatch.ExecutionsPerSecond", (_dispatchExecutions - _prevDispatchExecutions) * 1000 / elapsed);
-        }
-
-        if (hasPrevious && !double.IsNaN(_dispatchErrors) && _dispatchErrors >= _prevDispatchErrors)
-        {
-            _writer.Write("Dispatch.ErrorsPerSecond", (_dispatchErrors - _prevDispatchErrors) * 1000 / elapsed);
-        }
-
-        _prevCpuMs = _cpuMs;
-        _prevAllocated = _allocated;
-        _prevCollections = _collections;
-        _prevBufferRents = _bufferRents;
-        _prevBufferBytesRented = _bufferBytesRented;
-        _prevDispatchExecutions = _dispatchExecutions;
-        _prevDispatchErrors = _dispatchErrors;
-        _prevClock = monotonicMs;
+        _rates.Observe(path, value);
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage(

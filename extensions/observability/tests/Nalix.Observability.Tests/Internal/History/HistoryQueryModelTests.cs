@@ -218,8 +218,8 @@ public sealed class HistoryQueryModelTests : IDisposable
         for (int m = 0; m < MetricCount; m++)
         {
             JsonElement series = json.RootElement.GetProperty("series").GetProperty(metrics[m]);
-            double?[] average = SeriesJson.Buckets(series.GetProperty("avg"));
-            double?[] maximum = SeriesJson.Buckets(series.GetProperty("max"));
+            double?[] average = HistoryTestSupport.Buckets(series.GetProperty("avg"));
+            double?[] maximum = HistoryTestSupport.Buckets(series.GetProperty("max"));
             for (int b = 0; b < buckets; b++)
             {
                 string where = $"metric {m}, bucket {b} of [{from}, {to}] in {points}";
@@ -268,13 +268,13 @@ public sealed class HistoryQueryModelTests : IDisposable
                 }
 
                 count++;
-                if (reader.Elapsed == 0)
+                if (reader.Sample.Elapsed == 0)
                 {
                     recorded.Add(0);
                 }
                 else
                 {
-                    recorded[^1] += reader.Elapsed;
+                    recorded[^1] += reader.Sample.Elapsed;
                 }
             }
         }
