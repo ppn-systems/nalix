@@ -58,7 +58,7 @@ are defined in `.github/scripts/ci_plan.py`:
 | Shard | OS | What it does |
 | :--- | :--- | :--- |
 | `base`, `network`, `hosting`, `sdk`, `analyzers` | Linux | Groups of the test projects in `tests/` (with coverage, except `analyzers`) |
-| `extensions` | Linux | The test projects in `extensions/*/tests/` |
+| `extensions` | Linux | The test projects in `extensions/*/tests/` (with coverage) |
 | `windows-client` | Windows | Client-side projects only: SDK, Codec, Environment, Abstractions |
 | `build` | Linux | `src/Nalix.sln` and `extensions/*/*.sln` for every target framework, analyzers on |
 | `lint` | Linux | `actionlint` over the workflows |
