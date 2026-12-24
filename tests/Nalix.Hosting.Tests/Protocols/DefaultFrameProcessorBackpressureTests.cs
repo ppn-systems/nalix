@@ -17,6 +17,7 @@ using Nalix.Codec.ProtocolFrames;
 using Nalix.Hosting.Protocols;
 using Nalix.Network.Connections;
 using NSubstitute;
+using Nalix.Tests.Shared;
 using Xunit;
 
 namespace Nalix.Hosting.Tests.Protocols;
@@ -82,7 +83,7 @@ public sealed class DefaultFrameProcessorBackpressureTests : IDisposable
         Assert.Equal(0, socket.MessageCount);
     }
 
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 
     private static byte[] Frame(ushort opCode, ushort sequenceId)
     {

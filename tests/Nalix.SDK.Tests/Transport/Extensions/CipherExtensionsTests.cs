@@ -13,11 +13,11 @@ using Nalix.Hosting;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Extensions;
-using Nalix.Framework.Injection;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Pooling;
 using Xunit;
 using Nalix.SDK.Tests.TestSupport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.SDK.Tests.Transport.Extensions;
 
@@ -155,5 +155,5 @@ public sealed class CipherExtensionsTests : IDisposable
         protected override void Dispose(bool disposing) { }
     }
 
-    public void Dispose() => InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 }

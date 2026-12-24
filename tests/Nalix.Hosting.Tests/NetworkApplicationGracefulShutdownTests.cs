@@ -13,6 +13,7 @@ using Nalix.Network.Protocols;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.Hosting.Tests.TestSupport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.Hosting.Tests;
 
@@ -159,5 +160,5 @@ public sealed class NetworkApplicationGracefulShutdownTests : IDisposable
         }
     }
 
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 }

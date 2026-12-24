@@ -50,7 +50,7 @@ public sealed class DatagramNetworkConditionsTests : IDisposable
     {
         _configSnapshot.Dispose();
         File.Delete(_certificatePath);
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     [Fact]

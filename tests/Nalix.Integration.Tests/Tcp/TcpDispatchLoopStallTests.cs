@@ -228,6 +228,6 @@ public sealed class TcpDispatchLoopStallTests : IDisposable
             if (File.Exists(_certificatePath)) File.Delete(_certificatePath);
         }
         catch { /* best-effort cleanup */ }
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 }

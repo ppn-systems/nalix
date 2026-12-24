@@ -13,6 +13,7 @@ using Nalix.Framework.Injection;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Hosting.Tests.TestSupport;
 using Nalix.Runtime.Handlers;
+using Nalix.Tests.Shared;
 
 namespace Nalix.Hosting.Tests;
 
@@ -38,13 +39,13 @@ public sealed class NetworkApplicationBuilderObjectPoolTests : IDisposable
     public NetworkApplicationBuilderObjectPoolTests()
     {
         TestAssemblySetup.EnsureHighLimits();
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
         s_sharedField.SetValue(null, null);
     }
 
     public void Dispose()
     {
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
         BufferLease.Configure(_previousShellPool!);
         PacketRegistry.Configure(_previousPacketPool);
 

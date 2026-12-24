@@ -3,9 +3,9 @@
 
 using Nalix.Environment.Configuration;
 using Nalix.Environment.IO;
-using Nalix.Framework.Injection;
 using Nalix.Hosting.Tests.TestSupport;
 using Nalix.Network.Options;
+using Nalix.Tests.Shared;
 using Xunit;
 
 namespace Nalix.Hosting.Tests;
@@ -26,7 +26,7 @@ public sealed class NetworkApplicationBuilderConfigureReloadTests : IDisposable
         _previousPath = ConfigurationManager.Instance.ConfigFilePath;
         _path = Path.Combine(Directories.ConfigurationDirectory, $"reload-{Guid.NewGuid():N}.ini");
 
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
 
         // The state of a first start: the options are bound and no file exists yet.
         ConfigurationManager.Instance.SetConfigFilePath(_path);
@@ -37,7 +37,7 @@ public sealed class NetworkApplicationBuilderConfigureReloadTests : IDisposable
     {
         ConfigurationManager.Instance.SetConfigFilePath(_previousPath);
         TestAssemblySetup.EnsureHighLimits();
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
         File.Delete(_path);
     }
 

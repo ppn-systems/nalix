@@ -664,7 +664,7 @@ public sealed class RuntimeObservationWebSocketIntegrationTests : IDisposable
             // Best-effort cleanup.
         }
 
-        Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     #endregion

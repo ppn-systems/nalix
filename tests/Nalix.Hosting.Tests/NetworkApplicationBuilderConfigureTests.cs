@@ -3,10 +3,10 @@
 
 using System.Runtime.CompilerServices;
 using Nalix.Environment.Configuration;
-using Nalix.Framework.Injection;
 using Nalix.Hosting.Tests.TestSupport;
 using Nalix.Network.Options;
 using Nalix.Runtime.Options;
+using Nalix.Tests.Shared;
 
 namespace Nalix.Hosting.Tests;
 
@@ -29,7 +29,7 @@ public sealed class NetworkApplicationBuilderConfigureTests : IDisposable
         _savedMaxPerIp = quota.MaxConnectionsPerIpAddress;
         _savedMaxPerWindow = quota.MaxConnectionsPerWindow;
 
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     [Fact]
@@ -153,7 +153,7 @@ public sealed class NetworkApplicationBuilderConfigureTests : IDisposable
         ConnectionQuotaOptions quota = ConfigurationManager.Instance.Get<ConnectionQuotaOptions>();
         quota.MaxConnectionsPerIpAddress = _savedMaxPerIp;
         quota.MaxConnectionsPerWindow = _savedMaxPerWindow;
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
     /// <summary>

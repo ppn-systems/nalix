@@ -17,7 +17,6 @@ using Nalix.Abstractions.Security;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.ProtocolFrames;
 using Nalix.Framework.Identifiers;
-using Nalix.Framework.Injection;
 using Nalix.Environment.Hashing;
 using Nalix.Hosting;
 using Nalix.Network.Protocols;
@@ -29,6 +28,7 @@ using Nalix.Network.Connections;
 using Nalix.Runtime.Dispatching;
 using Xunit;
 using Nalix.SDK.Tests.TestSupport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.SDK.Tests.Transport.Extensions;
 
@@ -448,6 +448,6 @@ TestEnvironment.SetupCertificate();
     public void Dispose()
     {
         _diagnostics.Dispose();
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 }

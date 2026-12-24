@@ -9,6 +9,7 @@ using Nalix.Runtime.Dispatching;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.Hosting.Tests.TestSupport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.Hosting.Tests;
 
@@ -190,5 +191,5 @@ public sealed class NetworkApplicationBuilderHandlersTests : IDisposable
         _ = Assert.Throws<InternalErrorException>(() => builder.MapHandlers<NoHandlerMethodsController>());
     }
 
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 }

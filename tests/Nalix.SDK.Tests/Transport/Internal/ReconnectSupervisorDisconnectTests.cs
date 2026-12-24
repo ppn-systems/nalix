@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using Nalix.SDK.Options;
 using Nalix.SDK.Tests.TestSupport;
 using Nalix.SDK.Transport;
+using Nalix.Tests.Shared;
 
 namespace Nalix.SDK.Tests.Transport.Internal;
 
@@ -107,5 +108,5 @@ public sealed class ReconnectSupervisorDisconnectTests : IDisposable
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"DisconnectAsync waited {sw.Elapsed} instead of cancelling backoff immediately.");
     }
 
-    public void Dispose() => Nalix.Framework.Injection.InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 }

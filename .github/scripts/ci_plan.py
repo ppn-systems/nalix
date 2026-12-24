@@ -48,11 +48,12 @@ SHARDS = [
         "tests/Nalix.Hosting.Tests", "tests/Nalix.Integration.Tests"]},
     {"name": "sdk", "kind": "test", "os": "ubuntu-latest", "coverage": True, "projects": [
         "tests/Nalix.SDK.Tests"]},
+    # No coverage: tests/coverage.runsettings excludes the analyzer assemblies.
     {"name": "analyzers", "kind": "test", "os": "ubuntu-latest", "coverage": False, "projects": [
         "tests/Nalix.Analyzers.Tests"],
         # DiagnosticReferenceTests reads the rule reference.
         "inputs": ["docs/analyzers/*"]},
-    {"name": "extensions", "kind": "test", "os": "ubuntu-latest", "coverage": False, "projects": [
+    {"name": "extensions", "kind": "test", "os": "ubuntu-latest", "coverage": True, "projects": [
         "extensions/*/tests/*"]},
     # The client-side libraries (Nalix.SDK and what it ships with) also run on Windows.
     {"name": "windows-client", "kind": "test", "os": "windows-latest", "coverage": False, "projects": [

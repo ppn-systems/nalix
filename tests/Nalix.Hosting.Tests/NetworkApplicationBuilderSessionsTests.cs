@@ -8,6 +8,7 @@ using Nalix.Abstractions.Networking.Sessions;
 using Nalix.Framework.Injection;
 using Nalix.Hosting.Tests.TestSupport;
 using NSubstitute;
+using Nalix.Tests.Shared;
 using Xunit;
 
 namespace Nalix.Hosting.Tests;
@@ -23,10 +24,10 @@ public sealed class NetworkApplicationBuilderSessionsTests : IDisposable
         }
 
         // Start without a session service, store or factory left behind by another test.
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 
-    public void Dispose() => InstanceManager.Instance.Clear(dispose: false);
+    public void Dispose() => TestInstances.Clear();
 
     [Fact]
     public async Task UseSessionStore_WhenCalledAfterUseSessions_IsUsedBySessionService()

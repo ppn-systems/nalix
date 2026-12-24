@@ -11,7 +11,6 @@ using System.Threading.Tasks;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Configuration;
-using Nalix.Framework.Injection;
 using Nalix.Hosting;
 using Nalix.Network.Connections;
 using Nalix.Network.Options;
@@ -229,6 +228,6 @@ public sealed class HealthzSocketLeakTests : IDisposable
             if (File.Exists(_certificatePath)) File.Delete(_certificatePath);
         }
         catch { /* best-effort cleanup */ }
-        InstanceManager.Instance.Clear(dispose: false);
+        TestInstances.Clear();
     }
 }
