@@ -110,6 +110,10 @@ public partial class TaskManager
         long sequence = Interlocked.Increment(ref _workerScheduleSequence);
         (int priorityKey, long sequence) priority = (-(int)worker.Options.Priority, sequence);
 
+        // Read the token before the dispatcher can see the worker: it may run it to its end and dispose the source
+        // before this method returns, and CancellationTokenSource.Token then throws.
+        CancellationToken token = worker.Cts.Token;
+
         lock (_pendingWorkersLock)
         {
             _pendingWorkers.Enqueue(worker, priority);
@@ -120,7 +124,7 @@ public partial class TaskManager
         // A worker cancelled while queued never runs, but the dispatcher only reaches it once a global slot frees up,
         // which may be never: take it out of the queue as soon as it is cancelled. Registered after the enqueue, so a
         // token that is already cancelled (the callback then runs here) finds the worker to remove.
-        CancellationTokenRegistration registration = worker.Cts.Token.UnsafeRegister(
+        CancellationTokenRegistration registration = token.UnsafeRegister(
             static state =>
             {
                 (TaskManager manager, WorkerState queued) = ((TaskManager, WorkerState))state!;
