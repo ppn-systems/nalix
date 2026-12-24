@@ -29,6 +29,7 @@ namespace Nalix.Runtime.Tests.Dispatching;
 /// themselves.
 /// </summary>
 [SuppressMessage("Reliability", "CA2007:Consider calling ConfigureAwait on the awaited task", Justification = "xUnit tests intentionally follow the test synchronization context.")]
+[Collection(TestCollections.HandlerTiming)]
 public sealed class DispatcherStatisticsTruthTests
 {
     private const ushort Fast = 0x2401;

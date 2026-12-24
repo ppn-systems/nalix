@@ -24,6 +24,7 @@ using Xunit;
 namespace Nalix.Runtime.Tests.Dispatching;
 
 [SuppressMessage("Reliability", "CA2007:Consider calling ConfigureAwait on the awaited task", Justification = "xUnit tests intentionally follow the test synchronization context.")]
+[Collection(TestCollections.HandlerTiming)]
 public sealed class DispatcherStatisticsReportTests
 {
     [Theory]
@@ -45,7 +46,7 @@ public sealed class DispatcherStatisticsReportTests
         Stopwatch slow = new();
         List<double> slowTimes = [];
 
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < 10; i++)
         {
             slow.Restart();
             await harness.RunAsync(StatisticsController.SlowOpCode);
@@ -67,7 +68,7 @@ public sealed class DispatcherStatisticsReportTests
         Assert.Equal(0, pipeline.GetProperty("TotalErrors").GetInt64());
         Assert.Equal(0, pipeline.GetProperty("Timeouts").GetInt64());
         Assert.Equal(0, pipeline.GetProperty("Denied").GetInt64());
-        Assert.Equal(14, pipeline.GetProperty("TotalExecutions").GetInt64());
+        Assert.Equal(19, pipeline.GetProperty("TotalExecutions").GetInt64());
         Assert.Equal(0, pipeline.GetProperty("ActiveExecutions").GetInt64());
 
         Assert.Equal("StatisticsController.Slow", handlers[0].GetProperty("Name").GetString());
@@ -78,7 +79,7 @@ public sealed class DispatcherStatisticsReportTests
         Assert.Equal(3, Handler(handlers, StatisticsController.ThrowAsyncOpCode).GetProperty("HandlerErrors").GetInt64());
         Assert.Equal(0, handlers[0].GetProperty("HandlerErrors").GetInt64());
 
-        double real = slowTimes.Order().ElementAt(2);
+        double real = slowTimes.Order().ElementAt(4);
         Assert.InRange(handlers[0].GetProperty("P50TimeMs").GetDouble(), real * 0.75, real * 1.25);
     }
 
