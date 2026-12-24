@@ -188,17 +188,26 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
     ///
     /// <para>
     /// After destruction, the local pool becomes inactive: <see cref="Acquire"/> returns nothing.
+    /// Destroy waits for a fill that is under way, so a fill ends in the use of the pool it began in.
     /// </para>
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Destroy()
     {
         int seen = Volatile.Read(ref _state);
+        SpinWait spin = default;
         while (true)
         {
             if ((seen & DestroyedBit) != 0)
             {
                 return;
+            }
+
+            if ((seen & FillingBit) != 0)
+            {
+                spin.SpinOnce();
+                seen = Volatile.Read(ref _state);
+                continue;
             }
 
             int previous = Interlocked.CompareExchange(ref _state, seen | DestroyedBit, seen);
@@ -253,25 +262,14 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
         catch
         {
             this.GiveBack(items, taken: 0);
-            _ = Interlocked.CompareExchange(ref _state, unused, filling);
+            Volatile.Write(ref _state, unused);
             throw;
         }
 
+        // Only this thread writes the word while it says filling.
         _items = items;
-        seen = Interlocked.CompareExchange(ref _state, unused | ReadyBit, filling);
-        if (seen == filling)
-        {
-            return unused | ReadyBit;
-        }
-
-        // Destroyed while the slots were filled: whoever takes the array, here or in Destroy(), gives it back. Only
-        // this array is taken, not one of a later use.
-        if (Interlocked.CompareExchange(ref _items, null, items) == items)
-        {
-            this.GiveBack(items, taken: 0);
-        }
-
-        return seen;
+        Volatile.Write(ref _state, unused | ReadyBit);
+        return unused | ReadyBit;
     }
 
     // Hands every filled slot that is not taken to the global pool.

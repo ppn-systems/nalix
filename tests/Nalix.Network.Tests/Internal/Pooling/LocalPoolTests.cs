@@ -70,6 +70,35 @@ public sealed class LocalPoolTests
         }
     }
 
+    private sealed class BlockingItem : IPoolRentable
+    {
+        public static ManualResetEventSlim? Constructing;
+        public static ManualResetEventSlim? Release;
+
+        public BlockingItem()
+        {
+            ManualResetEventSlim? release = Release;
+            if (release is not null)
+            {
+                Constructing!.Set();
+                _ = release.Wait(TimeSpan.FromSeconds(10));
+            }
+        }
+
+        public void OnRent()
+        {
+        }
+
+        public void ResetForPool()
+        {
+        }
+    }
+
+    private sealed class BlockingHolder(ObjectPoolManager manager)
+    {
+        public LocalPool<BlockingItem> Pool = new(manager);
+    }
+
     private sealed class Holder(ObjectPoolManager manager)
     {
         public LocalPool<Item> Pool = new(manager);
@@ -210,6 +239,48 @@ public sealed class LocalPoolTests
         _ = other.Should().NotBeNull().And.NotBeSameAs(rented);
         _ = holder.Pool.Acquire().Should().BeNull("the slot rented in the new use is still taken");
         _ = manager.TotalReturnOperations.Should().Be(2, "the idle item and the late one are in the shared pool");
+    }
+
+    [Fact]
+    public async Task Destroy_WhileThePoolIsBeingFilled_WaitsForTheFill()
+    {
+        using ObjectPoolManager manager = new();
+        BlockingHolder holder = new(manager);
+
+        // The first rent of a type preallocates a batch. Do that now, then empty it, so that filling constructs.
+        manager.Return(manager.Get<BlockingItem>());
+        _ = manager.ClearPool<BlockingItem>();
+        using ManualResetEventSlim constructing = new(false);
+        using ManualResetEventSlim release = new(false);
+        BlockingItem.Constructing = constructing;
+        BlockingItem.Release = release;
+        long gets = manager.TotalGetOperations;
+        long returns = manager.TotalReturnOperations;
+
+        Task<BlockingItem?> fill = Task.Factory.StartNew(() => holder.Pool.Acquire(), TaskCreationOptions.LongRunning);
+        _ = constructing.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        Thread destroyer = new(() => holder.Pool.Destroy()) { IsBackground = true };
+        destroyer.Start();
+
+        // Until Destroy has either returned or gone to sleep waiting.
+        _ = SpinWait.SpinUntil(
+            () => !destroyer.IsAlive || (destroyer.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(10))
+            .Should().BeTrue();
+        bool waits = destroyer.IsAlive;
+        release.Set();
+        BlockingItem? item = await fill.WaitAsync(TimeSpan.FromSeconds(10));
+        bool ended = destroyer.Join(TimeSpan.FromSeconds(10));
+        BlockingItem.Release = null;
+        if (item is not null)
+        {
+            holder.Pool.Return(item);
+        }
+
+        _ = waits.Should().BeTrue("Destroy does not end before the fill does");
+        _ = ended.Should().BeTrue();
+        _ = holder.Pool.Acquire().Should().BeNull();
+        _ = (manager.TotalGetOperations - gets).Should().Be(2);
+        _ = (manager.TotalReturnOperations - returns).Should().Be(2, "both items are back in the shared pool, once each");
     }
 
     [Fact]
