@@ -17,6 +17,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
+using Nalix.Runtime.Internal.Pooling;
 using Nalix.Runtime.Internal.Statistics;
 using Nalix.Runtime.Routing;
 
@@ -47,11 +48,15 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
     private static readonly ConcurrentDictionary<Type, MiddlewareMetadata> s_metadataCache = new();
     private static readonly ObjectPoolManager s_pool = ObjectPoolManager.Shared;
 
-    // The runner this thread used last, kept so that a packet costs no rent from the shared pool. A pipeline that
-    // runs inside another on the same thread finds it taken and rents one.
+    // A free runner is with a thread, in the set of free runners or in the object pool. A thread keeps the one it used
+    // last, so that a packet it dispatches and ends costs no shared write.
     [ThreadStatic]
     [SuppressMessage("Style", "IDE1006:Naming Styles", Justification = "Thread-static fields are prefixed t_.")]
     private static PooledPipelineContext? t_runner;
+
+    // For the runners that do not go back to the thread they came from: a handler completed elsewhere, or a pipeline
+    // that runs inside another on the same thread. No slot belongs to a thread, so a thread that ends takes none.
+    private static readonly FreeSlots<PooledPipelineContext> s_freeRunners = new();
 
     private long _totalErrors;
 
@@ -332,24 +337,24 @@ internal sealed class MiddlewarePipeline<TPacket> where TPacket : IPacket
         PooledPipelineContext? runner = t_runner;
         if (runner is null)
         {
-            return s_pool.Get<PooledPipelineContext>();
+            return s_freeRunners.Take() ?? s_pool.Get<PooledPipelineContext>();
         }
 
         t_runner = null;
         return runner;
     }
 
-    // Returns the end of the execution as the runner read it, or zero. A runner that comes back on another thread
-    // than it started on stays there.
+    // Returns the end of the execution as the runner read it, or zero.
     private static long RETURN_RUNNER(PooledPipelineContext runner)
     {
         long endTicks = runner.EndTicks;
+        runner.ResetForPool(); // Before another thread can see it.
+
         if (t_runner is null)
         {
-            runner.ResetForPool();
             t_runner = runner;
         }
-        else
+        else if (!s_freeRunners.TryPut(runner))
         {
             s_pool.Return<PooledPipelineContext>(runner);
         }
