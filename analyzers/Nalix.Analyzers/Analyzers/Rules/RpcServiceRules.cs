@@ -1,6 +1,9 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
+using System.Collections.Generic;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Nalix.Analyzers.Analyzers.Internal;
@@ -20,7 +23,7 @@ internal static class RpcServiceRules
 
         if (!SymbolMatching.HasAttribute(typeSymbol, symbols.RpcServiceAttribute))
         {
-            if (IsMissingRpcServiceAttribute(typeSymbol, symbols))
+            if (IsMissingRpcServiceAttribute(typeSymbol, symbols, context.Compilation))
             {
                 DiagnosticReporter.Report(context, DiagnosticDescriptors.RpcServiceMissingAttribute, typeSymbol, typeSymbol.Name);
             }
@@ -46,9 +49,10 @@ internal static class RpcServiceRules
         }
     }
 
-    // An interface without [RpcService] that a client could be generated for. One method must return an SDK RPC type,
-    // so that ordinary interfaces with Task-returning methods stay silent.
-    private static bool IsMissingRpcServiceAttribute(INamedTypeSymbol typeSymbol, SymbolSet symbols)
+    // An interface without [RpcService] for which adding it gives a client that compiles; when in doubt, silent. One
+    // method must return an SDK RPC type, so that ordinary interfaces with Task-returning methods stay silent. The
+    // conditions here are stricter than NALIX100-102 and must not change what those report.
+    private static bool IsMissingRpcServiceAttribute(INamedTypeSymbol typeSymbol, SymbolSet symbols, Compilation compilation)
     {
         if (symbols.RpcServiceAttribute is null || symbols.RpcCallType is null || symbols.RpcStreamType is null)
         {
@@ -57,48 +61,143 @@ internal static class RpcServiceRules
 
         // No client is generated for a generic interface or one nested in a generic type (NALIX069);
         // IsGenericType covers both.
-        if (typeSymbol.IsGenericType)
+        if (typeSymbol.IsGenericType || !ReturnsRpcType(typeSymbol, symbols) || !IsNameableFromAnotherFile(typeSymbol))
         {
             return false;
         }
 
-        bool returnsRpcType = false;
-        foreach (ISymbol member in typeSymbol.GetMembers())
-        {
-            if (!IsSupportedRpcMember(member, symbols))
-            {
-                return false;
-            }
-
-            ITypeSymbol returnType = ((IMethodSymbol)member).ReturnType.OriginalDefinition;
-            returnsRpcType |= SymbolMatching.IsSymbol(returnType, symbols.RpcCallType)
-                || SymbolMatching.IsSymbol(returnType, symbols.RpcStreamType);
-        }
-
-        if (!returnsRpcType)
+        // The generated client implements inherited members too.
+        HashSet<string> signatures = new(StringComparer.Ordinal);
+        if (!AreImplementableMembers(typeSymbol, symbols, compilation, signatures))
         {
             return false;
         }
 
-        // The generated client implements inherited members too, so they must be supported as well.
         foreach (INamedTypeSymbol baseInterface in typeSymbol.AllInterfaces)
         {
-            foreach (ISymbol member in baseInterface.GetMembers())
+            if (!AreImplementableMembers(baseInterface, symbols, compilation, signatures))
             {
-                if (!IsSupportedRpcMember(member, symbols))
-                {
-                    return false;
-                }
+                return false;
             }
         }
 
         return true;
     }
 
-    private static bool IsSupportedRpcMember(ISymbol member, SymbolSet symbols)
-        => member is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false } method
-           && HasSupportedReturnType(method, symbols)
-           && HasSupportedParameters(method, symbols);
+    private static bool ReturnsRpcType(INamedTypeSymbol typeSymbol, SymbolSet symbols)
+    {
+        foreach (ISymbol member in typeSymbol.GetMembers())
+        {
+            if (member is IMethodSymbol method
+                && (SymbolMatching.IsSymbol(method.ReturnType.OriginalDefinition, symbols.RpcCallType)
+                    || SymbolMatching.IsSymbol(method.ReturnType.OriginalDefinition, symbols.RpcStreamType)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The client is a top-level class in a generated file.
+    private static bool IsNameableFromAnotherFile(INamedTypeSymbol typeSymbol)
+    {
+        for (INamedTypeSymbol? type = typeSymbol; type is not null; type = type.ContainingType)
+        {
+            if (type.IsFileLocal
+                || type.DeclaredAccessibility is Accessibility.Private or Accessibility.Protected or Accessibility.ProtectedAndInternal)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreImplementableMembers(
+        INamedTypeSymbol interfaceSymbol,
+        SymbolSet symbols,
+        Compilation compilation,
+        HashSet<string> signatures)
+    {
+        // The last condition: RpcClientGenerator implements only one member per signature key.
+        foreach (ISymbol member in interfaceSymbol.GetMembers())
+        {
+            if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false } method
+                || method.ReturnsByRef
+                || method.ReturnsByRefReadonly
+                || !HasSupportedReturnType(method, symbols)
+                || !HasSupportedParameters(method, symbols)
+                || !IsImplementedByGeneratedCall(method, symbols, compilation)
+                || !signatures.Add(GetGeneratorSignatureKey(method)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // What the body emitted by RpcClientGenerator needs beyond the NALIX100 and NALIX101 checks.
+    private static bool IsImplementedByGeneratedCall(IMethodSymbol method, SymbolSet symbols, Compilation compilation)
+    {
+        // Task and ValueTask have no response type: the client only sends, and drops a predicate.
+        ITypeSymbol? responseType = method.ReturnType is INamedTypeSymbol { TypeArguments.Length: 1 } namedReturn
+            ? namedReturn.TypeArguments[0]
+            : null;
+
+        // Task<T> and ValueTask<T> call RequestAsync<T>, which constrains T. RpcCall<T> and RpcStream<T> constrain it
+        // themselves.
+        if (responseType is not null && !IsRequestResponseType(responseType, symbols, compilation))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < method.Parameters.Length; i++)
+        {
+            IParameterSymbol parameter = method.Parameters[i];
+            if (parameter.RefKind == RefKind.Out)
+            {
+                return false;
+            }
+
+            // The client passes a predicate on as Func<TResponse, bool>.
+            if (i > 0
+                && responseType is not null
+                && parameter.Type is INamedTypeSymbol { TypeArguments.Length: 2 } predicate
+                && !compilation.ClassifyCommonConversion(
+                    predicate,
+                    predicate.OriginalDefinition.Construct(responseType, predicate.TypeArguments[1])).IsImplicit)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsRequestResponseType(ITypeSymbol type, SymbolSet symbols, Compilation compilation)
+    {
+        return type.TypeKind is TypeKind.Class or TypeKind.TypeParameter
+               && type.IsReferenceType
+               && symbols.PacketInterface is not null
+               && symbols.PacketStaticOpcodeInterface is not null
+               && compilation.ClassifyCommonConversion(type, symbols.PacketInterface).IsImplicit
+               && compilation.ClassifyCommonConversion(type, symbols.PacketStaticOpcodeInterface).IsImplicit;
+    }
+
+    // The key of RpcClientGenerator.GetRpcServiceModel: name and parameter types, so return type, ref kind and generic
+    // arity do not tell two members apart.
+    private static string GetGeneratorSignatureKey(IMethodSymbol method)
+    {
+        StringBuilder key = new StringBuilder(method.Name).Append('(');
+        foreach (IParameterSymbol parameter in method.Parameters)
+        {
+            _ = key.Append(parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).Append(',');
+        }
+
+        return key.ToString();
+    }
 
     private static void AnalyzeRpcMethod(SymbolAnalysisContext context, IMethodSymbol method, SymbolSet symbols)
     {
