@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
@@ -15,6 +16,7 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Benchmarks.Shared;
+using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Compilation;
 using Nalix.Runtime.Routing;
@@ -28,7 +30,8 @@ namespace Nalix.Runtime.Benchmarks.Dispatching;
 /// </summary>
 [Config(typeof(NalixBenchmarkConfig))]
 [MemoryDiagnoser]
-public sealed class DispatchBenchmarks : IDisposable
+[SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "Disposed in GlobalCleanup.")]
+public class DispatchBenchmarks
 {
     private const int Operations = 1 << 18;
     private const ushort OpCode = 1;
@@ -50,6 +53,15 @@ public sealed class DispatchBenchmarks : IDisposable
     [GlobalSetup]
     public void Setup()
     {
+        try
+        {
+            ObjectPoolManager.Configure(new ObjectPoolManager());
+        }
+        catch (InvalidOperationException)
+        {
+            // Already configured.
+        }
+
         _options = new PacketDispatchOptions<IPacket>();
         ((IPacketHandlerBuilder<IPacket>)_options).RegisterHandler(
             OpCode,
@@ -86,13 +98,8 @@ public sealed class DispatchBenchmarks : IDisposable
             worker.Join();
         }
 
-        this.Dispose();
-    }
-
-    public void Dispose()
-    {
-        _start?.Dispose();
-        _finish?.Dispose();
+        _start.Dispose();
+        _finish.Dispose();
     }
 
     [Benchmark(OperationsPerInvoke = Operations)]
