@@ -13,6 +13,7 @@ using Xunit;
 
 namespace Nalix.Framework.Tests.Identifiers;
 
+[Collection(TestCollections.SnowflakeState)]
 public sealed class SnowflakeTests
 {
     [Fact]

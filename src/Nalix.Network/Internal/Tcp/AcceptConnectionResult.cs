@@ -39,9 +39,15 @@ internal enum AcceptConnectionResult
     SocketAborted,
 
     /// <summary>
-    /// The connection accept operation failed for an unspecified reason.
+    /// One connection could not be set up, or the accept call reported an error about the one connection it was
+    /// about to hand over. It says nothing about the listener.
     /// </summary>
     Failed,
+
+    /// <summary>
+    /// The listener could not accept: the accept call itself failed.
+    /// </summary>
+    AcceptFailed,
 
     /// <summary>
     /// The connection is pending asynchronous initialization (e.g. WebSocket handshake).
