@@ -26,7 +26,7 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     public readonly Lock Lock = new();
 
     // Per-connection local pool for packet arguments to avoid global pool contention.
-    // Size 8 matches the default MaxPerConnectionPendingPackets.
+    // Two slots each; what does not fit comes from the shared pool.
     public LocalPool<ConnectionEventArgs> ArgsPool;
     public LocalPool<PooledConnectEventContext> ContextPool;
 

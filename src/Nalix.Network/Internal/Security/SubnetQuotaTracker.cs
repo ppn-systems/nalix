@@ -37,8 +37,8 @@ internal sealed class SubnetQuotaTracker
         _config = config;
         _windowTicks = config.ConnectionRateWindow.Ticks;
         _maxTrackedEndpoints = config.MaxTrackedEndpoints;
-        _samplerV4 = new(_mapV4, CAN_EVICT, static entry => Interlocked.Read(ref entry.LastSeenAtTicks));
-        _samplerV6 = new(_mapV6, CAN_EVICT, static entry => Interlocked.Read(ref entry.LastSeenAtTicks));
+        _samplerV4 = new(_mapV4, CAN_EVICT, static entry => Volatile.Read(ref entry.LastSeenAtTicks));
+        _samplerV6 = new(_mapV6, CAN_EVICT, static entry => Volatile.Read(ref entry.LastSeenAtTicks));
     }
 
     /// <summary>Gets the number of IPv4 /24 subnets tracked.</summary>
@@ -48,7 +48,7 @@ internal sealed class SubnetQuotaTracker
     public int TrackedV6 => _mapV6.Count;
 
     /// <summary>Gets how many idle subnets were evicted to make room for new ones.</summary>
-    public long EvictedEntries => Interlocked.Read(ref _evictedEntries);
+    public long EvictedEntries => Volatile.Read(ref _evictedEntries);
 
     /// <summary>
     /// Attempts to take a slot in the subnet of <paramref name="endpoint"/>. Allocates nothing for a subnet that is

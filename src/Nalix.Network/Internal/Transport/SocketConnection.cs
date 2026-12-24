@@ -245,10 +245,10 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     #region Properties
 
     /// <inheritdoc/>
-    public long BytesSent => Interlocked.Read(ref _bytesSent);
+    public long BytesSent => Volatile.Read(ref _bytesSent);
 
     /// <inheritdoc/>
-    public long BytesReceived => Interlocked.Read(ref _bytesReceived);
+    public long BytesReceived => Volatile.Read(ref _bytesReceived);
 
     /// <summary>
     /// Gets or sets the timestamp (in milliseconds) of the last received ping.
