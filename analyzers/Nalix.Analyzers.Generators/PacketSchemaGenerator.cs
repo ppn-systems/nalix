@@ -333,8 +333,7 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
                 }
                 else
                 {
-                    string sizeExpr = BUILD_SIZE_EXPRESSION(memberType, $"this.{memberName}");
-                    _ = sb.AppendLine($"            size += {sizeExpr};");
+                    EMIT_SIZE(sb, memberType, $"this.{memberName}", "            ");
                     staticSize += GET_MIN_SIZE(memberType);
                 }
             }

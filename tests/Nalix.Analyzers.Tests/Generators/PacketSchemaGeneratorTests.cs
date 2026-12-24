@@ -583,8 +583,62 @@ public sealed class PacketSchemaGeneratorTests
         GeneratorDriverHarness.AssertNoCompileErrors(result);
 
         (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("RecursivePacket"));
-        Assert.Contains("foreach (var item in this.Root.Children) _s += (item is null ? 0 : global::Nalix.Codec.Serialization.LiteSerializer.Serialize(item).Length)", text, System.StringComparison.Ordinal);
+        Assert.Contains("var _c0 = this.Root.Children;", text, System.StringComparison.Ordinal);
+        Assert.Contains("for (int _i0 = 0; _i0 < _c0.Count; _i0++)", text, System.StringComparison.Ordinal);
+        Assert.Contains("var _e0 = _c0[_i0];", text, System.StringComparison.Ordinal);
+        Assert.Contains("size += (_e0 is null ? 0 : global::Nalix.Codec.Serialization.LiteSerializer.Serialize(_e0).Length);", text, System.StringComparison.Ordinal);
         Assert.Contains("global::Nalix.Codec.Serialization.LiteSerializer.Serialize(this.Head.Next).Length", text, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Generate_PacketWithCollectionMembers_EmitsWarningFreeLoopsWithoutDelegates()
+    {
+        const string source = """
+            #nullable enable
+            using System.Collections.Generic;
+            using System.Collections.Immutable;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            public sealed class Item
+            {
+                public string? Name { get; set; }
+                public List<string?>? Tags { get; set; }
+            }
+
+            [Packet]
+            public sealed partial class LoopPacket : PacketBase<LoopPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6013;
+
+                [SerializeOrder(0)] public string?[]? Array { get; set; }
+                [SerializeOrder(1)] public string[,]? Grid { get; set; }
+                [SerializeOrder(2)] public List<Item?>? Items { get; set; }
+                [SerializeOrder(3)] public IReadOnlyList<string>? ReadOnly { get; set; }
+                [SerializeOrder(4)] public ImmutableArray<int?> Immutable { get; set; }
+                [SerializeOrder(5)] public Dictionary<string, List<Item>>? Map { get; set; }
+                [SerializeOrder(6)] public HashSet<(string?, int)>? Set { get; set; }
+
+                // The generated reset does not compile for a multidimensional array.
+                public override void ResetForPool() => base.ResetForPool();
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        Assert.Empty(result.GeneratorDiagnostics);
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        Assert.Empty(result.OutputCompilation.GetDiagnostics().Where(static d =>
+            d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Warning &&
+            d.Location.SourceTree?.FilePath.EndsWith(".g.cs", System.StringComparison.Ordinal) == true));
+
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("LoopPacket"));
+        Assert.DoesNotContain("Func<", text, System.StringComparison.Ordinal);
+        Assert.Contains("foreach (var _e0 in _c0)", text, System.StringComparison.Ordinal);
+        Assert.Contains("for (int _i0 = 0; _i0 < _c0.Count; _i0++)", text, System.StringComparison.Ordinal);
     }
 
     [Fact]
