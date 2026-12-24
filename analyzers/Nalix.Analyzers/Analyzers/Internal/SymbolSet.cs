@@ -31,6 +31,9 @@ internal sealed class SymbolSet
         INamedTypeSymbol? packetDeserializerType,
         INamedTypeSymbol? packetMiddlewareType,
         INamedTypeSymbol? networkApplicationBuilderType,
+        INamedTypeSymbol? networkApplicationType,
+        INamedTypeSymbol? protocolBindingBuilderType,
+        INamedTypeSymbol? webSocketBindingBuilderType,
         INamedTypeSymbol? middlewareOrderAttribute,
         INamedTypeSymbol? middlewareStageAttribute,
         INamedTypeSymbol? middlewareStageType,
@@ -83,6 +86,9 @@ internal sealed class SymbolSet
         this.PacketDeserializerType = packetDeserializerType;
         this.PacketMiddlewareType = packetMiddlewareType;
         this.NetworkApplicationBuilderType = networkApplicationBuilderType;
+        this.NetworkApplicationType = networkApplicationType;
+        this.ProtocolBindingBuilderType = protocolBindingBuilderType;
+        this.WebSocketBindingBuilderType = webSocketBindingBuilderType;
         this.MiddlewareOrderAttribute = middlewareOrderAttribute;
         this.MiddlewareStageAttribute = middlewareStageAttribute;
         this.MiddlewareStageType = middlewareStageType;
@@ -136,6 +142,9 @@ internal sealed class SymbolSet
     public INamedTypeSymbol? PacketDeserializerType { get; }
     public INamedTypeSymbol? PacketMiddlewareType { get; }
     public INamedTypeSymbol? NetworkApplicationBuilderType { get; }
+    public INamedTypeSymbol? NetworkApplicationType { get; }
+    public INamedTypeSymbol? ProtocolBindingBuilderType { get; }
+    public INamedTypeSymbol? WebSocketBindingBuilderType { get; }
     public INamedTypeSymbol? MiddlewareOrderAttribute { get; }
     public INamedTypeSymbol? MiddlewareStageAttribute { get; }
     public INamedTypeSymbol? MiddlewareStageType { get; }
@@ -195,6 +204,9 @@ internal sealed class SymbolSet
         INamedTypeSymbol? packetDeserializerType = compilation.GetTypeByMetadataName("Nalix.Abstractions.Networking.Packets.IPacketDeserializer`1");
         INamedTypeSymbol? packetMiddlewareType = compilation.GetTypeByMetadataName("Nalix.Abstractions.Middleware.IPacketMiddleware`1");
         INamedTypeSymbol? networkApplicationBuilderType = compilation.GetTypeByMetadataName("Nalix.Hosting.NetworkApplicationBuilder");
+        INamedTypeSymbol? networkApplicationType = compilation.GetTypeByMetadataName("Nalix.Hosting.NetworkApplication");
+        INamedTypeSymbol? protocolBindingBuilderType = compilation.GetTypeByMetadataName("Nalix.Hosting.IProtocolBindingBuilder");
+        INamedTypeSymbol? webSocketBindingBuilderType = compilation.GetTypeByMetadataName("Nalix.Hosting.IWebSocketBindingBuilder");
         INamedTypeSymbol? middlewareOrderAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Middleware.MiddlewareOrderAttribute");
         INamedTypeSymbol? middlewareStageAttribute = compilation.GetTypeByMetadataName("Nalix.Abstractions.Middleware.MiddlewareStageAttribute");
         INamedTypeSymbol? middlewareStageType = compilation.GetTypeByMetadataName("Nalix.Abstractions.Middleware.MiddlewareStage");
@@ -282,6 +294,9 @@ internal sealed class SymbolSet
                 packetDeserializerType,
                 packetMiddlewareType,
                 networkApplicationBuilderType,
+                networkApplicationType,
+                protocolBindingBuilderType,
+                webSocketBindingBuilderType,
                 middlewareOrderAttribute,
                 middlewareStageAttribute,
                 middlewareStageType,
