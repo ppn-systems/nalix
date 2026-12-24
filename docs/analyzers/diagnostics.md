@@ -537,6 +537,14 @@ Title: `Pooled object used after it was returned to the pool` · Severity: `Warn
 
 Reported when an `IPoolable` object is used, or returned again, after `pool.Return(x)` or `x.Return()` ran on at least one path to that point. Lease types are covered by the lease rules instead. Do not touch the object after returning it.
 
+### NALIX122
+
+Title: `Subscription callback blocks on a request` · Severity: `Warning` · Category: `SDK`
+
+Reported when the message handler of `On`, `OnExact`, `OnOnce` or `SubscribeTemp` blocks with `.Result`, `.Wait(...)` or `.GetAwaiter().GetResult()` on `RequestAsync`, `TryRequestAsync`, `RequestWithStreamAsync`, `CollectStreamAsync`, `StreamIntoAsync`, `PingAsync`, `SyncTimeAsync`, `HandshakeAsync`, `RekeyAsync`, `UpdateCipherAsync`, `ResumeSessionAsync`, `ConnectWithResumeAsync`, `ConnectWithResumeDetailedAsync`, `AwaitPacketAsync`, `AwaitControlAsync` or a method of an `[RpcService]` interface, directly or through a local that is assigned only once. The handler runs on the receive loop, which is the only reader of the response, so the response cannot be read while the callback blocks. With a custom `Dispatcher` the callback blocks that dispatcher instead. Use the asynchronous handler overload (`On<T>(async p => ...)`) and await.
+
+Only the body of the handler itself is read (a lambda, anonymous method, local function or non-overridable method of the same project). Calls it makes, nested lambdas such as `Task.Run(() => ...)`, the predicate and the disconnect callback are not checked, and neither are raw `OnMessageReceived` handlers.
+
 ## Removed diagnostics
 
 These IDs were removed and must not be used again.

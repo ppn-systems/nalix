@@ -102,6 +102,7 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
             DiagnosticDescriptors.RetryOnNonIdempotentPacket,
             DiagnosticDescriptors.DiscardedSubscription,
             DiagnosticDescriptors.NonConstantTimeSecretComparison,
+            DiagnosticDescriptors.BlockingRequestInSubscription,
             DiagnosticDescriptors.ConfigurationValidationAttributeInvalid
         ];
 
@@ -330,6 +331,10 @@ public sealed class NalixUsageAnalyzer : DiagnosticAnalyzer
             case "OnExact":
             case "SubscribeTemp":
                 SubscriptionRules.AnalyzeDiscardedSubscription(context, invocation, policy);
+                SubscriptionRules.AnalyzeBlockingCallback(context, invocation, symbols, policy);
+                break;
+            case "OnOnce":
+                SubscriptionRules.AnalyzeBlockingCallback(context, invocation, symbols, policy);
                 break;
             case "RequestAsync":
             case "TryRequestAsync":
