@@ -160,6 +160,8 @@ public sealed class WebSocketSweepSlotLeakTests : IAsyncLifetime
         webSocket.Host = "127.0.0.1";
         webSocket.HandshakeTimeoutMs = 500;
 
+        // A guard left registered by an earlier test would be reused and keep that test's quota.
+        TestInstances.Clear();
         ConnectionHub hub = new();
         NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();
         builder.UseSecureConnections(_certificatePath);
