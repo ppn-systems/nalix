@@ -61,29 +61,40 @@ internal static class LoopbackBenchmarks
         {
             foreach (int senders in new[] { 1, 4, 64 })
             {
-                string name = string.Create(CultureInfo.InvariantCulture, $"send size={size} senders={senders}");
-                if (Measure.Skips(name))
-                {
-                    continue;
-                }
-
-                using TcpSession session = await server.ConnectAsync().ConfigureAwait(false);
-                _ = await SendAsync(session, size, senders, 500, null).ConfigureAwait(false);
-
-                TimeSpan processor = Counters.ProcessorTime;
-                (long count, double seconds, long bytes) = await SendAsync(session, size, senders, MeasureMs, null).ConfigureAwait(false);
-                processor = Counters.ProcessorTime - processor;
-
-                Probe probe = new(Counters.SendLock(session));
-                (long probed, _, _) = await SendAsync(session, size, senders, 500, probe).ConfigureAwait(false);
-
-                Measure.Print(name, senders, seconds * 1e9 / count, (double)bytes / count,
-                    Counters.Format(processor.TotalMicroseconds / count, (double)probe.Held / probed));
+                await MeasureSendsAsync(server, size, senders, sync: false).ConfigureAwait(false);
             }
+        }
+
+        // The synchronous Send(), which blocks its thread.
+        foreach (int senders in new[] { 1, 4 })
+        {
+            await MeasureSendsAsync(server, 64, senders, sync: true).ConfigureAwait(false);
         }
     }
 
-    private static async Task<(long Count, double Seconds, long Bytes)> SendAsync(TcpSession session, int size, int senders, int milliseconds, Probe? probe)
+    private static async Task MeasureSendsAsync(Server server, int size, int senders, bool sync)
+    {
+        string name = string.Create(CultureInfo.InvariantCulture, $"{(sync ? "Send" : "send")} size={size} senders={senders}");
+        if (Measure.Skips(name))
+        {
+            return;
+        }
+
+        using TcpSession session = await server.ConnectAsync().ConfigureAwait(false);
+        _ = await SendAsync(session, size, senders, sync, 500, null).ConfigureAwait(false);
+
+        TimeSpan processor = Counters.ProcessorTime;
+        (long count, double seconds, long bytes) = await SendAsync(session, size, senders, sync, MeasureMs, null).ConfigureAwait(false);
+        processor = Counters.ProcessorTime - processor;
+
+        Probe probe = new(Counters.SendLock(session));
+        (long probed, _, _) = await SendAsync(session, size, senders, sync, 500, probe).ConfigureAwait(false);
+
+        Measure.Print(name, senders, seconds * 1e9 / count, (double)bytes / count,
+            Counters.Format(processor.TotalMicroseconds / count, (double)probe.Held / probed));
+    }
+
+    private static async Task<(long Count, double Seconds, long Bytes)> SendAsync(TcpSession session, int size, int senders, bool sync, int milliseconds, Probe? probe)
     {
         // Bytes that do not compress, behind an empty header: the session compresses by default.
         byte[] payload = new byte[size];
@@ -101,7 +112,16 @@ internal static class LoopbackBenchmarks
             do
             {
                 probe?.Look();
-                await session.SendAsync(payload, encrypt: false).ConfigureAwait(false);
+                if (sync)
+                {
+#pragma warning disable CA1849 // The row measures the synchronous Send().
+                    session.Send(payload, encrypt: false);
+#pragma warning restore CA1849
+                }
+                else
+                {
+                    await session.SendAsync(payload, encrypt: false).ConfigureAwait(false);
+                }
                 count++;
             }
             while (Stopwatch.GetTimestamp() < end);
