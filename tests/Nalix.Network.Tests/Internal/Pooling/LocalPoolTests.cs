@@ -27,12 +27,19 @@ public sealed class LocalPoolTests
 
         public int Resets;
 
+        /// <summary>Run by the next reset, once.</summary>
+        public Action? DuringReset;
+
         public void OnRent()
         {
         }
 
         public void ResetForPool()
         {
+            Action? during = this.DuringReset;
+            this.DuringReset = null;
+            during?.Invoke();
+
             _ = Interlocked.Increment(ref this.Resets);
             if (Interlocked.Exchange(ref this.Held, 0) == 1)
             {
@@ -41,9 +48,42 @@ public sealed class LocalPoolTests
         }
     }
 
+    private sealed class FailingItem : IPoolRentable
+    {
+        public static int FailOn;
+        public static int Created;
+
+        public FailingItem()
+        {
+            if (++Created == FailOn)
+            {
+                throw new InvalidOperationException();
+            }
+        }
+
+        public void OnRent()
+        {
+        }
+
+        public void ResetForPool()
+        {
+        }
+    }
+
     private sealed class Holder(ObjectPoolManager manager)
     {
         public LocalPool<Item> Pool = new(manager);
+    }
+
+    // Fills the pool and marks both of its items.
+    private static void Tag(Holder holder, int tag)
+    {
+        Item one = holder.Pool.Acquire()!;
+        Item two = holder.Pool.Acquire()!;
+        one.Owner = tag;
+        two.Owner = tag;
+        holder.Pool.Return(one);
+        holder.Pool.Return(two);
     }
 
     [Fact]
@@ -63,8 +103,7 @@ public sealed class LocalPoolTests
             Holder second = new(manager);
 
             // Warm up so the slot array exists and both slots are idle.
-            Item warm = first.Pool.Acquire(tag, static (item, owner) => item.Owner = owner)!;
-            first.Pool.Return(warm);
+            Tag(first, tag);
 
             using ManualResetEventSlim go = new(false);
             int destroyed = 0;
@@ -77,7 +116,7 @@ public sealed class LocalPoolTests
                     go.Wait();
                     while (Volatile.Read(ref destroyed) == 0)
                     {
-                        Item? item = first.Pool.Acquire(tag, static (i, owner) => i.Owner = owner);
+                        Item? item = first.Pool.Acquire();
                         if (item is null)
                         {
                             continue;
@@ -100,11 +139,7 @@ public sealed class LocalPoolTests
                 first.Pool.Destroy();
 
                 // Another connection's pool re-rents the slot array that Destroy just gave back.
-                Item? other = second.Pool.Acquire(-tag, static (item, owner) => item.Owner = owner);
-                if (other is not null)
-                {
-                    second.Pool.Return(other);
-                }
+                Tag(second, -tag);
 
                 Volatile.Write(ref destroyed, 1);
             }, TaskCreationOptions.LongRunning);
@@ -122,7 +157,7 @@ public sealed class LocalPoolTests
     {
         using ObjectPoolManager manager = new();
         Holder holder = new(manager);
-        Item item = holder.Pool.Acquire(0, static (_, _) => { })!;
+        Item item = holder.Pool.Acquire()!;
         holder.Pool.Destroy();
         int before = item.Resets;
 
@@ -133,17 +168,48 @@ public sealed class LocalPoolTests
     }
 
     [Fact]
-    public async Task Acquire_WhenInitializeThrows_GivesBackWhatItTookAndFillsLater()
+    public async Task Acquire_WhenConstructorThrows_GivesBackWhatItTookAndFillsLater()
+    {
+        using ObjectPoolManager manager = new();
+        LocalPool<FailingItem> pool = new(manager);
+
+        // The first rent of a type preallocates a batch. Do that now, then empty it, so that filling constructs.
+        manager.Return(manager.Get<FailingItem>());
+        _ = manager.ClearPool<FailingItem>();
+        FailingItem.Created = 0;
+        FailingItem.FailOn = 2;
+        long gets = manager.TotalGetOperations;
+        long returns = manager.TotalReturnOperations;
+
+        Action act = () => pool.Acquire();
+
+        _ = act.Should().Throw<Exception>();
+        _ = (manager.TotalGetOperations - gets).Should().Be(1);
+        _ = (manager.TotalReturnOperations - returns).Should().Be(1);
+        Task<FailingItem?> later = Task.Run(() => pool.Acquire());
+        _ = (await later.WaitAsync(TimeSpan.FromSeconds(10))).Should().NotBeNull();
+    }
+
+    [Fact]
+    public void Return_WhenPoolIsUsedAgainMeanwhile_GivesTheItemToTheSharedPool()
     {
         using ObjectPoolManager manager = new();
         Holder holder = new(manager);
+        Item late = holder.Pool.Acquire()!;
+        Item? rented = null;
+        late.DuringReset = () =>
+        {
+            holder.Pool.Destroy();
+            holder.Pool.Reuse();
+            rented = holder.Pool.Acquire();
+        };
 
-        Action act = () => holder.Pool.Acquire(0, static (_, _) => throw new InvalidOperationException());
+        holder.Pool.Return(late);
+        Item? other = holder.Pool.Acquire();
 
-        _ = act.Should().Throw<InvalidOperationException>();
-        _ = manager.TotalReturnOperations.Should().Be(manager.TotalGetOperations);
-        Task<Item?> later = Task.Run(() => holder.Pool.Acquire(0, static (_, _) => { }));
-        _ = (await later.WaitAsync(TimeSpan.FromSeconds(10))).Should().NotBeNull();
+        _ = other.Should().NotBeNull().And.NotBeSameAs(rented);
+        _ = holder.Pool.Acquire().Should().BeNull("the slot rented in the new use is still taken");
+        _ = manager.TotalReturnOperations.Should().Be(2, "the idle item and the late one are in the shared pool");
     }
 
     [Fact]
@@ -172,7 +238,7 @@ public sealed class LocalPoolTests
                     for (int i = 0; i < 4; i++)
                     {
                         bool gone = Volatile.Read(ref destroyed) != 0;
-                        Item? item = holder.Pool.Acquire(0, static (_, _) => { });
+                        Item? item = holder.Pool.Acquire();
                         if (item is null)
                         {
                             continue;
@@ -207,7 +273,7 @@ public sealed class LocalPoolTests
 
         for (int round = 0; round < Rounds; round++)
         {
-            holder.Pool = new LocalPool<Item>(manager);
+            holder.Pool.Reuse();
             Volatile.Write(ref destroyed, 0);
 
             _ = start.SignalAndWait(TimeSpan.FromSeconds(30)).Should().BeTrue();
@@ -216,7 +282,7 @@ public sealed class LocalPoolTests
             Volatile.Write(ref destroyed, 1);
             _ = end.SignalAndWait(TimeSpan.FromSeconds(30)).Should().BeTrue();
 
-            _ = holder.Pool.Acquire(0, static (_, _) => { }).Should().BeNull();
+            _ = holder.Pool.Acquire().Should().BeNull();
         }
 
         foreach (Thread worker in workers)
