@@ -91,9 +91,10 @@ public static class IdentityApplicationBuilderExtensions
             IdentityAuthenticator authenticator = lazyAuthenticator.Value;
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "Identity: emails={0}, domains={1}, google={2}, microsoft={3}, github={4}, apple={5}, customOidc={6}",
+                "Identity: emails={0}, domains={1}, fallback={2}, google={3}, microsoft={4}, github={5}, apple={6}, customOidc={7}",
                 authenticator.Policy.EmailRuleCount,
                 authenticator.Policy.DomainRuleCount,
+                authenticator.Policy.FallbackLevel,
                 authenticator.GoogleVerifier is not null,
                 authenticator.MicrosoftVerifier is not null,
                 authenticator.GitHubAuthenticator is not null,
@@ -117,6 +118,7 @@ public static class IdentityApplicationBuilderExtensions
             writer.WriteBoolean("initialized", true);
             writer.WriteNumber("emailRules", authenticator.Policy.EmailRuleCount);
             writer.WriteNumber("domainRules", authenticator.Policy.DomainRuleCount);
+            writer.WriteString("fallbackLevel", authenticator.Policy.FallbackLevel.ToString());
             writer.WriteBoolean("googleEnabled", authenticator.GoogleVerifier is not null);
             writer.WriteBoolean("microsoftEnabled", authenticator.MicrosoftVerifier is not null);
             writer.WriteBoolean("githubEnabled", authenticator.GitHubAuthenticator is not null);

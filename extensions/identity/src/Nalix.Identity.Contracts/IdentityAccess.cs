@@ -58,7 +58,7 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
     public ProtocolReason Reason { get; set; }
 
     /// <summary>
-    /// Gets or sets the requested or granted permission level.
+    /// Gets or sets the granted permission level decided by the server.
     /// </summary>
     [SerializeOrder(3)]
     public PermissionLevel AccessLevel { get; set; }
@@ -96,9 +96,8 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
     /// Initializes the packet for an OIDC <c>id_token</c> authentication request.
     /// </summary>
     /// <param name="provider">The OIDC provider (<see cref="IdentityProvider.GOOGLE"/>, <see cref="IdentityProvider.MICROSOFT"/>, <see cref="IdentityProvider.APPLE"/>, or <see cref="IdentityProvider.CUSTOM_OIDC"/>).</param>
-    /// <param name="requestedLevel">The permission level requested by the client.</param>
     /// <param name="idToken">The raw OIDC <c>id_token</c> JWT.</param>
-    public void InitializeTokenRequest(IdentityProvider provider, PermissionLevel requestedLevel, string idToken)
+    public void InitializeTokenRequest(IdentityProvider provider, string idToken)
     {
         ArgumentNullException.ThrowIfNull(idToken);
 
@@ -107,7 +106,7 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
         this.Stage = IdentityAccessStage.TOKEN_REQUEST;
         this.Provider = provider;
         this.Reason = ProtocolReason.NONE;
-        this.AccessLevel = requestedLevel;
+        this.AccessLevel = PermissionLevel.NONE;
         this.IntervalSeconds = 0;
         this.ExpiresInSeconds = 0;
         this.TokenOrCode = idToken;
@@ -118,15 +117,14 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
     /// Initializes the packet to start a server-driven Device Flow session.
     /// </summary>
     /// <param name="provider">The Device Flow provider (<see cref="IdentityProvider.GITHUB"/>).</param>
-    /// <param name="requestedLevel">The permission level requested by the client.</param>
-    public void InitializeDeviceStart(IdentityProvider provider, PermissionLevel requestedLevel)
+    public void InitializeDeviceStart(IdentityProvider provider)
     {
         this.Priority = PacketPriority.URGENT;
         this.Flags = PacketFlags.SYSTEM;
         this.Stage = IdentityAccessStage.DEVICE_START;
         this.Provider = provider;
         this.Reason = ProtocolReason.NONE;
-        this.AccessLevel = requestedLevel;
+        this.AccessLevel = PermissionLevel.NONE;
         this.IntervalSeconds = 0;
         this.ExpiresInSeconds = 0;
         this.TokenOrCode = string.Empty;
@@ -260,7 +258,7 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
                     or IdentityProvider.MICROSOFT
                     or IdentityProvider.APPLE
                     or IdentityProvider.CUSTOM_OIDC &&
-                this.AccessLevel > PermissionLevel.NONE &&
+                this.AccessLevel == PermissionLevel.NONE &&
                 this.Reason == ProtocolReason.NONE &&
                 !string.IsNullOrEmpty(this.TokenOrCode) &&
                 this.TokenOrCode.Length <= MaxTokenLength &&
@@ -268,13 +266,14 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
 
             IdentityAccessStage.DEVICE_START =>
                 this.Provider == IdentityProvider.GITHUB &&
-                this.AccessLevel > PermissionLevel.NONE &&
+                this.AccessLevel == PermissionLevel.NONE &&
                 this.Reason == ProtocolReason.NONE &&
                 string.IsNullOrEmpty(this.TokenOrCode) &&
                 string.IsNullOrEmpty(this.UriOrEmail),
 
             IdentityAccessStage.DEVICE_CHALLENGE =>
                 this.Provider == IdentityProvider.GITHUB &&
+                this.AccessLevel == PermissionLevel.NONE &&
                 this.Reason == ProtocolReason.NONE &&
                 !string.IsNullOrEmpty(this.TokenOrCode) &&
                 this.TokenOrCode.Length <= MaxCodeLength &&
@@ -285,12 +284,14 @@ public sealed partial class IdentityAccess : PacketBase<IdentityAccess>, IPacket
 
             IdentityAccessStage.DEVICE_POLL =>
                 this.Provider == IdentityProvider.GITHUB &&
+                this.AccessLevel == PermissionLevel.NONE &&
                 this.Reason == ProtocolReason.NONE &&
                 string.IsNullOrEmpty(this.TokenOrCode) &&
                 string.IsNullOrEmpty(this.UriOrEmail),
 
             IdentityAccessStage.DEVICE_PENDING =>
                 this.Provider == IdentityProvider.GITHUB &&
+                this.AccessLevel == PermissionLevel.NONE &&
                 this.Reason == ProtocolReason.NONE &&
                 this.IntervalSeconds > 0,
 

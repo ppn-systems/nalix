@@ -54,7 +54,7 @@ public sealed class IdentityAccessHandlersTests
 
         IConnection connection = CreateConnection();
         using IdentityAccess request = PacketBase<IdentityAccess>.Create();
-        request.InitializeTokenRequest(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER, jwt);
+        request.InitializeTokenRequest(IdentityProvider.GOOGLE, jwt);
 
         using IdentityAccess response = await handler.HandleAsync(CreateContext(request, connection));
 
@@ -124,7 +124,7 @@ public sealed class IdentityAccessHandlersTests
         IConnection connection = CreateConnection();
 
         using IdentityAccess startReq = PacketBase<IdentityAccess>.Create();
-        startReq.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        startReq.InitializeDeviceStart(IdentityProvider.GITHUB);
         using IdentityAccess challenge = await handler.HandleAsync(CreateContext(startReq, connection));
 
         Assert.Equal(IdentityAccessStage.DEVICE_CHALLENGE, challenge.Stage);
@@ -204,16 +204,72 @@ public sealed class IdentityAccessHandlersTests
         for (int i = 0; i < 5; i++)
         {
             using IdentityAccess badReq = PacketBase<IdentityAccess>.Create();
-            badReq.InitializeTokenRequest(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER, jwt);
+            badReq.InitializeTokenRequest(IdentityProvider.GOOGLE, jwt);
             using IdentityAccess badResp = await handler.HandleAsync(CreateContext(badReq, connection));
             Assert.Equal(ProtocolReason.FORBIDDEN, badResp.Reason);
         }
 
         using IdentityAccess blockedReq = PacketBase<IdentityAccess>.Create();
-        blockedReq.InitializeTokenRequest(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER, jwt);
+        blockedReq.InitializeTokenRequest(IdentityProvider.GOOGLE, jwt);
         using IdentityAccess blockedResp = await handler.HandleAsync(CreateContext(blockedReq, connection));
         Assert.Equal(ProtocolReason.RATE_LIMITED, blockedResp.Reason);
-        Assert.Equal(PermissionLevel.NONE, connection.Level);
+        Assert.Equal(PermissionLevel.ESTABLISHED, connection.Level);
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenFallbackLevelConfigured_GrantsFallbackToUnlistedAndExplicitToBound()
+    {
+        using JwtTestSigner signer = JwtTestSigner.CreateRsa("google-1");
+        using FakeHttpMessageHandler http = new((_, _) => FakeHttpMessageHandler.Json(HttpStatusCode.OK, signer.BuildJwksJson()));
+        using HttpClient httpClient = new(http);
+        ManualTimeProvider time = new(s_now);
+
+        IdentityOptions options = new()
+        {
+            GoogleClientId = "n12d-google",
+            FallbackLevel = PermissionLevel.USER,
+            HttpClient = httpClient,
+            TimeProvider = time
+        };
+        _ = options.AllowEmail("owner@gmail.com", PermissionLevel.OWNER);
+
+        using IdentityAuthenticator authenticator = new(options);
+        IdentityAccessHandlers handler = new(authenticator);
+        long nowUnix = s_now.ToUnixTimeSeconds();
+
+        IConnection strangerConn = CreateConnection();
+        string strangerJwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "n12d-google");
+            w.WriteString("email", "player@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+        using IdentityAccess strangerReq = PacketBase<IdentityAccess>.Create();
+        strangerReq.InitializeTokenRequest(IdentityProvider.GOOGLE, strangerJwt);
+        using IdentityAccess strangerResp = await handler.HandleAsync(CreateContext(strangerReq, strangerConn));
+
+        Assert.Equal(ProtocolReason.NONE, strangerResp.Reason);
+        Assert.Equal(PermissionLevel.USER, strangerConn.Level);
+
+        IConnection ownerConn = CreateConnection();
+        string ownerJwt = signer.SignJwt(w =>
+        {
+            w.WriteString("iss", "https://accounts.google.com");
+            w.WriteString("aud", "n12d-google");
+            w.WriteString("email", "owner@gmail.com");
+            w.WriteBoolean("email_verified", true);
+            w.WriteNumber("iat", nowUnix);
+            w.WriteNumber("exp", nowUnix + 300);
+        });
+        using IdentityAccess ownerReq = PacketBase<IdentityAccess>.Create();
+        ownerReq.InitializeTokenRequest(IdentityProvider.GOOGLE, ownerJwt);
+        using IdentityAccess ownerResp = await handler.HandleAsync(CreateContext(ownerReq, ownerConn));
+
+        Assert.Equal(ProtocolReason.NONE, ownerResp.Reason);
+        Assert.Equal(PermissionLevel.OWNER, ownerConn.Level);
     }
 
     [Fact]
@@ -227,7 +283,7 @@ public sealed class IdentityAccessHandlersTests
         IConnection connection = CreateConnection();
 
         using IdentityAccess request = PacketBase<IdentityAccess>.Create();
-        request.InitializeTokenRequest(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER, "a.b.c");
+        request.InitializeTokenRequest(IdentityProvider.GOOGLE, "a.b.c");
         using IdentityAccess response = await handler.HandleAsync(CreateContext(request, connection));
 
         Assert.Equal(ProtocolReason.OPERATION_UNSUPPORTED, response.Reason);
@@ -265,7 +321,7 @@ public sealed class IdentityAccessHandlersTests
         });
 
         using IdentityAccess authReq = PacketBase<IdentityAccess>.Create();
-        authReq.InitializeTokenRequest(IdentityProvider.MICROSOFT, PermissionLevel.OBSERVER, jwt);
+        authReq.InitializeTokenRequest(IdentityProvider.MICROSOFT, jwt);
         using IdentityAccess authResp = await handler.HandleAsync(CreateContext(authReq, connection));
         Assert.Equal(ProtocolReason.NONE, authResp.Reason);
         Assert.Equal(PermissionLevel.OBSERVER, connection.Level);
@@ -336,7 +392,7 @@ public sealed class IdentityAccessHandlersTests
             w.WriteNumber("exp", nowUnix + 300);
         });
         using IdentityAccess appleReq = PacketBase<IdentityAccess>.Create();
-        appleReq.InitializeTokenRequest(IdentityProvider.APPLE, PermissionLevel.OBSERVER, appleJwt);
+        appleReq.InitializeTokenRequest(IdentityProvider.APPLE, appleJwt);
         using IdentityAccess appleResp = await handler.HandleAsync(CreateContext(appleReq, appleConn));
 
         Assert.Equal(ProtocolReason.NONE, appleResp.Reason);
@@ -355,7 +411,7 @@ public sealed class IdentityAccessHandlersTests
             w.WriteNumber("exp", nowUnix + 300);
         });
         using IdentityAccess customReq = PacketBase<IdentityAccess>.Create();
-        customReq.InitializeTokenRequest(IdentityProvider.CUSTOM_OIDC, PermissionLevel.OBSERVER, customJwt);
+        customReq.InitializeTokenRequest(IdentityProvider.CUSTOM_OIDC, customJwt);
         using IdentityAccess customResp = await handler.HandleAsync(CreateContext(customReq, customConn));
 
         Assert.Equal(ProtocolReason.NONE, customResp.Reason);
@@ -408,7 +464,7 @@ public sealed class IdentityAccessHandlersTests
 
         // Start + access_denied -> UNAUTHORIZED.
         using IdentityAccess start1 = PacketBase<IdentityAccess>.Create();
-        start1.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        start1.InitializeDeviceStart(IdentityProvider.GITHUB);
         _ = await handler.HandleAsync(CreateContext(start1, connection));
         time.Advance(TimeSpan.FromSeconds(5));
         using IdentityAccess pollDenied = PacketBase<IdentityAccess>.Create();
@@ -418,7 +474,7 @@ public sealed class IdentityAccessHandlersTests
         // Start + expired_token from GitHub -> TOKEN_EXPIRED.
         tokenResponseJson = """{"error":"expired_token"}""";
         using IdentityAccess start2 = PacketBase<IdentityAccess>.Create();
-        start2.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        start2.InitializeDeviceStart(IdentityProvider.GITHUB);
         _ = await handler.HandleAsync(CreateContext(start2, connection));
         time.Advance(TimeSpan.FromSeconds(5));
         using IdentityAccess pollExpired = PacketBase<IdentityAccess>.Create();
@@ -427,7 +483,7 @@ public sealed class IdentityAccessHandlersTests
 
         // Start + local DeviceFlowTimeout expiry -> TOKEN_EXPIRED without calling GitHub.
         using IdentityAccess start3 = PacketBase<IdentityAccess>.Create();
-        start3.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        start3.InitializeDeviceStart(IdentityProvider.GITHUB);
         _ = await handler.HandleAsync(CreateContext(start3, connection));
         time.Advance(TimeSpan.FromSeconds(60));
         using IdentityAccess pollLocalTimeout = PacketBase<IdentityAccess>.Create();
@@ -438,18 +494,41 @@ public sealed class IdentityAccessHandlersTests
         for (int i = 3; i < 5; i++)
         {
             using IdentityAccess extraStart = PacketBase<IdentityAccess>.Create();
-            extraStart.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+            extraStart.InitializeDeviceStart(IdentityProvider.GITHUB);
             Assert.Equal(IdentityAccessStage.DEVICE_CHALLENGE, (await handler.HandleAsync(CreateContext(extraStart, connection))).Stage);
         }
 
         using IdentityAccess cappedStart = PacketBase<IdentityAccess>.Create();
-        cappedStart.InitializeDeviceStart(IdentityProvider.GITHUB, PermissionLevel.OBSERVER);
+        cappedStart.InitializeDeviceStart(IdentityProvider.GITHUB);
         Assert.Equal(ProtocolReason.RATE_LIMITED, (await handler.HandleAsync(CreateContext(cappedStart, connection))).Reason);
     }
 
-    private static IConnection CreateConnection()
+    [Fact]
+    public void HandleAsync_WhenInspected_DeclaresEstablishedPermissionAndEncryption()
+    {
+        System.Reflection.MethodInfo? method = typeof(IdentityAccessHandlers)
+            .GetMethod(nameof(IdentityAccessHandlers.HandleAsync));
+        Assert.NotNull(method);
+
+        PacketPermissionAttribute? permAttr = method
+            .GetCustomAttributes(typeof(PacketPermissionAttribute), inherit: false)
+            .OfType<PacketPermissionAttribute>()
+            .SingleOrDefault();
+        PacketEncryptionAttribute? encAttr = method
+            .GetCustomAttributes(typeof(PacketEncryptionAttribute), inherit: false)
+            .OfType<PacketEncryptionAttribute>()
+            .SingleOrDefault();
+
+        Assert.NotNull(permAttr);
+        Assert.Equal(PermissionLevel.ESTABLISHED, permAttr.Level);
+        Assert.NotNull(encAttr);
+        Assert.True(encAttr.IsEncrypted);
+    }
+
+    private static IConnection CreateConnection(PermissionLevel level = PermissionLevel.ESTABLISHED)
     {
         IConnection connection = Substitute.For<IConnection>();
+        connection.Level = level;
         connection.Attributes.Returns(new ObjectMap<AttributeKey, object>());
         return connection;
     }

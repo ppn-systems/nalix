@@ -13,7 +13,8 @@ using Nalix.Identity.Internal;
 namespace Nalix.Identity;
 
 /// <summary>
-/// Authenticates connections via Google/Microsoft OIDC <c>id_token</c> or GitHub Device Flow and grants configured permission levels.
+/// Authenticates connections via Google/Microsoft/Apple/Custom OIDC <c>id_token</c> or GitHub Device Flow
+/// and assigns the server-resolved <see cref="PermissionLevel"/>.
 /// </summary>
 [PacketHandler("Nalix.IdentityAccess")]
 public sealed class IdentityAccessHandlers
@@ -34,13 +35,13 @@ public sealed class IdentityAccessHandlers
     }
 
     /// <summary>
-    /// Processes an <see cref="IdentityAccess"/> request and upgrades the connection permission level when authorized.
+    /// Processes an <see cref="IdentityAccess"/> request and assigns the server-resolved permission level when authorized.
     /// </summary>
     /// <param name="context">The packet context containing the request packet and connection state.</param>
     /// <returns>The identity access response packet.</returns>
     [PacketEncryption(true)]
     [ReservedOpcodePermitted]
-    [PacketPermission(PermissionLevel.NONE)]
+    [PacketPermission(PermissionLevel.ESTABLISHED)]
     [PacketOpcode(ProtocolOpCode.IDENTITY_ACCESS)]
     public ValueTask<IdentityAccess> HandleAsync(IPacketContext<IdentityAccess> context)
     {
@@ -51,7 +52,6 @@ public sealed class IdentityAccessHandlers
         IConnection connection = context.Connection;
         IdentityAccessStage stage = request.Stage;
         IdentityProvider provider = request.Provider;
-        PermissionLevel requestedLevel = request.AccessLevel;
 
         bool isValid = request.Validate(out _);
         string tokenOrCode = request.TokenOrCode;
@@ -87,10 +87,10 @@ public sealed class IdentityAccessHandlers
             if (verifyTask.IsCompletedSuccessfully)
             {
                 return new ValueTask<IdentityAccess>(
-                    this.COMPLETE_TOKEN_REQUEST(connection, provider, requestedLevel, verifyTask.Result));
+                    this.COMPLETE_TOKEN_REQUEST(connection, provider, verifyTask.Result));
             }
 
-            return this.AWAIT_TOKEN_REQUEST_ASYNC(connection, provider, requestedLevel, verifyTask);
+            return this.AWAIT_TOKEN_REQUEST_ASYNC(connection, provider, verifyTask);
         }
 
         GitHubDeviceAuthenticator? github = _authenticator.GitHubAuthenticator;
@@ -101,7 +101,7 @@ public sealed class IdentityAccessHandlers
 
         if (stage == IdentityAccessStage.DEVICE_START)
         {
-            ValueTask<GitHubStartResult> startTask = github.StartAsync(connection, requestedLevel);
+            ValueTask<GitHubStartResult> startTask = github.StartAsync(connection);
             return startTask.IsCompletedSuccessfully
                 ? new ValueTask<IdentityAccess>(COMPLETE_DEVICE_START(provider, startTask.Result))
                 : this.AWAIT_DEVICE_START_ASYNC(provider, startTask);
@@ -116,17 +116,15 @@ public sealed class IdentityAccessHandlers
     private async ValueTask<IdentityAccess> AWAIT_TOKEN_REQUEST_ASYNC(
         IConnection connection,
         IdentityProvider provider,
-        PermissionLevel requestedLevel,
         ValueTask<OidcVerificationResult> verifyTask)
     {
         OidcVerificationResult verification = await verifyTask.ConfigureAwait(false);
-        return this.COMPLETE_TOKEN_REQUEST(connection, provider, requestedLevel, verification);
+        return this.COMPLETE_TOKEN_REQUEST(connection, provider, verification);
     }
 
     private IdentityAccess COMPLETE_TOKEN_REQUEST(
         IConnection connection,
         IdentityProvider provider,
-        PermissionLevel requestedLevel,
         OidcVerificationResult verification)
     {
         if (!verification.IsSuccess)
@@ -135,13 +133,13 @@ public sealed class IdentityAccessHandlers
             return RESPONSE(provider, verification.Reason);
         }
 
-        if (!_authenticator.Policy.IsAllowed(verification.VerifiedEmail!, requestedLevel, out string normalizedEmail))
+        if (!_authenticator.Policy.TryResolve(verification.VerifiedEmail!, out PermissionLevel grantedLevel, out string normalizedEmail))
         {
             _ = INCREMENT_FAILURE_COUNT(connection);
             return RESPONSE(provider, ProtocolReason.FORBIDDEN);
         }
 
-        return this.GRANT_ACCESS(connection, provider, requestedLevel, normalizedEmail);
+        return this.GRANT_ACCESS(connection, provider, grantedLevel, normalizedEmail);
     }
 
     private async ValueTask<IdentityAccess> AWAIT_DEVICE_START_ASYNC(
@@ -211,7 +209,6 @@ public sealed class IdentityAccessHandlers
     {
         RESET_FAILURE_COUNT(connection);
 
-        // Set the exact authorized level requested so StrictMatch handlers (such as OBSERVER = 22) match cleanly.
         connection.Level = grantedLevel;
         if (_authenticator.SetConnectionUserId)
         {

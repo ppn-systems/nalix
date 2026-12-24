@@ -39,9 +39,8 @@ public sealed class IdentityOptionsTests : IDisposable
     {
         IdentityOptions options = new();
 
-        Assert.Equal(string.Empty, options.AllowedEmails);
-        Assert.Equal(string.Empty, options.AllowedDomains);
-        Assert.Equal(PermissionLevel.OBSERVER, options.DefaultPermissionLevel);
+        Assert.Equal(string.Empty, options.AccessBindings);
+        Assert.Equal(PermissionLevel.NONE, options.FallbackLevel);
         Assert.Equal(string.Empty, options.GoogleClientId);
         Assert.Equal(string.Empty, options.MicrosoftClientId);
         Assert.Equal(string.Empty, options.MicrosoftTenantId);
@@ -94,6 +93,30 @@ public sealed class IdentityOptionsTests : IDisposable
         _ = Assert.Throws<ValidationException>(options.Validate);
     }
 
+    [Theory]
+    [InlineData("admin@gmail.com")]
+    [InlineData("admin@gmail.com=NONE")]
+    [InlineData("admin@gmail.com=NONEXISTENT")]
+    [InlineData("invalid-email=OBSERVER")]
+    public void Validate_WhenAccessBindingsMalformed_ThrowsValidationException(string bindings)
+    {
+        IdentityOptions options = new()
+        {
+            AccessBindings = bindings
+        };
+
+        _ = Assert.Throws<ValidationException>(options.Validate);
+    }
+
+    [Fact]
+    public void AllowEmail_WhenLevelIsNone_ThrowsArgumentOutOfRangeException()
+    {
+        IdentityOptions options = new();
+
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => options.AllowEmail("admin@example.com", PermissionLevel.NONE));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => options.AllowDomain("example.com", PermissionLevel.NONE));
+    }
+
     [Fact]
     public void Clone_WhenRulesAndClientIdsConfigured_CopiesAllBindableProperties()
     {
@@ -107,7 +130,7 @@ public sealed class IdentityOptionsTests : IDisposable
             CustomOidcIssuer = "https://sso.example.com/realms/main",
             CustomOidcJwksUri = "https://sso.example.com/realms/main/certs",
             CustomOidcClientId = "nalix-client",
-            DefaultPermissionLevel = PermissionLevel.USER,
+            FallbackLevel = PermissionLevel.USER,
             MaxFailedAttempts = 9,
             SetConnectionUserId = false
         };
@@ -124,11 +147,10 @@ public sealed class IdentityOptionsTests : IDisposable
         Assert.Equal("https://sso.example.com/realms/main", clone.CustomOidcIssuer);
         Assert.Equal("https://sso.example.com/realms/main/certs", clone.CustomOidcJwksUri);
         Assert.Equal("nalix-client", clone.CustomOidcClientId);
-        Assert.Equal(PermissionLevel.USER, clone.DefaultPermissionLevel);
+        Assert.Equal(PermissionLevel.USER, clone.FallbackLevel);
         Assert.Equal(9, clone.MaxFailedAttempts);
         Assert.False(clone.SetConnectionUserId);
-        Assert.Equal("admin@example.com=OBSERVER", clone.AllowedEmails);
-        Assert.Equal("company.com=USER", clone.AllowedDomains);
+        Assert.Equal("admin@example.com=OBSERVER; @company.com=USER", clone.AccessBindings);
     }
 
     [Fact]
@@ -143,9 +165,8 @@ public sealed class IdentityOptionsTests : IDisposable
             CustomOidcIssuer = https://sso.company.vn/realms/ops
             CustomOidcJwksUri = https://sso.company.vn/realms/ops/certs
             CustomOidcClientId = nalix-dashboard
-            DefaultPermissionLevel = OBSERVER
-            AllowedEmails = admin@gmail.com; ops@company.com=OBSERVER|USER
-            AllowedDomains = company.vn
+            FallbackLevel = NONE
+            AccessBindings = admin@gmail.com=OWNER; ops@company.com=USER; @company.vn=OBSERVER
             ClockSkew = 00:02:00
             MaxTokenAge = 00:30:00
             MaxFailedAttempts = 7
@@ -167,9 +188,12 @@ public sealed class IdentityOptionsTests : IDisposable
         Assert.Equal(TimeSpan.FromMinutes(30), loaded.MaxTokenAge);
         Assert.Equal(7, loaded.MaxFailedAttempts);
         Assert.False(loaded.SetConnectionUserId);
-        Assert.True(policy.IsAllowed("admin@gmail.com", PermissionLevel.OBSERVER, out _));
-        Assert.True(policy.IsAllowed("ops@company.com", PermissionLevel.USER, out _));
-        Assert.True(policy.IsAllowed("member@company.vn", PermissionLevel.OBSERVER, out _));
+        Assert.True(policy.TryResolve("admin@gmail.com", out PermissionLevel adminLevel, out _));
+        Assert.Equal(PermissionLevel.OWNER, adminLevel);
+        Assert.True(policy.TryResolve("ops@company.com", out PermissionLevel opsLevel, out _));
+        Assert.Equal(PermissionLevel.USER, opsLevel);
+        Assert.True(policy.TryResolve("member@company.vn", out PermissionLevel domainLevel, out _));
+        Assert.Equal(PermissionLevel.OBSERVER, domainLevel);
     }
 
     [Fact]

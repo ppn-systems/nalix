@@ -3,30 +3,35 @@
 
 using System.Buffers;
 using System.Collections.Frozen;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Security;
 
 namespace Nalix.Identity.Internal;
 
 internal sealed class AccessPolicy
 {
-    private static readonly SearchValues<char> s_clauseSeparators = SearchValues.Create(";\r\n");
+    private static readonly SearchValues<char> s_clauseSeparators = SearchValues.Create(";\r\n,");
 
-    private readonly FrozenDictionary<string, LevelMask> _emails;
-    private readonly FrozenDictionary<string, LevelMask> _domains;
-    private readonly FrozenDictionary<string, LevelMask>.AlternateLookup<ReadOnlySpan<char>> _emailLookup;
-    private readonly FrozenDictionary<string, LevelMask>.AlternateLookup<ReadOnlySpan<char>> _domainLookup;
+    private readonly FrozenDictionary<string, PermissionLevel> _emails;
+    private readonly FrozenDictionary<string, PermissionLevel> _domains;
+    private readonly FrozenDictionary<string, PermissionLevel>.AlternateLookup<ReadOnlySpan<char>> _emailLookup;
+    private readonly FrozenDictionary<string, PermissionLevel>.AlternateLookup<ReadOnlySpan<char>> _domainLookup;
 
     private AccessPolicy(
-        FrozenDictionary<string, LevelMask> emails,
-        FrozenDictionary<string, LevelMask> domains)
+        FrozenDictionary<string, PermissionLevel> emails,
+        FrozenDictionary<string, PermissionLevel> domains,
+        PermissionLevel fallbackLevel)
     {
         _emails = emails;
         _domains = domains;
         _emailLookup = emails.GetAlternateLookup<ReadOnlySpan<char>>();
         _domainLookup = domains.GetAlternateLookup<ReadOnlySpan<char>>();
+        this.FallbackLevel = fallbackLevel;
     }
 
-    public bool IsEmpty => _emails.Count == 0 && _domains.Count == 0;
+    public PermissionLevel FallbackLevel { get; }
+
+    public bool IsEmpty => _emails.Count == 0 && _domains.Count == 0 && this.FallbackLevel == PermissionLevel.NONE;
 
     public int EmailRuleCount => _emails.Count;
 
@@ -36,58 +41,58 @@ internal sealed class AccessPolicy
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        PermissionLevel defaultLevel = options.DefaultPermissionLevel == PermissionLevel.NONE
-            ? PermissionLevel.OBSERVER
-            : options.DefaultPermissionLevel;
+        Dictionary<string, PermissionLevel> emailMap = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, PermissionLevel> domainMap = new(StringComparer.OrdinalIgnoreCase);
 
-        Dictionary<string, LevelMask> emailMap = new(StringComparer.OrdinalIgnoreCase);
-        Dictionary<string, LevelMask> domainMap = new(StringComparer.OrdinalIgnoreCase);
+        PARSE_BINDINGS(options.AccessBindings, emailMap, domainMap);
 
-        PARSE_RULES(options.AllowedEmails, isDomain: false, defaultLevel, emailMap);
-        PARSE_RULES(options.AllowedDomains, isDomain: true, defaultLevel, domainMap);
-
-        FrozenDictionary<string, LevelMask> frozenEmails = emailMap.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
-        FrozenDictionary<string, LevelMask> frozenDomains = domainMap.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
-
-        return new AccessPolicy(frozenEmails, frozenDomains);
+        return new AccessPolicy(
+            emailMap.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+            domainMap.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+            options.FallbackLevel);
     }
 
-    public bool IsAllowed(string verifiedEmail, PermissionLevel requestedLevel, out string normalizedEmail)
+    public bool TryResolve(
+        string verifiedEmail,
+        out PermissionLevel grantedLevel,
+        out string normalizedEmail)
+        => this.TryResolve(verifiedEmail.AsSpan(), out grantedLevel, out _, out normalizedEmail);
+
+    public bool TryResolve(
+        ReadOnlySpan<char> verifiedEmail,
+        out PermissionLevel grantedLevel,
+        out bool isFallback,
+        out string normalizedEmail)
     {
         normalizedEmail = string.Empty;
-        if (requestedLevel == PermissionLevel.NONE || string.IsNullOrEmpty(verifiedEmail))
-        {
-            return false;
-        }
-
-        ReadOnlySpan<char> span = verifiedEmail.AsSpan();
-        if (!TRY_VALIDATE_EMAIL_SPAN(span, out int atIndex, out bool isAlreadyTrimmedAndLower))
-        {
-            return this.IsAllowed(span, requestedLevel, out normalizedEmail);
-        }
-
-        if (isAlreadyTrimmedAndLower &&
-            ((_emailLookup.TryGetValue(span, out LevelMask emailMask) && emailMask.Contains(requestedLevel)) ||
-             (_domainLookup.TryGetValue(span[(atIndex + 1)..], out LevelMask domainMask) && domainMask.Contains(requestedLevel))))
-        {
-            normalizedEmail = verifiedEmail;
-            return true;
-        }
-
-        return this.IsAllowed(span, requestedLevel, out normalizedEmail);
-    }
-
-    public bool IsAllowed(ReadOnlySpan<char> verifiedEmail, PermissionLevel requestedLevel, out string normalizedEmail)
-    {
-        normalizedEmail = string.Empty;
-        if (requestedLevel == PermissionLevel.NONE)
-        {
-            return false;
-        }
-
         ReadOnlySpan<char> trimmed = verifiedEmail.Trim();
-        if (!TRY_VALIDATE_EMAIL_SPAN(trimmed, out int atIndex, out _))
+        if (!TRY_VALIDATE_EMAIL_SPAN(trimmed, out int atIndex, out bool isAlreadyLower))
         {
+            grantedLevel = PermissionLevel.NONE;
+            isFallback = false;
+            return false;
+        }
+
+        if (isAlreadyLower)
+        {
+            if (_emailLookup.TryGetValue(trimmed, out grantedLevel) ||
+                _domainLookup.TryGetValue(trimmed[(atIndex + 1)..], out grantedLevel))
+            {
+                isFallback = false;
+                normalizedEmail = new string(trimmed);
+                return true;
+            }
+
+            if (this.FallbackLevel != PermissionLevel.NONE)
+            {
+                grantedLevel = this.FallbackLevel;
+                isFallback = true;
+                normalizedEmail = new string(trimmed);
+                return true;
+            }
+
+            grantedLevel = PermissionLevel.NONE;
+            isFallback = false;
             return false;
         }
 
@@ -101,16 +106,24 @@ internal sealed class AccessPolicy
             int written = trimmed.ToLowerInvariant(lower);
             ReadOnlySpan<char> normalizedSpan = lower[..written];
 
-            bool allowed =
-                (_emailLookup.TryGetValue(normalizedSpan, out LevelMask emailMask) && emailMask.Contains(requestedLevel)) ||
-                (_domainLookup.TryGetValue(normalizedSpan[(atIndex + 1)..], out LevelMask domainMask) && domainMask.Contains(requestedLevel));
-
-            if (allowed)
+            if (_emailLookup.TryGetValue(normalizedSpan, out grantedLevel) ||
+                _domainLookup.TryGetValue(normalizedSpan[(atIndex + 1)..], out grantedLevel))
             {
+                isFallback = false;
                 normalizedEmail = new string(normalizedSpan);
                 return true;
             }
 
+            if (this.FallbackLevel != PermissionLevel.NONE)
+            {
+                grantedLevel = this.FallbackLevel;
+                isFallback = true;
+                normalizedEmail = new string(normalizedSpan);
+                return true;
+            }
+
+            grantedLevel = PermissionLevel.NONE;
+            isFallback = false;
             return false;
         }
         finally
@@ -122,35 +135,51 @@ internal sealed class AccessPolicy
         }
     }
 
-    internal static bool TryNormalizeEmail(string? raw, out string normalized)
-        => TryNormalizeEmail(raw.AsSpan(), out normalized);
-
-    internal static bool TryNormalizeEmail(ReadOnlySpan<char> raw, out string normalized)
+    public static bool TryNormalizeEmail(ReadOnlySpan<char> raw, out string normalized)
     {
-        normalized = string.Empty;
         ReadOnlySpan<char> trimmed = raw.Trim();
         if (!TRY_VALIDATE_EMAIL_SPAN(trimmed, out _, out _))
         {
+            normalized = string.Empty;
             return false;
         }
 
-        normalized = TO_LOWER_STRING(trimmed);
+        normalized = string.Create(trimmed.Length, trimmed, static (dest, src) => _ = src.ToLowerInvariant(dest));
         return true;
     }
 
-    internal static bool TryNormalizeDomain(string? raw, out string normalized)
-        => TryNormalizeDomain(raw.AsSpan(), out normalized);
-
-    internal static bool TryNormalizeDomain(ReadOnlySpan<char> raw, out string normalized)
+    public static bool TryNormalizeDomain(ReadOnlySpan<char> raw, out string normalized)
     {
-        normalized = string.Empty;
-        ReadOnlySpan<char> span = raw.Trim();
-        if (span.StartsWith('@'))
+        ReadOnlySpan<char> trimmed = raw.Trim();
+        if (trimmed.StartsWith('@'))
         {
-            span = span[1..].Trim();
+            trimmed = trimmed[1..].Trim();
         }
 
-        if (span.IsEmpty)
+        if (trimmed.IsEmpty ||
+            trimmed.Length > 255 ||
+            trimmed.IndexOf('@') >= 0 ||
+            trimmed.IndexOf(' ') >= 0 ||
+            trimmed.IndexOf('.') <= 0 ||
+            trimmed[^1] == '.')
+        {
+            normalized = string.Empty;
+            return false;
+        }
+
+        normalized = string.Create(trimmed.Length, trimmed, static (dest, src) => _ = src.ToLowerInvariant(dest));
+        return true;
+    }
+
+    private static bool TRY_VALIDATE_EMAIL_SPAN(
+        ReadOnlySpan<char> span,
+        out int atIndex,
+        out bool isAlreadyTrimmedAndLower)
+    {
+        atIndex = -1;
+        isAlreadyTrimmedAndLower = true;
+
+        if (span.IsEmpty || span.Length > 512)
         {
             return false;
         }
@@ -158,41 +187,7 @@ internal sealed class AccessPolicy
         for (int i = 0; i < span.Length; i++)
         {
             char c = span[i];
-            if (c == '@' || char.IsWhiteSpace(c) || char.IsControl(c))
-            {
-                return false;
-            }
-        }
-
-        normalized = TO_LOWER_STRING(span);
-        return true;
-    }
-
-    private static bool TRY_VALIDATE_EMAIL_SPAN(ReadOnlySpan<char> trimmed, out int atIndex, out bool isAlreadyTrimmedAndLower)
-    {
-        atIndex = -1;
-        isAlreadyTrimmedAndLower = true;
-
-        if (trimmed.IsEmpty)
-        {
-            return false;
-        }
-
-        atIndex = trimmed.IndexOf('@');
-        if (atIndex <= 0 || atIndex >= trimmed.Length - 1)
-        {
-            return false;
-        }
-
-        if (trimmed[(atIndex + 1)..].IndexOf('@') >= 0)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < trimmed.Length; i++)
-        {
-            char c = trimmed[i];
-            if (char.IsWhiteSpace(c) || char.IsControl(c))
+            if (char.IsWhiteSpace(c))
             {
                 return false;
             }
@@ -201,206 +196,86 @@ internal sealed class AccessPolicy
             {
                 isAlreadyTrimmedAndLower = false;
             }
-        }
 
-        return true;
-    }
-
-    private static string TO_LOWER_STRING(ReadOnlySpan<char> span)
-    {
-        char[]? rented = null;
-        Span<char> lower = span.Length <= 512
-            ? stackalloc char[512]
-            : (rented = ArrayPool<char>.Shared.Rent(span.Length));
-
-        try
-        {
-            int written = span.ToLowerInvariant(lower);
-            return new string(lower[..written]);
-        }
-        finally
-        {
-            if (rented is not null)
+            if (c == '@')
             {
-                ArrayPool<char>.Shared.Return(rented);
+                if (atIndex >= 0)
+                {
+                    return false;
+                }
+
+                atIndex = i;
             }
         }
+
+        return atIndex > 0 && atIndex < span.Length - 1;
     }
 
-    private static void PARSE_RULES(
-        string? rawRules,
-        bool isDomain,
-        PermissionLevel defaultLevel,
-        Dictionary<string, LevelMask> map)
+    private static void PARSE_BINDINGS(
+        string? rawBindings,
+        Dictionary<string, PermissionLevel> emailMap,
+        Dictionary<string, PermissionLevel> domainMap)
     {
-        if (string.IsNullOrWhiteSpace(rawRules))
+        if (string.IsNullOrWhiteSpace(rawBindings))
         {
             return;
         }
 
-        ReadOnlySpan<char> remaining = rawRules.AsSpan();
+        ReadOnlySpan<char> remaining = rawBindings.AsSpan();
         while (!remaining.IsEmpty)
         {
-            int clauseEnd = remaining.IndexOfAny(s_clauseSeparators);
-            ReadOnlySpan<char> clause = clauseEnd >= 0 ? remaining[..clauseEnd] : remaining;
-            remaining = clauseEnd >= 0 ? remaining[(clauseEnd + 1)..] : ReadOnlySpan<char>.Empty;
+            int sep = remaining.IndexOfAny(s_clauseSeparators);
+            ReadOnlySpan<char> clause = (sep >= 0 ? remaining[..sep] : remaining).Trim();
+            remaining = sep >= 0 ? remaining[(sep + 1)..] : ReadOnlySpan<char>.Empty;
 
-            clause = clause.Trim();
             if (clause.IsEmpty)
             {
                 continue;
             }
 
-            PARSE_CLAUSE(clause, isDomain, defaultLevel, map);
-        }
-    }
-
-    private static void PARSE_CLAUSE(
-        ReadOnlySpan<char> clause,
-        bool isDomain,
-        PermissionLevel defaultLevel,
-        Dictionary<string, LevelMask> map)
-    {
-        string? currentKey = null;
-
-        while (!clause.IsEmpty)
-        {
-            int comma = clause.IndexOf(',');
-            ReadOnlySpan<char> token = (comma >= 0 ? clause[..comma] : clause).Trim();
-            clause = comma >= 0 ? clause[(comma + 1)..] : ReadOnlySpan<char>.Empty;
-
-            if (token.IsEmpty)
+            int eqIndex = clause.IndexOf('=');
+            if (eqIndex <= 0 || eqIndex >= clause.Length - 1)
             {
-                continue;
+                throw new ValidationException("AccessBindings entries must follow 'target=LEVEL' syntax.");
             }
 
-            int eqIndex = token.IndexOf('=');
-            if (eqIndex >= 0)
-            {
-                ReadOnlySpan<char> targetSpan = token[..eqIndex].Trim();
-                ReadOnlySpan<char> levelsSpan = token[(eqIndex + 1)..].Trim();
+            ReadOnlySpan<char> targetSpan = clause[..eqIndex].Trim();
+            ReadOnlySpan<char> levelSpan = clause[(eqIndex + 1)..].Trim();
 
-                if (!TRY_NORMALIZE_TARGET(targetSpan, isDomain, out string normalizedTarget))
+            if (!Enum.TryParse<PermissionLevel>(levelSpan, ignoreCase: true, out PermissionLevel parsedLevel) ||
+                !Enum.IsDefined(parsedLevel) ||
+                parsedLevel == PermissionLevel.NONE)
+            {
+                throw new ValidationException($"AccessBindings contains invalid PermissionLevel '{new string(levelSpan)}'.");
+            }
+
+            int atIndex = targetSpan.IndexOf('@');
+            if (atIndex > 0)
+            {
+                if (!TryNormalizeEmail(targetSpan, out string normalizedEmail))
                 {
-                    currentKey = null;
-                    continue;
+                    throw new ValidationException("AccessBindings contains an invalid email target.");
                 }
 
-                LevelMask parsedMask = PARSE_PIPE_LEVELS(levelsSpan);
-                if (!parsedMask.IsEmpty)
+                KEEP_HIGHER(emailMap, normalizedEmail, parsedLevel);
+            }
+            else
+            {
+                if (!TryNormalizeDomain(targetSpan, out string normalizedDomain))
                 {
-                    MERGE_MASK(map, normalizedTarget, parsedMask);
-                    currentKey = normalizedTarget;
-                }
-                else
-                {
-                    // Do not fall back to defaultLevel when an explicit '=' had invalid/empty level names.
-                    currentKey = null;
+                    throw new ValidationException("AccessBindings contains an invalid domain target.");
                 }
 
-                continue;
-            }
-
-            if (currentKey is not null && TRY_PARSE_LEVEL(token, out PermissionLevel extraLevel))
-            {
-                MERGE_SINGLE(map, currentKey, extraLevel);
-                continue;
-            }
-
-            currentKey = null;
-            if (defaultLevel != PermissionLevel.NONE &&
-                TRY_NORMALIZE_TARGET(token, isDomain, out string standaloneTarget))
-            {
-                MERGE_SINGLE(map, standaloneTarget, defaultLevel);
+                KEEP_HIGHER(domainMap, normalizedDomain, parsedLevel);
             }
         }
     }
 
-    private static bool TRY_NORMALIZE_TARGET(ReadOnlySpan<char> span, bool isDomain, out string normalized)
-        => isDomain ? TryNormalizeDomain(span, out normalized) : TryNormalizeEmail(span, out normalized);
-
-    private static LevelMask PARSE_PIPE_LEVELS(ReadOnlySpan<char> levelsSpan)
+    private static void KEEP_HIGHER(Dictionary<string, PermissionLevel> map, string key, PermissionLevel level)
     {
-        LevelMask mask = default;
-        while (!levelsSpan.IsEmpty)
+        if (!map.TryGetValue(key, out PermissionLevel existing) || level > existing)
         {
-            int pipe = levelsSpan.IndexOf('|');
-            ReadOnlySpan<char> part = (pipe >= 0 ? levelsSpan[..pipe] : levelsSpan).Trim();
-            levelsSpan = pipe >= 0 ? levelsSpan[(pipe + 1)..] : ReadOnlySpan<char>.Empty;
-
-            if (TRY_PARSE_LEVEL(part, out PermissionLevel level))
-            {
-                mask = mask.With(level);
-            }
-        }
-
-        return mask;
-    }
-
-    private static bool TRY_PARSE_LEVEL(ReadOnlySpan<char> token, out PermissionLevel level)
-    {
-        if (!token.IsEmpty &&
-            Enum.TryParse<PermissionLevel>(token, ignoreCase: true, out PermissionLevel parsed) &&
-            Enum.IsDefined(parsed) &&
-            parsed != PermissionLevel.NONE)
-        {
-            level = parsed;
-            return true;
-        }
-
-        level = PermissionLevel.NONE;
-        return false;
-    }
-
-    private static void MERGE_MASK(Dictionary<string, LevelMask> map, string key, LevelMask mask)
-    {
-        _ = map.TryGetValue(key, out LevelMask existing);
-        map[key] = existing.Merge(mask);
-    }
-
-    private static void MERGE_SINGLE(Dictionary<string, LevelMask> map, string key, PermissionLevel level)
-    {
-        _ = map.TryGetValue(key, out LevelMask existing);
-        map[key] = existing.With(level);
-    }
-
-    private readonly struct LevelMask(ulong w0, ulong w1, ulong w2, ulong w3)
-    {
-        private readonly ulong _w0 = w0;
-        private readonly ulong _w1 = w1;
-        private readonly ulong _w2 = w2;
-        private readonly ulong _w3 = w3;
-
-        public bool IsEmpty => (_w0 | _w1 | _w2 | _w3) == 0;
-
-        public LevelMask With(PermissionLevel level)
-        {
-            byte value = (byte)level;
-            ulong bit = 1UL << (value & 63);
-            return (value >> 6) switch
-            {
-                0 => new(_w0 | bit, _w1, _w2, _w3),
-                1 => new(_w0, _w1 | bit, _w2, _w3),
-                2 => new(_w0, _w1, _w2 | bit, _w3),
-                _ => new(_w0, _w1, _w2, _w3 | bit)
-            };
-        }
-
-        public LevelMask Merge(LevelMask other)
-            => new(_w0 | other._w0, _w1 | other._w1, _w2 | other._w2, _w3 | other._w3);
-
-        public bool Contains(PermissionLevel level)
-        {
-            byte value = (byte)level;
-            ulong bit = 1UL << (value & 63);
-            ulong word = (value >> 6) switch
-            {
-                0 => _w0,
-                1 => _w1,
-                2 => _w2,
-                _ => _w3
-            };
-            return (word & bit) != 0;
+            map[key] = level;
         }
     }
 }

@@ -14,14 +14,14 @@ public sealed class IdentityAccessTests
     public void Deserialize_WhenTokenRequestSerialized_PreservesFieldsAndOpCode()
     {
         IdentityAccess source = new();
-        source.InitializeTokenRequest(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER, "eyJ.eyJ.sig");
+        source.InitializeTokenRequest(IdentityProvider.GOOGLE, "eyJ.eyJ.sig");
 
         IdentityAccess result = IdentityAccess.Deserialize(source.Serialize());
 
         Assert.Equal((ushort)ProtocolOpCode.IDENTITY_ACCESS, result.Header.OpCode);
         Assert.Equal(IdentityAccessStage.TOKEN_REQUEST, result.Stage);
         Assert.Equal(IdentityProvider.GOOGLE, result.Provider);
-        Assert.Equal(PermissionLevel.OBSERVER, result.AccessLevel);
+        Assert.Equal(PermissionLevel.NONE, result.AccessLevel);
         Assert.Equal("eyJ.eyJ.sig", result.TokenOrCode);
         Assert.Equal(string.Empty, result.UriOrEmail);
     }
@@ -53,7 +53,6 @@ public sealed class IdentityAccessTests
         using IdentityAccess packet = PacketBase<IdentityAccess>.Create();
         packet.InitializeTokenRequest(
             IdentityProvider.MICROSOFT,
-            PermissionLevel.OBSERVER,
             new string('a', IdentityAccess.MaxTokenLength + 1));
 
         bool valid = packet.Validate(out string? reason);
@@ -66,12 +65,26 @@ public sealed class IdentityAccessTests
     public void Validate_WhenDeviceStartUsesNonGitHubProvider_ReturnsFalse()
     {
         using IdentityAccess packet = PacketBase<IdentityAccess>.Create();
-        packet.InitializeDeviceStart(IdentityProvider.GOOGLE, PermissionLevel.OBSERVER);
+        packet.InitializeDeviceStart(IdentityProvider.GOOGLE);
 
         bool valid = packet.Validate(out string? reason);
 
         Assert.False(valid);
         Assert.NotNull(reason);
+    }
+
+    [Fact]
+    public void Validate_WhenClientRequestSetsAccessLevel_ReturnsFalse()
+    {
+        using IdentityAccess tokenReq = PacketBase<IdentityAccess>.Create();
+        tokenReq.InitializeTokenRequest(IdentityProvider.GOOGLE, "eyJ.eyJ.sig");
+        tokenReq.AccessLevel = PermissionLevel.OWNER;
+        Assert.False(tokenReq.Validate(out _));
+
+        using IdentityAccess deviceReq = PacketBase<IdentityAccess>.Create();
+        deviceReq.InitializeDeviceStart(IdentityProvider.GITHUB);
+        deviceReq.AccessLevel = PermissionLevel.OBSERVER;
+        Assert.False(deviceReq.Validate(out _));
     }
 
     [Fact]
@@ -98,7 +111,7 @@ public sealed class IdentityAccessTests
     public void Validate_WhenTokenRequestUsesAppleOrCustomOidc_ReturnsTrue(IdentityProvider provider)
     {
         using IdentityAccess packet = PacketBase<IdentityAccess>.Create();
-        packet.InitializeTokenRequest(provider, PermissionLevel.OBSERVER, "eyJ.eyJ.sig");
+        packet.InitializeTokenRequest(provider, "eyJ.eyJ.sig");
 
         bool valid = packet.Validate(out string? reason);
 

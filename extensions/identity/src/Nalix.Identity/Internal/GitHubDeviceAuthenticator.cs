@@ -55,7 +55,6 @@ internal sealed class GitHubDeviceAuthenticator
 
     public ValueTask<GitHubStartResult> StartAsync(
         IConnection connection,
-        PermissionLevel requestedLevel,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -72,12 +71,11 @@ internal sealed class GitHubDeviceAuthenticator
             session.ClearPending();
         }
 
-        return this.START_HTTP_ASYNC(session, requestedLevel, cancellationToken);
+        return this.START_HTTP_ASYNC(session, cancellationToken);
     }
 
     private async ValueTask<GitHubStartResult> START_HTTP_ASYNC(
         GitHubDeviceSession session,
-        PermissionLevel requestedLevel,
         CancellationToken cancellationToken)
     {
         using HttpRequestMessage request = new(HttpMethod.Post, s_deviceCodeUri);
@@ -119,7 +117,6 @@ internal sealed class GitHubDeviceAuthenticator
         lock (session.Gate)
         {
             session.DeviceCode = deviceCode;
-            session.RequestedLevel = requestedLevel;
             session.IntervalSeconds = (ushort)boundedInterval;
             session.ExpiresAtUtc = now.AddSeconds(boundedExpires);
             session.NextPollAllowedUtc = now.AddSeconds(boundedInterval);
@@ -141,13 +138,12 @@ internal sealed class GitHubDeviceAuthenticator
         }
 
         string? deviceCode;
-        PermissionLevel requestedLevel;
         ushort intervalSeconds;
         DateTimeOffset now = _timeProvider.GetUtcNow();
 
         lock (session.Gate)
         {
-            if (string.IsNullOrEmpty(session.DeviceCode) || session.RequestedLevel == PermissionLevel.NONE)
+            if (string.IsNullOrEmpty(session.DeviceCode))
             {
                 return new ValueTask<GitHubPollResult>(GitHubPollResult.Fail(ProtocolReason.STATE_VIOLATION, countAsFailure: false));
             }
@@ -164,19 +160,17 @@ internal sealed class GitHubDeviceAuthenticator
             }
 
             deviceCode = session.DeviceCode;
-            requestedLevel = session.RequestedLevel;
             intervalSeconds = session.IntervalSeconds;
             session.NextPollAllowedUtc = now.AddSeconds(intervalSeconds);
         }
 
-        return this.POLL_HTTP_ASYNC(connection, session, deviceCode, requestedLevel, intervalSeconds, cancellationToken);
+        return this.POLL_HTTP_ASYNC(connection, session, deviceCode, intervalSeconds, cancellationToken);
     }
 
     private async ValueTask<GitHubPollResult> POLL_HTTP_ASYNC(
         IConnection connection,
         GitHubDeviceSession session,
         string deviceCode,
-        PermissionLevel requestedLevel,
         ushort intervalSeconds,
         CancellationToken cancellationToken)
     {
@@ -293,7 +287,7 @@ internal sealed class GitHubDeviceAuthenticator
             return GitHubPollResult.Fail(ProtocolReason.DEPENDENCY_FAILURE, countAsFailure: false);
         }
 
-        GitHubPollResult result = this.EVALUATE_VERIFIED_EMAILS(emailsPayload.Span, requestedLevel);
+        GitHubPollResult result = this.EVALUATE_VERIFIED_EMAILS(emailsPayload.Span);
         if (result.IsSuccess)
         {
             _ = connection.Attributes?.Remove(s_deviceSessionKey);
@@ -302,10 +296,15 @@ internal sealed class GitHubDeviceAuthenticator
         return result;
     }
 
-    private GitHubPollResult EVALUATE_VERIFIED_EMAILS(ReadOnlySpan<byte> json, PermissionLevel requestedLevel)
+    private GitHubPollResult EVALUATE_VERIFIED_EMAILS(ReadOnlySpan<byte> json)
     {
         bool anyVerified = false;
-        string? secondaryAllowed = null;
+        PermissionLevel explicitSecondaryLevel = PermissionLevel.NONE;
+        string? explicitSecondaryEmail = null;
+        PermissionLevel fallbackPrimaryLevel = PermissionLevel.NONE;
+        string? fallbackPrimaryEmail = null;
+        PermissionLevel fallbackSecondaryLevel = PermissionLevel.NONE;
+        string? fallbackSecondaryEmail = null;
         Span<char> emailBuffer = stackalloc char[IdentityAccess.MaxUriOrEmailLength];
 
         try
@@ -371,15 +370,34 @@ internal sealed class GitHubDeviceAuthenticator
 
                 anyVerified = true;
                 ReadOnlySpan<char> emailSpan = emailBuffer[..emailLen];
-                if ((primary || secondaryAllowed is null) &&
-                    _policy.IsAllowed(emailSpan, requestedLevel, out string normalizedEmail))
+                if (_policy.TryResolve(emailSpan, out PermissionLevel grantedLevel, out bool isFallback, out string normalizedEmail))
                 {
-                    if (primary)
+                    if (!isFallback)
                     {
-                        return GitHubPollResult.Success(requestedLevel, normalizedEmail);
-                    }
+                        if (primary)
+                        {
+                            return GitHubPollResult.Success(grantedLevel, normalizedEmail);
+                        }
 
-                    secondaryAllowed = normalizedEmail;
+                        if (explicitSecondaryEmail is null)
+                        {
+                            explicitSecondaryLevel = grantedLevel;
+                            explicitSecondaryEmail = normalizedEmail;
+                        }
+                    }
+                    else if (primary)
+                    {
+                        if (fallbackPrimaryEmail is null)
+                        {
+                            fallbackPrimaryLevel = grantedLevel;
+                            fallbackPrimaryEmail = normalizedEmail;
+                        }
+                    }
+                    else if (fallbackSecondaryEmail is null)
+                    {
+                        fallbackSecondaryLevel = grantedLevel;
+                        fallbackSecondaryEmail = normalizedEmail;
+                    }
                 }
             }
         }
@@ -388,9 +406,19 @@ internal sealed class GitHubDeviceAuthenticator
             return GitHubPollResult.Fail(ProtocolReason.UNAUTHORIZED, countAsFailure: true);
         }
 
-        if (secondaryAllowed is not null)
+        if (explicitSecondaryEmail is not null)
         {
-            return GitHubPollResult.Success(requestedLevel, secondaryAllowed);
+            return GitHubPollResult.Success(explicitSecondaryLevel, explicitSecondaryEmail);
+        }
+
+        if (fallbackPrimaryEmail is not null)
+        {
+            return GitHubPollResult.Success(fallbackPrimaryLevel, fallbackPrimaryEmail);
+        }
+
+        if (fallbackSecondaryEmail is not null)
+        {
+            return GitHubPollResult.Success(fallbackSecondaryLevel, fallbackSecondaryEmail);
         }
 
         return GitHubPollResult.Fail(
@@ -668,7 +696,6 @@ internal sealed class GitHubDeviceAuthenticator
     {
         public readonly Lock Gate = new();
         public string? DeviceCode;
-        public PermissionLevel RequestedLevel;
         public ushort IntervalSeconds;
         public DateTimeOffset ExpiresAtUtc;
         public DateTimeOffset NextPollAllowedUtc;
@@ -677,7 +704,6 @@ internal sealed class GitHubDeviceAuthenticator
         public void ClearPending()
         {
             DeviceCode = null;
-            RequestedLevel = PermissionLevel.NONE;
             IntervalSeconds = 0;
             ExpiresAtUtc = default;
             NextPollAllowedUtc = default;

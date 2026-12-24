@@ -9,96 +9,70 @@ namespace Nalix.Identity.Tests.Internal;
 public sealed class AccessPolicyTests
 {
     [Fact]
-    public void IsAllowed_WhenEmailMatchesIgnoringCase_NormalizesAndGrantsConfiguredLevel()
+    public void TryResolve_WhenEmailMatchesIgnoringCase_NormalizesAndGrantsConfiguredLevel()
     {
         IdentityOptions options = new();
         _ = options.AllowEmail("  Admin@Example.COM ", PermissionLevel.OBSERVER);
 
         AccessPolicy policy = AccessPolicy.Build(options);
 
-        Assert.True(policy.IsAllowed("admin@example.com", PermissionLevel.OBSERVER, out string normalized));
+        Assert.True(policy.TryResolve("ADMIN@example.com", out PermissionLevel level, out string normalized));
+        Assert.Equal(PermissionLevel.OBSERVER, level);
         Assert.Equal("admin@example.com", normalized);
-        Assert.False(policy.IsAllowed("admin@example.com", PermissionLevel.OWNER, out _));
+        Assert.False(policy.TryResolve("other@example.com", out _, out _));
     }
 
     [Fact]
-    public void IsAllowed_WhenDomainRuleMatches_GrantsOnlyConfiguredLevels()
-    {
-        IdentityOptions options = new();
-        _ = options.AllowDomain("@Company.VN", PermissionLevel.OBSERVER, PermissionLevel.USER);
-
-        AccessPolicy policy = AccessPolicy.Build(options);
-
-        Assert.True(policy.IsAllowed("ops@company.vn", PermissionLevel.OBSERVER, out string normalized));
-        Assert.Equal("ops@company.vn", normalized);
-        Assert.True(policy.IsAllowed("ops@company.vn", PermissionLevel.USER, out _));
-        Assert.False(policy.IsAllowed("ops@company.vn", PermissionLevel.SUPERVISOR, out _));
-        Assert.False(policy.IsAllowed("ops@other.vn", PermissionLevel.OBSERVER, out _));
-    }
-
-    [Fact]
-    public void Build_WhenIniRulesUseCommaSemicolonAndPipe_ParsesValidRulesOnly()
+    public void TryResolve_WhenEmailDomainAndFallbackExist_FollowsPrecedence()
     {
         IdentityOptions options = new()
         {
-            DefaultPermissionLevel = PermissionLevel.OBSERVER,
-            AllowedEmails = "viewer@gmail.com; operator@gmail.com=OBSERVER|USER; comma@gmail.com=OBSERVER, USER; invalid-without-at; bad@gmail.com=NONEXISTENT",
-            AllowedDomains = "@team.dev, partner.io=USER"
+            FallbackLevel = PermissionLevel.USER
         };
+        _ = options.AllowEmail("ceo@company.vn", PermissionLevel.OWNER);
+        _ = options.AllowDomain("@company.vn", PermissionLevel.OBSERVER);
 
         AccessPolicy policy = AccessPolicy.Build(options);
 
-        Assert.True(policy.IsAllowed("viewer@gmail.com", PermissionLevel.OBSERVER, out _));
-        Assert.True(policy.IsAllowed("operator@gmail.com", PermissionLevel.USER, out _));
-        Assert.True(policy.IsAllowed("comma@gmail.com", PermissionLevel.OBSERVER, out _));
-        Assert.True(policy.IsAllowed("comma@gmail.com", PermissionLevel.USER, out _));
-        Assert.True(policy.IsAllowed("dev@team.dev", PermissionLevel.OBSERVER, out _));
-        Assert.True(policy.IsAllowed("ext@partner.io", PermissionLevel.USER, out _));
-        Assert.False(policy.IsAllowed("ext@partner.io", PermissionLevel.OBSERVER, out _));
-        Assert.False(policy.IsAllowed("bad@gmail.com", PermissionLevel.OBSERVER, out _));
+        Assert.True(policy.TryResolve("ceo@company.vn".AsSpan(), out PermissionLevel ceoLevel, out bool ceoFallback, out _));
+        Assert.Equal(PermissionLevel.OWNER, ceoLevel);
+        Assert.False(ceoFallback);
+
+        Assert.True(policy.TryResolve("dev@company.vn".AsSpan(), out PermissionLevel devLevel, out bool devFallback, out _));
+        Assert.Equal(PermissionLevel.OBSERVER, devLevel);
+        Assert.False(devFallback);
+
+        Assert.True(policy.TryResolve("stranger@gmail.com".AsSpan(), out PermissionLevel guestLevel, out bool guestFallback, out string normalized));
+        Assert.Equal(PermissionLevel.USER, guestLevel);
+        Assert.True(guestFallback);
+        Assert.Equal("stranger@gmail.com", normalized);
     }
 
     [Fact]
-    public void Build_WhenDefaultPermissionLevelCustomized_AppliesToStandaloneEntries()
-    {
-        IdentityOptions options = new()
-        {
-            DefaultPermissionLevel = PermissionLevel.USER,
-            AllowedEmails = "member@company.com"
-        };
-
-        AccessPolicy policy = AccessPolicy.Build(options);
-
-        Assert.True(policy.IsAllowed("member@company.com", PermissionLevel.USER, out _));
-        Assert.False(policy.IsAllowed("member@company.com", PermissionLevel.OBSERVER, out _));
-    }
-
-    [Fact]
-    public void IsAllowed_WhenPolicyIsEmpty_ReturnsFalse()
+    public void TryResolve_WhenPolicyIsEmpty_ReturnsFalse()
     {
         IdentityOptions options = new();
 
         AccessPolicy policy = AccessPolicy.Build(options);
 
         Assert.True(policy.IsEmpty);
-        Assert.False(policy.IsAllowed("anyone@gmail.com", PermissionLevel.OBSERVER, out _));
+        Assert.False(policy.TryResolve("anyone@gmail.com", out PermissionLevel level, out _));
+        Assert.Equal(PermissionLevel.NONE, level);
     }
 
     [Fact]
-    public void IsAllowed_WhenSpanProvidedAndInputLowercase_NormalizesAndPreservesExactReference()
+    public void TryResolve_WhenDuplicateBindingExists_KeepsHigherPermissionLevel()
     {
-        IdentityOptions options = new();
-        _ = options.AllowEmail("admin@example.com", PermissionLevel.OBSERVER, PermissionLevel.OWNER);
+        IdentityOptions options = new()
+        {
+            AccessBindings = "ops@company.vn=OBSERVER; ops@company.vn=USER, @partner.io=READ_ONLY"
+        };
+
         AccessPolicy policy = AccessPolicy.Build(options);
-        string alreadyNormalized = "admin@example.com";
 
-        bool strAllowed = policy.IsAllowed(alreadyNormalized, PermissionLevel.OWNER, out string strResult);
-        bool spanAllowed = policy.IsAllowed("  ADMIN@example.com ".AsSpan(), PermissionLevel.OBSERVER, out string spanResult);
-
-        Assert.True(strAllowed);
-        Assert.Same(alreadyNormalized, strResult);
-        Assert.True(spanAllowed);
-        Assert.Equal("admin@example.com", spanResult);
-        Assert.False(policy.IsAllowed("admin@example.com".AsSpan(), PermissionLevel.USER, out _));
+        Assert.True(policy.TryResolve("ops@company.vn", out PermissionLevel opsLevel, out _));
+        Assert.Equal(PermissionLevel.USER, opsLevel);
+        Assert.True(policy.TryResolve("ext@partner.io", out PermissionLevel partnerLevel, out _));
+        Assert.Equal(PermissionLevel.READ_ONLY, partnerLevel);
     }
 }

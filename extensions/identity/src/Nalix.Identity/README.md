@@ -3,13 +3,13 @@
 Zero-secret, Native-AOT-compatible external identity authentication for Nalix applications. Authenticates verified
 emails directly via **Google OIDC**, **Microsoft Entra v2.0 OIDC**, **Sign in with Apple OIDC**, **Custom OIDC**
 (Keycloak, Auth0, Okta, Cloudflare Access, Authentik, …), and **Server-Driven GitHub Device Flow**,
-and grants authorized `PermissionLevel`s (including `PermissionLevel.OBSERVER` for `Nalix.Observability`).
+and grants server-configured `PermissionLevel`s (including `PermissionLevel.OBSERVER` for `Nalix.Observability`).
 
 ## Protocol
 
 | Opcode | Packet | Permission | Purpose |
 | :--- | :--- | :--- | :--- |
-| `0x00F0` | `IdentityAccess` | `NONE` (Encrypted) | Verifies a Google/Microsoft OIDC `id_token` or drives a GitHub Device Flow exchange, granting the requested `PermissionLevel` and setting `IConnection.UserId`. |
+| `0x00F0` | `IdentityAccess` | `ESTABLISHED` (Encrypted) | Verifies an OIDC `id_token` or drives a GitHub Device Flow exchange; the server resolves `PermissionLevel` and sets `IConnection.UserId`. |
 
 ## Standard Nalix INI Configuration (`[Identity]`)
 
@@ -25,9 +25,12 @@ AppleClientId = <public-apple-services-id>
 CustomOidcIssuer = https://sso.company.com/realms/devops
 CustomOidcJwksUri = https://sso.company.com/realms/devops/protocol/openid-connect/certs
 CustomOidcClientId = nalix-dashboard
-DefaultPermissionLevel = OBSERVER
-AllowedEmails = admin@gmail.com; ops@company.com=OBSERVER|USER
-AllowedDomains = company.com
+
+# Explicit target=LEVEL bindings (1. Exact email -> 2. @domain -> 3. FallbackLevel)
+AccessBindings = admin@gmail.com=OWNER; @company.com=OBSERVER
+# NONE = fail-closed FORBIDDEN for unlisted users; open apps can set e.g. USER
+FallbackLevel = NONE
+
 ClockSkew = 00:01:00
 MaxTokenAge = 01:00:00
 MaxFailedAttempts = 5
@@ -46,7 +49,7 @@ NetworkApplication host = NetworkApplication.CreateBuilder()
     .UseSecureConnections()
     .UseObservability()
     .UseIdentity() // Loads [Identity] from INI automatically
-    // Or configure in code (in any order via Configure<IdentityOptions>):
+    // Or configure in code:
     // .UseIdentity(options =>
     // {
     //     options.GoogleClientId = "<public-google-client-id>";

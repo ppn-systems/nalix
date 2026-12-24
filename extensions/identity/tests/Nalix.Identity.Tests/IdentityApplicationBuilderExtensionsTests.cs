@@ -50,8 +50,8 @@ public sealed class IdentityApplicationBuilderExtensionsTests : IDisposable
             CustomOidcIssuer = https://sso.example.com
             CustomOidcJwksUri = https://sso.example.com/certs
             CustomOidcClientId = c-client
-            AllowedEmails = admin@example.com
-            AllowedDomains = example.com
+            AccessBindings = admin@example.com=OBSERVER; @example.com=USER
+            FallbackLevel = NONE
             """);
         ConfigurationManager.Instance.SetConfigFilePath(_tempIniPath, autoReload: false);
 
