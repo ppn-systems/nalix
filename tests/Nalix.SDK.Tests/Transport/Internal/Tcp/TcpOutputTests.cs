@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Nalix.Abstractions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
 using Nalix.Codec.Transforms;
@@ -28,8 +29,8 @@ namespace Nalix.SDK.Tests.Transport.Internal.Tcp;
 /// </summary>
 public sealed class TcpOutputTests
 {
-    private const ushort DataOpCode = 0x1234;
-    private const ushort RekeyOpCode = 0x1235;
+    private const ushort DataOpCode = 0x5A10;
+    private const ushort RekeyOpCode = 0x5A11;
     private const int Senders = 6;
     private const int BodyOffset = PacketConstants.HeaderSize;
 
@@ -85,6 +86,7 @@ public sealed class TcpOutputTests
         using FramePeer peer = new();
         await using Link link = await Link.OpenAsync(peer, compression: false, deadline.Token);
         using CancellationTokenSource stop = new();
+        link.Resume();
 
         Task[] load = [.. Enumerable.Range(0, Senders).Select(caller => Task.Run(async () =>
         {
@@ -116,6 +118,7 @@ public sealed class TcpOutputTests
         Task<bool> stuck = await link.FillUntilStuckAsync(deadline.Token);
 
         using CancellationTokenSource waiting = new();
+        using CancellationTokenSource queued = new();
         List<Task<bool>> accepted = [];
         Task<bool> forRoom;
         while (true)
@@ -129,13 +132,16 @@ public sealed class TcpOutputTests
             accepted.Add(forRoom);
         }
 
-        Task<bool> forLock = link.SendOneAsync(caller: 2, size: 100, encrypt: false, waiting.Token);
+        Task<bool> forLock = link.SendOneAsync(caller: 2, size: 100, encrypt: false, queued.Token);
         int held = link.Sender.HeldBytes;
+
+        // The one at the lock first: once the one ahead of it gives up, it would get its turn.
+        await queued.CancelAsync();
+        Assert.False(await forLock.WaitAsync(deadline.Token));
         await waiting.CancelAsync();
 
         Assert.InRange(held, TcpOutput.Capacity - 4096, TcpOutput.Capacity);
         Assert.False(await forRoom.WaitAsync(deadline.Token));
-        Assert.False(await forLock.WaitAsync(deadline.Token));
         Assert.False(stuck.IsCompleted);
         Assert.Empty(link.Errors);
 
@@ -266,26 +272,42 @@ public sealed class TcpOutputTests
             }
         }
 
-        /// <summary>Sends until one send stays pending with the socket full, and returns it.</summary>
+        /// <summary>
+        /// Sends until one send stays pending with the socket full, then holds half the output behind it, and returns
+        /// that send. With so much held, whoever writes cannot finish before the peer reads again.
+        /// </summary>
         public async Task<Task<bool>> FillUntilStuckAsync(CancellationToken ct)
         {
+            Task<bool> stuck;
             while (true)
             {
-                Task<bool> send = this.SendOneAsync(caller: 0, size: 4000, encrypt: false, ct: default);
-                while (!send.IsCompleted)
+                stuck = this.SendOneAsync(caller: 0, size: 4000, encrypt: false, ct: default);
+                while (!stuck.IsCompleted
+                    && (this.Client.Poll(0, SelectMode.SelectWrite)
+                        || SpinWait.SpinUntil(() => stuck.IsCompleted || this.Client.Poll(0, SelectMode.SelectWrite), 200)))
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (!this.Client.Poll(0, SelectMode.SelectWrite)
-                        && !SpinWait.SpinUntil(() => send.IsCompleted || this.Client.Poll(0, SelectMode.SelectWrite), 200))
-                    {
-                        return send;
-                    }
-
                     await Task.Yield();
                 }
 
-                Assert.True(await send);
+                if (!stuck.IsCompleted)
+                {
+                    break;
+                }
+
+                Assert.True(await stuck);
             }
+
+            while (this.Sender.HeldBytes < TcpOutput.Capacity / 2)
+            {
+                Task<bool> more = this.SendOneAsync(caller: 0, size: 4000, encrypt: false, ct: default);
+                if (!more.IsCompleted)
+                {
+                    stuck = more;
+                }
+            }
+
+            return stuck;
         }
 
         public Task<bool> SendOneAsync(int caller, int size, bool encrypt, CancellationToken ct)

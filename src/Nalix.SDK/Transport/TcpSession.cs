@@ -33,6 +33,7 @@ public class TcpSession : TransportSession
     private readonly Lock _connectCoalesceLock = new();
 #pragma warning disable CA2213 // Disposed through Interlocked.Exchange locals inside DisconnectInternalAsync/Dispose(bool).
     private Socket? _socket;
+    private Socket? _faultedSocket;
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
 #pragma warning restore CA2213
@@ -612,6 +613,13 @@ public class TcpSession : TransportSession
     private void HandleError(Exception ex, Socket? originatingSocket = null)
     {
         if (originatingSocket is not null && !ReferenceEquals(Volatile.Read(ref _socket), originatingSocket))
+        {
+            return;
+        }
+
+        // One report for a socket: the reader and a writer meet the same broken connection at the same time, and both
+        // get past the check above before either has taken the socket away.
+        if (originatingSocket is not null && ReferenceEquals(Interlocked.Exchange(ref _faultedSocket, originatingSocket), originatingSocket))
         {
             return;
         }

@@ -114,8 +114,6 @@ internal sealed class TcpFrameSender : IDisposable
         bool writeStarted = false;
         bool tooLarge = false;
         bool isWriter = false;
-        bool written = false;
-        byte[]? rented = null;
         try
         {
             // The send lock covers encryption as well as the write: frames reach the wire in the order of their
@@ -182,10 +180,12 @@ internal sealed class TcpFrameSender : IDisposable
                     await WAIT(busy, sync, ct).ConfigureAwait(false);
                 }
 
+                ct.ThrowIfCancellationRequested();
+
                 writeStarted = true;
                 bool sent = current.Length >= _fragmentOptions.MaxChunkSize
                     ? await this.SEND_FRAGMENTED_ASYNC(current.Memory, sync, ct).ConfigureAwait(false)
-                    : await this.SEND_SINGLE_FRAME_ASYNC(current, sync, ct).ConfigureAwait(false);
+                    : await this.SEND_WHOLE_FRAME_ASYNC(FRAME_WITH_LENGTH(ref current, lease), sync, ct).ConfigureAwait(false);
 
                 if (sent)
                 {
@@ -195,38 +195,43 @@ internal sealed class TcpFrameSender : IDisposable
                 return sent;
             }
 
-            ArraySegment<byte> frame = PREPEND_LENGTH(current, out rented);
             while (true)
             {
-                if (Volatile.Read(ref _disposed) != 0 || !IsConnected(originatingSocket))
+                // The token is looked at here because neither wait does once what it waits for has happened, and a
+                // cancelled sender must not start a write that its token would then cut in half.
+                if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || !IsConnected(originatingSocket))
                 {
                     return false;
                 }
 
+                // Declared in the loop so the state machine does not keep it across the wait.
+                ArraySegment<byte> frame = FRAME_WITH_LENGTH(ref current, lease);
                 TcpOutput.Admission admission = _output.Offer(originatingSocket, frame, out Task? change);
                 if (admission == TcpOutput.Admission.Accepted)
                 {
                     return true;
                 }
 
-                if (admission == TcpOutput.Admission.Write)
+                if (admission == TcpOutput.Admission.Wait)
                 {
-                    break;
+                    await WAIT(change!, sync, ct).ConfigureAwait(false);
+                    continue;
                 }
 
-                await WAIT(change!, sync, ct).ConfigureAwait(false);
+                // Nobody else writes: let the next sender in, which leaves its frame in the output, and write this one.
+                isWriter = true;
+                writeStarted = true;
+                lockTaken = false;
+                _ = _sendLock.Release();
+
+                _ = sync
+                    ? SEND_LOOP(originatingSocket, frame)
+                    : await SEND_LOOP_ASYNC(originatingSocket, frame, ct).ConfigureAwait(false);
+
+                isWriter = false;
+                _output.Release();
+                return true;
             }
-
-            // Nobody else writes: let the next sender in, which leaves its frame in the output, and write this one.
-            isWriter = true;
-            writeStarted = true;
-            lockTaken = false;
-            _ = _sendLock.Release();
-
-            written = sync
-                ? SEND_LOOP(originatingSocket, frame)
-                : await SEND_LOOP_ASYNC(originatingSocket, frame, ct).ConfigureAwait(false);
-            return written;
         }
         catch (OperationCanceledException) when (!writeStarted)
         {
@@ -248,22 +253,11 @@ internal sealed class TcpFrameSender : IDisposable
                 _ = _sendLock.Release();
             }
 
-            // After the catch above has reported a failed write: the session has then given the socket up.
+            // Still the writer: the write failed, and the catch above has reported it, so the session has given the
+            // socket up.
             if (isWriter)
             {
-                if (written)
-                {
-                    _output.Release();
-                }
-                else
-                {
-                    _output.Abort();
-                }
-            }
-
-            if (rented is not null)
-            {
-                BufferLease.ByteArrayPool.Return(rented);
+                _output.Abort();
             }
 
             if (!ReferenceEquals(current, lease))
@@ -288,45 +282,37 @@ internal sealed class TcpFrameSender : IDisposable
         return Task.CompletedTask;
     }
 
-    // Puts the length in front of the payload, in its headroom when it has some. The sender owns the lease it was given
-    // and any it got from the pipeline, so it may write into their headroom.
-    private static ArraySegment<byte> PREPEND_LENGTH([Borrowed] IBufferLease payload, out byte[]? rented)
+    // The frame as it goes on the wire: the length, written into the headroom in front of the payload. A lease that
+    // has none is first copied into one that does, which takes its place as current (lease is the caller's, and is
+    // released by SEND_CORE either way). The sender owns both, so it may write into their headroom.
+    private static ArraySegment<byte> FRAME_WITH_LENGTH(ref IBufferLease current, [Borrowed] IBufferLease lease)
     {
-        int totalLen = HeaderSize + payload.Length;
+        int totalLen = HeaderSize + current.Length;
         if (totalLen > MaxTcpFrameLength)
         {
-            throw new ArgumentOutOfRangeException(nameof(payload), $"Frame too large: {totalLen}");
+            throw new ArgumentOutOfRangeException(nameof(lease), $"Frame too large: {totalLen}");
         }
 
-        rented = null;
-        if (payload is not BufferLease lease || !lease.TryGetSegmentWithHeader(HeaderSize, out ArraySegment<byte> frame))
+        if (current is not BufferLease owned || !owned.TryGetSegmentWithHeader(HeaderSize, out ArraySegment<byte> frame))
         {
-            rented = BufferLease.ByteArrayPool.Rent(totalLen);
-            payload.Span.CopyTo(rented.AsSpan(HeaderSize));
-            frame = new ArraySegment<byte>(rented, 0, totalLen);
+            owned = BufferLease.Rent(current.Length, zeroOnDispose: false, HeaderSize);
+            current.Span.CopyTo(owned.SpanFull);
+            owned.CommitLength(current.Length);
+            _ = owned.TryGetSegmentWithHeader(HeaderSize, out frame);
+            if (!ReferenceEquals(current, lease))
+            {
+                current.Dispose();
+            }
+
+            current = owned;
         }
 
         BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)totalLen);
         return frame;
     }
 
-    private async Task<bool> SEND_SINGLE_FRAME_ASYNC([Borrowed] IBufferLease payload, bool sync, CancellationToken ct)
-    {
-        ArraySegment<byte> frame = PREPEND_LENGTH(payload, out byte[]? rented);
-        try
-        {
-            return sync
-                ? this.SEND_RAW(frame)
-                : await this.SEND_RAW_ASYNC(frame, ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                BufferLease.ByteArrayPool.Return(rented);
-            }
-        }
-    }
+    private Task<bool> SEND_WHOLE_FRAME_ASYNC(ArraySegment<byte> frame, bool sync, CancellationToken ct)
+        => sync ? Task.FromResult(this.SEND_RAW(frame)) : this.SEND_RAW_ASYNC(frame, ct);
 
     private async Task<bool> SEND_FRAGMENTED_ASYNC(ReadOnlyMemory<byte> payload, bool sync, CancellationToken ct)
     {
