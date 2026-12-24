@@ -15,8 +15,9 @@ namespace Nalix.SDK.Transport.Internal.Tcp;
 /// </summary>
 /// <remarks>
 /// One writer at a time. A sender that finds nobody writing writes its own frame. An asynchronous sender of a short
-/// frame that finds somebody writing leaves a copy here and is done; when the writer's frame is out, one work item (this object) writes what has
-/// gathered with one call, until nothing is left. Every byte held belongs to the socket the current writer claimed.
+/// frame that finds somebody writing leaves a copy here and is done; when the writer's frame is out, one work item
+/// (this object) writes what has gathered with one call, until nothing is left. Every byte held belongs to the socket
+/// the current writer claimed.
 /// <para>
 /// <see cref="Offer"/> and <see cref="WhenIdle"/> are only called under the send lock, which is what makes their order
 /// the order on the wire.

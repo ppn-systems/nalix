@@ -53,7 +53,7 @@ public sealed class TcpOutputTests
             // Read freely: frames of every kind from several callers at once, most of them not awaited one by one.
             link.Resume();
             await Task.WhenAll(Enumerable.Range(0, Senders).Select(caller => Task.Run(() => link.SendManyAsync(
-                caller, 30, new Random((round * 100) + caller), ct: default), deadline.Token)));
+                caller, 30, new Random((round * 100) + caller), ct: default), deadline.Token))).WaitAsync(deadline.Token);
 
             // Stop reading until the writer is stuck: nobody else can become the writer before the peer reads again,
             // so cancelling what is sent from here on never cuts a write in half.
@@ -153,7 +153,7 @@ public sealed class TcpOutputTests
         link.Resume();
         Assert.True(await stuck.WaitAsync(deadline.Token));
         Assert.DoesNotContain(false, await Task.WhenAll(accepted));
-        Assert.True(await link.SendOneAsync(caller: 1, size: 100, encrypt: false, ct: default));
+        Assert.True(await link.SendOneAsync(caller: 1, size: 100, encrypt: false, ct: default).WaitAsync(deadline.Token));
         await link.AssertDeliveredAsync(deadline.Token);
     }
 
@@ -417,7 +417,6 @@ public sealed class TcpOutputTests
         private readonly Dictionary<int, List<int>> _received = [];
         private readonly TransportOptions _options;
         private readonly List<(Exception Error, Socket? Socket)> _errors = [];
-        private readonly TaskCompletionSource<(Exception, Socket?)> _firstError = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private TaskCompletionSource _reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Task _readLoop = Task.CompletedTask;
         private readonly TaskCompletionSource _markerSeen = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -439,7 +438,6 @@ public sealed class TcpOutputTests
                 }
 
                 this.OnFailure?.Invoke();
-                _ = _firstError.TrySetResult((error, socket));
             });
         }
 
@@ -454,8 +452,6 @@ public sealed class TcpOutputTests
         public TcpFrameSender Sender { get; }
 
         public int KeySwitchesSeen { get; private set; }
-
-        public Task<(Exception, Socket?)> FirstError => _firstError.Task;
 
         public IReadOnlyList<(Exception Error, Socket? Socket)> Errors
         {
@@ -507,7 +503,7 @@ public sealed class TcpOutputTests
                     // A long frame is written only once the output is empty, so after it nothing is left behind.
                     this.Resume();
                     Assert.True(await this.SendOneAsync(caller: 0, size: 5000, encrypt: false, ct: default).WaitAsync(ct));
-                    _ = await Task.WhenAll(sends);
+                    _ = await Task.WhenAll(sends).WaitAsync(ct);
                     this.Pause();
                 },
                 ct);
@@ -590,7 +586,7 @@ public sealed class TcpOutputTests
                 List<int> expected = [];
                 foreach ((int index, Task<bool> sent) in sends)
                 {
-                    if (await sent)
+                    if (await sent.WaitAsync(ct))
                     {
                         expected.Add(index);
                     }
