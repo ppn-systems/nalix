@@ -106,6 +106,7 @@ internal sealed class HistoryRecorder : IDisposable
 
             using BufferLease payload = ObservationWriter.Write(_targets, out _);
             _writer.Begin(unixMs, monotonicMs);
+            _rates.Begin();
 
             FLATTEN(payload.Span);
             _rates.WriteTo(_writer, monotonicMs);

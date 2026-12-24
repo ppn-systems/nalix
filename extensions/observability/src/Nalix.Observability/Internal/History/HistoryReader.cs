@@ -40,9 +40,6 @@ internal sealed class HistoryReader : IDisposable
     /// <summary>Gets the tag of the current record.</summary>
     public byte Kind { get; private set; }
 
-    /// <summary>Gets a value indicating whether the current record is a sample, of either kind.</summary>
-    public bool IsSample => this.Kind is HistoryFormat.OldSampleTag or HistoryFormat.SampleTag;
-
     /// <summary>Gets the current column record, valid until <see cref="Next"/>.</summary>
     public ColumnRecord Column => new(_buffer.AsSpan(_record, _recordLength));
 

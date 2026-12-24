@@ -262,7 +262,7 @@ public sealed class HistoryQueryModelTests : IDisposable
             using HistoryReader reader = new(path);
             while (reader.Next())
             {
-                if (!reader.IsSample)
+                if (!reader.IsSample())
                 {
                     continue;
                 }

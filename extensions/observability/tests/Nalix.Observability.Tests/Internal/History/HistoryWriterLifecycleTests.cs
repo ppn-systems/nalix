@@ -123,13 +123,13 @@ public sealed class HistoryWriterLifecycleTests : IDisposable
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            if (reader.IsSample)
+            if (reader.IsSample())
             {
                 SampleRecord sample = reader.Sample;
                 List<(ushort, double)> pairs = [];
-                for (int i = 0; i < sample.Count; i++)
+                for (int i = 0; i < sample.PairCount(); i++)
                 {
-                    pairs.Add((sample[i].Column, sample[i].Value.Number));
+                    pairs.Add((sample.Pair(i).Column, sample.Pair(i).Value.Number));
                 }
 
                 records.Add((sample.IsFull, sample.Elapsed, pairs));

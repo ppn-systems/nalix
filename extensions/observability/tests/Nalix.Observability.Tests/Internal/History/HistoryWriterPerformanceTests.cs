@@ -30,7 +30,7 @@ public sealed class HistoryWriterPerformanceTests(ITestOutputHelper output) : ID
         {
             for (int s = 0; s < Samples; s++)
             {
-                writer.Begin(s_day + (s * 10_000L));
+                writer.Begin(s_day + (s * 10_000L), s_day + (s * 10_000L));
                 for (int m = 0; m < Metrics; m++)
                 {
                     // A third of the metrics move every sample, the rest change rarely, like real counters.

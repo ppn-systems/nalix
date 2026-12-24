@@ -25,10 +25,7 @@ public sealed class HistoryWriterTests : IDisposable
         {
             for (int i = 0; i < 3; i++)
             {
-                writer.Begin(s_day + (i * 10_000));
-                writer.Write("A.Constant", 5);
-                writer.Write("A.Counter", i);
-                writer.End();
+                HistoryTestSupport.WriteSample(writer, s_day + (i * 10_000), ("A.Constant", 5), ("A.Counter", i));
             }
         }
 
@@ -37,9 +34,9 @@ public sealed class HistoryWriterTests : IDisposable
         Assert.True(reader.IsValid);
         while (reader.Next())
         {
-            if (reader.IsSample)
+            if (reader.IsSample())
             {
-                samples.Add((reader.Sample.Time, reader.Sample.Count));
+                samples.Add((reader.Sample.Time, reader.Sample.PairCount()));
             }
         }
 
@@ -52,12 +49,10 @@ public sealed class HistoryWriterTests : IDisposable
         using (HistoryWriter writer = new(_directory.FullPath))
         {
             // A sample that fails after Write but before End (for example while flattening the snapshot).
-            writer.Begin(s_day);
+            writer.Begin(s_day, s_day);
             writer.Write("A.Value", 1);
 
-            writer.Begin(s_day + 1000);
-            writer.Write("A.Value", 1);
-            writer.End();
+            HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A.Value", 1));
         }
 
         List<string> columns = [];
@@ -69,11 +64,11 @@ public sealed class HistoryWriterTests : IDisposable
             {
                 columns.Add(reader.Column.Id + ":" + reader.Column.Name);
             }
-            else if (reader.IsSample)
+            else if (reader.IsSample())
             {
-                for (int i = 0; i < reader.Sample.Count; i++)
+                for (int i = 0; i < reader.Sample.PairCount(); i++)
                 {
-                    (ushort id, MetricValue value) = reader.Sample[i];
+                    (ushort id, MetricValue value) = reader.Sample.Pair(i);
                     pairs.Add((reader.Sample.Time, id, value.Number));
                 }
             }
@@ -88,17 +83,12 @@ public sealed class HistoryWriterTests : IDisposable
     {
         using (HistoryWriter writer = new(_directory.FullPath))
         {
-            writer.Begin(s_day);
-            writer.Write("A.First", 1);
-            writer.End();
+            HistoryTestSupport.WriteSample(writer, s_day, ("A.First", 1));
         }
 
         using (HistoryWriter writer = new(_directory.FullPath))
         {
-            writer.Begin(s_day + 1000);
-            writer.Write("A.First", 1);
-            writer.Write("A.Second", 2);
-            writer.End();
+            HistoryTestSupport.WriteSample(writer, s_day + 1000, ("A.First", 1), ("A.Second", 2));
         }
 
         List<string> columns = [];
@@ -137,9 +127,9 @@ public sealed class HistoryWriterTests : IDisposable
         using HistoryReader reader = new(_directory.DayFile(s_day));
         while (reader.Next())
         {
-            if (reader.IsSample)
+            if (reader.IsSample())
             {
-                samples.Add((reader.Sample.Time, reader.Sample[0].Value.Number));
+                samples.Add((reader.Sample.Time, reader.Sample.Pair(0).Value.Number));
             }
         }
 
@@ -164,9 +154,9 @@ public sealed class HistoryWriterTests : IDisposable
         Assert.True(reader.IsValid);
         while (reader.Next())
         {
-            if (reader.IsSample)
+            if (reader.IsSample())
             {
-                samples.Add((reader.Sample.Time, reader.Sample[0].Value.Number));
+                samples.Add((reader.Sample.Time, reader.Sample.Pair(0).Value.Number));
             }
         }
 

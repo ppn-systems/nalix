@@ -160,7 +160,7 @@ public sealed class HistoryQueryTests : IDisposable
     {
         using (HistoryWriter writer = new(_directory.FullPath))
         {
-            writer.Begin(HistoryTestSupport.Day);
+            writer.Begin(HistoryTestSupport.Day, HistoryTestSupport.Day);
             for (int i = 0; i < 2_000; i++)
             {
                 writer.Write("Section.AVeryLongMetricNameThatTakesSpace" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), i);
@@ -231,7 +231,7 @@ public sealed class HistoryQueryTests : IDisposable
     {
         using (HistoryWriter writer = new(_directory.FullPath))
         {
-            writer.Begin(HistoryTestSupport.Day);
+            writer.Begin(HistoryTestSupport.Day, HistoryTestSupport.Day);
             for (int i = 0; i < 2_000; i++)
             {
                 // '+' (nested type names) is written as \u002B: six bytes for one character.

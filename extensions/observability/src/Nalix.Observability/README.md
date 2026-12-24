@@ -41,8 +41,8 @@ Unless disabled, `UseObservability` also records numeric metrics to disk so a da
 - A metric that was not measured in a sample (its subsystem is gone or failed, the field is `null`, a rate cannot be
   computed yet) is recorded as unknown, and a bucket without any known value is `null`. Fields whose name ends in
   `Ticks` are points in time and are not recorded.
-- Whole numbers from 16 777 216 up to 15 characters are answered as whole numbers, everything else with `f32`
-  precision.
+- A figure (value, average or maximum) of 16 777 216 or more that fits in 15 characters is answered rounded to a
+  whole number, everything else with `f32` precision.
 - Day files written by older versions are read, and continued in the new format. A server of an older version reads
   such a file only up to the first new record, and cuts it there when it writes to it.
 - The file keeps the last `HistoryRetentionDays` UTC days (today included, 7 by default); older files are deleted.

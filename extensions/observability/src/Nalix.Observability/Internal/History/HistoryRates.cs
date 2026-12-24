@@ -42,11 +42,12 @@ internal sealed class HistoryRates
     private double[] _previous = new double[s_counters.Length];
     private long? _clock;
 
-    public HistoryRates()
-    {
-        Array.Fill(_now, double.NaN);
-        Array.Fill(_previous, double.NaN);
-    }
+    public HistoryRates() => Array.Fill(_previous, double.NaN);
+
+    /// <summary>
+    /// Starts a sample: no counter is measured yet, whatever an earlier sample that failed had observed.
+    /// </summary>
+    public void Begin() => Array.Fill(_now, double.NaN);
 
     /// <summary>Takes note of a field of the current sample if a rate is derived from it.</summary>
     public void Observe(ReadOnlySpan<char> path, double value)
@@ -62,8 +63,8 @@ internal sealed class HistoryRates
     }
 
     /// <summary>
-    /// Writes the rates that can be computed since the previous sample and starts collecting the next one. A rate
-    /// whose counter is missing now or was then, or has gone back, is not written.
+    /// Completes the sample: writes the rates that can be computed since the previous one. A rate whose counter is
+    /// missing now or was then, or has gone back, is not written.
     /// </summary>
     public void WriteTo(HistoryWriter writer, long monotonicMs)
     {
@@ -88,7 +89,6 @@ internal sealed class HistoryRates
         }
 
         (_now, _previous) = (_previous, _now);
-        Array.Fill(_now, double.NaN);
         _clock = monotonicMs;
     }
 }

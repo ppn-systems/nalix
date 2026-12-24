@@ -22,7 +22,7 @@ internal static class HistoryTestSupport
     /// <summary>Writes one sample holding the given name/value pairs at <paramref name="time"/>.</summary>
     internal static void WriteSample(HistoryWriter writer, long time, params (string Name, double Value)[] values)
     {
-        writer.Begin(time);
+        writer.Begin(time, time);
         foreach ((string name, double value) in values)
         {
             writer.Write(name, value);
@@ -33,6 +33,18 @@ internal static class HistoryTestSupport
 
     /// <summary>Reads a JSON array of numbers into a double array.</summary>
     internal static double[] Values(JsonElement array) => [.. array.EnumerateArray().Select(v => v.GetDouble())];
+
+    /// <summary>Whether the reader stands on a sample record, of either kind.</summary>
+    internal static bool IsSample(this HistoryReader reader) => reader.Kind is HistoryFormat.OldSampleTag or HistoryFormat.SampleTag;
+
+    /// <summary>The number of pairs in a sample record.</summary>
+    internal static int PairCount(this SampleRecord sample) => sample.NarrowCount + sample.WideCount;
+
+    /// <summary>A pair of a sample record by position, the narrow ones first.</summary>
+    internal static (ushort Column, MetricValue Value) Pair(this SampleRecord sample, int index)
+        => index < sample.NarrowCount
+            ? (sample.NarrowColumn(index), sample.NarrowValue(index))
+            : (sample.WideColumn(index - sample.NarrowCount), sample.WideValue(index - sample.NarrowCount));
 
     /// <summary>Reads a JSON array of numbers and nulls.</summary>
     internal static double?[] Buckets(JsonElement array)

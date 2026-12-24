@@ -45,14 +45,6 @@ internal readonly ref struct SampleRecord
 
     public int WideCount => (int)((uint)_wide.Length / WideSize);
 
-    public int Count => this.NarrowCount + this.WideCount;
-
-    /// <summary>Gets a pair by position, the narrow ones first.</summary>
-    public (ushort Column, MetricValue Value) this[int index]
-        => index < this.NarrowCount
-            ? (this.NarrowColumn(index), this.NarrowValue(index))
-            : (this.WideColumn(index - this.NarrowCount), this.WideValue(index - this.NarrowCount));
-
     // Column and value are read apart, so a reader converts only the values it wants.
     public ushort NarrowColumn(int index) => BinaryPrimitives.ReadUInt16LittleEndian(_narrow[(index * NarrowSize)..]);
 

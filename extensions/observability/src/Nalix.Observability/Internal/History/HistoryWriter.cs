@@ -48,9 +48,6 @@ internal sealed class HistoryWriter : IDisposable
     /// <summary>Gets the size of the current day file in bytes.</summary>
     public long FileLength => _file?.Length ?? 0;
 
-    /// <summary>Starts a sample for a caller whose wall clock never jumps: it doubles as the monotonic clock.</summary>
-    public void Begin(long unixMs) => this.Begin(unixMs, unixMs);
-
     /// <summary>Starts a sample at <paramref name="unixMs"/>, rolling to a new day file when the UTC date changed.</summary>
     /// <param name="unixMs">The wall clock time of the sample, Unix milliseconds.</param>
     /// <param name="monotonicMs">The same moment on a monotonic clock, in milliseconds.</param>

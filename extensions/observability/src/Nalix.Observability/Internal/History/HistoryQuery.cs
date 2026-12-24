@@ -32,8 +32,8 @@ internal static class HistoryQuery
     private const int BytesPerTime = 15;
     private const int BytesPerValue = 16;
 
-    // Values from here up are written as whole numbers while they fit in 15 characters; a float would round them.
-    private const double WholeFrom = 16_777_216;
+    // Figures from MetricValue.WideFrom up are written as whole numbers while they fit in 15 characters; a float
+    // would round them.
     private const double MaxWhole = 999_999_999_999_999;
     private const double MinWhole = -99_999_999_999_999;
 
@@ -371,7 +371,7 @@ internal static class HistoryQuery
 
     private static void WRITE_VALUE(Utf8JsonWriter writer, double value)
     {
-        if (value is (>= WholeFrom and <= MaxWhole) or (>= MinWhole and <= -WholeFrom))
+        if (value is (>= MetricValue.WideFrom and <= MaxWhole) or (>= MinWhole and <= -MetricValue.WideFrom))
         {
             writer.WriteNumberValue((long)Math.Round(value));
         }
