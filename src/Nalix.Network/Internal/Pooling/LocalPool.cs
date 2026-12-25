@@ -152,7 +152,6 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
     /// Destroy waits for a fill that is under way, so a fill ends in the use of the pool it began in.
     /// </para>
     /// </remarks>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Destroy()
     {
         int seen = Volatile.Read(ref _state);
@@ -264,7 +263,7 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
     }
 
     /// <summary>
-    /// Fills the slots, once per use. A caller that loses the race waits for the one that fills.
+    /// Fills the slots, once per use. A caller that loses the race does not wait for the one that fills.
     /// </summary>
     /// <returns>The state afterwards.</returns>
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -275,12 +274,6 @@ internal struct LocalPool<T> where T : class, IPoolRentable, new()
         int seen = Interlocked.CompareExchange(ref _state, filling, unused);
         if (seen != unused)
         {
-            SpinWait spin = default;
-            while (seen == filling)
-            {
-                spin.SpinOnce();
-                seen = Volatile.Read(ref _state);
-            }
             return seen;
         }
 

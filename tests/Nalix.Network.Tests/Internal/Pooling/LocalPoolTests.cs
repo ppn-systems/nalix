@@ -208,8 +208,11 @@ public sealed class LocalPoolTests
         _ = two.Should().NotBeSameAs(one);
         _ = holder.Pool.Acquire().Should().BeNull();
 
-        holder.Pool.Return(secondFirst ? two : one);
-        _ = holder.Pool.Acquire().Should().BeSameAs(secondFirst ? two : one, "that slot is the free one");
+        Item returned = secondFirst ? two : one;
+        int resets = returned.Resets;
+        holder.Pool.Return(returned);
+        _ = (returned.Resets - resets).Should().Be(1, "a usual return resets the item exactly once");
+        _ = holder.Pool.Acquire().Should().BeSameAs(returned, "that slot is the free one");
         _ = holder.Pool.Acquire().Should().BeNull();
 
         holder.Pool.Return(secondFirst ? one : two);
@@ -217,6 +220,20 @@ public sealed class LocalPoolTests
         holder.Pool.Return(one);
         holder.Pool.Return(two);
         _ = manager.TotalReturnOperations.Should().Be(0, "both went back to their slots");
+    }
+
+    [Fact]
+    public void Return_WhenOtherSlotChangesDuringReset_PutsItemBackIntoItsSlot()
+    {
+        using ObjectPoolManager manager = new();
+        Holder holder = new(manager);
+        Item item = holder.Pool.Acquire()!;
+        item.DuringReset = () => _ = holder.Pool.Acquire();
+
+        holder.Pool.Return(item);
+
+        _ = holder.Pool.Acquire().Should().BeSameAs(item);
+        _ = manager.TotalReturnOperations.Should().Be(0);
     }
 
     [Theory]
