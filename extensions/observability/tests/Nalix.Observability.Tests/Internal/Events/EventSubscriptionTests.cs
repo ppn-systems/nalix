@@ -4,7 +4,6 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Nalix.Abstractions.Diagnostics;
 using Nalix.Environment.Memory;
 using Nalix.Hosting;
@@ -23,14 +22,36 @@ namespace Nalix.Observability.Tests.Internal.Events;
 [Collection(TestCollections.ObservabilityState)]
 public sealed class EventSubscriptionTests : IDisposable
 {
+    private const System.Reflection.BindingFlags NonPublicStatic = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+
     public EventSubscriptionTests() => EventSubscription.Stop();
 
     public void Dispose()
     {
         EventSubscription.Stop();
 
-        // UseLogger keeps one channel; this replaces the one of a test with a silent one.
-        _ = NetworkApplication.CreateBuilder().UseLogger(NullLogger.Instance);
+        // The channel a test made with UseLogger.
+        System.Reflection.FieldInfo channel = typeof(Bootstrap).GetField("DiagnosticChannel", NonPublicStatic)!;
+        ((IDisposable?)channel.GetValue(null))?.Dispose();
+        channel.SetValue(null, null);
+    }
+
+    [Fact]
+    public void HistoryTargets_ByDefault_RecordTheEvents()
+        => Assert.True(new ObservabilityOptions().HistoryTargets.HasFlag(RuntimeObservationTargets.EVENTS));
+
+    [Fact]
+    public void Write_AfterTheErrorsOfHosting_KeepsBoth()
+    {
+        EventSubscription.Start();
+        InvalidOperationException failure = new("boom");
+
+        _ = typeof(Bootstrap).GetMethod("REPORT_UNOBSERVED_TASK_EXCEPTION", NonPublicStatic)!.Invoke(null, [failure]);
+        _ = typeof(Nalix.Hosting.Protocols.DefaultFrameProcessor).GetMethod("REPORT_UNHANDLED", NonPublicStatic)!.Invoke(null, [failure]);
+
+        Assert.Equal(
+            ["NW.DefaultFrameProcessor:ProcessFrame|Unhandled exception during message processing.", "BOOTSTRAP|Unobserved task exception occurred."],
+            Read().GetProperty("Recent").EnumerateArray().Select(static e => $"{e.GetProperty("Source")}|{e.GetProperty("Message")}"));
     }
 
     [Theory]
