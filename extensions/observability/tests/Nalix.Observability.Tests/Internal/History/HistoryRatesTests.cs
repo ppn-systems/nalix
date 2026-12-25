@@ -44,4 +44,27 @@ public sealed class HistoryRatesTests : IDisposable
 
         Assert.Null(HistoryTestSupport.Query(recorder, s_day, s_day + 29_999, 1, "Buffers.RentsPerSecond").Maximum[0]);
     }
+
+    [Fact]
+    public void WriteTo_WhenTheProcessIsUnderAQuota_RelatesCpuTimeToTheLimit()
+    {
+        HistoryRates rates = new();
+        using (HistoryWriter writer = new(_directory.FullPath))
+        {
+            foreach (long second in new long[] { 0, 1 })
+            {
+                writer.Begin(s_day + (second * 1_000), second * 1_000);
+                rates.Begin();
+                rates.Observe("Process.ProcessorCount", 1);
+                rates.Observe("Process.CpuLimitCores", 0.5);
+                rates.Observe("Process.CpuTimeMs", second * 500);
+                rates.WriteTo(writer, second * 1_000);
+                writer.End();
+            }
+        }
+
+        using HistoryRecorder recorder = _directory.CreateRecorder();
+
+        Assert.Equal(100, HistoryTestSupport.Query(recorder, s_day, s_day + 1_999, 1, "Process.CpuPercent").Maximum[0]);
+    }
 }
