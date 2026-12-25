@@ -15,6 +15,7 @@ using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Memory;
 using Nalix.Network.Connections;
+using Nalix.Network.Internal.Connections;
 using Nalix.Network.Internal.Transport;
 using Nalix.Network.Options;
 using Nalix.Network.Tests.TestSupport;
@@ -78,9 +79,37 @@ public sealed class ConnectionCutWriteTests : IDisposable
 
         cts.Cancel();
 
-        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(s_deadline));
+        _ = await FluentActions.Awaiting(() => first.WaitAsync(s_deadline)).Should().ThrowAsync<OperationCanceledException>();
         await second.WaitAsync(s_deadline);
         AssertCutFrame(peer, shape);
+        closed.AssertRaisedOnce();
+    }
+
+    [Fact]
+    public async Task SendAsync_WhenItsTokenIsCancelledBehindTheLock_ThrowsOperationCanceledException()
+    {
+        // Longer than every wait here: only the token can end the send.
+        _options.Options.SendTimeoutMs = (int)(3 * s_deadline).TotalMilliseconds;
+        (Connection connection, Socket peer) = this.CreateStalledPair(Shape.Direct);
+        using CancellationTokenSource cts = new();
+
+        Task first = await StartDirectSend(connection, Shape.Direct, lockHeldAtTheCall: true, cts.Token);
+        WaitForBytes(peer, first);
+        cts.Cancel();
+
+        _ = await FluentActions.Awaiting(() => first.WaitAsync(s_deadline)).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task SendAsync_WhenTheSocketCallThrows_Closes()
+    {
+        (Connection connection, _) = this.CreatePair();
+        using ClosedProbe closed = new(connection);
+        ((IConnection.ISocketTransport)connection).Socket.Dispose();
+
+        _ = await FluentActions.Awaiting(async () => await ((IConnection)connection).Transport.SendAsync(Marker()))
+                               .Should().ThrowAsync<Exception>();
+
         closed.AssertRaisedOnce();
     }
 
@@ -100,7 +129,7 @@ public sealed class ConnectionCutWriteTests : IDisposable
         WaitForBytes(peer, first);
         Task second = SendMarker(connection);
 
-        _ = await Assert.ThrowsAsync<TimeoutException>(() => first.WaitAsync(s_deadline));
+        _ = await FluentActions.Awaiting(() => first.WaitAsync(s_deadline)).Should().ThrowExactlyAsync<TimeoutException>();
         await second.WaitAsync(s_deadline);
         AssertCutFrame(peer, shape);
         closed.AssertRaisedOnce();
@@ -125,7 +154,7 @@ public sealed class ConnectionCutWriteTests : IDisposable
         Task first = await StartDirectSend(connection, Shape.Direct, lockHeldAtTheCall);
         WaitForBytes(peer, first);
 
-        _ = await Assert.ThrowsAsync<TimeoutException>(() => first.WaitAsync(s_deadline));
+        _ = await FluentActions.Awaiting(() => first.WaitAsync(s_deadline)).Should().ThrowExactlyAsync<TimeoutException>();
         connection.IsDisposed.Should().BeTrue();
     }
 
@@ -140,7 +169,7 @@ public sealed class ConnectionCutWriteTests : IDisposable
         WaitForBytes(peer, first);
         Task second = SendMarker(connection);
 
-        _ = await Assert.ThrowsAsync<TimeoutException>(() => first.WaitAsync(s_deadline));
+        _ = await FluentActions.Awaiting(() => first.WaitAsync(s_deadline)).Should().ThrowExactlyAsync<TimeoutException>();
         await second.WaitAsync(s_deadline);
         AssertCutFrame(peer, Shape.Direct);
         closed.AssertRaisedOnce();
@@ -153,16 +182,22 @@ public sealed class ConnectionCutWriteTests : IDisposable
         (Connection connection, Socket peer) = this.CreatePair();
         using CountingProtocol protocol = new();
 
-        // Runs inline once the write has succeeded. A longer timer started after the send's own fires after it.
-        protocol.OnSent = static () =>
-        {
-            using CancellationTokenSource later = new(TimeSpan.FromSeconds(1));
-            _ = later.Token.WaitHandle.WaitOne(s_deadline);
-        };
+        // The gate reuses one source for the sends without a caller token: the one handed back here times the next send.
+        ConnectionSendGate gate =
+            (ConnectionSendGate)await ((IConnection)connection).Transport.AcquireSendLockAsync(CancellationToken.None);
+        CancellationTokenSource source = gate.AcquireTimeout(200, CancellationToken.None, out bool pooled)!;
+        ConnectionBacking? open = new();
+        gate.ReleaseTimeout(source, pooled, ref open);
+        await gate.DisposeAsync();
+
+        // Runs inline once the write has succeeded. An assertion here would be swallowed by the dispatch.
+        bool expired = false;
+        protocol.OnSent = () => expired = source.Token.WaitHandle.WaitOne(s_deadline);
         connection.MessageProcessed += protocol.PostProcessMessage;
 
         await ((IConnection)connection).Transport.SendAsync(Marker());
 
+        expired.Should().BeTrue("the timer of the send must have expired before the send ended");
         ReadFrame(peer).Should().Equal(Marker());
     }
 
@@ -194,7 +229,7 @@ public sealed class ConnectionCutWriteTests : IDisposable
         using CancellationTokenSource cts = new();
         cts.Cancel();
 
-        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        Func<Task> send = async () =>
         {
             if (directSend)
             {
@@ -204,7 +239,9 @@ public sealed class ConnectionCutWriteTests : IDisposable
             {
                 await transport.SendAsyncCore(Payload(64), cts.Token);
             }
-        });
+        };
+
+        _ = await send.Should().ThrowAsync<OperationCanceledException>();
         await transport.SendAsync(Marker());
 
         ReadFrame(peer).Should().Equal(Marker());
@@ -237,7 +274,7 @@ public sealed class ConnectionCutWriteTests : IDisposable
         };
 
         Task<byte[]> received = Task.Run(() => ReadUntilMarker(peer));
-        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        Func<Task> send = async () =>
         {
             sending.Value = true;
             if (shape == Shape.Batch)
@@ -248,7 +285,9 @@ public sealed class ConnectionCutWriteTests : IDisposable
             {
                 await transport.SendAsync(Payload(100_000), cts.Token);
             }
-        });
+        };
+
+        _ = await send.Should().ThrowAsync<OperationCanceledException>();
         sending.Value = false;
         await transport.SendAsync(Marker());
 
@@ -272,7 +311,7 @@ public sealed class ConnectionCutWriteTests : IDisposable
 
         Socket detached = ((IConnection.ISocketTransport)connection).Unwrap();
         cts.Cancel();
-        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(s_deadline));
+        _ = await FluentActions.Awaiting(() => first.WaitAsync(s_deadline)).Should().ThrowAsync<OperationCanceledException>();
 
         Task<byte[]> received = Task.Run(() => ReadUntilMarker(peer));
         _ = await detached.SendAsync(Marker(), SocketFlags.None).WaitAsync(s_deadline);
@@ -327,18 +366,19 @@ public sealed class ConnectionCutWriteTests : IDisposable
     }
 
     /// <summary>
-    /// Starts a direct send without a token of its own. With <paramref name="lockHeldAtTheCall"/> it has to wait for the
-    /// send lock first, which is the other path that turns an expired send into a <see cref="TimeoutException"/>.
+    /// Starts a direct send. With <paramref name="lockHeldAtTheCall"/> it has to wait for the send lock first, which is
+    /// the other path that turns an expired send into a <see cref="TimeoutException"/>.
     /// </summary>
-    private static async Task<Task> StartDirectSend(Connection connection, Shape shape, bool lockHeldAtTheCall)
+    private static async Task<Task> StartDirectSend(
+        Connection connection, Shape shape, bool lockHeldAtTheCall, CancellationToken token = default)
     {
         if (!lockHeldAtTheCall)
         {
-            return Send(connection, shape, CancellationToken.None);
+            return Send(connection, shape, token);
         }
 
         IAsyncDisposable scope = await ((IConnection)connection).Transport.AcquireSendLockAsync(CancellationToken.None);
-        Task send = Send(connection, shape, CancellationToken.None);
+        Task send = Send(connection, shape, token);
         await scope.DisposeAsync();
         return send;
     }
@@ -470,7 +510,7 @@ public sealed class ConnectionCutWriteTests : IDisposable
             {
                 _ = Interlocked.Increment(ref _count);
                 _raised.Set();
-                _ = _release.Wait(s_deadline);
+                _ = _release.Wait(3 * s_deadline);
             };
         }
 
