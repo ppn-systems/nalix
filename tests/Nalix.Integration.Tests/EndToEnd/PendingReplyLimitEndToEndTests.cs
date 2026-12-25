@@ -74,7 +74,7 @@ public sealed class PendingReplyLimitEndToEndTests : IDisposable
             subscription.Dispose();
         }
 
-        // A test that closes under load must not hand its transport on to the next test.
+        // The pooled transports of these tests are dropped with the rest of their state.
         _ = ObjectPoolManager.Shared.ClearPool<SocketConnection>();
         _configSnapshot.Dispose();
         File.Delete(_certificatePath);
