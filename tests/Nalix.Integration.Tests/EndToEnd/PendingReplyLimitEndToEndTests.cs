@@ -19,11 +19,9 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Codec.DataFrames;
 using Nalix.Environment.Configuration;
 using Nalix.Framework.Memory.Buffers;
-using Nalix.Framework.Memory.Objects;
 using Nalix.Hosting;
 using Nalix.Hosting.Protocols;
 using Nalix.Integration.Tests.TestSupport;
-using Nalix.Network.Internal.Transport;
 using Nalix.Network.Options;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Routing;
@@ -36,7 +34,7 @@ using Xunit;
 namespace Nalix.Integration.Tests.EndToEnd;
 
 /// <summary>The limit for pending sends on the replies of a real server, over TCP and over WebSocket.</summary>
-[Collection(TestCollections.BufferAccounting)]
+[Collection(TestCollections.BufferPool)]
 public sealed class PendingReplyLimitEndToEndTests : IDisposable
 {
     private const string Host = "127.0.0.1";
@@ -74,8 +72,6 @@ public sealed class PendingReplyLimitEndToEndTests : IDisposable
             subscription.Dispose();
         }
 
-        // The pooled transports of these tests are dropped with the rest of their state.
-        _ = ObjectPoolManager.Shared.ClearPool<SocketConnection>();
         _configSnapshot.Dispose();
         File.Delete(_certificatePath);
         TestInstances.Clear();

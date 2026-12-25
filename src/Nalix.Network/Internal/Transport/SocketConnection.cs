@@ -90,9 +90,9 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         _activityTick = 0;
         _openFragmentStreams = 0;
         _receiveLoopTask = null;
-        _fragmentAssembler = null;
 
         _disposed = 0;
+        _ = Interlocked.And(ref _users, Closed - 1); // The counts of late callers stay.
         _closeSignaled = 0;
         _receiveStarted = 0;
         _cancelSignaled = 0;
@@ -103,6 +103,16 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         _bufferDataLength = 0;
         this.StolenData = null;
         this.LastPingTime = 0;
+
+        // The receive state. No user is left when the instance gets here, so nothing works with it any more.
+        if (_recvCtx != null)
+        {
+            s_pool.Return(_recvCtx);
+            _recvCtx = null!;
+        }
+
+        _fragmentAssembler?.Dispose();
+        _fragmentAssembler = null;
 
         if (_buffer != null)
         {
@@ -171,17 +181,20 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
 
     /// <summary>
     /// PooledReceiveContext wraps a PooledSocketAsyncEventArgs from ObjectPoolManager.
-    /// One context per connection; returned to the pool on Dispose.
+    /// One context per connection; returned to the pool together with this instance.
     /// </summary>
-    [SkipClean] // Returned and nulled by DISPOSE or RELEASE_RECEIVE_AFTER_LOOP before the instance is pooled.
     private PooledSocketReceiveContext _recvCtx = null!;
 
     private int _generation;
 
-    // Sends admitted for the current session that have not finished yet. An instance whose sends are still in flight
-    // is not returned to the pool, so a stale sender can never write into a later session.
-    [SkipClean] // Balanced counter that a stale sender may still touch, so zeroing it would corrupt the count.
-    private int _sendsInFlight;
+    // The users of this instance: every admitted send, BeginReceive, the receive loop and DISPOSE. While the receive
+    // loop runs, _buffer, _bufferDataLength, _recvCtx and _fragmentAssembler are its own: nobody else reads, changes or
+    // releases them. DISPOSE puts Closed into the same word, so the one decrement that leaves Closed alone is the last
+    // of a disposed instance: it returns it to its pool, and ResetForPool releases what it holds.
+    [SkipClean] // Balanced counter that a stale caller may still touch, so zeroing it would corrupt the count.
+    private int _users;
+
+    private const int Closed = 1 << 30;
 
     [SkipClean] // Double-return guard: stays set while pooled, cleared in Initialize.
     private int _returnedToPool;
@@ -225,7 +238,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     /// Elastic receive buffer for opportunistic reads.
     /// Starts small and grows dynamically for large packets to save memory.
     /// </summary>
-    private byte[]? _buffer = BufferLease.ByteArrayPool.Rent(s_fragmentOptions.MinReceiveBufferSize);
+    private byte[]? _buffer;
 
     private int _bufferDataLength;
     private string _endpointString = "Unknown";
@@ -281,11 +294,26 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     /// The optional <paramref name="cancellationToken"/> participates in cooperative shutdown.
     /// </summary>
     /// <param name="cancellationToken"></param>
+    public void BeginReceive(CancellationToken cancellationToken = default)
+    {
+        // A user while it starts: the instance must not reach its pool before _receiveLoopTask is written. Counted
+        // before _disposed is looked at, because a whole disposal can follow the look.
+        this.ENTER_USE();
+        try
+        {
+            this.START_RECEIVE_LOOP(cancellationToken);
+        }
+        finally
+        {
+            this.EXIT_USE();
+        }
+    }
+
     [SuppressMessage(
         "CodeQuality", "IDE0079:Remove unnecessary suppression", Justification = "<Pending>")]
     [SuppressMessage(
         "Reliability", "CA2016:Forward the 'CancellationToken' parameter to methods", Justification = "<Pending>")]
-    public void BeginReceive(CancellationToken cancellationToken = default)
+    private void START_RECEIVE_LOOP(CancellationToken cancellationToken)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
@@ -336,6 +364,9 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
             _shutdownRegistration = cancellationToken.UnsafeRegister(
                 static state => ((SocketConnection)state!).ABORT_RECEIVE_ON_SHUTDOWN(), this);
         }
+
+        // The loop is a user of its own, and gives the count back itself when it ends.
+        this.ENTER_USE();
 
         if (_framing == TransportFraming.VarIntLengthPrefixed)
         {
@@ -427,13 +458,10 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private async Task SAEA_RECEIVE_LOOP_ASYNC(CancellationToken token)
     {
-        // Identifies the connection this loop serves: the instance is pooled, and ResetForPool advances the generation.
-        int generation = Volatile.Read(ref _generation);
-
         try
         {
             // The opportunistic loop: read as much as possible, then parse as many frames as possible.
-            while (this.IS_CURRENT_GENERATION(generation) && Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _cancelSignaled) == 0 && !token.IsCancellationRequested)
+            while (Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _cancelSignaled) == 0 && !token.IsCancellationRequested)
             {
                 // Step 1: Parse all complete frames currently in the buffer.
                 int consumed = 0;
@@ -490,10 +518,11 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                     int payloadLen = size - HeaderSize;
                     this.PROCESS_FRAME_FROM_BUFFER(consumed + HeaderSize, payloadLen);
 
-                    if (!this.IS_CURRENT_GENERATION(generation))
+                    if (Volatile.Read(ref _disposed) != 0)
                     {
-                        // An inline frame processor closed the connection, and DISPOSE returned this instance to the
-                        // pool on this thread. Nothing below may touch it any more.
+                        // The processor of this frame, or another thread, closed the connection: hand on no more, and keep
+                        // only what was not handed on, which END_RECEIVE_LOOP may copy out.
+                        this.DISCARD_CONSUMED(consumed + size);
                         return;
                     }
 
@@ -552,12 +581,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                  */
                 if (consumed > 0)
                 {
-                    int remaining = _bufferDataLength - consumed;
-                    if (remaining > 0)
-                    {
-                        Buffer.BlockCopy(_buffer!, consumed, _buffer!, 0, remaining);
-                    }
-                    _bufferDataLength = remaining;
+                    this.DISCARD_CONSUMED(consumed);
                 }
 
                 /*
@@ -600,12 +624,6 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                 if (!parsedAtLeastOne || _bufferDataLength < HeaderSize)
                 {
                     ReceiveResult receiveResult = await this.RECEIVE_OPPORTUNISTIC_ASYNC(token).ConfigureAwait(false);
-                    if (!this.IS_CURRENT_GENERATION(generation))
-                    {
-                        // This instance was reset and handed to another connection while the receive was pending.
-                        return;
-                    }
-
                     if (receiveResult != ReceiveResult.Success)
                     {
                         if (receiveResult == ReceiveResult.InvalidPacketSize)
@@ -640,19 +658,37 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         }
         finally
         {
-            // A loop that outlived its connection must not touch the connection that now owns this pooled instance.
-            if (this.IS_CURRENT_GENERATION(generation))
-            {
-                if (Volatile.Read(ref _socketDetached) == 1 && _bufferDataLength > 0)
-                {
-                    this.StolenData = new byte[_bufferDataLength];
-                    Buffer.BlockCopy(_buffer!, 0, this.StolenData, 0, _bufferDataLength);
-                }
-
-                this.CANCEL_RECEIVE_ONCE();
-                this.INVOKE_CLOSE_ONCE();
-            }
+            this.END_RECEIVE_LOOP();
         }
+    }
+
+    /// <summary>Drops the first <paramref name="consumed"/> bytes of the receive buffer. Called by the receive loop only.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void DISCARD_CONSUMED(int consumed)
+    {
+        int remaining = _bufferDataLength - consumed;
+        if (remaining > 0)
+        {
+            Buffer.BlockCopy(_buffer!, consumed, _buffer!, 0, remaining);
+        }
+
+        _bufferDataLength = remaining;
+    }
+
+    /// <summary>The last steps of a receive loop of either framing.</summary>
+    private void END_RECEIVE_LOOP()
+    {
+        if (Volatile.Read(ref _socketDetached) == 1 && _bufferDataLength > 0)
+        {
+            this.StolenData = new byte[_bufferDataLength];
+            Buffer.BlockCopy(_buffer!, 0, this.StolenData, 0, _bufferDataLength);
+        }
+
+        this.CANCEL_RECEIVE_ONCE();
+        this.INVOKE_CLOSE_ONCE();
+
+        // The loop's count, given back last: from here on the instance may be in its pool.
+        this.EXIT_USE();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -986,10 +1022,8 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
             return;
         }
 
-        // DISPOSE holds a send count for its whole duration. An admitted send that finishes while DISPOSE is still
-        // running must not return the instance to the pool; only this method's final EXIT_SEND can do that.
-        _ = Interlocked.Increment(ref _sendsInFlight);
-        bool deferReceiveRelease = false;
+        // In one step, the mark that EXIT_USE decides on and the count of DISPOSE, which is a user until it is done.
+        _ = Interlocked.Add(ref _users, Closed + 1);
 
         if (disposing)
         {
@@ -1071,37 +1105,12 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                 this.OBSERVE_RECEIVE_LOOP_SHUTDOWN(receiveLoopTask);
             }
 
-            // A detached socket stays open, so a receive posted on it ends only when the new owner's peer sends or
-            // closes, and the kernel writes into the receive buffer until then. Keep the buffer, the context and the
-            // instance until the loop ends instead of waiting for it here and recycling a buffer still in use.
-            deferReceiveRelease = receiveLoopTask is { IsCompleted: false } && Volatile.Read(ref _socketDetached) != 0;
-            if (deferReceiveRelease)
-            {
-                _ = Interlocked.Increment(ref _sendsInFlight);
-                _ = receiveLoopTask!.ContinueWith(static (_, state) => ((SocketConnection)state!).RELEASE_RECEIVE_AFTER_LOOP(),
-                    this, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            }
-
-            // 3. Return the pooled receive context only after the socket can no
-            //    longer use it.
-            if (_recvCtx is not null && !deferReceiveRelease)
-            {
-                // Always dispose/return context. PooledSocketReceiveContext.Dispose()
-                // contains defensive wait logic to ensure kernel marks SAEA as idle.
-                // Not returning it here caused the approx 524 object leak identified in stress tests.
-                _recvCtx.Dispose();
-                s_pool.Return(_recvCtx);
-
-                _recvCtx = null!;
-            }
-
-            // 6. Fire the close callback after the socket and buffers are already
-            //    out of circulation.
+            // 3. Fire the close callback after the socket is already out of circulation.
             this.INVOKE_CLOSE_ONCE();
 
             s_afterShutdownHook?.Invoke(this);
 
-            // 7. Dispose remaining resources. Taking the write lock waits for a synchronous write that was admitted before
+            // 4. Dispose the socket. Taking the write lock waits for a synchronous write that was admitted before
             //    _disposed was set; the shutdown above has already unblocked it. Later writes see _disposed and abort.
             lock (_sendLock)
             {
@@ -1110,21 +1119,6 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
             if (Volatile.Read(ref _socketDetached) == 0)
             {
                 _socket.Dispose();
-            }
-            Interlocked.Exchange(ref _fragmentAssembler, null)?.Dispose();
-        }
-
-        // 4. Return the receive buffer. Interlocked.Exchange prevents double-
-        //    return if Dispose races with the receive loop cleanup.
-        //    IMPORTANT: We move this OUTSIDE the 'if (disposing)' block to ensure
-        //    the pooled buffer is returned even if the connection object is leaked
-        //    and GC'd without an explicit Dispose() call.
-        if (!deferReceiveRelease)
-        {
-            byte[]? bufToReturn = Interlocked.Exchange(ref _buffer, null!);
-            if (bufToReturn is not null)
-            {
-                BufferLease.ByteArrayPool.Return(bufToReturn);
             }
         }
 
@@ -1135,30 +1129,8 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         }
 #endif
 
-        // Releases the count taken above. The instance is returned here if no send is still in flight.
-        this.EXIT_SEND();
-    }
-
-    /// <summary>
-    /// Releases what <see cref="DISPOSE"/> kept for the receive loop of a detached socket, once that loop has ended.
-    /// </summary>
-    private void RELEASE_RECEIVE_AFTER_LOOP()
-    {
-        PooledSocketReceiveContext? recvCtx = Interlocked.Exchange(ref _recvCtx, null!);
-        if (recvCtx is not null)
-        {
-            recvCtx.Dispose();
-            s_pool.Return(recvCtx);
-        }
-
-        byte[]? bufToReturn = Interlocked.Exchange(ref _buffer, null!);
-        if (bufToReturn is not null)
-        {
-            BufferLease.ByteArrayPool.Return(bufToReturn);
-        }
-
-        // Releases the count DISPOSE took for the loop; the instance goes back to the pool here.
-        this.EXIT_SEND();
+        // Gives back the count taken above. The instance is returned here if it has no other user.
+        this.EXIT_USE();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1246,12 +1218,6 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> while this pooled instance still serves the connection a receive loop started for.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IS_CURRENT_GENERATION(int generation) => generation == Volatile.Read(ref _generation);
-
-    /// <summary>
     /// Gets the session generation. It changes every time the instance is returned to the pool, so a caller that read it
     /// earlier can tell that the instance now serves another connection.
     /// </summary>
@@ -1259,19 +1225,20 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
 
     /// <summary>
     /// Admits one send for the session <paramref name="generation"/>. Returns <see langword="false"/> when that session is
-    /// over. Pairs with <see cref="EXIT_SEND"/>. The count is incremented before the checks, and <see cref="DISPOSE"/> sets
-    /// the disposed flag before it reads the count, so either this send sees the disposal or the disposal sees this send.
+    /// over. Pairs with <see cref="EXIT_USE"/>. The count is incremented before the checks, and <see cref="DISPOSE"/> sets
+    /// the disposed flag before it marks the count, so either this send sees the disposal or it is counted in the word
+    /// that decides the return.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool ENTER_SEND(int generation)
     {
-        _ = Interlocked.Increment(ref _sendsInFlight);
+        this.ENTER_USE();
         if (this.IS_CURRENT_SESSION(generation))
         {
             return true;
         }
 
-        this.EXIT_SEND();
+        this.EXIT_USE();
         return false;
     }
 
@@ -1286,9 +1253,12 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
            && Volatile.Read(ref _socketDetached) == 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EXIT_SEND()
+    private void ENTER_USE() => _ = Interlocked.Increment(ref _users);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EXIT_USE()
     {
-        if (Interlocked.Decrement(ref _sendsInFlight) == 0 && Volatile.Read(ref _disposed) != 0)
+        if (Interlocked.Decrement(ref _users) == Closed)
         {
             this.RETURN_WHEN_IDLE();
         }
@@ -1346,30 +1316,15 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         }
     }
 
+    // Called by the receive loop only.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private FragmentAssembler GET_OR_CREATE_FRAGMENT_ASSEMBLER()
-    {
-        FragmentAssembler? assembler = _fragmentAssembler;
-        if (assembler is not null)
-        {
-            return assembler;
-        }
-
-        assembler = new FragmentAssembler
+        => _fragmentAssembler ??= new FragmentAssembler
         {
             MaxStreamBytes = s_fragmentOptions.MaxReassemblyBytes,
             StreamTimeoutMs = s_fragmentOptions.ReassemblyTimeoutMs,
             MaxOpenStreams = s_opts.MaxPerConnectionOpenFragmentStreams
         };
-        FragmentAssembler? existing = Interlocked.CompareExchange(ref _fragmentAssembler, assembler, null);
-        if (existing is not null)
-        {
-            assembler.Dispose();
-            return existing;
-        }
-
-        return assembler;
-    }
 
 #if DEBUG
     private static string FORMAT_FRAME_FOR_LOG(ReadOnlySpan<byte> payload, int maxBytes = 64)

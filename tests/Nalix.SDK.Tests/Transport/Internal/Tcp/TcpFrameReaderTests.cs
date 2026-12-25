@@ -111,7 +111,7 @@ public sealed class TcpFrameReaderTests
         await client.ConnectAsync(IPAddress.Loopback, port, TestContext.Current.CancellationToken);
         using Socket server = await accept.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-        using TcpFrameReader reader = new(
+        TcpFrameReader reader = new(
             () => client,
             options,
             session.State,
@@ -166,7 +166,7 @@ public sealed class TcpFrameReaderTests
         server1.Shutdown(SocketShutdown.Both);
 
         Socket currentSocket = client1;
-        using TcpFrameReader reader = new(
+        TcpFrameReader reader = new(
             () => currentSocket,
             options,
             session.State,

@@ -17,8 +17,8 @@ public static class TestCollections
     /// <summary>Dispatch busy-spin regression tests that need the whole machine to themselves.</summary>
     public const string DispatchChurn = "Dispatch churn serial";
 
-    /// <summary>Tests that count the buffers out of the process-wide pool, which no other test may use meanwhile.</summary>
-    public const string BufferAccounting = "Buffer accounting serial";
+    /// <summary>Tests that replace the process-wide byte array pool or count what is out of it.</summary>
+    public const string BufferPool = "Buffer pool serial";
 
     /// <summary>Tests that look at the diagnostic listeners and the event memory, which belong to the process.</summary>
     public const string ObservationEvents = "ObservationEventsTests";
@@ -30,8 +30,8 @@ public sealed class NetworkConfigCollection;
 [CollectionDefinition(TestCollections.DispatchChurn, DisableParallelization = true)]
 public sealed class DispatchChurnCollection;
 
-[CollectionDefinition(TestCollections.BufferAccounting, DisableParallelization = true)]
-public sealed class BufferAccountingCollection;
+[CollectionDefinition(TestCollections.BufferPool, DisableParallelization = true)]
+public sealed class BufferPoolCollection;
 
 [CollectionDefinition(TestCollections.ObservationEvents, DisableParallelization = true)]
 public sealed class ObservationEventsCollection;
