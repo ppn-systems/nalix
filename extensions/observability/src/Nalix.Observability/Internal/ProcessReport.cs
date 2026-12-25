@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -11,7 +10,7 @@ using Nalix.Abstractions;
 namespace Nalix.Observability.Internal;
 
 /// <summary>
-/// Reports process-wide counters: CPU time, memory, GC and thread pool.
+/// Reports process-wide figures: CPU, memory, GC, thread pool, exceptions and which application this is.
 /// </summary>
 /// <remarks>
 /// Counters are cumulative where the runtime exposes them that way (CPU time, allocations, collections);
@@ -19,70 +18,146 @@ namespace Nalix.Observability.Internal;
 /// </remarks>
 internal sealed class ProcessReport : IReportable
 {
-    public static readonly ProcessReport Instance = new();
+    public static readonly ProcessReport Instance = new(CpuLimit.OfThisProcess(), ThreadPoolProbe.OfTheThreadPool(), ProcessStart.OfThisProcess());
 
-    private static readonly long s_startedAt = GET_START_TIME();
+    private readonly CpuLimit _cpu;
+    private readonly ThreadPoolProbe _probe;
+    private readonly ProcessStart _start;
 
-    private ProcessReport()
+    internal ProcessReport(CpuLimit cpu, ThreadPoolProbe probe, ProcessStart start)
     {
+        _cpu = cpu;
+        _probe = probe;
+        _start = start;
     }
 
-    public string GenerateReport()
-    {
-        GCMemoryInfo gc = GC.GetGCMemoryInfo();
-        long uptimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - s_startedAt;
+    public string GenerateReport() => Format(ProcessSnapshot.Take(_cpu, _probe, _start), _start.StartedAt, ProcessIdentity.Current);
 
-        StringBuilder sb = new(512);
+    public void WriteReportData(Utf8JsonWriter writer)
+        => Write(writer, ProcessSnapshot.Take(_cpu, _probe, _start), _start.StartedAt, ProcessIdentity.Current);
+
+    internal static string Format(in ProcessSnapshot s, string startedAt, in ProcessIdentity identity)
+    {
+        LastCollection? gc = s.Gc;
+
+        StringBuilder sb = new(2048);
         _ = sb.AppendLine(CultureInfo.InvariantCulture, $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}] Process Status:");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Runtime             : {RuntimeInformation.FrameworkDescription}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"OS                  : {RuntimeInformation.OSDescription}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Processors          : {System.Environment.ProcessorCount}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Uptime (ms)         : {uptimeMs}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"CPU Time (ms)       : {(long)System.Environment.CpuUsage.TotalTime.TotalMilliseconds}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Working Set (bytes) : {System.Environment.WorkingSet:N0}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Managed Heap (bytes): {Math.Max(0L, GC.GetTotalMemory(forceFullCollection: false)):N0}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Heap Size (bytes): {gc.HeapSizeBytes:N0}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Pause (%)        : {gc.PauseTimePercentage:F2}%");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"GC Collections      : Gen0={GC.CollectionCount(0)} | Gen1={GC.CollectionCount(1)} | Gen2={GC.CollectionCount(2)}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"ThreadPool Threads  : {ThreadPool.ThreadCount} (pending={ThreadPool.PendingWorkItemCount})");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Lock Contentions    : {Monitor.LockContentionCount}");
-        _ = sb.AppendLine(CultureInfo.InvariantCulture, $"Active Timers       : {Timer.ActiveCount}");
+        LINE(sb, "Application", $"{identity.AppName ?? "-"} {identity.AppVersion ?? "-"}");
+        LINE(sb, "Nalix", identity.NalixVersion ?? "-");
+        LINE(sb, "Runtime", RuntimeInformation.FrameworkDescription);
+        LINE(sb, "OS", RuntimeInformation.OSDescription);
+        LINE(sb, "Processors", $"{System.Environment.ProcessorCount}");
+        LINE(sb, "CPU Limit (cores)", string.Create(CultureInfo.InvariantCulture, $"{s.CpuLimitCores:0.##}"));
+        LINE(sb, "Started At", startedAt);
+        LINE(sb, "Uptime (ms)", $"{s.UptimeMs}");
+        LINE(sb, "CPU Time (ms)", $"{(long)s.CpuTime.TotalMilliseconds} (user={(long)s.UserCpuTime.TotalMilliseconds}, kernel={(long)s.KernelCpuTime.TotalMilliseconds})");
+        LINE(sb, "Working Set (bytes)", BYTES(s.WorkingSetBytes));
+        LINE(sb, "Managed Heap (bytes)", BYTES(s.ManagedHeapBytes));
+        LINE(sb, "GC Heap Size (bytes)", BYTES(gc?.HeapSizeBytes));
+        LINE(sb, "GC Committed (bytes)", BYTES(gc?.CommittedBytes));
+        LINE(sb, "GC Fragmented (bytes)", BYTES(gc?.FragmentedBytes));
+        LINE(sb, "GC Generations (bytes)", $"Gen0={BYTES(gc?.Gen0SizeBytes)} | Gen1={BYTES(gc?.Gen1SizeBytes)} | Gen2={BYTES(gc?.Gen2SizeBytes)} | LOH={BYTES(gc?.LohSizeBytes)} | POH={BYTES(gc?.PohSizeBytes)}");
+        LINE(sb, "Memory Load (bytes)", $"{BYTES(gc?.MemoryLoadBytes)} (high={BYTES(s.HighMemoryLoadBytes)})");
+        LINE(sb, "GC Heap Limit (bytes)", BYTES(s.GcHeapLimitBytes));
+        LINE(sb, "Allocated (bytes)", BYTES(s.TotalAllocatedBytes));
+        LINE(sb, "GC Pause (%)", gc is { } g ? string.Create(CultureInfo.InvariantCulture, $"{g.PauseTimePercent:F2}% since start") : "-");
+        LINE(sb, "GC Pause (ms)", string.Create(CultureInfo.InvariantCulture, $"total={(long)s.GcTotalPause.TotalMilliseconds} | last={(gc is { } p ? p.PauseMs.ToString("F2", CultureInfo.InvariantCulture) : "-")}"));
+        LINE(sb, "GC Collections", $"Gen0={s.Gen0Collections} | Gen1={s.Gen1Collections} | Gen2={s.Gen2Collections}");
+        LINE(sb, "GC Objects", $"pinned={COUNT(gc?.PinnedObjects)} | finalization pending={COUNT(gc?.FinalizationPending)}");
+        LINE(sb, "GC Settings", $"server={identity.ServerGc} | latency={s.LatencyMode}");
+        LINE(sb, "ThreadPool Threads", $"{s.ThreadPoolThreads} (pending={s.ThreadPoolPendingItems})");
+        LINE(sb, "ThreadPool Workers", $"busy={s.ThreadPoolBusyThreads} | min={s.ThreadPoolMinThreads} | max={s.ThreadPoolMaxThreads}");
+        LINE(sb, "ThreadPool Completed", $"{s.ThreadPoolCompletedItems}");
+        LINE(sb, "ThreadPool Delay (ms)", COUNT(s.ThreadPoolDelayMs));
+        LINE(sb, "Exceptions", $"{s.ExceptionCount}");
+        LINE(sb, "Lock Contentions", $"{s.LockContentions}");
+        LINE(sb, "Active Timers", $"{s.ActiveTimers}");
         return sb.ToString();
     }
 
-    public void WriteReportData(Utf8JsonWriter writer)
+    internal static void Write(Utf8JsonWriter writer, in ProcessSnapshot s, string startedAt, in ProcessIdentity identity)
     {
-        GCMemoryInfo gc = GC.GetGCMemoryInfo();
-        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        LastCollection? gc = s.Gc;
 
         writer.WriteStartObject();
         writer.WriteString("Runtime", RuntimeInformation.FrameworkDescription);
         writer.WriteString("Os", RuntimeInformation.OSDescription);
+        writer.WriteString("AppName", identity.AppName);
+        writer.WriteString("AppVersion", identity.AppVersion);
+        writer.WriteString("NalixVersion", identity.NalixVersion);
+        writer.WriteString("StartedAt", startedAt);
         writer.WriteNumber("ProcessorCount", System.Environment.ProcessorCount);
-        writer.WriteNumber("UptimeMs", now - s_startedAt);
-        writer.WriteNumber("CpuTimeMs", (long)System.Environment.CpuUsage.TotalTime.TotalMilliseconds);
-        writer.WriteNumber("WorkingSetBytes", System.Environment.WorkingSet);
-        writer.WriteNumber("ManagedHeapBytes", Math.Max(0L, GC.GetTotalMemory(forceFullCollection: false)));
-        writer.WriteNumber("HeapSizeBytes", gc.HeapSizeBytes);
-        writer.WriteNumber("CommittedBytes", gc.TotalCommittedBytes);
-        writer.WriteNumber("FragmentedBytes", gc.FragmentedBytes);
-        writer.WriteNumber("TotalAllocatedBytes", GC.GetTotalAllocatedBytes(precise: false));
-        writer.WriteNumber("GcPauseTimePercent", gc.PauseTimePercentage);
-        writer.WriteNumber("GcTotalPauseMs", (long)GC.GetTotalPauseDuration().TotalMilliseconds);
-        writer.WriteNumber("Gen0Collections", GC.CollectionCount(0));
-        writer.WriteNumber("Gen1Collections", GC.CollectionCount(1));
-        writer.WriteNumber("Gen2Collections", GC.CollectionCount(2));
-        writer.WriteNumber("ThreadPoolThreads", ThreadPool.ThreadCount);
-        writer.WriteNumber("ThreadPoolPendingItems", ThreadPool.PendingWorkItemCount);
-        writer.WriteNumber("ThreadPoolCompletedItems", ThreadPool.CompletedWorkItemCount);
-        writer.WriteNumber("LockContentions", Monitor.LockContentionCount);
-        writer.WriteNumber("ActiveTimers", Timer.ActiveCount);
+        writer.WriteNumber("CpuLimitCores", s.CpuLimitCores);
+        writer.WriteNumber("UptimeMs", s.UptimeMs);
+        writer.WriteNumber("CpuTimeMs", (long)s.CpuTime.TotalMilliseconds);
+        writer.WriteNumber("UserCpuTimeMs", (long)s.UserCpuTime.TotalMilliseconds);
+        writer.WriteNumber("KernelCpuTimeMs", (long)s.KernelCpuTime.TotalMilliseconds);
+        writer.WriteNumber("WorkingSetBytes", s.WorkingSetBytes);
+        writer.WriteNumber("ManagedHeapBytes", s.ManagedHeapBytes);
+        NUMBER(writer, "HeapSizeBytes", gc?.HeapSizeBytes);
+        NUMBER(writer, "CommittedBytes", gc?.CommittedBytes);
+        NUMBER(writer, "FragmentedBytes", gc?.FragmentedBytes);
+        NUMBER(writer, "Gen0SizeBytes", gc?.Gen0SizeBytes);
+        NUMBER(writer, "Gen1SizeBytes", gc?.Gen1SizeBytes);
+        NUMBER(writer, "Gen2SizeBytes", gc?.Gen2SizeBytes);
+        NUMBER(writer, "LohSizeBytes", gc?.LohSizeBytes);
+        NUMBER(writer, "PohSizeBytes", gc?.PohSizeBytes);
+        NUMBER(writer, "MemoryLoadBytes", gc?.MemoryLoadBytes);
+        writer.WriteNumber("HighMemoryLoadBytes", s.HighMemoryLoadBytes);
+        writer.WriteNumber("GcHeapLimitBytes", s.GcHeapLimitBytes);
+        writer.WriteNumber("TotalAllocatedBytes", s.TotalAllocatedBytes);
+        NUMBER(writer, "GcPauseTimePercent", gc?.PauseTimePercent);
+        writer.WriteNumber("GcTotalPauseMs", (long)s.GcTotalPause.TotalMilliseconds);
+        NUMBER(writer, "LastGcPauseMs", gc?.PauseMs);
+        writer.WriteNumber("Gen0Collections", s.Gen0Collections);
+        writer.WriteNumber("Gen1Collections", s.Gen1Collections);
+        writer.WriteNumber("Gen2Collections", s.Gen2Collections);
+        NUMBER(writer, "PinnedObjects", gc?.PinnedObjects);
+        NUMBER(writer, "FinalizationPending", gc?.FinalizationPending);
+        writer.WriteBoolean("ServerGc", identity.ServerGc);
+        writer.WriteString("LatencyMode", s.LatencyMode);
+        writer.WriteNumber("ThreadPoolThreads", s.ThreadPoolThreads);
+        writer.WriteNumber("ThreadPoolMinThreads", s.ThreadPoolMinThreads);
+        writer.WriteNumber("ThreadPoolMaxThreads", s.ThreadPoolMaxThreads);
+        writer.WriteNumber("ThreadPoolBusyThreads", s.ThreadPoolBusyThreads);
+        writer.WriteNumber("ThreadPoolPendingItems", s.ThreadPoolPendingItems);
+        writer.WriteNumber("ThreadPoolCompletedItems", s.ThreadPoolCompletedItems);
+        NUMBER(writer, "ThreadPoolDelayMs", s.ThreadPoolDelayMs);
+        writer.WriteNumber("ExceptionCount", s.ExceptionCount);
+        writer.WriteNumber("LockContentions", s.LockContentions);
+        writer.WriteNumber("ActiveTimers", s.ActiveTimers);
         writer.WriteEndObject();
     }
 
-    private static long GET_START_TIME()
+    private static void LINE(StringBuilder sb, string label, string value)
+        => _ = sb.AppendLine(CultureInfo.InvariantCulture, $"{label,-22}: {value}");
+
+    private static string BYTES(long? value) => value?.ToString("N0", CultureInfo.InvariantCulture) ?? "-";
+
+    private static string COUNT(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "-";
+
+    // A figure that has not been measured is null, never zero.
+    private static void NUMBER(Utf8JsonWriter writer, string name, long? value)
     {
-        using Process process = Process.GetCurrentProcess();
-        return new DateTimeOffset(process.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds();
+        if (value is long number)
+        {
+            writer.WriteNumber(name, number);
+        }
+        else
+        {
+            writer.WriteNull(name);
+        }
+    }
+
+    private static void NUMBER(Utf8JsonWriter writer, string name, double? value)
+    {
+        if (value is double number)
+        {
+            writer.WriteNumber(name, number);
+        }
+        else
+        {
+            writer.WriteNull(name);
+        }
     }
 }

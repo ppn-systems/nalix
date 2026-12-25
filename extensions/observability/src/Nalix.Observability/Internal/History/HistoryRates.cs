@@ -11,14 +11,16 @@ internal sealed class HistoryRates
 {
     private const int CpuTime = 0;
     private const int Cores = 1;
-    private const int FirstPerSecond = 2;
+    private const int GcPause = 2;
+    private const int FirstPerSecond = 3;
 
     // GC.CollectionCount(0) already counts every collection, since a gen1 or gen2 GC also collects gen0. Adding
     // the gen1 and gen2 counts on top counted one full GC three times.
     private static readonly string[] s_counters =
     [
         "Process.CpuTimeMs",
-        "Process.ProcessorCount",
+        "Process.CpuLimitCores",
+        "Process.GcTotalPauseMs",
         "Process.TotalAllocatedBytes",
         "Process.Gen0Collections",
         "Buffers.RentCount",
@@ -75,6 +77,11 @@ internal sealed class HistoryRates
             if (cores > 0 && _now[CpuTime] >= _previous[CpuTime])
             {
                 writer.Write("Process.CpuPercent", Math.Clamp((_now[CpuTime] - _previous[CpuTime]) / (elapsed * cores) * 100, 0, 100));
+            }
+
+            if (_now[GcPause] >= _previous[GcPause])
+            {
+                writer.Write("Process.GcPausePercent", Math.Clamp((_now[GcPause] - _previous[GcPause]) / elapsed * 100, 0, 100));
             }
 
             for (int i = 0; i < s_perSecond.Length; i++)

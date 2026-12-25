@@ -20,4 +20,9 @@
     <ProjectReference Include="..\..\src\Nalix.Observability.Contracts\Nalix.Observability.Contracts.csproj" />
   </ItemGroup>
 
+  <!-- The README table of the Process section is compared with the fields the section writes. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\src\Nalix.Observability\README.md" LogicalName="ObservabilityReadme.md" />
+  </ItemGroup>
+
 </Project>
