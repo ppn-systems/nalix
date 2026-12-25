@@ -24,12 +24,19 @@ internal sealed class LoopbackPairs : IDisposable
 
     public Connection Connect(IOpCodeExtractor extractor)
     {
-        Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        client.Connect(_listener.LocalEndPoint!);
-        Connection connection = new(_listener.Accept(), extractor);
+        (Socket server, Socket client) = this.ConnectSockets();
+        Connection connection = new(server, extractor);
         _owned.Add(connection);
         _owned.Add(client);
         return connection;
+    }
+
+    /// <summary>Connects two sockets, which the caller disposes.</summary>
+    public (Socket Server, Socket Client) ConnectSockets()
+    {
+        Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        client.Connect(_listener.LocalEndPoint!);
+        return (_listener.Accept(), client);
     }
 
     public void Dispose()

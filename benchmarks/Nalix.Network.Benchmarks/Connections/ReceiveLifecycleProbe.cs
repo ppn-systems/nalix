@@ -18,17 +18,19 @@ namespace Nalix.Network.Benchmarks.Connections;
 
 /// <summary>
 /// A connection that opens, receives one frame, is closed by its peer and is disposed, run with
-/// <c>--receive-lifecycle [threads]</c>. The
-/// sockets are connected before the clock starts. Time and bytes are per connection, the bytes counted over all
-/// threads, and both include the end of the receive loop.
+/// <c>--receive-lifecycle [threads]</c>. With <c>--receive-lifecycle [threads] dispose</c> the server disposes the
+/// connection while its receive is pending instead, and every batch is printed, because a cost that grows with the
+/// number of connections does not show in a median. The sockets are connected before the clock starts. Time and bytes
+/// are per connection, the bytes counted over all threads, and both include the end of the receive loop.
 /// </summary>
 internal static class ReceiveLifecycleProbe
 {
     private const int PerBatch = 2_000;
     private const int Warmups = 4;
     private const int Batches = 9;
+    private const int DisposeBatches = 16;
 
-    public static void Run(int threads)
+    public static void Run(int threads, bool dispose)
     {
         HostingPools.Configure();
         using Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -44,13 +46,17 @@ internal static class ReceiveLifecycleProbe
         (Socket Client, Socket Server)[] pairs = new (Socket, Socket)[PerBatch];
         using WorkerThreads workers = new(threads, index => Churn(index));
 
-        for (int batch = 0; batch < Warmups + Batches; batch++)
+        for (int batch = 0; batch < (dispose ? DisposeBatches : Warmups + Batches); batch++)
         {
             for (int i = 0; i < PerBatch; i++)
             {
                 Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
                 client.Connect(listener.LocalEndPoint!);
-                _ = client.Send(frame);
+                if (!dispose)
+                {
+                    _ = client.Send(frame);
+                }
+
                 pairs[i] = (client, listener.Accept());
             }
 
@@ -62,7 +68,12 @@ internal static class ReceiveLifecycleProbe
             TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
             allocated = GC.GetTotalAllocatedBytes(precise: true) - allocated;
 
-            if (batch >= Warmups)
+            if (dispose)
+            {
+                Console.WriteLine($"ReceiveLifecycle dispose threads={threads} batch={batch + 1} " +
+                    $"ns/connection={elapsed.TotalNanoseconds / PerBatch:F0} B/connection={(double)allocated / PerBatch:F0}");
+            }
+            else if (batch >= Warmups)
             {
                 nanoseconds.Add(elapsed.TotalNanoseconds / PerBatch);
                 bytes.Add((double)allocated / PerBatch);
@@ -72,6 +83,11 @@ internal static class ReceiveLifecycleProbe
             {
                 client.Dispose();
             }
+        }
+
+        if (dispose)
+        {
+            return;
         }
 
         nanoseconds.Sort();
@@ -85,8 +101,17 @@ internal static class ReceiveLifecycleProbe
                 using Connection connection = new(pairs[i].Server, counter);
                 connection.MessageProcessing += counter.ProcessFrame;
                 IConnection.ISocketTransport transport = connection;
+
+                // In the dispose mode there is nothing to read, so this returns with the receive posted.
                 ((IConnection)connection).Transport.BeginReceive();
                 Task loop = transport.ReceiveLoopTask!;
+
+                if (dispose)
+                {
+                    connection.Dispose();
+                    loop.GetAwaiter().GetResult();
+                    continue;
+                }
 
                 SpinWait wait = new();
                 while (!counter.Received(connection))
