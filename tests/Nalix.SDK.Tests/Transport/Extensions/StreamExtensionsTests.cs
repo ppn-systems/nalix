@@ -141,7 +141,7 @@ public sealed class StreamExtensionsTests
     }
 
     [Fact]
-    public async Task StreamAsync_WhenSequenceDoesNotMatch_DisposesIgnoredPacket()
+    public async Task StreamAsync_WhenSequenceDoesNotMatch_DoesNotDeserializeThePacket()
     {
         NullableStreamItem.DisposeCount = 0;
 
@@ -171,7 +171,9 @@ public sealed class StreamExtensionsTests
 
         NullableStreamSnapshot snapshot = Assert.Single(snapshots);
         Assert.Equal(request.Header.SequenceId, snapshot.SequenceId);
-        Assert.Equal(1, NullableStreamItem.DisposeCount);
+
+        // A deserialized packet of another stream would have to be disposed: the header alone rules it out.
+        Assert.Equal(0, NullableStreamItem.DisposeCount);
     }
 
     [Fact]

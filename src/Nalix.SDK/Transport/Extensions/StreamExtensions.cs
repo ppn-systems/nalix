@@ -7,10 +7,10 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Networking.Protocols;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport.Internal;
 
@@ -37,8 +37,10 @@ public static class StreamExtensions
     /// <param name="ct">The cancellation token to cancel the stream.</param>
     /// <param name="inactivityTimeoutMs">
     /// Milliseconds to wait for the next chunk before failing the stream with a <see cref="TimeoutException"/>.
-    /// <c>0</c> (default) disables this check, preserving prior behavior — a server that stops sending
-    /// chunks without disconnecting or sending a terminator hangs the enumeration indefinitely.
+    /// <c>0</c> (default) disables this check. A refusal ends the stream anyway, but some cases get no answer: a second
+    /// refusal within 1 s by a middleware (missing permission, rate limit, handler timeout) or for a frame the server
+    /// had no room for, a handler that yields nothing, an unregistered packet. Then only this, <paramref name="ct"/> or
+    /// a disconnect ends the enumeration.
     /// </param>
     /// <returns>An asynchronous enumerable stream of responses.</returns>
     /// <exception cref="ArgumentNullException">Thrown if client or request is null.</exception>
@@ -48,6 +50,10 @@ public static class StreamExtensions
     /// <exception cref="NetworkException">Thrown if the client is not connected.</exception>
     /// <exception cref="TimeoutException">
     /// No chunk arrived within <paramref name="inactivityTimeoutMs"/> since the last one (or since the start).
+    /// </exception>
+    /// <exception cref="RequestRejectedException">
+    /// The server refused the request with a <c>FAIL</c> or <c>TIMEOUT</c> directive, also in the middle of the stream;
+    /// the chunks that arrived before are yielded first. <see cref="RequestOptions.FailOnDirective"/> plays no part.
     /// </exception>
     [SuppressMessage("Design", "CA1068:CancellationToken parameters must come last", Justification = "ct must stay before the new trailing param to preserve existing named-arg call sites.")]
     public static async IAsyncEnumerable<TResponse> StreamAsync<TResponse>(
@@ -78,114 +84,52 @@ public static class StreamExtensions
             await RequestExtensions.AwaitReadyOrThrowAsync(client, waitMs, typeof(TResponse).Name, ct).ConfigureAwait(false);
         }
 
-        // Stamp here — before latching expectedSeqId and before subscribing — rather than letting
-        // SendAsync stamp it later. SendAsync's own stamp only replaces a still-zero SequenceId, so
-        // this is a no-op for callers who already assigned one; for callers who left it at 0, it
-        // guarantees expectedSeqId and the value actually put on the wire are the same number. Without
-        // this, a caller who leaves SequenceId unset would latch expectedSeqId = 0 here, SendAsync
-        // would then stamp the wire packet with a fresh non-zero id, and every reply — including the
-        // terminator — would be silently dropped by the SequenceId check below: no exception, the
-        // `await foreach` simply never completes.
+        // Stamp here, not inside SendAsync: a request left at SequenceId 0 would be sent with a fresh id that the
+        // receiver does not know, every reply would be dropped and the `await foreach` would never complete.
         ushort expectedSeqId = client.PrepareSequenceId(request);
 
-        // Use Unbounded channel to prevent blocking the network reader thread.
-        // If the consumer is too slow, memory will grow, which is the standard behavior for downloading streams.
-        Channel<TResponse> channel = Channel.CreateUnbounded<TResponse>(new UnboundedChannelOptions
-        {
-            SingleWriter = false, // Network reader threads might be multiple depending on transport implementation
-            SingleReader = true   // Only one consumer iterates the foreach loop
-        });
-
-        void OnMessageReceived(TResponse chunk)
-        {
-            if (chunk.Header.SequenceId != expectedSeqId)
-            {
-                DisposePacket(chunk);
-                return;
-            }
-
-            // Read the end flag before the chunk is handed off: once it is in the channel the caller owns it
-            // and may already have disposed it (resetting the flag) by the time this thread looks again.
-            bool endOfStream = chunk.IsEndOfStream;
-
-            // Write the chunk to the channel
-            if (!channel.Writer.TryWrite(chunk))
-            {
-                DisposePacket(chunk);
-                return;
-            }
-
-            // If this is the final chunk, complete the channel
-            if (endOfStream)
-            {
-                _ = channel.Writer.TryComplete();
-            }
-        }
-
-        void OnDisconnected(object? sender, Exception ex) => channel.Writer.TryComplete(ex ?? new NetworkException("Client disconnected unexpectedly during stream."));
-
-        IDisposable msgSub = client.On<TResponse>(OnMessageReceived, disposeAfter: false);
-        client.OnDisconnected += OnDisconnected;
+        // Watching starts before the send, so that no answer can arrive unseen.
+        using StreamReceiver<TResponse> receiver = new(client, expectedSeqId, request.Header.OpCode);
 
         using CancellationTokenSource? inactivityCts = inactivityTimeoutMs > 0
             ? CancellationTokenSource.CreateLinkedTokenSource(ct)
             : null;
 
-        try
+        await client.SendAsync(request, encrypt: options.ResolveEncrypt(client), ct: ct).ConfigureAwait(false);
+
+        inactivityCts?.CancelAfter(inactivityTimeoutMs);
+
+        // Yield the stream elements as they arrive
+        IAsyncEnumerable<TResponse> reader = inactivityCts is null
+            ? receiver.Reader.ReadAllAsync(ct)
+            : receiver.Reader.ReadAllAsync(inactivityCts.Token);
+
+        IAsyncEnumerator<TResponse> enumerator = reader.GetAsyncEnumerator();
+        await using (enumerator.ConfigureAwait(false))
         {
-            // Send the request
-            await client.SendAsync(request, encrypt: options.ResolveEncrypt(client), ct: ct).ConfigureAwait(false);
-
-            inactivityCts?.CancelAfter(inactivityTimeoutMs);
-
-            // Yield the stream elements as they arrive
-            IAsyncEnumerable<TResponse> reader = inactivityCts is null
-                ? channel.Reader.ReadAllAsync(ct)
-                : channel.Reader.ReadAllAsync(inactivityCts.Token);
-
-            IAsyncEnumerator<TResponse> enumerator = reader.GetAsyncEnumerator();
-            await using (enumerator.ConfigureAwait(false))
+            while (true)
             {
-                while (true)
+                bool hasNext;
+                try
                 {
-                    bool hasNext;
-                    try
-                    {
-                        hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (inactivityCts is not null && inactivityCts.IsCancellationRequested && !ct.IsCancellationRequested)
-                    {
-                        throw new TimeoutException(
-                            $"[SDK.StreamAsync<{typeof(TResponse).Name}>] Stream inactivity timeout — no chunk received within {inactivityTimeoutMs}ms.");
-                    }
-
-                    if (!hasNext)
-                    {
-                        yield break;
-                    }
-
-                    // The timeout measures how long the server goes quiet, not how long the caller
-                    // spends on a chunk, so the timer is paused while the caller holds one and armed
-                    // again when the next read starts.
-                    inactivityCts?.CancelAfter(Timeout.Infinite);
-                    yield return enumerator.Current;
-                    inactivityCts?.CancelAfter(inactivityTimeoutMs);
+                    hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
                 }
-            }
-        }
-        finally
-        {
-            msgSub.Dispose();
-            client.OnDisconnected -= OnDisconnected;
+                catch (OperationCanceledException) when (inactivityCts is not null && inactivityCts.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException(
+                        $"[SDK.StreamAsync<{typeof(TResponse).Name}>] Stream inactivity timeout — no chunk received within {inactivityTimeoutMs}ms.");
+                }
 
-            // Ensure the channel is completed if we exit early (e.g. cancellation)
-            _ = channel.Writer.TryComplete();
+                if (!hasNext)
+                {
+                    yield break;
+                }
 
-            // Chunks still buffered when the caller stops early never reach the caller,
-            // so they go back to the pool here.
-            while (channel.Reader.TryRead(out TResponse? leftover))
-            {
-                DisposePacket(leftover);
+                // The timeout measures how long the server goes quiet, not how long the caller spends on a chunk,
+                // so the timer is paused while the caller holds one and armed again when the next read starts.
+                inactivityCts?.CancelAfter(Timeout.Infinite);
+                yield return enumerator.Current;
+                inactivityCts?.CancelAfter(inactivityTimeoutMs);
             }
         }
     }
@@ -193,6 +137,13 @@ public static class StreamExtensions
     /// <summary>
     /// Collects a stream into a list with a per-attempt timeout.
     /// </summary>
+    /// <remarks>
+    /// A refused attempt is repeated when the server advises <c>RETRY</c>, an attempt is left and the wait (the server's
+    /// retry-after, 1 s for a rate limit that names none, at most <see cref="RequestOptions.MaxRetryAfterMs"/>, or the
+    /// <see cref="RequestOptions.RetryDelayMs"/> backoff if longer) fits into the time the attempt had left.
+    /// </remarks>
+    /// <exception cref="TimeoutException">No attempt completed in time.</exception>
+    /// <exception cref="RequestRejectedException">The server refused an attempt and it is not repeated.</exception>
     /// <typeparam name="TResponse">The expected type of the response chunks.</typeparam>
     /// <param name="client">The connected client session.</param>
     /// <param name="requestFactory">Creates a fresh request packet for each attempt.</param>
@@ -231,6 +182,8 @@ public static class StreamExtensions
             IPacket request = requestFactory();
             ArgumentNullException.ThrowIfNull(request);
 
+            long started = Stopwatch.GetTimestamp();
+
             try
             {
                 using CancellationTokenSource attemptCts = CreateAttemptTokenSource(timeoutMs, ct);
@@ -262,6 +215,13 @@ public static class StreamExtensions
             {
                 lastException = ex;
             }
+            catch (RequestRejectedException refusal)
+            {
+                if (!await WaitToRetryAsync(refusal, attempt, maxAttempts, options, timeoutMs, started, ct).ConfigureAwait(false))
+                {
+                    throw;
+                }
+            }
             finally
             {
                 DisposePacket(request);
@@ -276,6 +236,9 @@ public static class StreamExtensions
     /// <summary>
     /// Collects a stream into a de-duplicated list with a per-attempt timeout.
     /// </summary>
+    /// <remarks>Refused attempts: see <see cref="CollectStreamAsync{TResponse}"/>.</remarks>
+    /// <exception cref="TimeoutException">No attempt completed in time.</exception>
+    /// <exception cref="RequestRejectedException">The server refused an attempt and it is not repeated.</exception>
     /// <typeparam name="TResponse">The expected type of the response chunks.</typeparam>
     /// <typeparam name="TKey">The item key type.</typeparam>
     /// <param name="client">The connected client session.</param>
@@ -312,6 +275,8 @@ public static class StreamExtensions
             ct.ThrowIfCancellationRequested();
             IPacket request = requestFactory();
             ArgumentNullException.ThrowIfNull(request);
+
+            long started = Stopwatch.GetTimestamp();
 
             try
             {
@@ -352,6 +317,13 @@ public static class StreamExtensions
             {
                 lastException = ex;
             }
+            catch (RequestRejectedException refusal)
+            {
+                if (!await WaitToRetryAsync(refusal, attempt, maxAttempts, options, timeoutMs, started, ct).ConfigureAwait(false))
+                {
+                    throw;
+                }
+            }
             finally
             {
                 DisposePacket(request);
@@ -366,6 +338,9 @@ public static class StreamExtensions
     /// <summary>
     /// Streams items into a target list and invokes a throttled callback as batches arrive.
     /// </summary>
+    /// <remarks>Refused attempts: see <see cref="CollectStreamAsync{TResponse}"/>.</remarks>
+    /// <exception cref="TimeoutException">No attempt completed in time.</exception>
+    /// <exception cref="RequestRejectedException">The server refused an attempt and it is not repeated.</exception>
     /// <typeparam name="TResponse">The expected type of the response chunks.</typeparam>
     /// <typeparam name="TKey">The item key type.</typeparam>
     /// <param name="client">The connected client session.</param>
@@ -423,6 +398,8 @@ public static class StreamExtensions
             IPacket request = requestFactory();
             ArgumentNullException.ThrowIfNull(request);
 
+            long started = Stopwatch.GetTimestamp();
+
             try
             {
                 using CancellationTokenSource attemptCts = CreateAttemptTokenSource(timeoutMs, ct);
@@ -473,6 +450,16 @@ public static class StreamExtensions
                 DisposeAll(target);
                 onBatch();
             }
+            catch (RequestRejectedException refusal)
+            {
+                DisposeAll(target);
+                onBatch();
+
+                if (!await WaitToRetryAsync(refusal, attempt, maxAttempts, options, timeoutMs, started, ct).ConfigureAwait(false))
+                {
+                    throw;
+                }
+            }
             finally
             {
                 DisposePacket(request);
@@ -483,6 +470,19 @@ public static class StreamExtensions
             $"[SDK.StreamIntoAsync<{typeof(TResponse).Name}>] No complete stream after {maxAttempts} attempt(s) (timeout={timeoutMs}ms each).",
             lastException);
     }
+
+    // The server answers a rate limit that names no wait (no room for the frame) once a second: sooner may go unanswered.
+    private static readonly TimeSpan s_unnamedRateLimitWait = TimeSpan.FromSeconds(1);
+
+    // A refused attempt is repeated when the server advises it, an attempt is left and the wait it asks for fits into
+    // the time the refused attempt had left: without that wait the next one would only be refused again.
+    private static async ValueTask<bool> WaitToRetryAsync(
+        RequestRejectedException refusal, int attempt, int maxAttempts, RequestOptions? options, int timeoutMs,
+        long attemptStarted, CancellationToken ct)
+        => refusal.IsRetryable && attempt < maxAttempts
+            && await ((options ?? RequestOptions.Default) with { DeadlineMs = timeoutMs })
+                .DelayBeforeRetryAsync(attempt, attemptStarted, ct, refusal.RetryAfter
+                    ?? (refusal.Reason == ProtocolReason.RATE_LIMITED ? s_unnamedRateLimitWait : null)).ConfigureAwait(false);
 
     private static CancellationTokenSource CreateAttemptTokenSource(int timeoutMs, CancellationToken ct)
     {
