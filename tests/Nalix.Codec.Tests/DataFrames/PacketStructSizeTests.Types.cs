@@ -118,6 +118,12 @@ public sealed partial class PacketStructSizeTests
         {
             public long A;
         }
+
+        public struct PacketHeader
+        {
+            public const int Size = 2;
+            public long A;
+        }
     }
 
     public struct Solid

@@ -572,5 +572,15 @@ public sealed partial class PacketStructSizeTests
         [SerializeOrder(0)] public Memory<DateTimeOffset> Value { get; set; }
     }
 
+    [Packet]
+    [GenerateFormatter]
+    [SerializePackable(SerializeLayout.Explicit)]
+    public sealed partial class UserPacketHeaderPacket : PacketBase<UserPacketHeaderPacket>, IPacketStaticOpcode
+    {
+        public static ushort StaticOpCode => 7256;
+
+        [SerializeOrder(0)] public Shadow.PacketHeader Value { get; set; }
+    }
+
     // An inline array has no Equals or GetHashCode of its own: they throw.
 }

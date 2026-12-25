@@ -903,6 +903,37 @@ public sealed class PacketSchemaGeneratorTests
     }
 
     [Fact]
+    public void Generate_TupleThatCannotBeNamed_CountsItsItemsInStaticSize()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            [Packet]
+            public sealed partial class HiddenTuplePacket : PacketBase<HiddenTuplePacket>, IPacketStaticOpcode
+            {
+                private struct Hidden
+                {
+                    public long A;
+                }
+
+                public static ushort StaticOpCode => 6042;
+
+                [SerializeOrder(0)] private (Hidden, long) Value { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        // The header, at least 1 for the item that cannot be named, and the long.
+        Assert.Contains("StaticSize = 15;", result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+    }
+
+    [Fact]
     public void Generate_FormatterStructWithPrivateStructField_Compiles()
     {
         const string source = """

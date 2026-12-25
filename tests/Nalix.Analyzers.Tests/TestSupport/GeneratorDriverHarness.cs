@@ -48,8 +48,10 @@ internal static class GeneratorDriverHarness
     /// that <c>PacketRegistryGenerator</c>'s output compiles against).
     /// </summary>
     public static Result Run(IIncrementalGenerator[] generators, string source, string assemblyName = "GeneratorHarnessAssembly")
+        => Run(generators, Compile(source, assemblyName));
+
+    private static Result Run(IIncrementalGenerator[] generators, CSharpCompilation compilation)
     {
-        CSharpCompilation compilation = Compile(source, assemblyName);
         SyntaxTree tree = compilation.SyntaxTrees[0];
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
@@ -63,6 +65,22 @@ internal static class GeneratorDriverHarness
                 .Select(static s => (s.HintName, s.SourceText.ToString()))];
 
         return new Result(diagnostics, (CSharpCompilation)outputCompilation, generatedSources);
+    }
+
+    /// <summary>
+    /// Runs the generators against <paramref name="source"/> as an assembly that also references
+    /// <paramref name="library"/>, the image of an assembly compiled before.
+    /// </summary>
+    public static Result RunReferencing(IIncrementalGenerator[] generators, string source, byte[] library, string assemblyName)
+        => Run(generators, Compile(source, assemblyName).AddReferences(MetadataReference.CreateFromImage(library)));
+
+    /// <summary>Returns the image of <paramref name="compilation"/>, which must have no error.</summary>
+    public static byte[] Emit(CSharpCompilation compilation)
+    {
+        using MemoryStream stream = new();
+        Microsoft.CodeAnalysis.Emit.EmitResult emitted = compilation.Emit(stream);
+        Xunit.Assert.True(emitted.Success, string.Join(System.Environment.NewLine, emitted.Diagnostics));
+        return stream.ToArray();
     }
 
     /// <summary>

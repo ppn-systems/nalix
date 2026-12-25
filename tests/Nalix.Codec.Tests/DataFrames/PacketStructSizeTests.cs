@@ -201,6 +201,9 @@ public sealed partial class PacketStructSizeTests
         ["memory-of-datetimeoffset"] = Row<MemoryOffsetsPacket>.Of(
             static () => new() { Value = new DateTimeOffset[] { new(2026, 1, 2, 3, 4, 5, TimeSpan.FromHours(7)), DateTimeOffset.UnixEpoch } },
             static p => p.Value.ToArray()),
+        ["user-struct-named-packetheader"] = Row<UserPacketHeaderPacket>.Of(
+            static () => new() { Value = new() { A = 1 } },
+            static p => p.Value),
     };
 
     public static TheoryData<string> Rows() => [.. s_rows.Keys];

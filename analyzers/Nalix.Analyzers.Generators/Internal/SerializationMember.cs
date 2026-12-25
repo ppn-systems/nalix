@@ -96,6 +96,17 @@ internal static class SerializationMember
     }
 
     /// <summary>
+    /// Returns whether code generated inside <paramref name="within"/> can read <paramref name="member"/> from a value
+    /// whose static type is <paramref name="throughType"/>.
+    /// </summary>
+    public static bool IsReadable(ISymbol member, Compilation compilation, ISymbol within, ITypeSymbol? throughType = null) => member switch
+    {
+        IFieldSymbol field => compilation.IsSymbolAccessibleWithin(field, within, throughType),
+        IPropertySymbol { GetMethod: { } getter } => compilation.IsSymbolAccessibleWithin(getter, within, throughType),
+        _ => true,
+    };
+
+    /// <summary>
     /// Returns the member's name as it must be written in generated code: a reserved keyword such as
     /// <c>class</c> (declared as <c>@class</c>) needs its verbatim <c>@</c> prefix back.
     /// </summary>

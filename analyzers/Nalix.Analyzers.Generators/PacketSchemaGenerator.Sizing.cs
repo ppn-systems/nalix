@@ -98,9 +98,9 @@ public sealed partial class PacketSchemaGenerator
         return WireRules.IsWrittenRaw(type) && (isMember || !type.IsTupleType) ? GET_MEMORY_IMAGE_SIZE(type, canName) : null;
     }
 
-    // A struct that cannot be named counts 1: it takes at least that.
-    private static WireSize GET_MEMORY_IMAGE_SIZE(ITypeSymbol type, Func<ITypeSymbol, bool> canName)
-        => canName(type) ? WireSize.SizeOf(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)) : new WireSize(1);
+    // The bytes of the type as it lies in memory, or null when the generated code cannot name it to ask for them.
+    private static WireSize? GET_MEMORY_IMAGE_SIZE(ITypeSymbol type, Func<ITypeSymbol, bool> canName)
+        => canName(type) ? WireSize.SizeOf(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)) : null;
 
     private static bool IS_BUFFER_LEASE(ITypeSymbol type) =>
         type.Name == "BufferLease" && type.ContainingNamespace?.ToDisplayString() == KnownNames.CodecMemoryNamespace;
@@ -114,7 +114,7 @@ public sealed partial class PacketSchemaGenerator
     // Returns true when a loop was written, for the value itself or for something inside it.
     private static bool EMIT_SIZE(
         StringBuilder sb, ITypeSymbol type, string accessor, string indent, Func<ITypeSymbol, bool> canName,
-        int depth = 0, bool isMember = true, HashSet<ITypeSymbol>? expanding = null)
+        Func<ISymbol, ITypeSymbol, bool> canReach, int depth = 0, bool isMember = true, HashSet<ITypeSymbol>? expanding = null)
     {
         void Add(string size) => sb.Append(indent).Append("size += ").Append(size).AppendLine(";");
 
@@ -151,7 +151,7 @@ public sealed partial class PacketSchemaGenerator
 
             Add("1");
             _ = sb.Append(indent).AppendLine($"if ({accessor}.HasValue)").Append(indent).AppendLine("{");
-            bool innerLoops = EMIT_SIZE(sb, inner, $"{accessor}.Value", indent + "    ", canName, depth, isMember: false, expanding);
+            bool innerLoops = EMIT_SIZE(sb, inner, $"{accessor}.Value", indent + "    ", canName, canReach, depth, isMember: false, expanding);
             _ = sb.Append(indent).AppendLine("}");
             return innerLoops;
         }
@@ -166,7 +166,7 @@ public sealed partial class PacketSchemaGenerator
             }
 
             // A multidimensional array has no single index.
-            EMIT_SIZE_LOOP(sb, [arrayType.ElementType], accessor, indent, canName, depth, arrayType.Rank == 1 ? "Length" : null, expanding);
+            EMIT_SIZE_LOOP(sb, [arrayType.ElementType], accessor, indent, canName, canReach, depth, arrayType.Rank == 1 ? "Length" : null, expanding);
             return true;
         }
 
@@ -178,7 +178,7 @@ public sealed partial class PacketSchemaGenerator
                 bool itemLoops = false;
                 for (int i = 0; i < named.TypeArguments.Length; i++)
                 {
-                    itemLoops |= EMIT_SIZE(sb, named.TypeArguments[i], $"{accessor}.Item{i + 1}", indent, canName, depth, isMember: false, expanding);
+                    itemLoops |= EMIT_SIZE(sb, named.TypeArguments[i], $"{accessor}.Item{i + 1}", indent, canName, canReach, depth, isMember: false, expanding);
                 }
                 return itemLoops;
             }
@@ -198,7 +198,7 @@ public sealed partial class PacketSchemaGenerator
                     }
 
                     bool indexed = def is "System.Collections.Generic.List<T>" or "System.Collections.Generic.IReadOnlyList<T>";
-                    EMIT_SIZE_LOOP(sb, args, accessor, indent, canName, depth, indexed ? "Count" : null, expanding);
+                    EMIT_SIZE_LOOP(sb, args, accessor, indent, canName, canReach, depth, indexed ? "Count" : null, expanding);
                     return true;
                 }
 
@@ -211,7 +211,7 @@ public sealed partial class PacketSchemaGenerator
                         return false;
                     }
 
-                    EMIT_SIZE_LOOP(sb, args, accessor, indent, canName, depth, "Length", expanding, present: "!{0}.IsDefault");
+                    EMIT_SIZE_LOOP(sb, args, accessor, indent, canName, canReach, depth, "Length", expanding, present: "!{0}.IsDefault");
                     return true;
                 }
 
@@ -225,7 +225,7 @@ public sealed partial class PacketSchemaGenerator
                         return false;
                     }
 
-                    EMIT_SIZE_LOOP(sb, args, accessor, indent, canName, depth, countProperty: null, expanding);
+                    EMIT_SIZE_LOOP(sb, args, accessor, indent, canName, canReach, depth, countProperty: null, expanding);
                     return true;
                 }
 
@@ -275,17 +275,18 @@ public sealed partial class PacketSchemaGenerator
             bool elementLoops = false;
             for (int i = 0; i < tuple.TupleElements.Length; i++)
             {
-                elementLoops |= EMIT_SIZE(sb, tuple.TupleElements[i].Type, $"{accessor}.Item{i + 1}", indent, canName, depth, expanding: expanding);
+                elementLoops |= EMIT_SIZE(sb, tuple.TupleElements[i].Type, $"{accessor}.Item{i + 1}", indent, canName, canReach, depth, expanding: expanding);
             }
             return elementLoops;
         }
 
         expanding ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-        if (!expanding.Add(type))
+        if (members.Any(m => !canReach(m, type)) || !expanding.Add(type))
         {
-            // The type holds itself (a tree node with a List of its own type): inlining its members again would
-            // never end, so measure this value at run time with the formatter that writes it.
-            string measured = $"global::{KnownNames.LiteSerializerNamespace}.{KnownNames.LiteSerializerName}.Serialize({accessor}).Length";
+            // The members cannot be inlined: the getter cannot read one of them (another assembly's internals), or the
+            // type holds itself (a tree node with a List of its own type). Measure this value at run time with the
+            // formatter that writes it.
+            string measured = WireSize.Measured(accessor, type).ToString();
             Add(type.IsReferenceType ? $"({accessor} is null ? 0 : {measured})" : measured);
             return false;
         }
@@ -300,7 +301,7 @@ public sealed partial class PacketSchemaGenerator
         bool memberLoops = false;
         foreach (ISymbol member in members)
         {
-            memberLoops |= EMIT_SIZE(sb, GET_MEMBER_TYPE(member), $"{accessor}.{SerializationMember.AccessName(member)}", memberIndent, canName, depth, expanding: expanding);
+            memberLoops |= EMIT_SIZE(sb, GET_MEMBER_TYPE(member), $"{accessor}.{SerializationMember.AccessName(member)}", memberIndent, canName, canReach, depth, expanding: expanding);
         }
 
         if (type.IsReferenceType)
@@ -316,8 +317,8 @@ public sealed partial class PacketSchemaGenerator
     // that an interface enumerator is never boxed, or else by foreach, whose enumerator is then a struct.
     // elemTypes holds the element type, or the key and value types of a dictionary.
     private static void EMIT_SIZE_LOOP(
-        StringBuilder sb, ITypeSymbol[] elemTypes, string accessor, string indent, Func<ITypeSymbol, bool> canName, int depth,
-        string? countProperty,
+        StringBuilder sb, ITypeSymbol[] elemTypes, string accessor, string indent, Func<ITypeSymbol, bool> canName,
+        Func<ISymbol, ITypeSymbol, bool> canReach, int depth, string? countProperty,
         HashSet<ITypeSymbol>? expanding, string present = "{0} is not null")
     {
         string source = $"_c{depth}";
@@ -343,7 +344,7 @@ public sealed partial class PacketSchemaGenerator
         for (int i = 0; i < elemTypes.Length; i++)
         {
             string element = elemTypes.Length == 1 ? item : $"{item}.{(i == 0 ? "Key" : "Value")}";
-            _ = EMIT_SIZE(sb, elemTypes[i], element, body + "    ", canName, depth + 1, isMember: false, expanding);
+            _ = EMIT_SIZE(sb, elemTypes[i], element, body + "    ", canName, canReach, depth + 1, isMember: false, expanding);
         }
 
         _ = sb.Append(body).AppendLine("}");
@@ -356,8 +357,7 @@ public sealed partial class PacketSchemaGenerator
     private static WireSize GET_MIN_SIZE(
         ITypeSymbol type, Func<ITypeSymbol, bool> canName, bool isMember = true, HashSet<ITypeSymbol>? visiting = null)
     {
-        // A tuple that cannot be named is counted item by item, which is closer than 1.
-        if ((!type.IsTupleType || canName(type)) && GET_SIZE(type, canName, isMember) is { } known)
+        if (GET_SIZE(type, canName, isMember) is { } known)
         {
             return known;
         }
@@ -372,6 +372,7 @@ public sealed partial class PacketSchemaGenerator
             return default;
         }
 
+        // A tuple that cannot be named is counted item by item, which is closer than 1.
         if (type.IsTupleType && type is INamedTypeSymbol tuple)
         {
             WireSize size = default;
@@ -381,6 +382,12 @@ public sealed partial class PacketSchemaGenerator
             }
 
             return size;
+        }
+
+        // A raw struct that gets here cannot be named: it takes at least 1.
+        if (WireRules.IsWrittenRaw(type))
+        {
+            return new WireSize(1);
         }
 
         // A nested [GenerateFormatter] class or struct is written member by member with no length prefix of its
