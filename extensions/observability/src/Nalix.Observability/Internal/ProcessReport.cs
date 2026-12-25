@@ -50,18 +50,22 @@ internal sealed class ProcessReport : IReportable
         LINE(sb, "CPU Limit (cores)", string.Create(CultureInfo.InvariantCulture, $"{s.CpuLimitCores:0.##}"));
         LINE(sb, "Started At", startedAt);
         LINE(sb, "Uptime (ms)", $"{s.UptimeMs}");
-        LINE(sb, "CPU Time (ms)", $"{(long)s.CpuTime.TotalMilliseconds} (user={(long)s.UserCpuTime.TotalMilliseconds}, kernel={(long)s.KernelCpuTime.TotalMilliseconds})");
+        LINE(sb, "CPU Time (ms)",
+            $"{(long)s.CpuTime.TotalMilliseconds} (user={(long)s.UserCpuTime.TotalMilliseconds}, kernel={(long)s.KernelCpuTime.TotalMilliseconds})");
         LINE(sb, "Working Set (bytes)", BYTES(s.WorkingSetBytes));
         LINE(sb, "Managed Heap (bytes)", BYTES(s.ManagedHeapBytes));
         LINE(sb, "GC Heap Size (bytes)", BYTES(gc?.HeapSizeBytes));
         LINE(sb, "GC Committed (bytes)", BYTES(gc?.CommittedBytes));
         LINE(sb, "GC Fragmented (bytes)", BYTES(gc?.FragmentedBytes));
-        LINE(sb, "GC Generations (bytes)", $"Gen0={BYTES(gc?.Gen0SizeBytes)} | Gen1={BYTES(gc?.Gen1SizeBytes)} | Gen2={BYTES(gc?.Gen2SizeBytes)} | LOH={BYTES(gc?.LohSizeBytes)} | POH={BYTES(gc?.PohSizeBytes)}");
+        LINE(sb, "GC Generations (bytes)",
+            $"Gen0={BYTES(gc?.Gen0SizeBytes)} | Gen1={BYTES(gc?.Gen1SizeBytes)} | Gen2={BYTES(gc?.Gen2SizeBytes)} | " +
+            $"LOH={BYTES(gc?.LohSizeBytes)} | POH={BYTES(gc?.PohSizeBytes)}");
         LINE(sb, "Memory Load (bytes)", $"{BYTES(gc?.MemoryLoadBytes)} (high={BYTES(s.HighMemoryLoadBytes)})");
         LINE(sb, "GC Heap Limit (bytes)", BYTES(s.GcHeapLimitBytes));
         LINE(sb, "Allocated (bytes)", BYTES(s.TotalAllocatedBytes));
         LINE(sb, "GC Pause (%)", gc is { } g ? string.Create(CultureInfo.InvariantCulture, $"{g.PauseTimePercent:F2}% since start") : "-");
-        LINE(sb, "GC Pause (ms)", string.Create(CultureInfo.InvariantCulture, $"total={(long)s.GcTotalPause.TotalMilliseconds} | last={(gc is { } p ? p.PauseMs.ToString("F2", CultureInfo.InvariantCulture) : "-")}"));
+        string lastPause = gc is { } p ? p.PauseMs.ToString("F2", CultureInfo.InvariantCulture) : "-";
+        LINE(sb, "GC Pause (ms)", $"total={(long)s.GcTotalPause.TotalMilliseconds} | last={lastPause}");
         LINE(sb, "GC Collections", $"Gen0={s.Gen0Collections} | Gen1={s.Gen1Collections} | Gen2={s.Gen2Collections}");
         LINE(sb, "GC Objects", $"pinned={COUNT(gc?.PinnedObjects)} | finalization pending={COUNT(gc?.FinalizationPending)}");
         LINE(sb, "GC Settings", $"server={identity.ServerGc} | latency={s.LatencyMode}");

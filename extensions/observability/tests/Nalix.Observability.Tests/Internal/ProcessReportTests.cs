@@ -109,7 +109,9 @@ public sealed class ProcessReportTests
         using JsonDocument document = ReportJson.Capture(json);
         string text = ProcessReport.Format(snapshot, "-", ProcessIdentity.Current);
 
-        Assert.All(s_fromTheLastCollection.Append(DelayField), name => Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty(name).ValueKind));
+        Assert.All(
+            s_fromTheLastCollection.Append(DelayField),
+            name => Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty(name).ValueKind));
         Assert.Contains("GC Heap Size (bytes)  : -", text, StringComparison.Ordinal);
         Assert.Contains("Gen0=- | Gen1=- | Gen2=- | LOH=- | POH=-", text, StringComparison.Ordinal);
         Assert.Contains("ThreadPool Delay (ms) : -", text, StringComparison.Ordinal);
@@ -153,7 +155,8 @@ public sealed class ProcessReportTests
             Assert.Equal(info.HighMemoryLoadThresholdBytes, root.GetProperty("HighMemoryLoadBytes").GetInt64());
             Assert.Equal(info.TotalAvailableMemoryBytes, root.GetProperty("GcHeapLimitBytes").GetInt64());
             Assert.Equal(info.PauseTimePercentage, root.GetProperty("GcPauseTimePercent").GetDouble(), 6);
-            Assert.Equal(info.PauseDurations[0].TotalMilliseconds + info.PauseDurations[1].TotalMilliseconds, root.GetProperty("LastGcPauseMs").GetDouble(), 6);
+            double pause = info.PauseDurations[0].TotalMilliseconds + info.PauseDurations[1].TotalMilliseconds;
+            Assert.Equal(pause, root.GetProperty("LastGcPauseMs").GetDouble(), 6);
             Assert.Equal(info.PinnedObjectsCount, root.GetProperty("PinnedObjects").GetInt64());
             Assert.Equal(info.FinalizationPendingCount, root.GetProperty("FinalizationPending").GetInt64());
             Assert.True(info.PinnedObjectsCount > 0 && info.GenerationInfo[4].SizeAfterBytes > 0);
@@ -228,8 +231,14 @@ public sealed class ProcessReportTests
         using JsonDocument document = ReportJson.Capture(ProcessReport.Instance);
         System.Environment.ProcessCpuUsage after = System.Environment.CpuUsage;
 
-        Assert.InRange(document.RootElement.GetProperty("UserCpuTimeMs").GetInt64(), (long)before.UserTime.TotalMilliseconds, (long)after.UserTime.TotalMilliseconds);
-        Assert.InRange(document.RootElement.GetProperty("KernelCpuTimeMs").GetInt64(), (long)before.PrivilegedTime.TotalMilliseconds, (long)after.PrivilegedTime.TotalMilliseconds);
+        Assert.InRange(
+            document.RootElement.GetProperty("UserCpuTimeMs").GetInt64(),
+            (long)before.UserTime.TotalMilliseconds,
+            (long)after.UserTime.TotalMilliseconds);
+        Assert.InRange(
+            document.RootElement.GetProperty("KernelCpuTimeMs").GetInt64(),
+            (long)before.PrivilegedTime.TotalMilliseconds,
+            (long)after.PrivilegedTime.TotalMilliseconds);
     }
 
     [Fact]

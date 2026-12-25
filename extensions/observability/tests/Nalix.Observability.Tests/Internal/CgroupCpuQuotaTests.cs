@@ -97,7 +97,8 @@ public sealed class CgroupCpuQuotaTests : IDisposable
     private void Mount(string type, string superOptions, string root, string directory)
     {
         string mountPoint = Path.Combine(_root, directory).Replace(" ", "\\040", StringComparison.Ordinal);
-        this.Put("mountinfo", $"22 1 0:21 / /proc rw - proc proc rw\n30 25 0:26 {root} {mountPoint} rw,nosuid shared:4 - {type} {type} {superOptions}");
+        string other = "22 1 0:21 / /proc rw - proc proc rw";
+        this.Put("mountinfo", $"{other}\n30 25 0:26 {root} {mountPoint} rw,nosuid shared:4 - {type} {type} {superOptions}");
     }
 
     private void Group(string lines) => this.Put("cgroup", lines);

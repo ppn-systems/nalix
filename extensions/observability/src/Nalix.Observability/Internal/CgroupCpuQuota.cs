@@ -63,6 +63,13 @@ internal static class CgroupCpuQuota
     private static bool TRY_PARSE_MOUNT(string line, bool unified, out string root, out string mountPoint)
     {
         root = mountPoint = string.Empty;
+
+        // Most mounts are something else; do not split those.
+        if (!line.Contains(" - cgroup", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         string[] fields = line.Split(' ');
         int separator = Array.IndexOf(fields, "-");
         if (separator < 5 || fields.Length < separator + 4)
