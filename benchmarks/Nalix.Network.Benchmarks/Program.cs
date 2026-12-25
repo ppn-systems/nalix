@@ -12,10 +12,10 @@ public static class Program
             return;
         }
 
-        if (args.Length is 1 or 2 && args[0] == "--receive-lifecycle")
+        if (args.Length is >= 1 and <= 3 && args[0] == "--receive-lifecycle")
         {
-            int threads = args.Length == 2 ? int.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 1;
-            Connections.ReceiveLifecycleProbe.Run(threads);
+            int threads = args.Length >= 2 ? int.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 1;
+            Connections.ReceiveLifecycleProbe.Run(threads, args.Length == 3 && args[2] == "dispose");
             return;
         }
 
