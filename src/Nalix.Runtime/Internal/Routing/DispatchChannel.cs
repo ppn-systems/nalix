@@ -2,13 +2,13 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
-using System.Threading.Channels;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
@@ -55,7 +55,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     private readonly bool _boundedPerPriorityMode;
     private readonly int _boundedPerPriorityCapacity;
 
-    private readonly System.Collections.Concurrent.ConcurrentQueue<ConnectionState>[] _readyByPrio;
+    private readonly ConcurrentQueue<ConnectionState>[] _readyByPrio;
     private readonly int[] _readyEntriesByPrio;
 
     private readonly Node?[] _stateBuckets;
@@ -184,7 +184,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
             : 0;
         _blockTimeoutTicks = ToStopwatchTicks(_options.BlockTimeout);
 
-        _readyByPrio = new System.Collections.Concurrent.ConcurrentQueue<ConnectionState>[PriorityLevels];
+        _readyByPrio = new ConcurrentQueue<ConnectionState>[PriorityLevels];
         _readyEntriesByPrio = new int[PriorityLevels];
         _prioWeights = new int[PriorityLevels];
         _prioBudgets = new int[PriorityLevels];
@@ -209,7 +209,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
             // false) on every call; ConcurrentQueue<T> gives the same TryWrite/TryRead
             // semantics lock-free and measured ~2-4x cheaper per op under the same
             // producer/consumer shape (see ReadyQueueBenchmarks).
-            _readyByPrio[i] = new System.Collections.Concurrent.ConcurrentQueue<ConnectionState>();
+            _readyByPrio[i] = new ConcurrentQueue<ConnectionState>();
         }
 
         int bucketCount = GetBucketCount(_options);
@@ -1058,29 +1058,6 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         public volatile IConnection? Connection = connection;
     }
 
-    private sealed class UnboundedQueue
-    {
-        private readonly Channel<IBufferLease> _channel = Channel.CreateUnbounded<IBufferLease>(
-            new UnboundedChannelOptions
-            {
-                // SingleReader = true: the regular reader is the DispatchSession of
-                // whoever holds the connection's claim.
-                //
-                // SingleWriter = false: MPSC — multiple ThreadPool process callbacks
-                // (up to MaxPerConnectionPendingPackets = 16) can call TryEnqueue
-                // concurrently for the same connection.
-                SingleReader = true,
-                SingleWriter = false,
-                AllowSynchronousContinuations = false
-            });
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        public bool TryEnqueue(IBufferLease lease) => _channel.Writer.TryWrite(lease);
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        public bool TryDequeue([NotNullWhen(true)] out IBufferLease lease) => _channel.Reader.TryRead(out lease!);
-    }
-
     private sealed class MpmcRing
     {
         private struct Slot
@@ -1207,7 +1184,8 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         private readonly IConnection _connection;
 
         private readonly MpmcRing?[] _boundedQueues = new MpmcRing[PriorityLevels];
-        private readonly UnboundedQueue?[] _unboundedQueues = new UnboundedQueue[PriorityLevels];
+        // Any thread may dequeue: the worker with the claim, the clean-up, and a push that finds the connection gone.
+        private readonly ConcurrentQueue<IBufferLease>?[] _unboundedQueues = new ConcurrentQueue<IBufferLease>[PriorityLevels];
         private readonly int[] _priorityCounts = new int[PriorityLevels];
 
         private int _readyFlag;
@@ -1281,7 +1259,8 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
                 return this.GetOrCreateBoundedQueue(priority).TryEnqueue(lease);
             }
 
-            return this.GetOrCreateUnboundedQueue(priority).TryEnqueue(lease);
+            this.GetOrCreateUnboundedQueue(priority).Enqueue(lease);
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -1299,8 +1278,8 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
                 return false;
             }
 
-            UnboundedQueue? unbounded = Volatile.Read(ref _unboundedQueues[priority]);
-            if (unbounded is not null && unbounded.TryDequeue(out lease))
+            ConcurrentQueue<IBufferLease>? unbounded = Volatile.Read(ref _unboundedQueues[priority]);
+            if (unbounded is not null && unbounded.TryDequeue(out lease!))
             {
                 return true;
             }
@@ -1426,16 +1405,16 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        private UnboundedQueue GetOrCreateUnboundedQueue(int priority)
+        private ConcurrentQueue<IBufferLease> GetOrCreateUnboundedQueue(int priority)
         {
-            UnboundedQueue? current = Volatile.Read(ref _unboundedQueues[priority]);
+            ConcurrentQueue<IBufferLease>? current = Volatile.Read(ref _unboundedQueues[priority]);
             if (current is not null)
             {
                 return current;
             }
 
-            UnboundedQueue created = new();
-            UnboundedQueue? prior = Interlocked.CompareExchange(ref _unboundedQueues[priority], created, null);
+            ConcurrentQueue<IBufferLease> created = new();
+            ConcurrentQueue<IBufferLease>? prior = Interlocked.CompareExchange(ref _unboundedQueues[priority], created, null);
             return prior ?? created;
         }
 
