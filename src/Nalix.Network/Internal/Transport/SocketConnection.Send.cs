@@ -51,7 +51,7 @@ internal sealed partial class SocketConnection
         }
         finally
         {
-            this.EXIT_SEND();
+            this.EXIT_USE();
         }
     }
 
@@ -273,13 +273,13 @@ internal sealed partial class SocketConnection
         }
         catch
         {
-            this.EXIT_SEND();
+            this.EXIT_USE();
             throw;
         }
 
         if (vt.IsCompletedSuccessfully)
         {
-            this.EXIT_SEND();
+            this.EXIT_USE();
             return vt;
         }
 
@@ -294,7 +294,7 @@ internal sealed partial class SocketConnection
         }
         finally
         {
-            this.EXIT_SEND();
+            this.EXIT_USE();
         }
     }
 
@@ -358,13 +358,13 @@ internal sealed partial class SocketConnection
         }
         catch
         {
-            this.EXIT_SEND();
+            this.EXIT_USE();
             throw;
         }
 
         if (vt.IsCompletedSuccessfully)
         {
-            this.EXIT_SEND();
+            this.EXIT_USE();
             return vt;
         }
 

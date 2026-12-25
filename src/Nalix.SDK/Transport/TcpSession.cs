@@ -584,7 +584,6 @@ public class TcpSession : TransportSession
         _ = this.DrainOutputAsync().Wait(TcpOutput.DrainTimeoutMs);
         _ = this.DisconnectInternalAsync();
         _sender.Dispose();
-        _reader.Dispose();
     }
 
     /// <inheritdoc/>

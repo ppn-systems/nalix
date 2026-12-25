@@ -58,13 +58,13 @@ internal sealed partial class SocketConnection
         }
         catch
         {
-            this.EXIT_SEND();
+            this.EXIT_USE();
             throw;
         }
 
         if (vt.IsCompletedSuccessfully)
         {
-            this.EXIT_SEND();
+            this.EXIT_USE();
             return vt;
         }
 

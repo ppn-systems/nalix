@@ -23,7 +23,7 @@ namespace Nalix.SDK.Transport.Internal.Tcp;
 /// Optimized frame recipient that handles reassembly of fragmented packets,
 /// decryption, and decompression of raw network data.
 /// </summary>
-internal sealed class TcpFrameReader : IDisposable
+internal sealed class TcpFrameReader
 {
     private static readonly FragmentOptions s_fragmentOptions = ConfigurationManager.Instance.Get<FragmentOptions>();
     private static readonly SequenceOptions s_sequenceOptions = ConfigurationManager.Instance.Get<SequenceOptions>();
@@ -36,12 +36,6 @@ internal sealed class TcpFrameReader : IDisposable
     private readonly TransportOptions _options;
     private readonly Action<Exception, Socket?> _onError;
     private readonly Action<IBufferLease> _onMessage;
-
-    private readonly FragmentAssembler _fragmentAssembler = new()
-    {
-        MaxStreamBytes = s_fragmentOptions.MaxReassemblyBytes,
-        StreamTimeoutMs = s_fragmentOptions.ReassemblyTimeoutMs
-    };
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TcpFrameReader"/> class.
@@ -71,6 +65,9 @@ internal sealed class TcpFrameReader : IDisposable
         // the socket THIS loop is reading from — not whatever _getSocket() resolves to by the time
         // the catch runs, which a fast reconnect racing this failure can have already moved on from.
         Socket? s = null;
+
+        // One per loop: a new loop can start while the old one is still in a handler. Created for the first fragment.
+        FragmentAssembler? assembler = null;
 
         try
         {
@@ -117,7 +114,12 @@ internal sealed class TcpFrameReader : IDisposable
 
                                 if (FragmentAssembler.IsFragmentedFrame(lease.Span, out FragmentHeader header))
                                 {
-                                    this.PROCESS_FRAGMENTED_FRAME(lease, header);
+                                    assembler ??= new FragmentAssembler
+                                    {
+                                        MaxStreamBytes = s_fragmentOptions.MaxReassemblyBytes,
+                                        StreamTimeoutMs = s_fragmentOptions.ReassemblyTimeoutMs
+                                    };
+                                    this.PROCESS_FRAGMENTED_FRAME(assembler, lease, header);
                                     continue;
                                 }
 
@@ -174,16 +176,16 @@ internal sealed class TcpFrameReader : IDisposable
         }
         finally
         {
-            _fragmentAssembler.Clear();
+            assembler?.Dispose();
         }
     }
 
-    private void PROCESS_FRAGMENTED_FRAME(BufferLease chunkLease, FragmentHeader header)
+    private void PROCESS_FRAGMENTED_FRAME(FragmentAssembler assembler, BufferLease chunkLease, FragmentHeader header)
     {
         try
         {
             ReadOnlySpan<byte> chunkBody = chunkLease.Span[FragmentHeader.WireSize..];
-            FragmentAssemblyResult? assembled = _fragmentAssembler.Add(header, chunkBody, out bool streamEvicted);
+            FragmentAssemblyResult? assembled = assembler.Add(header, chunkBody, out bool streamEvicted);
 
             if (assembled is not null)
             {
@@ -245,9 +247,4 @@ internal sealed class TcpFrameReader : IDisposable
             original.Dispose();
         }
     }
-
-    /// <summary>
-    /// Releases resources used by the fragment assembler.
-    /// </summary>
-    public void Dispose() => _fragmentAssembler.Dispose();
 }
