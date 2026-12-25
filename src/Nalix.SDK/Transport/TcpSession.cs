@@ -33,6 +33,7 @@ public class TcpSession : TransportSession
     private readonly Lock _connectCoalesceLock = new();
 #pragma warning disable CA2213 // Disposed through Interlocked.Exchange locals inside DisconnectInternalAsync/Dispose(bool).
     private Socket? _socket;
+    private Socket? _faultedSocket;
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
 #pragma warning restore CA2213
@@ -348,6 +349,7 @@ public class TcpSession : TransportSession
         await _connectionLock.WaitAsync().ConfigureAwait(false);
         try
         {
+            await this.DrainOutputAsync().ConfigureAwait(false);
             await this.DisconnectInternalAsync().ConfigureAwait(false);
         }
         finally
@@ -359,6 +361,10 @@ public class TcpSession : TransportSession
             _ = _connectionLock.Release();
         }
     }
+
+    // What a send already reported as sent reaches the socket before an intentional disconnect shuts it down.
+    private Task DrainOutputAsync()
+        => Volatile.Read(ref _socket) is { } socket ? _sender.DrainAsync(socket) : Task.CompletedTask;
 
     private async Task DisconnectInternalAsync(Socket? expectedSocket = null, bool waitForLoop = false, bool raiseDisconnected = true, Exception? cause = null)
     {
@@ -466,6 +472,7 @@ public class TcpSession : TransportSession
     /// <summary>
     /// Sends raw binary data synchronously (zero-allocation friendly for native).
     /// </summary>
+    /// <remarks>The frame is with the socket when the call returns: a synchronous send is not held in the output.</remarks>
     public void Send(ReadOnlySpan<byte> data, bool encrypt = true) => _sender.Send(data, encrypt);
 
     /// <inheritdoc/>
@@ -476,6 +483,11 @@ public class TcpSession : TransportSession
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The task completes when the frame is with the socket, or in the bounded output of the session behind a write that
+    /// is in progress. <see cref="DisconnectAsync"/> and disposal let that output run empty, for at most a second,
+    /// before they close the socket.
+    /// </remarks>
     public override async Task SendAsync(IPacket packet, CancellationToken ct = default)
         => await this.SendAsync(packet, this.State.EncryptionEnabled, ct).ConfigureAwait(false);
 
@@ -483,6 +495,7 @@ public class TcpSession : TransportSession
     /// <param name="packet">The packet to serialize and send.</param>
     /// <param name="encrypt">A value that overrides packet encryption when provided.</param>
     /// <param name="ct">The token to observe while sending.</param>
+    /// <remarks>Completes as described on <see cref="SendAsync(IPacket, CancellationToken)"/>.</remarks>
     public override async Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(packet);
@@ -501,6 +514,7 @@ public class TcpSession : TransportSession
     }
 
     /// <inheritdoc/>
+    /// <remarks>Completes as described on <see cref="SendAsync(IPacket, CancellationToken)"/>.</remarks>
     public override async Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)
     {
         if (!await _sender.SendAsync(payload, encrypt, ct).ConfigureAwait(false))
@@ -543,6 +557,7 @@ public class TcpSession : TransportSession
         await _connectionLock.WaitAsync().ConfigureAwait(false);
         try
         {
+            await this.DrainOutputAsync().ConfigureAwait(false);
             await this.DisconnectInternalAsync(waitForLoop: true).ConfigureAwait(false);
         }
         finally
@@ -563,6 +578,10 @@ public class TcpSession : TransportSession
         // start an auto-reconnect loop against a disposed session.
         this.MarkIntentionalDisconnect();
         this.KeepAlive.Stop();
+
+        // Dispose() may be the last thing its caller does, so it waits for the drain itself; with nothing held, as
+        // ever, it does not wait at all.
+        _ = this.DrainOutputAsync().Wait(TcpOutput.DrainTimeoutMs);
         _ = this.DisconnectInternalAsync();
         _sender.Dispose();
         _reader.Dispose();
@@ -599,15 +618,30 @@ public class TcpSession : TransportSession
             return;
         }
 
+        // One report for a socket: the reader and a writer meet the same broken connection at the same time, and both
+        // get past the check above before either has taken the socket away.
+        if (originatingSocket is not null && ReferenceEquals(Interlocked.Exchange(ref _faultedSocket, originatingSocket), originatingSocket))
+        {
+            return;
+        }
+
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Session.TransportError))
         {
             DiagnosticsEvents.Write(DiagnosticsEvents.Session.TransportError, new DiagnosticLog("SDK.TcpSession:HandleError", "transport-error", ex));
         }
-        this.DispatchEvent(this.OnError, ex);
-        // Do not go through the public DisconnectAsync() path — that marks the disconnect as
-        // intentional (app-initiated), which would suppress auto-reconnect for what is actually
-        // an unexpected fault.
-        _ = this.DisconnectInternalAsync(expectedSocket: originatingSocket, raiseDisconnected: !this.IsDisconnectSuppressed, cause: ex);
+        try
+        {
+            this.DispatchEvent(this.OnError, ex);
+        }
+        finally
+        {
+            // In a finally: the socket is already marked as reported, so a handler that throws would otherwise leave
+            // nobody to disconnect it.
+            // Do not go through the public DisconnectAsync() path — that marks the disconnect as
+            // intentional (app-initiated), which would suppress auto-reconnect for what is actually
+            // an unexpected fault.
+            _ = this.DisconnectInternalAsync(expectedSocket: originatingSocket, raiseDisconnected: !this.IsDisconnectSuppressed, cause: ex);
+        }
     }
 
     /// <summary>

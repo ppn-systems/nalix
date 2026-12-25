@@ -43,8 +43,9 @@ internal static class Measure
         => System.Environment.GetEnvironmentVariable("NALIX_BENCH_ROW") is { Length: > 0 } only
             && !name.Contains(only, StringComparison.Ordinal);
 
-    internal static void Print(string name, int threads, double nanoseconds, double bytes)
-        => Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name}\t{threads}\t{nanoseconds:F1}\t{bytes:F1}"));
+    internal static void Print(string name, int threads, double nanoseconds, double bytes, string? more = null)
+        => Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name}\t{threads}\t{nanoseconds:F1}\t{bytes:F1}")
+            + (more is null ? string.Empty : "\t" + more));
 
     private static (long Count, double Seconds, long Bytes) Run(Action[] operations, int milliseconds)
     {
