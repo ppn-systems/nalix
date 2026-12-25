@@ -18,7 +18,8 @@ namespace Nalix.Network.Benchmarks.Connections;
 
 /// <summary>
 /// The per-message cost of the two connection paths a protocol counts on: a received message handed to an inline
-/// frame processor, and the notification after a sent message with inline post-processing. Every thread drives its
+/// frame processor, and the notification after a sent message with inline post-processing; and of the part both share,
+/// renting and disposing the event arguments. Every thread drives its
 /// own connection and all connections share one protocol. The time is per message of one thread.
 /// </summary>
 [Config(typeof(NalixBenchmarkConfig))]
@@ -97,6 +98,14 @@ public class ProtocolCounterBenchmarks
 
     [Benchmark(OperationsPerInvoke = MessagesPerThread)]
     public void SendNotification() => this.Run(static connection => connection.OnFrameSent());
+
+    [Benchmark(OperationsPerInvoke = MessagesPerThread)]
+    public void RentAndDispose() => this.Run(static connection =>
+    {
+        ConnectionEventArgs args = connection.AcquireEventArgs();
+        args.Initialize(connection);
+        args.Dispose();
+    });
 
     private void Run(Action<Connection> path)
     {
