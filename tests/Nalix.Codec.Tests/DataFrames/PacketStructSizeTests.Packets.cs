@@ -339,7 +339,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7232;
 
-        [SerializeOrder(0)] public Quad[] Value { get; set; }
+        [SerializeOrder(0)] public Quad[] Value { get; set; } = default!;
     }
 
     [Packet]
@@ -349,7 +349,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7233;
 
-        [SerializeOrder(0)] public List<Quad> Value { get; set; }
+        [SerializeOrder(0)] public List<Quad> Value { get; set; } = default!;
     }
 
     [Packet]
@@ -379,7 +379,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7236;
 
-        [SerializeOrder(0)] public Dictionary<Quad, Quad> Value { get; set; }
+        [SerializeOrder(0)] public Dictionary<Quad, Quad> Value { get; set; } = default!;
     }
 
     [Packet]
@@ -409,7 +409,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7239;
 
-        [SerializeOrder(0)] public WithHalf[] Value { get; set; }
+        [SerializeOrder(0)] public WithHalf[] Value { get; set; } = default!;
     }
 
     [Packet]
@@ -419,7 +419,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7240;
 
-        [SerializeOrder(0)] public List<WithHalf> Value { get; set; }
+        [SerializeOrder(0)] public List<WithHalf> Value { get; set; } = default!;
     }
 
     [Packet]
@@ -449,7 +449,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7243;
 
-        [SerializeOrder(0)] public Dictionary<WithHalf, WithHalf> Value { get; set; }
+        [SerializeOrder(0)] public Dictionary<WithHalf, WithHalf> Value { get; set; } = default!;
     }
 
     [Packet]
@@ -479,7 +479,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7246;
 
-        [SerializeOrder(0)] public Auto[] Value { get; set; }
+        [SerializeOrder(0)] public Auto[] Value { get; set; } = default!;
     }
 
     [Packet]
@@ -489,7 +489,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7247;
 
-        [SerializeOrder(0)] public List<Auto> Value { get; set; }
+        [SerializeOrder(0)] public List<Auto> Value { get; set; } = default!;
     }
 
     [Packet]
@@ -519,7 +519,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7250;
 
-        [SerializeOrder(0)] public Dictionary<Auto, Auto> Value { get; set; }
+        [SerializeOrder(0)] public Dictionary<Auto, Auto> Value { get; set; } = default!;
     }
 
     [Packet]
@@ -529,7 +529,7 @@ public sealed partial class PacketStructSizeTests
     {
         public static ushort StaticOpCode => 7251;
 
-        [SerializeOrder(0)] public List<FramedMixed> Value { get; set; }
+        [SerializeOrder(0)] public List<FramedMixed> Value { get; set; } = default!;
     }
 
     [Packet]
