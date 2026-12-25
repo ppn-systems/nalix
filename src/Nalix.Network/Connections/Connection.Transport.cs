@@ -239,7 +239,12 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
     [StackTraceHidden]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     ValueTask<IAsyncDisposable> IConnection.ITransport.AcquireSendLockAsync(CancellationToken cancellationToken)
-        => _sendGate.AcquireScopeAsync(cancellationToken);
+    {
+        ConnectionSendGate gate = _sendGate;
+        return gate.TryAcquireScope(cancellationToken)
+            ? new ValueTask<IAsyncDisposable>(gate)
+            : gate.AcquireScopeAsync(this, _socketOptions.MaxPendingSends, cancellationToken);
+    }
 
     /// <inheritdoc/>
     ValueTask IConnection.ITransport.SendAsyncCore(ReadOnlyMemory<byte> message, CancellationToken cancellationToken)

@@ -269,7 +269,12 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
     [StackTraceHidden]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     ValueTask<IAsyncDisposable> IConnection.ITransport.AcquireSendLockAsync(CancellationToken cancellationToken)
-        => _sendGate.AcquireScopeAsync(cancellationToken);
+    {
+        ConnectionSendGate gate = _sendGate;
+        return gate.TryAcquireScope(cancellationToken)
+            ? new ValueTask<IAsyncDisposable>(gate)
+            : gate.AcquireScopeAsync(this, _wsOptions.MaxPendingSends, cancellationToken);
+    }
 
     /// <inheritdoc/>
     [StackTraceHidden]
