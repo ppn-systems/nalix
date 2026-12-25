@@ -366,18 +366,16 @@ public sealed partial class DispatchChannelTests
 
     /// <summary>
     /// Regression for the idle busy-spin after #369: a removed connection leaves a stale entry in
-    /// the ready queue after its packets are drained. When the priority budget was already spent,
-    /// TryClaim never reset it (HasPacket == false), so the entry was never purged and
-    /// HasClaimableConnection stayed true forever, keeping dispatch workers from parking.
+    /// the ready queue after its packets are drained. A claim has to purge it, whatever is left of the
+    /// priority's budget, or HasClaimableConnection stays true and dispatch workers never park.
     /// </summary>
     [Fact]
-    public void TryClaim_WithStaleEntryAndExhaustedBudget_PurgesEntry()
+    public void TryClaim_WhenOnlyAStaleEntryIsLeft_PurgesIt()
     {
         using DispatchChannel<FakePacket> channel = new();
         FakeConnection[] live = [new(), new()];
         FakeConnection dead = new();
 
-        // NONE priority has weight 1: two claims exhaust its budget.
         foreach (FakeConnection c in live)
         {
             channel.Push(c, CreatePacketLease(1, PacketPriority.NONE));
