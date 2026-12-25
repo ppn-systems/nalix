@@ -82,6 +82,35 @@ its oldest days and its metric list (`"truncated": true`).
 | `LockContentions` | count, cumulative | Times a thread had to wait for a `Monitor` lock. |
 | `ActiveTimers` | timers | Timers scheduled. |
 
+## Events
+
+The `Events` section (`RuntimeObservationTargets.EVENTS`) says which warnings and errors the server reported,
+where, and since when. `UseObservability` starts keeping them at once; `ObservabilityOptions.EventsEnabled = false`
+switches it off.
+
+- **What arrives:** every warning, error and critical diagnostic event of the Nalix modules (Codec, Environment,
+  Framework, Network, Runtime). The log calls of the application itself are **not** included. `UseLogger` is not
+  needed, and does not change what is kept.
+- **What a count means:** the number of **reports**, not of occurrences. Some places report once per packet (a
+  handler that throws), others at most once per 5 or 20 seconds.
+- **Bounds:** totals per level since the start, the last 50 events and at most 50 groups of equal events (level,
+  source, event name, exception type). When a 51st group appears, the one silent longest is forgotten and counted in
+  `ForgottenGroups`. Messages and exception texts are cut to 256 characters; no exception object is kept.
+- **Event name:** the words of the message before the first one that holds `=` or a digit; when the first word is
+  such a word, its part before `=`, or the whole word.
+- **Addresses:** IP addresses, with or without a port, are written as `<address>`.
+
+```json
+{"Critical":0,"Errors":12,"Warnings":3,"ForgottenGroups":0,
+ "Groups":[{"Key":"7","Level":"Error","Source":"…","Event":"handler-failed","Exception":"System.InvalidOperationException",
+            "Count":12,"FirstUtc":"…","LastUtc":"…","LastMessage":"…"}],
+ "Recent":[{"Key":"1201","TimeUtc":"…","Level":"Error","Source":"…","Message":"…",
+            "Exception":"System.InvalidOperationException: …"}]}
+```
+
+Groups come latest report first and recent events newest first, so a report that is trimmed loses the oldest.
+`Key` is a serial number that is never used again. History records the four numbers.
+
 ## History
 
 Unless disabled, `UseObservability` also records numeric metrics to disk so a dashboard can browse past days:

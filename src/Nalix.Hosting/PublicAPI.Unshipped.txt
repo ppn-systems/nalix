@@ -1,1 +1,2 @@
 #nullable enable
+static Nalix.Hosting.Bootstrap.ForwardDiagnostics(Microsoft.Extensions.Logging.ILogger! logger) -> System.IDisposable!

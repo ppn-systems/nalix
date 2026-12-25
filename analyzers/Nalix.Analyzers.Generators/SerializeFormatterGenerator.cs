@@ -105,7 +105,7 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
         if (type is INamedTypeSymbol named)
         {
             if (named.IsGenericType && !named.IsUnboundGenericType &&
-                HasGenerateFormatterAttribute(named.OriginalDefinition) &&
+                WireRules.HasGenerateFormatter(named.OriginalDefinition) &&
                 !ContainsTypeParameter(named))
             {
                 if (meta.ClosedGenericDtos.Add(named) && meta.Visited.Add(named))
@@ -208,8 +208,8 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
             return false;
         }
 
-        if (HasGenerateFormatterAttribute(underlying) ||
-            (underlying is INamedTypeSymbol { IsGenericType: true } closed && HasGenerateFormatterAttribute(closed.OriginalDefinition)))
+        if (WireRules.HasGenerateFormatter(underlying) ||
+            (underlying is INamedTypeSymbol { IsGenericType: true } closed && WireRules.HasGenerateFormatter(closed.OriginalDefinition)))
         {
             return true;
         }
@@ -297,18 +297,6 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
         return false;
     }
 
-    private static bool HasGenerateFormatterAttribute(ITypeSymbol type)
-    {
-        foreach (AttributeData attr in type.GetAttributes())
-        {
-            if (attr.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName)
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private sealed class FormatterFieldRegistry
     {
         private readonly Dictionary<string, string> _typeToField = new(StringComparer.Ordinal);
@@ -328,13 +316,6 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
         public IReadOnlyList<(string FieldName, string TypeName)> Fields => _fields;
     }
 
-    private static bool IS_READABLE_FROM_FORMATTER(ISymbol member, Compilation compilation) => member switch
-    {
-        IFieldSymbol field => compilation.IsSymbolAccessibleWithin(field, compilation.Assembly),
-        IPropertySymbol { GetMethod: { } getter } => compilation.IsSymbolAccessibleWithin(getter, compilation.Assembly),
-        _ => true,
-    };
-
     private static SerializeFormatterModel GetSemanticTarget(GeneratorSyntaxContext context)
     {
         if (context.Node is not TypeDeclarationSyntax typeDef)
@@ -347,7 +328,7 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
             return default;
         }
 
-        if (!HasGenerateFormatterAttribute(symbol))
+        if (!WireRules.HasGenerateFormatter(symbol))
         {
             return default;
         }
@@ -381,7 +362,7 @@ public sealed partial class SerializeFormatterGenerator : IIncrementalGenerator
         // fields too), but the generated formatter is a separate class that cannot reach it (CS0122). Generate no
         // formatter for such a type, so it keeps the runtime formatter and the same wire layout instead of breaking the build.
         Compilation compilation = context.SemanticModel.Compilation;
-        if (members.Any(m => !IS_READABLE_FROM_FORMATTER(m, compilation)))
+        if (members.Any(m => !SerializationMember.IsReadable(m, compilation, compilation.Assembly)))
         {
             return default;
         }

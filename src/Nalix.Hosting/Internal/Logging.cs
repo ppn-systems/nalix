@@ -16,7 +16,4 @@ internal static partial class Logging
 
     [LoggerMessage(Level = LogLevel.Trace, Message = "[NW.DefaultFrameProcessor:ProcessFrame] Internal or serialization exception during message processing.")]
     public static partial void ProcessExceptionTrace(this ILogger logger, Exception ex);
-
-    [LoggerMessage(Level = LogLevel.Error, Message = "[NW.DefaultFrameProcessor:ProcessFrame] Unhandled exception during message processing.")]
-    public static partial void ProcessExceptionError(this ILogger logger, Exception ex);
 }

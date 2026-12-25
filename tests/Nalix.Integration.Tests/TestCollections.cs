@@ -19,6 +19,9 @@ public static class TestCollections
 
     /// <summary>Tests that count the buffers out of the process-wide pool, which no other test may use meanwhile.</summary>
     public const string BufferAccounting = "Buffer accounting serial";
+
+    /// <summary>Tests that look at the diagnostic listeners and the event memory, which belong to the process.</summary>
+    public const string ObservationEvents = "ObservationEventsTests";
 }
 
 [CollectionDefinition(TestCollections.NetworkConfig)]
@@ -29,3 +32,6 @@ public sealed class DispatchChurnCollection;
 
 [CollectionDefinition(TestCollections.BufferAccounting, DisableParallelization = true)]
 public sealed class BufferAccountingCollection;
+
+[CollectionDefinition(TestCollections.ObservationEvents, DisableParallelization = true)]
+public sealed class ObservationEventsCollection;

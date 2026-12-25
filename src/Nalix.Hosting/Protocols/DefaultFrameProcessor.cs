@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Datagrams;
@@ -60,7 +61,10 @@ public sealed class DefaultFrameProcessor : IFrameProcessor
     /// Initializes a new instance of the <see cref="DefaultFrameProcessor"/> class.
     /// </summary>
     /// <param name="logger">
-    /// The logger used for recording frame processing events.
+    /// The logger used for recording frame processing events at trace level. An exception that leaves the protocol
+    /// is not written to it: it is a diagnostic event, which reaches a logger through
+    /// <see cref="INetworkApplicationBuilder.UseLogger(ILogger)"/> or <see cref="Bootstrap.ForwardDiagnostics(ILogger)"/>.
+    /// An application that calls neither does not get that line.
     /// </param>
     /// <param name="protocol">
     /// The protocol that will receive successfully processed messages.
@@ -200,7 +204,7 @@ public sealed class DefaultFrameProcessor : IFrameProcessor
             }
             else if (ShouldEmitThrottledLog(args.Connection))
             {
-                _logger.ProcessExceptionError(ex);
+                REPORT_UNHANDLED(ex);
             }
         }
         finally
@@ -259,6 +263,17 @@ public sealed class DefaultFrameProcessor : IFrameProcessor
     #endregion Methods
 
     #region Throttle Helper
+
+    // A diagnostic event, not a log call: everyone who listens sees it, the logger of UseLogger among them.
+    private static void REPORT_UNHANDLED(Exception exception)
+    {
+        if (Runtime.DiagnosticsEvents.Source.IsEnabled(Runtime.DiagnosticsEvents.Internal.Error))
+        {
+            Runtime.DiagnosticsEvents.Write(
+                Runtime.DiagnosticsEvents.Internal.Error,
+                new DiagnosticLog("NW.DefaultFrameProcessor:ProcessFrame", "Unhandled exception during message processing.", exception));
+        }
+    }
 
     private static bool TryAcquireRejectedReply(IConnection connection)
     {
