@@ -18,7 +18,7 @@ dotnet add package Nalix.SDK
 | :--- | :--- | :--- |
 | Transport sessions | Shared client session base and concrete transports | `TransportSession`, `TcpSession`, `WebSocketSession`, `DatagramSession` |
 | Request/response | Correlated typed request matching with timeout support | `RequestAsync<TResponse>`, `RequestOptions` |
-| Fail-fast on server rejection (opt-in) | A FAIL directive (e.g. `RATE_LIMITED`) for a pending request throws instead of waiting out the timeout; optional bounded retry honouring `RetryAfter` | `RequestOptions.FailOnDirective`, `RequestOptions.RetryOnRejection`, `RequestRejectedException` |
+| Fail-fast on server rejection (opt-in for requests, no option for streams) | A FAIL directive (e.g. `RATE_LIMITED`) for a pending request or a running stream throws instead of waiting out the timeout; optional bounded retry honouring `RetryAfter` | `RequestOptions.FailOnDirective`, `RequestOptions.RetryOnRejection`, `RequestRejectedException` |
 | Handshake and resume | X25519 connection setup and session resumption | `ConnectAsync`, `ConnectWithResumeAsync` |
 | Cipher control | Runtime cipher switching and rotation | `UpdateCipherAsync` |
 | Subscriptions | Typed packet event handlers | `On<TPacket>()`, `OnExact<TPacket>()` |
@@ -65,7 +65,7 @@ MyResponse again = await session.RequestAsync<MyResponse>(
     request, RequestOptions.Default.WithRetry(3).WithRetryDelay(200).WithRetryOnRejection());
 ```
 
-`TryRequestAsync` reports `RequestOutcomeKind.Rejected` instead of throwing. The directive is matched by `SequenceId` (and `Arg0` = opcode when stated); it is sent unencrypted by the server and is accepted on encrypted sessions.
+`TryRequestAsync` reports `RequestOutcomeKind.Rejected` instead of throwing. Streams need no option: `StreamAsync` and `RpcStream` end with `RequestRejectedException` on a FAIL or TIMEOUT directive, after the chunks that arrived before it, and the stream helpers repeat a `RETRY`-advised attempt. The server does not answer everything, so set `inactivityTimeoutMs` where a stream must not wait for ever. The directive is matched by `SequenceId` (and `Arg0` = opcode when stated); it is sent unencrypted by the server and is accepted on encrypted sessions.
 
 ## Subscriptions
 

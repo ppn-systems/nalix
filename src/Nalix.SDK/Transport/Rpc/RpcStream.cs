@@ -18,6 +18,10 @@ namespace Nalix.SDK.Transport.Rpc;
 /// <summary>
 /// Represents an awaitable RPC call that expects a stream of response packets.
 /// </summary>
+/// <remarks>
+/// The stream is <c>StreamAsync</c>'s: a refusal by the server ends it with
+/// <see cref="RequestRejectedException"/>, whatever <see cref="RequestOptions.FailOnDirective"/> says.
+/// </remarks>
 /// <typeparam name="TResponse">The expected response packet type.</typeparam>
 public readonly struct RpcStream<TResponse> where TResponse : class, IPacket, IPacketStaticOpcode, IPacketStreamable
 {
