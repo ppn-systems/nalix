@@ -19,8 +19,8 @@ public sealed class ObservabilityOptions
     /// </summary>
     /// <remarks>
     /// The default stays well under the 128 KiB transport frame limit (<c>VarIntFramingOptions.MaxPayloadSize</c>),
-    /// leaving room for headers, encryption and payloads that do not compress. Sections that do not fit are sent in
-    /// follow-up requests; a single oversized section has its arrays capped. Raise it only together with the
+    /// leaving room for headers, encryption and payloads that do not compress. Sections that do not fit are streamed
+    /// in further chunks; a single oversized section has its arrays capped. Raise it only together with the
     /// frame limit.
     /// </remarks>
     public int MaxPayloadBytes { get; set; } = 96 * 1024;
