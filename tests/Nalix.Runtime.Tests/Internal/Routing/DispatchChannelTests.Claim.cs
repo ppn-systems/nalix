@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
@@ -99,6 +100,41 @@ public sealed partial class DispatchChannelTests
         }
 
         Assert.All(claims.Values, count => Assert.Equal(packetsPerFiniteConnection, count));
+    }
+
+    [Fact]
+    public void TryClaim_AfterStaleEntriesArePurgedWithoutPaying_KeepsTheWeightedShares()
+    {
+        using DispatchChannel<FakePacket> channel = new();
+        FakeConnection[] dead = [.. Enumerable.Range(0, 10).Select(static _ => new FakeConnection())];
+        foreach (FakeConnection connection in dead)
+        {
+            channel.Push(connection, CreatePacketLease(1, PacketPriority.NONE));
+        }
+
+        foreach (FakeConnection connection in dead)
+        {
+            InvokeRemoveConnection(channel, connection);
+        }
+
+        Assert.False(channel.TryClaim(out _));
+
+        FakeConnection low = new() { Level = PermissionLevel.USER };
+        FakeConnection high = new() { Level = PermissionLevel.USER };
+        channel.Push(low, CreatePacketLease(1, PacketPriority.NONE));
+        channel.Push(high, CreatePacketLease(1, PacketPriority.HIGH));
+        StringBuilder order = new();
+        for (int i = 0; i < 18; i++)
+        {
+            Assert.True(channel.TryClaim(out IDispatchSession session));
+            IConnection connection = session.Connection;
+            DequeueOne(session);
+            session.Dispose();
+            channel.Push(connection, CreatePacketLease(1, connection == low ? PacketPriority.NONE : PacketPriority.HIGH));
+            _ = order.Append(connection == low ? 'L' : 'H');
+        }
+
+        Assert.Equal("HHHHHHHHLHHHHHHHHL", order.ToString());
     }
 
     /// <summary>With one priority there is nothing to weigh, so no budget can run out between two claimers.</summary>

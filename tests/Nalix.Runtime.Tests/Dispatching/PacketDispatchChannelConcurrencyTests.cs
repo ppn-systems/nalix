@@ -39,16 +39,16 @@ public sealed class PacketDispatchChannelConcurrencyTests
     {
         const int packets = 100_000;
 
-        using SemaphoreSlim released = new(0);
-        using PacketDispatchChannel channel = Start(workers, static (_, _) => { });
+        using SemaphoreSlim dispatched = new(0);
+        using PacketDispatchChannel channel = Start(workers, (_, _) => dispatched.Release());
         using FakeConnection connection = new() { PacketClassifier = new FixedOpCode() };
-        CountedLease lease = new(sequence: 1, released);
+        CountedLease lease = new(sequence: 1);
 
         for (int i = 0; i < packets; i++)
         {
             channel.HandlePacket(lease, connection);
 
-            Assert.True(await released.WaitAsync(TimeSpan.FromSeconds(10)), $"packet {i} was never dispatched");
+            Assert.True(await dispatched.WaitAsync(TimeSpan.FromSeconds(10)), $"packet {i} was never dispatched");
         }
     }
 
@@ -62,8 +62,10 @@ public sealed class PacketDispatchChannelConcurrencyTests
 
         ConcurrentDictionary<IConnection, Received> received = new();
         int outOfOrder = 0;
+        int dispatched = 0;
         using PacketDispatchChannel channel = Start(workers, (_, context) =>
         {
+            _ = Interlocked.Increment(ref dispatched);
             Received state = received[context.Connection];
             int sequence = context.Packet.Header.SequenceId;
             if (sequence <= state.Last)
@@ -94,7 +96,7 @@ public sealed class PacketDispatchChannelConcurrencyTests
                     received[slot.Connection] = new Received();
                 }
 
-                CountedLease lease = new(++slot.Sent, released: null);
+                CountedLease lease = new(++slot.Sent);
                 leases.Add(lease);
                 channel.HandlePacket(lease, slot.Connection);
                 lease.Dispose(); // the transport's own reference
@@ -123,6 +125,8 @@ public sealed class PacketDispatchChannelConcurrencyTests
         Assert.Equal(packets, leases.Count);
         Assert.Equal(0, leases.Count(static l => l.References != 0));
         Assert.Equal(0, outOfOrder);
+        // Removal and full queues drop some; a run dispatches far more than this floor.
+        Assert.True(dispatched > packets / 10, $"only {dispatched} packets reached the handler");
         Assert.Equal(0, queue.ReadyConnections);
         Assert.All(queue.PendingPerPriority, static count => Assert.Equal(0, count));
         Assert.Contains($"IdleWorkers          : {workers}", channel.GenerateReport(), StringComparison.Ordinal);
@@ -182,16 +186,14 @@ public sealed class PacketDispatchChannelConcurrencyTests
         public ushort Extract(ReadOnlySpan<byte> payload) => OpCode;
     }
 
-    /// <summary>Starts with the caller's reference; signals <c>released</c> when the channel drops one of its own.</summary>
+    /// <summary>Starts with the caller's reference and counts those the channel takes and drops.</summary>
     private sealed class CountedLease : IBufferLease
     {
         private readonly byte[] _buffer = new byte[PacketHeader.Size];
-        private readonly SemaphoreSlim? _released;
         private int _references = 1;
 
-        public CountedLease(int sequence, SemaphoreSlim? released)
+        public CountedLease(int sequence)
         {
-            _released = released;
             PacketHeader header = default;
             header.OpCode = OpCode;
             header.Priority = PacketPriority.NONE;
@@ -215,11 +217,7 @@ public sealed class PacketDispatchChannelConcurrencyTests
 
         public void Retain() => _ = Interlocked.Increment(ref _references);
 
-        public void Dispose()
-        {
-            _ = Interlocked.Decrement(ref _references);
-            _ = _released?.Release();
-        }
+        public void Dispose() => _ = Interlocked.Decrement(ref _references);
 
         public void CommitLength(int length) { }
 

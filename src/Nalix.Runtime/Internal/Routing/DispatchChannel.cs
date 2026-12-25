@@ -297,11 +297,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
             {
                 // Queue was empty (race between Volatile.Read and TryRead).
                 // Refund the budget and move to the next priority.
-                if (paid)
-                {
-                    _ = Interlocked.Increment(ref _prioBudgets[p]);
-                }
-
+                this.Refund(p, paid);
                 continue;
             }
 
@@ -311,11 +307,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
             {
                 // Connection died: purging its stale entry is not a dispatch, so refund the
                 // budget slot and try another one at THIS priority.
-                if (paid)
-                {
-                    _ = Interlocked.Increment(ref _prioBudgets[p]);
-                }
-
+                this.Refund(p, paid);
                 p++;
                 continue;
             }
@@ -343,6 +335,16 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         }
 
         return true;
+    }
+
+    /// <summary>Only a claim that paid gets its unit back; a free one would raise the budget above its weight.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private void Refund(int priority, bool paid)
+    {
+        if (paid)
+        {
+            _ = Interlocked.Increment(ref _prioBudgets[priority]);
+        }
     }
 
     /// <summary>
