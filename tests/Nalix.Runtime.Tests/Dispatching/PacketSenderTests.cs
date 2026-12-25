@@ -253,6 +253,34 @@ public sealed class PacketSenderTests
     }
 
     [Fact]
+    public async Task SendAsync_WithEncryptionOnAClosedConnection_ThrowsObjectDisposedException()
+    {
+        FakeConnection connection = CreateEncryptedConnection();
+        PacketSender sender = new();
+        sender.Initialize(new FakeContext(connection, new TestPacket(), encrypted: true));
+        connection.Dispose();
+
+        _ = await Assert.ThrowsAsync<ObjectDisposedException>(async () => await sender.SendAsync(new MarkerPacket(1)));
+
+        Assert.Empty(connection.FakeTcp.SentMessages);
+        Assert.Equal(connection.FakeTcp.LockAcquisitions, connection.FakeTcp.LockReleases);
+    }
+
+    [Fact]
+    public async Task SendBatch_WithEncryptionOnAClosedConnection_ThrowsObjectDisposedException()
+    {
+        FakeConnection connection = CreateEncryptedConnection();
+        PacketSender sender = new();
+        sender.Initialize(new FakeContext(connection, new TestPacket(), encrypted: true));
+        connection.Dispose();
+
+        _ = await Assert.ThrowsAsync<ObjectDisposedException>(async () => await sender.SendAsync<MarkerPacket>([new(1), new(2)]));
+
+        Assert.Empty(connection.FakeTcp.SentMessages);
+        Assert.Equal(1, connection.FakeTcp.LockReleases);
+    }
+
+    [Fact]
     public async Task SendAsync_WithoutEncryptionAndNoSessionKey_SendsTheFrame()
     {
         FakeConnection connection = new();
@@ -443,7 +471,11 @@ public sealed class PacketSenderTests
         public event EventHandler<IConnectionEventArgs>? MessageProcessing { add { } remove { } }
         public event EventHandler<IConnectionEventArgs>? MessageProcessed { add { } remove { } }
         public void Disconnect(string? reason = null) => Disconnects++;
-        public void Dispose() => IsDisposed = true;
+        public void Dispose()
+        {
+            IsDisposed = true;
+            Secret = Bytes32.Zero;
+        }
         public int ErrorCount => 0;
         public void IncrementErrorCount() { }
         public int IdleTimeoutMs { get; set; } = 60000;

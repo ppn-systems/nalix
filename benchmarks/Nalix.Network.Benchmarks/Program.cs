@@ -19,6 +19,12 @@ public static class Program
             return;
         }
 
+        if (args.Length == 1 && args[0] == "--send-lock")
+        {
+            Connections.SendLockProbe.Run();
+            return;
+        }
+
         BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
     }
 }

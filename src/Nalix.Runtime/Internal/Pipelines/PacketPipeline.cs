@@ -63,11 +63,14 @@ internal static class PacketPipeline
     /// [SECURITY] Refuses to encrypt for a connection that has no session key (it has not finished the handshake, or
     /// it was disposed): the frame would be sealed under the all-zero key, which anyone can open.
     /// </summary>
-    /// <exception cref="CipherException">The frame must be encrypted and the connection has no session key.</exception>
+    /// <exception cref="CipherException">The frame must be encrypted and the open connection has no session key.</exception>
+    /// <exception cref="ObjectDisposedException">The key is missing because the connection has closed.</exception>
     private static void ThrowIfNoSessionKey(IConnection connection, bool needEncrypt)
     {
         if (needEncrypt && connection.Secret.IsZero)
         {
+            // Closing clears the key: that send ends like one without encryption on a closed connection.
+            ObjectDisposedException.ThrowIf(connection.IsDisposed, connection);
             throw new CipherException("The connection has no session key; complete the handshake before sending encrypted frames.");
         }
     }

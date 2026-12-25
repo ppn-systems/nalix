@@ -115,8 +115,10 @@ public sealed partial class NetworkWebSocketOptions : ConfigurationLoader, IVali
 
     /// <summary>
     /// Gets or sets the maximum number of pending concurrent sends per WebSocket connection (<c>0</c> = unlimited, default <c>1024</c>).
+    /// Every send that waits counts, replies included. A direct send beyond the limit is refused; any other send beyond
+    /// it closes the connection.
     /// </summary>
-    [IniComment("Maximum number of pending concurrent sends per WebSocket connection (0 = unlimited, default 1024)")]
+    [IniComment("Maximum number of pending concurrent sends per WebSocket connection; waiting sends counted; beyond it a direct send fails, others close the connection (0 = unlimited, default 1024)")]
     [ValueRange(0, int.MaxValue)]
     public int MaxPendingSends { get; set; } = 1024;
 
