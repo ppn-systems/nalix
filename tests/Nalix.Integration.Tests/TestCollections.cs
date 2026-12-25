@@ -17,7 +17,7 @@ public static class TestCollections
     /// <summary>Dispatch busy-spin regression tests that need the whole machine to themselves.</summary>
     public const string DispatchChurn = "Dispatch churn serial";
 
-    /// <summary>Tests that replace the process-wide byte array pool and count what is out of it.</summary>
+    /// <summary>Tests that replace the process-wide byte array pool or count what is out of it.</summary>
     public const string BufferPool = "Buffer pool serial";
 
     /// <summary>Tests that look at the diagnostic listeners and the event memory, which belong to the process.</summary>

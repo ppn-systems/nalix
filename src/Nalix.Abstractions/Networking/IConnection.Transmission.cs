@@ -73,6 +73,7 @@ public partial interface IConnection
         /// Transports whose <see cref="SendAsync"/> already guarantees reservation/write ordering may
         /// return a no-op scope. Transports with fully asynchronous writes on ordered streams (for example,
         /// TCP and WebSocket) must return a scope backed by a real lock.
+        /// A transport may close a connection on which too many callers wait.
         /// </remarks>
         /// <param name="cancellationToken">A token to cancel the acquisition.</param>
         ValueTask<IAsyncDisposable> AcquireSendLockAsync(CancellationToken cancellationToken = default) =>

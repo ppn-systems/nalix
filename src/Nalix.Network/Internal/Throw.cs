@@ -12,96 +12,41 @@ using Nalix.Network.Internal.Pooling;
 namespace Nalix.Network.Internal;
 
 /// <summary>
-/// Provides cached, zero-allocation exception instances for Abstractions transport errors.
-/// These instances avoid the overhead of stack trace generation by overriding the StackTrace property.
+/// Creates and throws the exceptions of the transport. One rule: a shared exception never leaves this class except by
+/// <see langword="throw"/>. A getter returns a new one, because a task keeps the stack trace an exception object already
+/// has and appends to it, so a shared object would grow with every failure.
 /// </summary>
 internal static class Throw
 {
     #region Cached Exceptions (private)
 
-    private static readonly SocketException s_shutdown = new CachedSocketException((int)SocketError.Shutdown);
-    private static readonly SocketException s_messageSize = new CachedSocketException((int)SocketError.MessageSize);
-    private static readonly SocketException s_operationAborted = new CachedSocketException((int)SocketError.OperationAborted);
-    private static readonly SocketException s_connectionAborted = new CachedSocketException((int)SocketError.ConnectionAborted);
-    private static readonly SocketException s_connectionResetInternal = new CachedSocketException((int)SocketError.ConnectionReset);
-    private static readonly SocketException s_protocolNotSupported = new CachedSocketException((int)SocketError.ProtocolNotSupported);
-
-    private static readonly NetworkException s_connectionReset = new CachedNetworkException("Connection closed by peer.", s_connectionResetInternal);
-    private static readonly NetworkException s_sendFailed = new CachedNetworkException("The socket closed while sending.");
     private static readonly NetworkException s_processChannelFull = new CachedNetworkException("Process channel is full.");
     private static readonly NetworkException s_invalidSocket = new CachedNetworkException("Invalid socket.");
     private static readonly NetworkException s_connectionRejectedByLimiter = new CachedNetworkException("Connection rejected by limiter.");
 
-    private static readonly ObjectDisposedException s_pooledContextDisposed = new CachedObjectDisposedException(nameof(PooledSocketReceiveContext));
     private static readonly InternalErrorException s_argsNotBound = new CachedInternalErrorException("Args not bound.");
-
     private static readonly InternalErrorException s_tryAcceptContextNotBound = new CachedInternalErrorException("TryAccept context was not bound to pooled socket args.");
     private static readonly InternalErrorException s_failedToAcquirePooledArgs = new CachedInternalErrorException("Failed to acquire PooledSocketAsyncEventArgs.");
     private static readonly InternalErrorException s_connectionNotAvailable = new CachedInternalErrorException("Connection is not available for this event.");
     private static readonly InternalErrorException s_eventArgsMustHaveLease = new CachedInternalErrorException("Event args must have Lease.");
-    private static readonly InvalidOperationException s_webSocketClosed = new CachedInvalidOperationException("WebSocket is closed.");
     private static readonly InvalidOperationException s_webSocketInvalidReceiveBuffer = new CachedInvalidOperationException("WebSocket receive buffer size must be greater than zero.");
-    private static readonly InvalidOperationException s_webSocketMessageTooLarge = new CachedInvalidOperationException("WebSocket message size exceeds configured maximum.");
     private static readonly NotSupportedException s_webSocketSyncSendNotSupported = new CachedNotSupportedException("Synchronous send is not supported for WebSocket transport. Use SendAsync instead.");
 
     #endregion Cached Exceptions (private)
 
     #region Getters (return exception, do not throw)
 
-    /// <summary>
-    /// Returns a cached <see cref="SocketException"/> for the given error code if available, 
-    /// otherwise returns a new instance.
-    /// </summary>
-    [SuppressMessage("Style", "IDE0072:Add missing cases", Justification = "<Pending>")]
-    public static SocketException GetSocketError(SocketError error) => error switch
-    {
-        SocketError.Shutdown => s_shutdown,
-        SocketError.MessageSize => s_messageSize,
-        SocketError.OperationAborted => s_operationAborted,
-        SocketError.ConnectionAborted => s_connectionAborted,
-        SocketError.ConnectionReset => s_connectionResetInternal,
-        SocketError.ProtocolNotSupported => s_protocolNotSupported,
-        _ => new SocketException((int)error)
-    };
+    public static SocketException GetSocketError(SocketError error) => new((int)error);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static NetworkException GetConnectionReset() => s_connectionReset;
+    public static NetworkException GetSendFailed() => new("The socket closed while sending.");
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static NetworkException GetSendFailed() => s_sendFailed;
+    public static NetworkException GetMessageSize() => new("Message size exceeded.", GetSocketError(SocketError.MessageSize));
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static NetworkException GetMessageSize() => s_messageSize is SocketException se
-        ? new CachedNetworkException("Message size exceeded.", se)
-        : s_sendFailed;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ObjectDisposedException GetPooledContextDisposed() => s_pooledContextDisposed;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static InvalidOperationException GetWebSocketClosed() => s_webSocketClosed;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static InvalidOperationException GetWebSocketMessageTooLarge() => s_webSocketMessageTooLarge;
+    public static ObjectDisposedException GetPooledContextDisposed() => new(nameof(PooledSocketReceiveContext));
 
     #endregion Getters (return exception, do not throw)
 
     #region Throw Helpers
-
-    [DoesNotReturn]
-    [StackTraceHidden]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    public static void ConnectionResetNow() => throw s_connectionReset;
-
-    [DoesNotReturn]
-    [StackTraceHidden]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    public static void SendFailedNow() => throw s_sendFailed;
-
-    [DoesNotReturn]
-    [StackTraceHidden]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    public static void ProtocolNotSupportedNow() => throw s_protocolNotSupported;
 
     [StackTraceHidden]
     [DoesNotReturn]
@@ -146,11 +91,6 @@ internal static class Throw
     [StackTraceHidden]
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public static void WebSocketClosed() => throw s_webSocketClosed;
-
-    [StackTraceHidden]
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void WebSocketInvalidReceiveBuffer() => throw s_webSocketInvalidReceiveBuffer;
 
     [StackTraceHidden]
@@ -162,22 +102,11 @@ internal static class Throw
 
     #region Private Cached Exception Types
 
-    private sealed class CachedObjectDisposedException(string objectName) : ObjectDisposedException(objectName)
-    {
-        public override string? StackTrace => "   at Nalix.Network.Internal.Transport (Cached Exception)";
-    }
-
     private sealed class CachedNetworkException : NetworkException
     {
         public CachedNetworkException(string message) : base(message) { }
-        public CachedNetworkException(string message, Exception inner) : base(message, inner) { }
 
         // Override StackTrace to return a static string, avoiding the expensive scan.
-        public override string? StackTrace => "   at Nalix.Network.Internal.Transport (Cached Exception)";
-    }
-
-    private sealed class CachedSocketException(int errorCode) : SocketException(errorCode)
-    {
         public override string? StackTrace => "   at Nalix.Network.Internal.Transport (Cached Exception)";
     }
 
