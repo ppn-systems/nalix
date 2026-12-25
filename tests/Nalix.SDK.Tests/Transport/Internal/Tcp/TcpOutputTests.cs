@@ -260,44 +260,34 @@ public sealed class TcpOutputTests
     }
 
     [Fact]
-    public async Task Send_WhenCalledFromManyPoolThreads_CompletesEveryCall()
+    public async Task Send_WhileAWriteIsStuck_BlocksInsteadOfLeavingItsFrameBehind()
     {
         using CancellationTokenSource deadline = Deadline();
         using FramePeer peer = new();
         await using Link link = await Link.OpenAsync(peer, compression: false, deadline.Token);
+        link.Pause();
+        Task<bool> stuck = await link.FillUntilStuckAsync(deadline.Token);
+        int held = link.Sender.HeldBytes;
+        TaskCompletionSource<bool> sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // The peer reads on a thread of its own: the pool threads are all inside Send().
-        Thread reader = new(() =>
+        // A thread of its own: it blocks, and nothing else in the test may depend on it.
+        Thread sender = new(() => sent.SetResult(link.SendOne(caller: 1, size: 4000))) { IsBackground = true };
+        sender.Start();
+        while ((sender.ThreadState & (System.Threading.ThreadState.Stopped | System.Threading.ThreadState.WaitSleepJoin)) == 0)
         {
-            byte[] sink = new byte[64 * 1024];
-            try
-            {
-                while (link.Server.Receive(sink) > 0)
-                {
-                }
-            }
-            catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
-            {
-            }
-        })
-        { IsBackground = true };
-        reader.Start();
-
-        byte[] payload = new byte[4000];
-        int left = 300;
-        TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        for (int i = left; i > 0; i--)
-        {
-            _ = ThreadPool.QueueUserWorkItem(_ =>
-            {
-                if (link.Sender.Send(payload, encrypt: false) && Interlocked.Decrement(ref left) == 0)
-                {
-                    _ = done.TrySetResult();
-                }
-            });
+            deadline.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
         }
 
-        await done.Task.WaitAsync(TimeSpan.FromSeconds(30), deadline.Token);
+        Assert.False(sent.Task.IsCompleted);
+        Assert.Equal(held, link.Sender.HeldBytes);
+
+        link.Resume();
+        Assert.True(await stuck.WaitAsync(deadline.Token));
+        Assert.True(await sent.Task.WaitAsync(deadline.Token));
+        await link.AssertDeliveredAsync(deadline.Token);
+        Assert.Equal(1, link.Arrivals[^1]);
+        Assert.Equal(0, link.Sender.HeldBytes);
     }
 
     public enum LongSend
@@ -453,6 +443,9 @@ public sealed class TcpOutputTests
 
         public int KeySwitchesSeen { get; private set; }
 
+        /// <summary>The caller of every frame the peer has read, in the order it read them.</summary>
+        public List<int> Arrivals { get; } = [];
+
         public IReadOnlyList<(Exception Error, Socket? Socket)> Errors
         {
             get
@@ -524,6 +517,24 @@ public sealed class TcpOutputTests
             int index = sends.Count;
             Task<bool> sent = this.Sender.SendAsync(Payload(DataOpCode, caller, index, size), encrypt, ct);
             sends.Add((index, sent));
+            return sent;
+        }
+
+        /// <summary>As <see cref="SendOneAsync"/>, with the synchronous Send().</summary>
+        public bool SendOne(int caller, int size)
+        {
+            List<(int, Task<bool>)> sends;
+            lock (_gate)
+            {
+                if (!_sends.TryGetValue(caller, out sends!))
+                {
+                    _sends[caller] = sends = [];
+                }
+            }
+
+            int index = sends.Count;
+            bool sent = this.Sender.Send(Payload(DataOpCode, caller, index, size), encrypt: false);
+            sends.Add((index, Task.FromResult(sent)));
             return sent;
         }
 
@@ -708,6 +719,7 @@ public sealed class TcpOutputTests
                     }
 
                     indexes.Add(index);
+                    this.Arrivals.Add(caller);
                 }
             }
             finally

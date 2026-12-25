@@ -127,7 +127,11 @@ public sealed class TcpSessionOutputTests
             await late.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
             Assert.False(acceptedAtOnce);
-            Assert.Equal(late.IsCompletedSuccessfully ? [.. sent, -7] : sent, received);
+
+            // A send that failed promises nothing: the socket may be closed under a write whose bytes are on their way.
+            bool arrived = received.Count > sent.Count;
+            Assert.Equal(arrived ? [.. sent, -7] : sent, received);
+            Assert.True(arrived || !late.IsCompletedSuccessfully);
         }
     }
 
