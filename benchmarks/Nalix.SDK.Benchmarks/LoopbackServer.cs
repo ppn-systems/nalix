@@ -5,18 +5,22 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Codec.ProtocolFrames;
 
 namespace Nalix.SDK.Benchmarks;
 
 /// <summary>
-/// The peer of the loopback rows, run in its own process: a raw socket that echoes every byte. A Control frame whose
-/// sequence id is <see cref="FloodSequence"/> is answered with that many TimeSync frames first.
+/// The peer of the loopback rows, run in its own process: a raw socket that echoes every byte. A Control frame of type
+/// <see cref="FloodType"/> with sequence id <see cref="FloodSequence"/> is answered with <see cref="FloodFrames"/>
+/// TimeSync frames first, and a frame with opcode <see cref="SinkOpCode"/> is not echoed.
 /// </summary>
 internal static class LoopbackServer
 {
     internal const ushort FloodSequence = 65_535;
     internal const int FloodFrames = 200_000;
+    internal const ushort SinkOpCode = 0xFFFE;
+    internal const ControlType FloodType = ControlType.NONE;
 
     internal static void Run()
     {
@@ -78,8 +82,13 @@ internal static class LoopbackServer
                     }
 
                     ReadOnlySpan<byte> frame = buffer.AsSpan(offset + 2, length - 2);
-                    if (BinaryPrimitives.ReadUInt16LittleEndian(frame[(int)PacketHeaderOffset.SequenceId..]) == FloodSequence
-                        && BinaryPrimitives.ReadUInt16LittleEndian(frame) == Control.StaticOpCode)
+                    ushort opCode = BinaryPrimitives.ReadUInt16LittleEndian(frame);
+                    if (opCode == SinkOpCode)
+                    {
+                        Send(socket, buffer.AsSpan(echoFrom, offset - echoFrom));
+                        echoFrom = offset + length;
+                    }
+                    else if (opCode == Control.StaticOpCode && IsFloodRequest(frame))
                     {
                         Send(socket, buffer.AsSpan(echoFrom, offset - echoFrom));
                         Send(socket, flood);
@@ -94,6 +103,18 @@ internal static class LoopbackServer
                 filled -= offset;
             }
         }
+    }
+
+    // The type as well as the sequence id: ordinary requests reach every sequence id, this one among them.
+    private static bool IsFloodRequest(ReadOnlySpan<byte> frame)
+    {
+        if (BinaryPrimitives.ReadUInt16LittleEndian(frame[(int)PacketHeaderOffset.SequenceId..]) != FloodSequence)
+        {
+            return false;
+        }
+
+        using Control control = Control.Deserialize(frame);
+        return control.Type == FloodType;
     }
 
     private static byte[] Flood()
