@@ -5,3 +5,4 @@ Nalix.Environment.Diagnostics.ShardedCounter.Increment() -> void
 Nalix.Environment.Diagnostics.ShardedCounter.Reset() -> void
 Nalix.Environment.Diagnostics.ShardedCounter.ShardedCounter() -> void
 Nalix.Environment.Diagnostics.ShardedCounter.Sum() -> long
+static Nalix.Environment.Memory.DataWriter.Overwrite<T>(ref byte destination, in T value) -> void

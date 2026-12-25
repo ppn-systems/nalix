@@ -155,6 +155,10 @@ public static class DataWriterExtensions
     /// <summary>
     /// Writes any unmanaged type directly to buffer.
     /// </summary>
+    /// <remarks>
+    /// The value takes <c>Unsafe.SizeOf&lt;T&gt;()</c> bytes, the padding of a struct included, and the earlier content of
+    /// the buffer does not show through that padding.
+    /// </remarks>
     /// <typeparam name="T"></typeparam>
     /// <param name="writer"></param>
     /// <param name="value"></param>
