@@ -62,6 +62,39 @@ public sealed class SocketConnectionRecycleTests
         Volatile.Read(ref closed).Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(TransportFraming.UInt16LengthPrefixed)]
+    [InlineData(TransportFraming.VarIntLengthPrefixed)]
+    public async Task ReceiveLoop_WhenItsProcessorDetachesAndCloses_KeepsOnlyTheBytesNotHandedOn(TransportFraming framing)
+    {
+        using SocketPair pair = await SocketPair.CreateAsync();
+        using Connection owner = new(pair.Server, new StubOpCodeExtractor());
+        owner.Transport.UseFraming(framing);
+        SocketConnection transport = SocketOf(owner);
+        owner.MessageProcessing += new DetachingProcessor(transport).ProcessFrame;
+
+        // Holds the instance out of its pool, so that StolenData can be read after the loop has ended.
+        Invoke(transport, "ENTER_USE");
+        try
+        {
+            // One frame of 32 bytes, followed by five bytes that belong to whoever takes the socket over.
+            byte[] header = framing == TransportFraming.VarIntLengthPrefixed ? [32] : [34, 0];
+            byte[] rest = [9, 9, 9, 9, 9];
+            byte[] sent = [.. header, .. new byte[32], .. rest];
+
+            // Sent before the loop starts, so that one receive takes it all.
+            _ = await pair.Client.SendAsync(sent, SocketFlags.None);
+            owner.Transport.BeginReceive();
+            await transport.ReceiveLoopTask!.WaitAsync(TimeSpan.FromSeconds(10));
+
+            transport.StolenData.Should().Equal(rest);
+        }
+        finally
+        {
+            Invoke(transport, "EXIT_USE");
+        }
+    }
+
     [Fact]
     public async Task Initialize_UntilTheInstanceGoesToItsPool_HoldsAReceiveBuffer()
     {
@@ -105,6 +138,20 @@ public sealed class SocketConnectionRecycleTests
     {
         object backing = typeof(Connection).GetField("_backing", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(connection)!;
         return (SocketConnection)backing.GetType().GetField("Socket")!.GetValue(backing)!;
+    }
+
+    private static void Invoke(SocketConnection transport, string method)
+        => typeof(SocketConnection).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(transport, null);
+
+    private sealed class DetachingProcessor(SocketConnection transport) : IFrameProcessor
+    {
+        public bool SupportsInlineProcessing => true;
+
+        public void ProcessFrame(object? sender, IConnectionEventArgs args)
+        {
+            _ = transport.Unwrap();
+            args.Connection.Dispose();
+        }
     }
 
     private sealed class HeldProcessor(ManualResetEventSlim entered, ManualResetEventSlim release) : IFrameProcessor

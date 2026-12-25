@@ -92,6 +92,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         _receiveLoopTask = null;
 
         _disposed = 0;
+        _ = Interlocked.And(ref _users, Closed - 1); // The counts of late callers stay.
         _closeSignaled = 0;
         _receiveStarted = 0;
         _cancelSignaled = 0;
@@ -188,10 +189,12 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
 
     // The users of this instance: every admitted send, BeginReceive, the receive loop and DISPOSE. While the receive
     // loop runs, _buffer, _bufferDataLength, _recvCtx and _fragmentAssembler are its own: nobody else reads, changes or
-    // releases them. Whoever gives back the last count of a disposed instance returns it to its pool, and ResetForPool
-    // releases what it holds.
+    // releases them. DISPOSE puts Closed into the same word, so the one decrement that leaves Closed alone is the last
+    // of a disposed instance: it returns it to its pool, and ResetForPool releases what it holds.
     [SkipClean] // Balanced counter that a stale caller may still touch, so zeroing it would corrupt the count.
     private int _users;
+
+    private const int Closed = 1 << 30;
 
     [SkipClean] // Double-return guard: stays set while pooled, cleared in Initialize.
     private int _returnedToPool;
@@ -516,7 +519,9 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
 
                     if (Volatile.Read(ref _disposed) != 0)
                     {
-                        // The processor of this frame, or another thread, closed the connection: hand on no more.
+                        // The processor of this frame, or another thread, closed the connection: hand on no more, and keep
+                        // only what was not handed on, which END_RECEIVE_LOOP may copy out.
+                        this.DISCARD_CONSUMED(consumed + size);
                         return;
                     }
 
@@ -575,12 +580,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
                  */
                 if (consumed > 0)
                 {
-                    int remaining = _bufferDataLength - consumed;
-                    if (remaining > 0)
-                    {
-                        Buffer.BlockCopy(_buffer!, consumed, _buffer!, 0, remaining);
-                    }
-                    _bufferDataLength = remaining;
+                    this.DISCARD_CONSUMED(consumed);
                 }
 
                 /*
@@ -657,18 +657,37 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         }
         finally
         {
-            if (Volatile.Read(ref _socketDetached) == 1 && _bufferDataLength > 0)
-            {
-                this.StolenData = new byte[_bufferDataLength];
-                Buffer.BlockCopy(_buffer!, 0, this.StolenData, 0, _bufferDataLength);
-            }
-
-            this.CANCEL_RECEIVE_ONCE();
-            this.INVOKE_CLOSE_ONCE();
-
-            // The loop's count, given back last: from here on the instance may be in its pool.
-            this.EXIT_USE();
+            this.END_RECEIVE_LOOP();
         }
+    }
+
+    /// <summary>Drops the first <paramref name="consumed"/> bytes of the receive buffer. Called by the receive loop only.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void DISCARD_CONSUMED(int consumed)
+    {
+        int remaining = _bufferDataLength - consumed;
+        if (remaining > 0)
+        {
+            Buffer.BlockCopy(_buffer!, consumed, _buffer!, 0, remaining);
+        }
+
+        _bufferDataLength = remaining;
+    }
+
+    /// <summary>The last steps of a receive loop of either framing.</summary>
+    private void END_RECEIVE_LOOP()
+    {
+        if (Volatile.Read(ref _socketDetached) == 1 && _bufferDataLength > 0)
+        {
+            this.StolenData = new byte[_bufferDataLength];
+            Buffer.BlockCopy(_buffer!, 0, this.StolenData, 0, _bufferDataLength);
+        }
+
+        this.CANCEL_RECEIVE_ONCE();
+        this.INVOKE_CLOSE_ONCE();
+
+        // The loop's count, given back last: from here on the instance may be in its pool.
+        this.EXIT_USE();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -997,14 +1016,13 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     [DebuggerStepThrough]
     private void DISPOSE(bool disposing)
     {
-        // DISPOSE is a user for its whole duration, counted before the flag is set: a send or a receive loop that ends
-        // meanwhile must not find a disposed instance without users and return it under DISPOSE.
-        this.ENTER_USE();
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
-            this.EXIT_USE();
             return;
         }
+
+        // In one step, the mark that EXIT_USE decides on and the count of DISPOSE, which is a user until it is done.
+        _ = Interlocked.Add(ref _users, Closed + 1);
 
         if (disposing)
         {
@@ -1207,7 +1225,8 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     /// <summary>
     /// Admits one send for the session <paramref name="generation"/>. Returns <see langword="false"/> when that session is
     /// over. Pairs with <see cref="EXIT_USE"/>. The count is incremented before the checks, and <see cref="DISPOSE"/> sets
-    /// the disposed flag before it reads the count, so either this send sees the disposal or the disposal sees this send.
+    /// the disposed flag before it marks the count, so either this send sees the disposal or it is counted in the word
+    /// that decides the return.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool ENTER_SEND(int generation)
@@ -1238,7 +1257,7 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EXIT_USE()
     {
-        if (Interlocked.Decrement(ref _users) == 0 && Volatile.Read(ref _disposed) != 0)
+        if (Interlocked.Decrement(ref _users) == Closed)
         {
             this.RETURN_WHEN_IDLE();
         }

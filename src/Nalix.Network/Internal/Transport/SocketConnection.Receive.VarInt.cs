@@ -77,7 +77,9 @@ internal sealed partial class SocketConnection
 
                     if (Volatile.Read(ref _disposed) != 0)
                     {
-                        // The processor of this frame, or another thread, closed the connection: hand on no more.
+                        // The processor of this frame, or another thread, closed the connection: hand on no more, and keep
+                        // only what was not handed on, which END_RECEIVE_LOOP may copy out.
+                        this.DISCARD_CONSUMED(consumed + totalFrameSize);
                         return;
                     }
 
@@ -101,13 +103,7 @@ internal sealed partial class SocketConnection
                 // Buffer Compaction
                 if (consumed > 0)
                 {
-                    int remaining = _bufferDataLength - consumed;
-                    if (remaining > 0)
-                    {
-                        Buffer.BlockCopy(_buffer!, consumed, _buffer!, 0, remaining);
-                    }
-
-                    _bufferDataLength = remaining;
+                    this.DISCARD_CONSUMED(consumed);
                 }
 
                 // Elastic Resizing
@@ -189,17 +185,7 @@ internal sealed partial class SocketConnection
         }
         finally
         {
-            if (Volatile.Read(ref _socketDetached) == 1 && _bufferDataLength > 0)
-            {
-                this.StolenData = new byte[_bufferDataLength];
-                Buffer.BlockCopy(_buffer!, 0, this.StolenData, 0, _bufferDataLength);
-            }
-
-            this.CANCEL_RECEIVE_ONCE();
-            this.INVOKE_CLOSE_ONCE();
-
-            // The loop's count, given back last: from here on the instance may be in its pool.
-            this.EXIT_USE();
+            this.END_RECEIVE_LOOP();
         }
     }
 
