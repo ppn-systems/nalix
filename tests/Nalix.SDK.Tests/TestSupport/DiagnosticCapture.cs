@@ -11,13 +11,19 @@ namespace Nalix.SDK.Tests.TestSupport;
 /// <summary>
 /// Records SDK diagnostic events whose name starts with <c>prefix</c>, as an application would subscribe to
 /// <see cref="DiagnosticsEvents.Source"/>. The listener is process-wide, so tests filter what they assert on.
+/// <c>observe</c> runs on the thread that writes the event, inside what it reports on.
 /// </summary>
 internal sealed class DiagnosticCapture : IObserver<KeyValuePair<string, object?>>, IDisposable
 {
     private readonly IDisposable _subscription;
 
-    public DiagnosticCapture(string prefix)
-        => _subscription = DiagnosticsEvents.Source.Subscribe(this, name => name.StartsWith(prefix, StringComparison.Ordinal));
+    private readonly Action<DiagnosticLog>? _observe;
+
+    public DiagnosticCapture(string prefix, Action<DiagnosticLog>? observe = null)
+    {
+        _observe = observe;
+        _subscription = DiagnosticsEvents.Source.Subscribe(this, name => name.StartsWith(prefix, StringComparison.Ordinal));
+    }
 
     public ConcurrentQueue<(string Name, DiagnosticLog Log)> Events { get; } = new();
 
@@ -26,6 +32,7 @@ internal sealed class DiagnosticCapture : IObserver<KeyValuePair<string, object?
         if (value.Value is DiagnosticLog log)
         {
             this.Events.Enqueue((value.Key, log));
+            _observe?.Invoke(log);
         }
     }
 

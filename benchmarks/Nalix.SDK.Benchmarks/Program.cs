@@ -6,7 +6,7 @@ using Nalix.SDK.Benchmarks;
 
 // A stopwatch harness rather than BenchmarkDotNet: the loopback rows need the server in another process (so the
 // allocations counted are the client's alone), and two builds have to be run alternately, row by row.
-//   dotnet Nalix.SDK.Benchmarks.dll [dispatch|predicate|cycle|events|loopback|receive]...
+//   dotnet Nalix.SDK.Benchmarks.dll [dispatch|predicate|cycle|events|loopback|send|receive]...
 if (args is ["server", ..])
 {
     LoopbackServer.Run();
@@ -14,7 +14,7 @@ if (args is ["server", ..])
 }
 
 PacketRegistry.Build();
-string[] suites = args.Length > 0 ? args : ["dispatch", "predicate", "cycle", "events", "loopback", "receive"];
+string[] suites = args.Length > 0 ? args : ["dispatch", "predicate", "cycle", "events", "loopback", "send", "receive"];
 
 foreach (string suite in suites)
 {
@@ -37,6 +37,9 @@ foreach (string suite in suites)
             break;
         case "loopback":
             await LoopbackBenchmarks.RequestsAsync().ConfigureAwait(false);
+            break;
+        case "send":
+            await LoopbackBenchmarks.SendsAsync().ConfigureAwait(false);
             break;
         case "receive":
             await LoopbackBenchmarks.ReceiveAsync().ConfigureAwait(false);
