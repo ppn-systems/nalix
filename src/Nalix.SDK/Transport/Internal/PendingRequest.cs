@@ -11,10 +11,8 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
-using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.ProtocolFrames;
-using Nalix.SDK.Options;
 using Nalix.Environment.Extensions;
 
 namespace Nalix.SDK.Transport.Internal;
@@ -424,33 +422,9 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
 
         try
         {
-            IPacket packet = PacketRegistry.Deserialize(buffer.Span);
-            try
+            if (RequestRefusal.Read(buffer.Span, in header, _requestOpCode) is { } refusal)
             {
-                if (packet is not Directive { Type: ControlType.FAIL } directive)
-                {
-                    return;
-                }
-
-                // Arg0 is the denied request's opcode when the sender knows it; 0 means "not stated".
-                if (directive.Arg0 > ushort.MaxValue || (directive.Arg0 != 0 && _requestOpCode != 0 && directive.Arg0 != _requestOpCode))
-                {
-                    return;
-                }
-
-                this.TrySetException(
-                    new RequestRejectedException(
-                        directive.Reason, directive.Action, (ushort)directive.Arg0, header.SequenceId,
-                        directive.Arg1 == 0 ? null : TimeSpan.FromMilliseconds(directive.Arg1),
-                        directive.Arg2),
-                    use);
-            }
-            finally
-            {
-                if (packet is IDisposable disposable)
-                {
-                    disposable.Dispose();
-                }
+                this.TrySetException(refusal, use);
             }
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
