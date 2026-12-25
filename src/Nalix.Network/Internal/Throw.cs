@@ -102,8 +102,10 @@ internal static class Throw
 
     #region Private Cached Exception Types
 
-    private sealed class CachedNetworkException(string message) : NetworkException(message)
+    private sealed class CachedNetworkException : NetworkException
     {
+        public CachedNetworkException(string message) : base(message) { }
+
         // Override StackTrace to return a static string, avoiding the expensive scan.
         public override string? StackTrace => "   at Nalix.Network.Internal.Transport (Cached Exception)";
     }

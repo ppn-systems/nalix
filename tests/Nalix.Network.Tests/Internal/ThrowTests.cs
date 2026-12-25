@@ -6,7 +6,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Net;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -18,6 +17,7 @@ using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Network.Connections;
 using Nalix.Network.Internal;
+using Nalix.Network.Tests.TestSupport;
 using Xunit;
 
 namespace Nalix.Network.Tests.Internal;
@@ -99,13 +99,13 @@ public sealed class ThrowTests
     [Fact]
     public async Task SendAsync_WhenSendsKeepFailing_HandsOnANewExceptionWithAShortTrace()
     {
-        using Socket listener = Listen();
+        using LoopbackPairs pairs = new();
         List<Exception> failures = [];
         List<int> frames = [];
 
         for (int i = 0; i < Failures; i++)
         {
-            (Socket server, Socket client) = Pair(listener);
+            (Socket server, Socket client) = pairs.ConnectSockets();
             using Socket peer = client;
             using Connection connection = new(server, new OpCode());
 
@@ -126,7 +126,7 @@ public sealed class ThrowTests
     [Fact]
     public async Task Dispose_WhenReceivesArePendingOneAfterAnother_EndsEachWithAnExceptionOfItsOwn()
     {
-        using Socket listener = Listen();
+        using LoopbackPairs pairs = new();
         AsyncLocal<ConcurrentQueue<SocketException>?> raised = new();
         List<SocketException> failures = [];
         List<int> frames = [];
@@ -149,7 +149,7 @@ public sealed class ThrowTests
             Stopwatch elapsed = Stopwatch.StartNew();
             while (failures.Count < Failures && elapsed.Elapsed < s_deadline)
             {
-                (Socket server, Socket client) = Pair(listener);
+                (Socket server, Socket client) = pairs.ConnectSockets();
                 using Socket peer = client;
                 using Connection connection = new(server, new OpCode());
                 ConcurrentQueue<SocketException> mine = new();
@@ -182,8 +182,8 @@ public sealed class ThrowTests
     [InlineData("dispose")]
     public async Task ReceiveLoop_WhenAConnectionEndsOrdinarily_LogsNoExceptionAndNoWarning(string end)
     {
-        using Socket listener = Listen();
-        (Socket server, Socket client) = Pair(listener);
+        using LoopbackPairs pairs = new();
+        (Socket server, Socket client) = pairs.ConnectSockets();
         using Socket peer = client;
         using Connection connection = new(server, new OpCode());
 
@@ -221,21 +221,6 @@ public sealed class ThrowTests
         connection.Dispose();
 
         _ = unwanted.Should().BeEmpty();
-    }
-
-    private static Socket Listen()
-    {
-        Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        listener.Listen(1);
-        return listener;
-    }
-
-    private static (Socket Server, Socket Client) Pair(Socket listener)
-    {
-        Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        client.Connect(listener.LocalEndPoint!);
-        return (listener.Accept(), client);
     }
 
     private sealed class OpCode : IOpCodeExtractor
