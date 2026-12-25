@@ -20,12 +20,9 @@ internal sealed partial class SocketConnection
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private async Task SAEA_RECEIVE_LOOP_VARINT_ASYNC(CancellationToken token)
     {
-        // Identifies the connection this loop serves: the instance is pooled, and ResetForPool advances the generation.
-        int generation = Volatile.Read(ref _generation);
-
         try
         {
-            while (this.IS_CURRENT_GENERATION(generation) && Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _cancelSignaled) == 0 && !token.IsCancellationRequested)
+            while (Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _cancelSignaled) == 0 && !token.IsCancellationRequested)
             {
                 int consumed = 0;
                 bool incomplete = false;
@@ -78,10 +75,9 @@ internal sealed partial class SocketConnection
                     // 3. We have the full frame. Dispatch it.
                     this.PROCESS_VARINT_FRAME_FROM_BUFFER(consumed + varIntBytesRead, payloadLen);
 
-                    if (!this.IS_CURRENT_GENERATION(generation))
+                    if (Volatile.Read(ref _disposed) != 0)
                     {
-                        // An inline frame processor closed the connection, and DISPOSE returned this instance to the
-                        // pool on this thread. Nothing below may touch it any more.
+                        // The processor of this frame, or another thread, closed the connection: hand on no more.
                         return;
                     }
 
@@ -145,12 +141,6 @@ internal sealed partial class SocketConnection
                 if (!parsedAtLeastOne || _bufferDataLength == 0 || incomplete)
                 {
                     ReceiveResult receiveResult = await this.RECEIVE_OPPORTUNISTIC_ASYNC(token).ConfigureAwait(false);
-                    if (!this.IS_CURRENT_GENERATION(generation))
-                    {
-                        // This instance was reset and handed to another connection while the receive was pending.
-                        return;
-                    }
-
                     if (receiveResult != ReceiveResult.Success)
                     {
                         if (receiveResult == ReceiveResult.InvalidPacketSize)
@@ -199,18 +189,17 @@ internal sealed partial class SocketConnection
         }
         finally
         {
-            // A loop that outlived its connection must not touch the connection that now owns this pooled instance.
-            if (this.IS_CURRENT_GENERATION(generation))
+            if (Volatile.Read(ref _socketDetached) == 1 && _bufferDataLength > 0)
             {
-                if (Volatile.Read(ref _socketDetached) == 1 && _bufferDataLength > 0)
-                {
-                    this.StolenData = new byte[_bufferDataLength];
-                    Buffer.BlockCopy(_buffer!, 0, this.StolenData, 0, _bufferDataLength);
-                }
-
-                this.CANCEL_RECEIVE_ONCE();
-                this.INVOKE_CLOSE_ONCE();
+                this.StolenData = new byte[_bufferDataLength];
+                Buffer.BlockCopy(_buffer!, 0, this.StolenData, 0, _bufferDataLength);
             }
+
+            this.CANCEL_RECEIVE_ONCE();
+            this.INVOKE_CLOSE_ONCE();
+
+            // The loop's count, given back last: from here on the instance may be in its pool.
+            this.EXIT_USE();
         }
     }
 

@@ -16,6 +16,9 @@ public static class TestCollections
 
     /// <summary>Dispatch busy-spin regression tests that need the whole machine to themselves.</summary>
     public const string DispatchChurn = "Dispatch churn serial";
+
+    /// <summary>Tests that replace the process-wide byte array pool and count what is out of it.</summary>
+    public const string BufferPool = "Buffer pool serial";
 }
 
 [CollectionDefinition(TestCollections.NetworkConfig)]
@@ -23,3 +26,6 @@ public sealed class NetworkConfigCollection;
 
 [CollectionDefinition(TestCollections.DispatchChurn, DisableParallelization = true)]
 public sealed class DispatchChurnCollection;
+
+[CollectionDefinition(TestCollections.BufferPool, DisableParallelization = true)]
+public sealed class BufferPoolCollection;
