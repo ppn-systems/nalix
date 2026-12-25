@@ -227,8 +227,8 @@ public sealed partial class PacketDispatchOptions<TPacket>
     /// <b>Known limitation:</b> an empty stream (zero items yielded) leaves the client's stream with no end-of-stream
     /// signal: this method only ever sees the erased <c>object</c> result, so it cannot construct a terminator of the
     /// concrete response type on the handler's behalf. A stream handler should always yield at least one item. A fault
-    /// the enumerable throws is answered with a FAIL directive, which ends the client's stream, unless the directive
-    /// cooldown suppresses it; a non-zero <c>inactivityTimeoutMs</c> on <c>StreamAsync</c> covers what stays unanswered.
+    /// the enumerable throws is answered with a FAIL directive, which ends the client's stream. A non-zero
+    /// <c>inactivityTimeoutMs</c> on <c>StreamAsync</c> covers what stays unanswered.
     /// </para>
     /// </remarks>
     private static async ValueTask SendStreamResponseAsync(

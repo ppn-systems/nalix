@@ -36,9 +36,10 @@ public static class StreamExtensions
     /// <param name="ct">The cancellation token to cancel the stream.</param>
     /// <param name="inactivityTimeoutMs">
     /// Milliseconds to wait for the next chunk before failing the stream with a <see cref="TimeoutException"/>.
-    /// <c>0</c> (default) disables this check. A refusal ends the stream anyway, but a second refusal of a kind within
-    /// the server's cooldown (1 s), a handler that yields nothing and an unregistered packet get no answer: then only
-    /// this timeout, <paramref name="ct"/> or a disconnect ends the enumeration.
+    /// <c>0</c> (default) disables this check. A refusal ends the stream anyway, but some cases get no answer: a second
+    /// refusal within 1 s for a missing permission, a rate limit, a handler timeout or a frame the server had no room
+    /// for, a handler that yields nothing, an unregistered packet. Then only this, <paramref name="ct"/> or a disconnect
+    /// ends the enumeration.
     /// </param>
     /// <returns>An asynchronous enumerable stream of responses.</returns>
     /// <exception cref="ArgumentNullException">Thrown if client or request is null.</exception>
