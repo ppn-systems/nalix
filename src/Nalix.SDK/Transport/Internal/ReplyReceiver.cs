@@ -77,17 +77,10 @@ internal sealed class ReplyReceiver : IDisposable
 
         try
         {
-            bool open = false;
             bool taken = false;
             foreach (ReplyPart part in _parts)
             {
-                if (part.HasEnded)
-                {
-                    continue;
-                }
-
-                open = true;
-                if (part.OpCode == header.OpCode)
+                if (part.OpCode == header.OpCode && !part.HasEnded)
                 {
                     taken = true;
                     IPacket packet = PacketRegistry.Deserialize(buffer.Span);
@@ -96,7 +89,7 @@ internal sealed class ReplyReceiver : IDisposable
                 }
             }
 
-            if (open && !taken && header.OpCode == Directive.StaticOpCode && _sequenceId != 0
+            if (!taken && header.OpCode == Directive.StaticOpCode && _sequenceId != 0 && !Array.TrueForAll(_parts, static part => part.HasEnded)
                 && RequestRefusal.Read(buffer.Span, in header, _requestOpCode, timeoutRefuses: true) is { } refusal)
             {
                 this.Fail(refusal);

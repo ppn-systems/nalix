@@ -118,22 +118,25 @@ internal sealed class StreamPart<TItem>(Func<TItem, bool> isValid) : ReplyPart(t
                 this.Fail(ex);
             }
 
-            lock (gate)
+            if (keep || last)
             {
-                if (this.HasEnded)
+                lock (gate)
                 {
-                    keep = false;
-                }
-                else
-                {
-                    if (keep)
+                    if (this.HasEnded)
                     {
-                        this.Items.Add(item);
+                        keep = false;
                     }
-
-                    if (last)
+                    else
                     {
-                        this.Complete();
+                        if (keep)
+                        {
+                            this.Items.Add(item);
+                        }
+
+                        if (last)
+                        {
+                            this.Complete();
+                        }
                     }
                 }
             }
