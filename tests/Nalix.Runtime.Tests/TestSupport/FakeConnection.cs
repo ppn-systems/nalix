@@ -17,6 +17,8 @@ internal sealed class FakeConnection : IConnection
 {
     private static ulong s_nextId = 1000;
 
+    private int _closing;
+
     public FakeTransport FakeTcp { get; }
 
     public FakeConnection()
@@ -30,6 +32,8 @@ internal sealed class FakeConnection : IConnection
         : this(new FakeTransport()) => NetworkEndpoint = endpoint;
 
     public bool IsDisposed { get; private set; }
+
+    public bool IsClosing => Volatile.Read(ref _closing) != 0;
 
     public bool Disconnected { get; private set; }
 
@@ -89,8 +93,20 @@ internal sealed class FakeConnection : IConnection
 
     public void Dispose()
     {
+        // As a real connection does: the close is signaled and its handlers run before anything is cleaned up.
+        if (Interlocked.Exchange(ref _closing, 1) == 0)
+        {
+            this.RaiseConnectionClosed();
+            this.DestroyWithoutCloseEvent();
+        }
+    }
+
+    /// <summary>Leaves the connection as disposed without telling anyone that it closed.</summary>
+    public void DestroyWithoutCloseEvent()
+    {
         if (!IsDisposed)
         {
+            _ = Interlocked.Exchange(ref _closing, 1);
             IsDisposed = true;
             Secret = Bytes32.Zero;
             Attributes.Return();

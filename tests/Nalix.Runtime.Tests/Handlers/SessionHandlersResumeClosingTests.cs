@@ -356,7 +356,7 @@ public sealed class SessionHandlersResumeClosingTests : IDisposable
     {
         (FakeConnection original, Bytes32 secret) = await this.EstablishAsync();
         Exchange(original);
-        original.Dispose();
+        original.DestroyWithoutCloseEvent();
 
         await this.AssertRefusedAsync(secret, original.ConnectionId);
     }

@@ -57,11 +57,16 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     public IObjectMap<AttributeKey, object>? Attributes;
     public ConcurrentDictionary<ushort, object>? RateLimitCache;
 
-    public EventHandler<IConnectionEventArgs>? ConnectionClosed;
+    /// <summary>An event, not a plain delegate field: handlers come and go on any thread, and none may be lost.</summary>
+    public event EventHandler<IConnectionEventArgs>? ConnectionClosed;
+
     public EventHandler<IConnectionEventArgs>? MessageProcessed;
     public EventHandler<IConnectionEventArgs>? MessageProcessing;
 
     public ref int PoolState => ref _poolState;
+
+    /// <summary>The handlers of <see cref="ConnectionClosed"/>. Read after <see cref="CloseSignaled"/> is set.</summary>
+    public EventHandler<IConnectionEventArgs>? ConnectionClosedHandlers => Volatile.Read(ref ConnectionClosed);
 
     public ConnectionBacking()
     {

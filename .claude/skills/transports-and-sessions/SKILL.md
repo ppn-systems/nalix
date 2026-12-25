@@ -23,6 +23,7 @@ Covers `Nalix.Network`, `Nalix.Hosting`, and transport extensions under `extensi
   - **Guard slot timing & independent lifecycle:** A datagram session acquires its `IConnectionGuard` per-IP slot on first authenticated datagram (not at ticket issue) and lives independently of the TCP/WebSocket stream that issued its ticket (kicking a user requires disconnecting matching `StreamConnectionId` datagram connections too).
 - **`ConnectionHub` & Endpoint Migration:**
   - `ConnectionHub` is sharded and is the sole source of truth for live connections — always broadcast via `BroadcastAsync` / `MulticastAsync` (serializes once, encrypts per connection).
+  - Whoever keeps something for a connection until it closes attaches it (and its `ConnectionClosed` handler) first and reads `IConnection.IsClosing` afterwards. `IsDisposed` turns true only after every close handler has run. The close begins before `ConnectionUnregistered` is raised, also in `UnregisterConnection` and when the hub is disposed.
   - Always untrack a connection under the endpoint address it was **originally indexed by**, even after the peer's endpoint migrated (`#716`).
 - **`ConnectionGuard` & Proxy Headers:**
   - `ConnectionLimitEntry` protects `ConnectionLimitInfo` and a non-concurrent `Queue<long>` with a `SpinLock` — every read/write must run inside `try`/`finally` holding that `SpinLock`.

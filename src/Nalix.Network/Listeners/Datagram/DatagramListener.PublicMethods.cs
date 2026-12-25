@@ -20,7 +20,6 @@ using Nalix.Framework.Injection;
 using Nalix.Framework.Options;
 using Nalix.Framework.Tasks;
 using Nalix.Network.Connections;
-using Nalix.Network.Internal.Connections;
 
 namespace Nalix.Network.Listeners.Datagram;
 
@@ -250,7 +249,7 @@ public sealed partial class DatagramListener
         // connection that no longer exists, for the rest of its lifetime.
         streamConnection.ConnectionClosed -= this.HandleStreamConnectionClosed;
         streamConnection.ConnectionClosed += this.HandleStreamConnectionClosed;
-        if (streamConnection.IsDisposed || streamConnection is ICloseSignaledConnection { IsCloseSignaled: true })
+        if (streamConnection.IsClosing)
         {
             // It closed before the handler was attached, so the handler may never run.
             _ = this.RemoveTicket(connectionId, ticket);

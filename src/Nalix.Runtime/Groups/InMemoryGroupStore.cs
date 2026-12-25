@@ -53,10 +53,10 @@ public sealed class InMemoryGroupStore : IConnectionGroupRegistry, IReportable
 
         lock (_membershipLock)
         {
-            // A connection is removed from every group once, when it closes. A connection that has already closed
-            // (for example one a handler adds after awaiting other work) would never be removed and would stay a
+            // A connection is removed from every group once, after its close has begun. One that is already closing
+            // (for example one a handler adds after awaiting other work) might never be removed and would stay a
             // member for good, so it is not added. The check runs under the lock that the close-time removal takes.
-            if (connection.IsDisposed)
+            if (connection.IsClosing)
             {
                 return Task.CompletedTask;
             }

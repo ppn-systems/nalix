@@ -774,10 +774,11 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     {
         lock (_stateMutationLock)
         {
-            // A connection is disposed before the hub raises ConnectionUnregistered, so once RemoveConnection
-            // has finished (it holds this lock) a push that is still in flight lands here with a disposed
-            // connection. Creating state for it would orphan a node nobody will ever remove.
-            if (connection.IsDisposed)
+            // A connection is closing before the hub raises ConnectionUnregistered, so once RemoveConnection
+            // has finished (it holds this lock) a push that is still in flight lands here with a closing
+            // connection. Creating state for it would orphan a node nobody will ever remove. IsDisposed is not
+            // enough: it turns true only after every close handler has run.
+            if (connection.IsClosing)
             {
                 return null;
             }

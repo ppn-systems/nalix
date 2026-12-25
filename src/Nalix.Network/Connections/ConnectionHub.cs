@@ -171,7 +171,7 @@ public sealed partial class ConnectionHub : IConnectionHub
     public void UnregisterConnection(IConnection connection)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        _ = this.TryUnregisterCore(connection);
+        this.CloseAndUnregister(connection);
     }
 
 
@@ -459,7 +459,7 @@ public sealed partial class ConnectionHub : IConnectionHub
             return RegisterResult.Disposed;
         }
 
-        if (connection.IsDisposed || (connection is Internal.Connections.ICloseSignaledConnection preClose && preClose.IsCloseSignaled))
+        if (connection.IsClosing)
         {
             return RegisterResult.Success;
         }
@@ -504,7 +504,7 @@ public sealed partial class ConnectionHub : IConnectionHub
             // is snapshotted at signal time), in which case nothing would ever unregister this connection.
             // The handler is added before TryAdd and the flag is read after it, so a close signaled later
             // is guaranteed to reach OnClientDisconnected.
-            if (connection.IsDisposed || (connection is Internal.Connections.ICloseSignaledConnection closeSignaled && closeSignaled.IsCloseSignaled))
+            if (connection.IsClosing)
             {
                 _ = this.TryUnregisterCore(connection);
             }
@@ -620,11 +620,6 @@ public sealed partial class ConnectionHub : IConnectionHub
     {
         using RentedConnectionSnapshot snapshot = _registry.CaptureConnectionSnapshotRented();
 
-        for (int i = 0; i < snapshot.Count; i++)
-        {
-            snapshot[i].ConnectionClosed -= this.OnClientDisconnected;
-        }
-
         ParallelOptions parallelOptions = new()
         {
             MaxDegreeOfParallelism = _options.ParallelDisconnectDegree
@@ -634,30 +629,39 @@ public sealed partial class ConnectionHub : IConnectionHub
         IConnection[] connections = new IConnection[snapshot.Count];
         snapshot.Span.CopyTo(connections);
 
-        // Unregister each connection the way a normal close does, so ConnectionUnregistered is raised and its
-        // observers (group membership, session persistence, dispatch cleanup) let go of it; disposing it directly
-        // left the disposed connections in their groups. TryUnregisterCore also disposes the connection.
-        _ = Parallel.ForEach(connections, parallelOptions, connection =>
-        {
-            try
-            {
-                if (!this.TryUnregisterCore(connection))
-                {
-                    connection.Dispose();
-                }
-            }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-            {
-                if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Error))
-                {
-                    DiagnosticsEvents.Write(
-                        DiagnosticsEvents.Internal.Error,
-                        new DiagnosticLog("NW.ConnectionHub:DisposeAllConnections", $"dispose-error id={connection.ConnectionId:X16}", ex));
-                }
-            }
-        });
+        _ = Parallel.ForEach(connections, parallelOptions, this.CloseAndUnregister);
 
         _registry.Clear();
+    }
+
+    /// <summary>
+    /// Closes a registered connection and unregisters it. The close begins first, so <see cref="IConnection.IsClosing"/>
+    /// already holds when <see cref="ConnectionUnregistered"/> lets the observers (groups, sessions, dispatch) go of it.
+    /// </summary>
+    private void CloseAndUnregister(IConnection connection)
+    {
+        if (_registry.GetConnection(connection.ConnectionId) is not { } registered)
+        {
+            return;
+        }
+
+        try
+        {
+            // Its close event unregisters it through OnClientDisconnected.
+            registered.Dispose();
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Error))
+            {
+                DiagnosticsEvents.Write(
+                    DiagnosticsEvents.Internal.Error,
+                    new DiagnosticLog("NW.ConnectionHub:CloseAndUnregister", $"dispose-error id={registered.ConnectionId:X16}", ex));
+            }
+        }
+
+        // Still registered when another thread began the close and has not come to the event yet.
+        _ = this.TryUnregisterCore(registered);
     }
 
     [StackTraceHidden]
