@@ -39,6 +39,7 @@ public static class ObservabilityApplicationBuilderExtensions
 
         ObservabilityKey.Load(options.PrivateKeyPath ?? ObservabilityKey.DefaultPath);
         ObservabilityLimits.PayloadBudget = options.MaxPayloadBytes;
+        ExceptionCounter.Start();
 
         if (options.HistoryEnabled)
         {

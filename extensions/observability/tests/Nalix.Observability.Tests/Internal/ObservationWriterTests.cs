@@ -53,6 +53,8 @@ public sealed class ObservationWriterTests
     [Fact]
     public void Write_WhenProcessRequested_WritesProcessCounters()
     {
+        GC.Collect();
+
         using BufferLease lease = ObservationWriter.Write(RuntimeObservationTargets.PROCESS, out RuntimeObservationTargets written);
         using JsonDocument document = JsonDocument.Parse(lease.Memory);
 
