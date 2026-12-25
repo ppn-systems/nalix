@@ -23,7 +23,7 @@ namespace Nalix.Network.Internal.Pooling;
 /// </remarks>
 [SkipLocalsInit]
 [EditorBrowsable(EditorBrowsableState.Never)]
-internal sealed class PooledConnectEventContext : IPoolable, IThreadPoolWorkItem
+internal sealed class PooledConnectEventContext : IPoolRentable, IThreadPoolWorkItem
 {
     private static readonly ObjectPoolManager s_pool = ObjectPoolManager.Shared;
 
@@ -66,6 +66,12 @@ internal sealed class PooledConnectEventContext : IPoolable, IThreadPoolWorkItem
     /// <see cref="ResetForPool"/> so the context is safe to reuse.
     /// </summary>
     private Action<object>? _threadPoolInvoker;
+
+    /// <inheritdoc />
+    public void OnRent()
+    {
+        // Nothing to prepare: Initialize sets every field before the context is queued.
+    }
 
     /// <summary>
     /// Initializes the pooled wrapper with the callback, sender, and arguments

@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
@@ -25,6 +26,12 @@ public sealed class ConnectionEventArgs : EventArgs, IConnectionEventArgs, IPool
     private IConnection? _connection;
     private int _returnedToPool;
     private IBufferLease? _lease;
+
+    // Every message writes the fields above, and the pooled instances of unrelated connections are neighbours in
+    // memory. The padding makes the object 88 bytes, so those fields of two instances never share a cache line.
+#pragma warning disable CS0169, IDE0051 // Never read: it is there for its size.
+    private readonly CacheLinePadding _padding;
+#pragma warning restore CS0169, IDE0051
 
     #endregion Fields
 
@@ -58,6 +65,7 @@ public sealed class ConnectionEventArgs : EventArgs, IConnectionEventArgs, IPool
     /// <summary>
     /// Initializes a new instance of the <see cref="ConnectionEventArgs"/> class with the specified connection.
     /// </summary>
+    [DynamicDependency(nameof(_padding))] // The trimmer must keep the field, and with it the size of the object.
     public ConnectionEventArgs()
     {
     }
@@ -132,4 +140,11 @@ public sealed class ConnectionEventArgs : EventArgs, IConnectionEventArgs, IPool
     }
 
     #endregion APIs
+
+    #region Nested Types
+
+    [StructLayout(LayoutKind.Sequential, Size = 48)]
+    private readonly struct CacheLinePadding;
+
+    #endregion Nested Types
 }

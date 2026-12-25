@@ -26,9 +26,9 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     public readonly Lock Lock = new();
 
     // Per-connection local pool for packet arguments to avoid global pool contention.
-    // Size 8 matches the default MaxPerConnectionPendingPackets.
-    public LocalPool<ConnectionEventArgs> ArgsPool;
-    public LocalPool<PooledConnectEventContext> ContextPool;
+    // Two slots each; what does not fit comes from the shared pool.
+    public LocalPool<ConnectionEventArgs> ArgsPool = new(s_pool);
+    public LocalPool<PooledConnectEventContext> ContextPool = new(s_pool);
 
     public SocketConnection? Socket;
 
@@ -70,8 +70,8 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Initialize()
     {
-        ArgsPool = new LocalPool<ConnectionEventArgs>(s_pool);
-        ContextPool = new LocalPool<PooledConnectEventContext>(s_pool);
+        ArgsPool.Reuse();
+        ContextPool.Reuse();
     }
 
     /// <summary>
@@ -170,18 +170,8 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     /// Rents event arguments from the local pool of <paramref name="backing"/>, or from the shared pool when the local
     /// one is exhausted or the connection has closed. The caller initializes them before use.
     /// </summary>
-    public static ConnectionEventArgs AcquireEventArgs(ConnectionBacking? backing, IConnection owner)
-    {
-        ConnectionEventArgs? local = backing?.ArgsPool.Acquire(owner, static (arg, self) => arg.Initialize(self));
-        if (local != null)
-        {
-            return local;
-        }
-
-        ConnectionEventArgs shared = s_pool.Get<ConnectionEventArgs>();
-        shared.Initialize(owner);
-        return shared;
-    }
+    public static ConnectionEventArgs AcquireEventArgs(ConnectionBacking? backing)
+        => backing?.ArgsPool.Acquire() ?? s_pool.Get<ConnectionEventArgs>();
 
     /// <summary>Returns event arguments rented by <see cref="AcquireEventArgs"/>.</summary>
     public static void ReturnEventArgs(ConnectionBacking? backing, ConnectionEventArgs args)
@@ -202,8 +192,7 @@ internal sealed class ConnectionBacking : IPoolStateTracked
     /// </summary>
     public static PooledConnectEventContext AcquireContext(ConnectionBacking? backing, IPooledConnectContextPool owner)
     {
-        PooledConnectEventContext context =
-            backing?.ContextPool.Acquire(owner, static (ctx, self) => ctx.LocalOwner = self) ?? s_pool.Get<PooledConnectEventContext>();
+        PooledConnectEventContext context = backing?.ContextPool.Acquire() ?? s_pool.Get<PooledConnectEventContext>();
         context.LocalOwner = owner;
         return context;
     }
