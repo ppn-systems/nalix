@@ -31,9 +31,17 @@ internal static class SendLockProbe
         using CancellationTokenSource source = new();
         foreach (CancellationToken token in (CancellationToken[])[CancellationToken.None, source.Token])
         {
-            Uncontended(threads: 1, token);
-            Uncontended(threads: 4, token);
+            string kind = token.CanBeCanceled ? "cancelable token" : "None";
+            Uncontended(threads: 1, _ => token, kind);
+            Uncontended(threads: 4, _ => token, kind);
         }
+
+        // Each dispatch worker has a token source of its own.
+#pragma warning disable CA2000 // Disposed below, after the row.
+        CancellationTokenSource[] sources = [new(), new(), new(), new()];
+#pragma warning restore CA2000
+        Uncontended(threads: 4, index => sources[index].Token, "cancelable token, a source per thread");
+        Array.ForEach(sources, static s => s.Dispose());
 
         foreach (int waiters in (int[])[1, 2, 16, 1_000])
         {
@@ -44,7 +52,7 @@ internal static class SendLockProbe
         }
     }
 
-    private static void Uncontended(int threads, CancellationToken token)
+    private static void Uncontended(int threads, Func<int, CancellationToken> tokenOf, string kind)
     {
         const int Operations = 1_000_000;
 
@@ -58,6 +66,7 @@ internal static class SendLockProbe
         using WorkerThreads workers = new(threads, index =>
         {
             IConnection.ITransport transport = pairs[index].Connection.Transport;
+            CancellationToken token = tokenOf(index);
             for (int i = 0; i < Operations; i++)
             {
                 IAsyncDisposable scope = transport.AcquireSendLockAsync(token).GetAwaiter().GetResult();
@@ -66,7 +75,6 @@ internal static class SendLockProbe
         });
 #pragma warning restore CA2012
 
-        string kind = token.CanBeCanceled ? "cancelable token" : "None";
         Report($"(a) acquire+release, {threads} thread(s), {kind}", Operations, Operations * threads, workers.Run);
 
         foreach (Pair pair in pairs)
