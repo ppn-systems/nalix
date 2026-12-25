@@ -112,9 +112,7 @@ internal static class PacketAwaiter
                     }
                     catch (TimeoutException)
                     {
-                        // The send is left running; observe its outcome so a later fault is not unobserved.
-                        _ = send.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
-                            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                        ObserveAbandoned(send);
                         throw new TimeoutException($"No {typeof(TPkt).Name} received within {timeoutMs} ms (send phase).");
                     }
                 }
@@ -168,4 +166,8 @@ internal static class PacketAwaiter
         }
     }
 
+    /// <summary>Reads the outcome of a send that is left running, so that a later fault is not an unobserved one.</summary>
+    internal static void ObserveAbandoned(Task send)
+        => _ = send.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 }

@@ -65,7 +65,7 @@ MyResponse again = await session.RequestAsync<MyResponse>(
     request, RequestOptions.Default.WithRetry(3).WithRetryDelay(200).WithRetryOnRejection());
 ```
 
-`TryRequestAsync` reports `RequestOutcomeKind.Rejected` instead of throwing. Streams need no option: `StreamAsync` and `RpcStream` end with `RequestRejectedException` on a FAIL or TIMEOUT directive, after the chunks that arrived before it, and the stream helpers repeat a `RETRY`-advised attempt. The server does not answer everything, so set `inactivityTimeoutMs` where a stream must not wait for ever. The directive is matched by `SequenceId` (and `Arg0` = opcode when stated); it is sent unencrypted by the server and is accepted on encrypted sessions.
+`TryRequestAsync` reports `RequestOutcomeKind.Rejected` instead of throwing. Streams need no option: `StreamAsync` and `RpcStream` end with `RequestRejectedException` on a FAIL or TIMEOUT directive, after the chunks that arrived before it, and the stream helpers repeat a `RETRY`-advised attempt. `RequestWithStreamAsync` throws it as well, releases what had arrived and does not repeat the attempt. The server does not answer everything, so set `inactivityTimeoutMs` where a stream must not wait for ever. The directive is matched by `SequenceId` (and `Arg0` = opcode when stated); it is sent unencrypted by the server and is accepted on encrypted sessions.
 
 ## Subscriptions
 

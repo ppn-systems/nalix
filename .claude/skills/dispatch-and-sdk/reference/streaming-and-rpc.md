@@ -9,10 +9,12 @@ Deep rules for multi-frame streaming (`PacketDispatchOptions.Execution.cs`, `Str
   - A FAIL or TIMEOUT directive with that `SequenceId` ends the stream with `RequestRejectedException`, after the chunks already received (`Internal/StreamReceiver.cs`).
   - On the server, `PacketDispatchOptions.Execution.cs` sends every yielded item of an `IAsyncEnumerable<T>` handler return through `ReplyAsync` automatically. If streaming frames manually via `IPacketSender`, always call `ReplyAsync` — never `SendAsync`.
 - **Stream Packet Interfaces & Terminator Frame:**
-  - Stream item packets implement `IPacketStaticOpcode`, `IPacketStreamable` (`IsEndOfStream`), and `IPacketStreamTerminator` (`IsTerminator`).
-  - Every stream terminates with an explicit end-of-stream / terminator frame — including an empty (0-item) stream — so the client awaiter completes deterministically instead of hanging until timeout.
+  - Stream item packets implement `IPacketStaticOpcode` and `IPacketStreamable` (`IsEndOfStream`). `IPacketStreamTerminator` (`IsTerminator`) is optional: it marks a last frame that carries no item.
+  - The server sets `IsEndOfStream` on the last item the handler yields. A handler that yields nothing sends nothing, so the client waits until its timeout: yield a sentinel item for an empty result.
   - Rent streamed item instances from the pool (`PacketBase<T>.Create()` / `PacketFactory<T>.Acquire()`) rather than allocating with `new` per row, and honor `context.CancellationToken` while iterating.
 - **`HeaderStreamExtensions`:**
+  - One `ReplyReceiver` per call compares the sequence id first and hands a frame to every `ReplyPart` (`HeaderPart`, `StreamPart`) of its opcode, each with a packet of its own. Parts of the same type therefore all get every frame.
+  - A FAIL or TIMEOUT directive and a disconnect end every part that has not ended; a failed call releases what the parts hold.
   - Coordinates an initial summary/header frame followed by item frames under correlated sequence state; test stream handlers through the real dispatcher pipeline rather than invoking the iterator method directly in isolation.
 
 ## Source-Generated Typed RPC (`[RpcService]`)

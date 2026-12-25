@@ -10,8 +10,8 @@ namespace Nalix.SDK.Options;
 /// The server answered a request with a directive instead of (the rest of) a response, for example because the request
 /// was rate limited. <c>RequestAsync</c> throws it for a <c>FAIL</c> directive, only when
 /// <see cref="RequestOptions.FailOnDirective"/> (or <see cref="RequestOptions.RetryOnRejection"/>) is enabled.
-/// <c>StreamAsync</c>, <c>RpcStream</c> and the stream helpers always throw it, for a <c>FAIL</c> or a <c>TIMEOUT</c>
-/// directive.
+/// <c>StreamAsync</c>, <c>RequestWithStreamAsync</c>, <c>RpcStream</c> and the stream helpers always throw it, for a
+/// <c>FAIL</c> or a <c>TIMEOUT</c> directive.
 /// </summary>
 /// <remarks>
 /// A request refused by a policy (rate limit, permission, validation) never reached its handler. A handler that threw

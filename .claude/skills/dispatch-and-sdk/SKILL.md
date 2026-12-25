@@ -45,7 +45,7 @@ Covers server-side `Nalix.Runtime` (`Dispatching/`, `Handlers/`, `Middleware/`, 
   - A callback belongs to the use the request had when it registered: whoever calls an `IPendingRequestObserver` later (the table, an event handler) hands back the `CurrentUse` it stored at registration, never one read at call time.
   - Client `RequestAsync` / `TryRequestAsync` timeout does not cancel server execution; only retry packets marked `[PacketIdempotent]` (`NALIX115`).
   - **Server rejection (opt-in):** the server answers a rate-limited request with `Directive` FAIL / `RATE_LIMITED` / `RETRY` carrying the request's `SequenceId`, `Arg0` = opcode, and (middleware only) `Arg1` = retry-after ms, `Arg2` = credit. `RequestOptions.FailOnDirective` turns it into `RequestRejectedException` (default off, so existing `TimeoutException` handling is unchanged); `RetryOnRejection` retries `RETRY`-advised rejections within `RetryCount`/`DeadlineMs`, honouring `RetryAfter` capped by `MaxRetryAfterMs`. Retry stays opt-in because non-idempotent writes must not be resent blindly. A pending request only sees Directive frames when it opted in (`IPendingRequestObserver.AcceptsDirective`).
-  - **Streams need no opt-in:** `StreamAsync` ends with `RequestRejectedException` on a FAIL or TIMEOUT directive (`Internal/RequestRefusal.cs` reads both paths; `RequestAsync` ignores TIMEOUT).
+  - **Streams need no opt-in:** `StreamAsync` and `RequestWithStreamAsync` end with `RequestRejectedException` on a FAIL or TIMEOUT directive (`Internal/RequestRefusal.cs` reads every path; `RequestAsync` ignores TIMEOUT). `RequestWithStreamAsync` releases what had arrived and never repeats the attempt.
 
 ## Detail Reference — Load When Needed
 
