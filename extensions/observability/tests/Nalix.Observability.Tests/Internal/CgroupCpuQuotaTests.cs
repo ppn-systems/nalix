@@ -92,13 +92,49 @@ public sealed class CgroupCpuQuotaTests : IDisposable
     }
 
     [Fact]
+    public void Read_WhenTheGroupNameContainsTwoDots_KeepsItsQuota()
+    {
+        this.Mount("cgroup2", "rw", "/", "unified");
+        this.Group("0::/a..b");
+        this.Put("unified/a..b/cpu.max", "50000 100000");
+
+        Assert.Equal(0.5, CgroupCpuQuota.Read(_root));
+    }
+
+    [Fact]
+    public void Read_WhenAnotherSubtreeIsAlsoMounted_IgnoresItsQuota()
+    {
+        this.Put("mountinfo", this.MountLine("cgroup2", "rw", "/", "unified") + "\n" + this.MountLine("cgroup2", "rw", "/docker/other", "other"));
+        this.Group("0::/me");
+        this.Put("unified/me/cpu.max", "max 100000");
+        this.Put("other/cpu.max", "10000 100000");
+
+        Assert.Null(CgroupCpuQuota.Read(_root));
+    }
+
+    [Fact]
+    public void Read_WhenTheOnlyMountShowsAnotherSubtree_TakesTheQuotaOfItsMountPoint()
+    {
+        this.Mount("cgroup2", "rw", "/docker/other", "unified");
+        this.Group("0::/me");
+        this.Put("unified/cpu.max", "10000 100000");
+
+        Assert.Equal(0.1, CgroupCpuQuota.Read(_root));
+    }
+
+    [Fact]
     public void Read_WithoutTheProcFiles_ReturnsNull() => Assert.Null(CgroupCpuQuota.Read(_root));
 
     private void Mount(string type, string superOptions, string root, string directory)
     {
-        string mountPoint = Path.Combine(_root, directory).Replace(" ", "\\040", StringComparison.Ordinal);
         string other = "22 1 0:21 / /proc rw - proc proc rw";
-        this.Put("mountinfo", $"{other}\n30 25 0:26 {root} {mountPoint} rw,nosuid shared:4 - {type} {type} {superOptions}");
+        this.Put("mountinfo", other + "\n" + this.MountLine(type, superOptions, root, directory));
+    }
+
+    private string MountLine(string type, string superOptions, string root, string directory)
+    {
+        string mountPoint = Path.Combine(_root, directory).Replace(" ", "\\040", StringComparison.Ordinal);
+        return $"30 25 0:26 {root} {mountPoint} rw,nosuid shared:4 - {type} {type} {superOptions}";
     }
 
     private void Group(string lines) => this.Put("cgroup", lines);

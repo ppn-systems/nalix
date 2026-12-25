@@ -40,12 +40,9 @@ internal static class CgroupCpuQuota
                     continue;
                 }
 
-                foreach (string mount in mounts)
+                foreach ((string root, string mountPoint) in MOUNTS_FOR(parts[2], mounts, unified))
                 {
-                    if (TRY_PARSE_MOUNT(mount, unified, out string root, out string mountPoint))
-                    {
-                        smallest = SMALLER(smallest, WALK(mountPoint, BELOW(parts[2], root), unified));
-                    }
+                    smallest = SMALLER(smallest, WALK(mountPoint, BELOW(parts[2], root), unified));
                 }
             }
 
@@ -56,6 +53,26 @@ internal static class CgroupCpuQuota
             return null;
         }
     }
+
+    // Which mounts to read for a group: those that show it. A mount of another subtree holds the quota of other
+    // processes. When none shows the group (a container may name it differently), all are read, at their mount points.
+    private static List<(string Root, string MountPoint)> MOUNTS_FOR(string group, string[] lines, bool unified)
+    {
+        List<(string Root, string MountPoint)> all = [];
+        foreach (string line in lines)
+        {
+            if (TRY_PARSE_MOUNT(line, unified, out string root, out string mountPoint))
+            {
+                all.Add((root, mountPoint));
+            }
+        }
+
+        List<(string Root, string MountPoint)> showing = all.FindAll(mount => SHOWS(mount.Root, group));
+        return showing.Count > 0 ? showing : all;
+    }
+
+    private static bool SHOWS(string root, string group)
+        => root == "/" || group == root || group.StartsWith(root + "/", StringComparison.Ordinal);
 
     private static bool HAS_CPU(string list) => Array.IndexOf(list.Split(','), "cpu") >= 0;
 
@@ -100,13 +117,13 @@ internal static class CgroupCpuQuota
     // The path of the group below the mount point. A mount may show only a subtree, whose path is then not repeated.
     private static string BELOW(string group, string root)
     {
-        if (root != "/" && (group == root || group.StartsWith(root + "/", StringComparison.Ordinal)))
+        if (root != "/" && SHOWS(root, group))
         {
             group = group[root.Length..];
         }
 
         // A group outside the process's cgroup namespace reads as "/..": only the mount point is certain then.
-        return group.Contains("..", StringComparison.Ordinal) ? string.Empty : group.Trim('/');
+        return Array.IndexOf(group.Split('/'), "..") >= 0 ? string.Empty : group.Trim('/');
     }
 
     // From the group up to and including the mount point; a directory that does not exist holds no quota.

@@ -37,9 +37,15 @@ internal readonly record struct LastCollection
     public long FinalizationPending { get; init; }
 
     /// <summary>Returns the figures of <paramref name="info"/>, or <see langword="null"/> when it describes no collection.</summary>
-    public static LastCollection? From(GCMemoryInfo info)
+    public static LastCollection? From(GCMemoryInfo info) => From(info.Index, info);
+
+    /// <summary>
+    /// As <see cref="From(GCMemoryInfo)"/>, for the collection numbered <paramref name="index"/>. Collections are
+    /// numbered from 1; index 0 stands for "none yet".
+    /// </summary>
+    public static LastCollection? From(long index, GCMemoryInfo info)
     {
-        if (!HasRun(info.Index))
+        if (index <= 0)
         {
             return null;
         }
@@ -62,9 +68,6 @@ internal readonly record struct LastCollection
             FinalizationPending = info.FinalizationPendingCount,
         };
     }
-
-    /// <summary>Collections are numbered from 1; index 0 stands for "none yet".</summary>
-    public static bool HasRun(long collectionIndex) => collectionIndex > 0;
 
     /// <summary>A background collection pauses twice, so the pause of a collection is the sum of both.</summary>
     public static double TotalPauseMs(ReadOnlySpan<TimeSpan> pauses)

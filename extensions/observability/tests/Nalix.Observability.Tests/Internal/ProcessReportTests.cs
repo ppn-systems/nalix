@@ -117,11 +117,24 @@ public sealed class ProcessReportTests
         Assert.Contains("ThreadPool Delay (ms) : -", text, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData(0, false)]
-    [InlineData(1, true)]
-    public void HasRun_WithCollectionIndex_TellsWhetherThereIsACollection(long index, bool expected)
-        => Assert.Equal(expected, LastCollection.HasRun(index));
+    [Fact]
+    public void From_WhenNoCollectionHasRun_ReturnsNull()
+    {
+        GC.Collect();
+
+        Assert.Null(LastCollection.From(0, GC.GetGCMemoryInfo()));
+        Assert.NotNull(LastCollection.From(GC.GetGCMemoryInfo()));
+    }
+
+    [Fact]
+    public void WriteReportData_AfterABackgroundCollection_ReportsBothPausesTogether()
+    {
+        (GCMemoryInfo info, JsonDocument document) = CaptureAfterABackgroundCollection();
+        using JsonDocument _ = document;
+
+        double pause = info.PauseDurations[0].TotalMilliseconds + info.PauseDurations[1].TotalMilliseconds;
+        Assert.Equal(pause, document.RootElement.GetProperty("LastGcPauseMs").GetDouble(), 6);
+    }
 
     [Fact]
     public void TotalPauseMs_WithTwoPauses_AddsBoth()
@@ -404,6 +417,35 @@ public sealed class ProcessReportTests
         }
 
         throw new InvalidOperationException("No report without a collection in between.");
+    }
+
+    // Reads the report while a background collection, which pauses twice, is still the last one.
+    private static (GCMemoryInfo, JsonDocument) CaptureAfterABackgroundCollection()
+    {
+        // With a small heap the runtime collects blocking although a background collection was asked for.
+        List<byte[]> live = [.. Enumerable.Range(0, 200_000).Select(index => new byte[200])];
+        Stopwatch deadline = Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(30))
+        {
+            long previous = GC.GetGCMemoryInfo(GCKind.Background).Index;
+            GC.Collect(2, GCCollectionMode.Forced, blocking: false);
+            if (!SpinWait.SpinUntil(() => GC.GetGCMemoryInfo(GCKind.Background).Index != previous, TimeSpan.FromSeconds(1)))
+            {
+                continue;
+            }
+
+            GCMemoryInfo background = GC.GetGCMemoryInfo(GCKind.Background);
+            JsonDocument document = ReportJson.Capture(ProcessReport.Instance);
+            if (GC.GetGCMemoryInfo().Index == background.Index && background.PauseDurations[1] > TimeSpan.Zero)
+            {
+                GC.KeepAlive(live);
+                return (background, document);
+            }
+
+            document.Dispose();
+        }
+
+        throw new InvalidOperationException("No report right after a background collection with two pauses.");
     }
 
     private sealed class Finalizable
