@@ -89,8 +89,43 @@ public sealed class SocketConnectionDisposeTests : IDisposable
         generationAfterPendingFinished.Should().Be(generationDuringDispose,
             "the instance must not be returned to the pool while its own DISPOSE is still running");
         instance.Should().NotBeNull();
-        instance!.Generation.Should().NotBe(generationDuringDispose,
-            "once DISPOSE finishes, the instance must be returned to the pool");
+        instance!.Generation.Should().Be(generationDuringDispose + 1,
+            "once DISPOSE finishes, the instance must be returned to the pool, once");
+        ReadFlag(instance, "_users").Should().Be(0);
+    }
+
+    [Fact]
+    public void Dispose_WhenCalledAgainWhileTheFirstStillRuns_ChangesNothing()
+    {
+        (Socket server, Socket _) = CreatePair();
+
+        Mock<IConnection> owner = new();
+        _ = owner.Setup(o => o.NetworkEndpoint).Returns(new Mock<INetworkEndpoint>().Object);
+
+        SocketConnection instance = new();
+        instance.Initialize(server, owner.Object);
+        int generation = instance.Generation;
+
+        (int Generation, int Users) before = default;
+        (int Generation, int Users) after = default;
+        SocketConnection.s_afterShutdownHook = socket =>
+        {
+            if (!ReferenceEquals(socket, instance))
+            {
+                return;
+            }
+
+            before = (socket.Generation, ReadFlag(socket, "_users"));
+            socket.Dispose();
+            after = (socket.Generation, ReadFlag(socket, "_users"));
+        };
+
+        instance.Dispose();
+
+        before.Generation.Should().Be(generation);
+        after.Should().Be(before, "a second close takes no count and returns nothing");
+        instance.Generation.Should().Be(generation + 1);
+        ReadFlag(instance, "_users").Should().Be(0);
     }
 
     [Fact]

@@ -296,7 +296,8 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
     /// <param name="cancellationToken"></param>
     public void BeginReceive(CancellationToken cancellationToken = default)
     {
-        // A user while it starts: the instance must not reach its pool before _receiveLoopTask is written.
+        // A user while it starts: the instance must not reach its pool before _receiveLoopTask is written. Counted
+        // before _disposed is looked at, because a whole disposal can follow the look.
         this.ENTER_USE();
         try
         {
