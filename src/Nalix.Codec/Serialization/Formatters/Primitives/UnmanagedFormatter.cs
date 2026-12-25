@@ -24,6 +24,10 @@ namespace Nalix.Codec.Serialization.Formatters.Primitives;
 /// <item><description>Any user-defined struct type that contains fields of unmanaged types only</description></item>
 /// </list>
 /// Reference: <see href="https://docs.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/unmanaged-types"/>.
+/// <para>
+/// A struct is written as its in-memory image, so its padding takes room on the wire. The earlier content of the
+/// buffer does not show through that padding.
+/// </para>
 /// </remarks>
 [System.Diagnostics.StackTraceHidden]
 [System.Diagnostics.DebuggerStepThrough]
@@ -121,8 +125,7 @@ internal sealed partial class UnmanagedFormatter<
         }
 
         // General fallback for other unmanaged struct sizes (e.g. Guid, 12-byte, 32-byte).
-        System.Runtime.CompilerServices.Unsafe.WriteUnaligned(
-            ref writer.GetFreeBufferReference(), value);
+        DataWriter.Overwrite(ref writer.GetFreeBufferReference(), in value);
         writer.Advance(size);
     }
 

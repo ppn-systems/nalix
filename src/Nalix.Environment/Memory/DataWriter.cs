@@ -275,6 +275,10 @@ public ref struct DataWriter
     /// <summary>
     /// Writes any unmanaged value directly to the buffer.
     /// </summary>
+    /// <remarks>
+    /// The value takes <c>Unsafe.SizeOf&lt;T&gt;()</c> bytes, the padding of a struct included, and the earlier content of
+    /// the buffer does not show through that padding.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write<T>(T value) where T : unmanaged
     {
@@ -286,8 +290,45 @@ public ref struct DataWriter
         }
 
         ref byte ptr = ref Unsafe.Add(ref MemoryMarshal.GetReference(_span), this.WrittenCount);
-        Unsafe.WriteUnaligned(ref ptr, value);
+        Overwrite(ref ptr, in value);
         this.WrittenCount = needed;
+    }
+
+    /// <summary>
+    /// Stores the in-memory image of <paramref name="value"/> at <paramref name="destination"/> and replaces all bytes
+    /// of the range, those under the padding of a struct included, so that nothing of the earlier content stays.
+    /// </summary>
+    /// <typeparam name="T">A type that holds no references.</typeparam>
+    /// <param name="destination">The first of at least <c>Unsafe.SizeOf&lt;T&gt;()</c> writable bytes. It is not bounds-checked.</param>
+    /// <param name="value">
+    /// The value to store. It must not lie inside the destination range, because the range may be cleared before the
+    /// value is read.
+    /// </param>
+    /// <remarks>
+    /// The JIT may store a struct field by field and skip its padding, so the range is cleared before the store.
+    /// Primitives and enums have no padding and are stored directly. A type of 64 bytes or more is copied as one block,
+    /// which replaces the range without clearing it first.
+    /// </remarks>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Overwrite<T>(ref byte destination, in T value)
+    {
+        Debug.Assert(!RuntimeHelpers.IsReferenceOrContainsReferences<T>(), "T must not hold references.");
+
+        // A block copy writes every byte of the range, so clearing first would only be a second pass over it.
+        // Smaller structs are cleared instead: there the JIT may hold the fields in registers and store them one by one.
+        if (Unsafe.SizeOf<T>() >= 64)
+        {
+            Unsafe.CopyBlockUnaligned(ref destination, ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in value)), (uint)Unsafe.SizeOf<T>());
+            return;
+        }
+
+        if (!typeof(T).IsPrimitive && !typeof(T).IsEnum)
+        {
+            Unsafe.InitBlockUnaligned(ref destination, 0, (uint)Unsafe.SizeOf<T>());
+        }
+
+        Unsafe.WriteUnaligned(ref destination, value);
     }
 
     /// <summary>

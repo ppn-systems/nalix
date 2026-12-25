@@ -16,6 +16,7 @@ using Nalix.Abstractions.Serialization;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.Security.Engine;
 using Nalix.Codec.Serialization;
+using Nalix.Codec.Tests.TestSupport;
 using Nalix.Codec.Transforms;
 using Nalix.Environment.Memory;
 using Nalix.Framework.Memory.Objects;
@@ -270,7 +271,7 @@ public sealed partial class CodecSerializationSecurityRegressionTests
         }
         finally
         {
-            BufferLease.ByteArrayPool.Configure(new DefaultArrayPoolWrapper());
+            BufferLease.ByteArrayPool.Configure(new SharedPool());
         }
     }
 
@@ -351,20 +352,6 @@ public sealed partial class CodecSerializationSecurityRegressionTests
             ArrayPool<byte>.Shared.Return(array, arrayClear);
         }
 
-        public string GenerateReport() => string.Empty;
-        public void WriteReportData(System.Text.Json.Utf8JsonWriter writer) { }
-    }
-
-    private sealed class DefaultArrayPoolWrapper : IBufferPoolManager
-    {
-        public byte[] Rent(int minimumLength = 256) => ArrayPool<byte>.Shared.Rent(minimumLength);
-        public void Return(byte[]? array, bool arrayClear = false)
-        {
-            if (array is not null)
-            {
-                ArrayPool<byte>.Shared.Return(array, arrayClear);
-            }
-        }
         public string GenerateReport() => string.Empty;
         public void WriteReportData(System.Text.Json.Utf8JsonWriter writer) { }
     }
