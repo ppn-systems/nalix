@@ -13,7 +13,13 @@ public static class TestCollections
 {
     /// <summary>Tests that start a real listener on loopback.</summary>
     public const string RealServer = "RealServerTests";
+
+    /// <summary>Tests that listen to the diagnostic events, which belong to the process.</summary>
+    public const string Diagnostics = "DiagnosticsTests";
 }
 
 [CollectionDefinition(TestCollections.RealServer)]
 public sealed class RealServerCollection;
+
+[CollectionDefinition(TestCollections.Diagnostics, DisableParallelization = true)]
+public sealed class DiagnosticsCollection;

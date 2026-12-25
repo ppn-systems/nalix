@@ -12,6 +12,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Codec.Options;
 using Nalix.Environment.Configuration;
@@ -21,7 +22,6 @@ using Nalix.Environment.Random;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Options;
 using Nalix.Framework.Tasks;
-using Nalix.Hosting.Internal;
 using Nalix.Hosting.Options;
 using Nalix.Network.Options;
 using Nalix.Runtime.Options;
@@ -37,13 +37,41 @@ public static partial class Bootstrap
     private static readonly string s_serverGC;
     private static bool s_isHighPrecisionTimerEnabled;
 
-    internal static DiagnosticChannel? DiagnosticChannel;
+    // The forwarding that UseLogger started.
+    internal static IDisposable? DiagnosticChannel;
 
     static Bootstrap()
     {
         s_lock = new();
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
         s_serverGC = System.Runtime.GCSettings.IsServerGC ? "Server GC" : "Workstation GC";
+    }
+
+    /// <summary>
+    /// Gives the diagnostic events of the Nalix modules (Codec, Environment, Framework, Network and Runtime) to
+    /// <paramref name="logger"/> until the result is disposed, independently of
+    /// <see cref="INetworkApplicationBuilder.UseLogger(ILogger)"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Which levels arrive is decided by the logger's <see cref="ILogger.IsEnabled(LogLevel)"/>. The state of every
+    /// warning, error and critical event holds the values <c>Tag</c> (where it happened) and <c>Message</c>.
+    /// </para>
+    /// <para>
+    /// The logger is called on the thread that wrote the event, so it must be quick and must not throw.
+    /// A logger given to both methods gets every event twice.
+    /// </para>
+    /// </remarks>
+    /// <param name="logger">The receiver of the events.</param>
+    /// <returns>The forwarding; disposing it ends it.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="logger"/> is <see langword="null"/>.</exception>
+    public static IDisposable ForwardDiagnostics(ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+
+        Internal.DiagnosticChannel channel = new(logger);
+        channel.Subscribe();
+        return channel;
     }
 
     private static void OnProcessExit(object? sender, EventArgs e)
@@ -240,10 +268,20 @@ public static partial class Bootstrap
 
         TaskScheduler.UnobservedTaskException += static (s, e) =>
         {
-            ILogger? logger = InstanceManager.Instance.GetExistingInstance<ILogger>();
-            logger?.LogError(e.Exception, "[BOOTSTRAP] Unobserved task exception occurred.");
+            REPORT_UNOBSERVED_TASK_EXCEPTION(e.Exception);
             e.SetObserved();
         };
+    }
+
+    // A diagnostic event, not a log call: everyone who listens sees it, the logger of UseLogger among them.
+    internal static void REPORT_UNOBSERVED_TASK_EXCEPTION(Exception exception)
+    {
+        if (Runtime.DiagnosticsEvents.Source.IsEnabled(Runtime.DiagnosticsEvents.Internal.Error))
+        {
+            Runtime.DiagnosticsEvents.Write(
+                Runtime.DiagnosticsEvents.Internal.Error,
+                new DiagnosticLog("BOOTSTRAP", "Unobserved task exception occurred.", exception));
+        }
     }
 
     private static string GET_LOCAL_IP_ADDRESSES()
