@@ -6,6 +6,7 @@ Deep rules for multi-frame streaming (`PacketDispatchOptions.Execution.cs`, `Str
 
 - **Sequence Correlation Is Mandatory:**
   - `Nalix.SDK` `StreamExtensions` latches the outbound request's `SequenceId` and **silently drops** every inbound frame whose `SequenceId` does not match.
+  - A FAIL or TIMEOUT directive with that `SequenceId` ends the stream with `RequestRejectedException`, after the chunks already received (`Internal/StreamReceiver.cs`).
   - On the server, `PacketDispatchOptions.Execution.cs` sends every yielded item of an `IAsyncEnumerable<T>` handler return through `ReplyAsync` automatically. If streaming frames manually via `IPacketSender`, always call `ReplyAsync` — never `SendAsync`.
 - **Stream Packet Interfaces & Terminator Frame:**
   - Stream item packets implement `IPacketStaticOpcode`, `IPacketStreamable` (`IsEndOfStream`), and `IPacketStreamTerminator` (`IsTerminator`).

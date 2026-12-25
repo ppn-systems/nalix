@@ -7,13 +7,16 @@ using Nalix.Abstractions.Networking.Protocols;
 namespace Nalix.SDK.Options;
 
 /// <summary>
-/// The server answered a request with a <c>FAIL</c> directive instead of a response, for example because the request
-/// was rate limited. Thrown by <c>RequestAsync</c> only when <see cref="RequestOptions.FailOnDirective"/> (or
-/// <see cref="RequestOptions.RetryOnRejection"/>) is enabled.
+/// The server answered a request with a directive instead of (the rest of) a response, for example because the request
+/// was rate limited. <c>RequestAsync</c> throws it for a <c>FAIL</c> directive, only when
+/// <see cref="RequestOptions.FailOnDirective"/> (or <see cref="RequestOptions.RetryOnRejection"/>) is enabled.
+/// <c>StreamAsync</c>, <c>RpcStream</c> and the stream helpers always throw it, for a <c>FAIL</c> or a <c>TIMEOUT</c>
+/// directive.
 /// </summary>
 /// <remarks>
-/// The server did not run the handler for a rejected request, but the directive is advisory: only retry requests
-/// that are safe to repeat unless <see cref="Action"/> says otherwise.
+/// A request refused by a policy (rate limit, permission, validation) never reached its handler. A handler that threw
+/// or ran into its time limit is reported the same way, after it may have done part of its work. The directive is
+/// advisory: only retry requests that are safe to repeat unless <see cref="Action"/> says otherwise.
 /// </remarks>
 public sealed class RequestRejectedException : Exception
 {

@@ -100,6 +100,7 @@ public sealed record RequestOptions
     /// <c>SequenceId</c>, and by opcode when the directive states it) fails the call at once with
     /// <see cref="RequestRejectedException"/> instead of waiting for <see cref="TimeoutMs"/>. Default
     /// <see langword="false"/>: callers that catch <see cref="TimeoutException"/> keep working unchanged.
+    /// Streams do not need it: <c>StreamAsync</c> always ends a refused stream.
     /// </summary>
     public bool FailOnDirective { get; init; }
 

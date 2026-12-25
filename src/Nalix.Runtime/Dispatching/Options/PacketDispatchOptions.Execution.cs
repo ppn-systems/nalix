@@ -224,13 +224,11 @@ public sealed partial class PacketDispatchOptions<TPacket>
     /// the response type only has to implement <see cref="IPacketStreamable"/>, which the client's own
     /// generic constraint already requires.
     /// <para>
-    /// <b>Known limitation:</b> an empty stream (zero items yielded) or a fault the enumerable throws
-    /// before yielding a final item leaves the client's stream with no end-of-stream signal — there is
-    /// no wire-level "abort this stream" frame today, and this method only ever sees the erased
-    /// <c>object</c> result, so it cannot construct a fresh terminator of the concrete response type
-    /// on the handler's behalf. A stream handler
-    /// should always yield at least one item, and callers that need faults to fail fast rather than
-    /// hang should pass a non-zero <c>inactivityTimeoutMs</c> to <c>StreamAsync</c>.
+    /// <b>Known limitation:</b> an empty stream (zero items yielded) leaves the client's stream with no end-of-stream
+    /// signal: this method only ever sees the erased <c>object</c> result, so it cannot construct a terminator of the
+    /// concrete response type on the handler's behalf. A stream handler should always yield at least one item. A fault
+    /// the enumerable throws is answered with a FAIL directive, which ends the client's stream, unless the directive
+    /// cooldown suppresses it; a non-zero <c>inactivityTimeoutMs</c> on <c>StreamAsync</c> covers what stays unanswered.
     /// </para>
     /// </remarks>
     private static async ValueTask SendStreamResponseAsync(
