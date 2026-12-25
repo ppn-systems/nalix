@@ -28,6 +28,60 @@ back in order, each listing its sections in `Targets`; no follow-up request is r
 than the budget (long worker or instance lists) has its arrays capped and is marked `"_truncated": true`. History series lower their bucket count to fit, and a catalog cuts
 its oldest days and its metric list (`"truncated": true`).
 
+## The `Process` section
+
+"Cumulative" figures only grow while the process runs: compare two samples to get a rate. A figure marked
+"last GC" describes the most recent garbage collection and is `null` (text report: `-`) until there has been one.
+
+| Field | Unit / type | Meaning |
+| :--- | :--- | :--- |
+| `Runtime` | string | .NET runtime description. |
+| `Os` | string | Operating system description. |
+| `AppName` | string or `null` | Name of the entry assembly. |
+| `AppVersion` | string or `null` | Version of the entry assembly. |
+| `NalixVersion` | string | Version of the Nalix libraries. |
+| `StartedAt` | UTC, ISO 8601 | When the process started. |
+| `ProcessorCount` | processors | What .NET sees; a fractional container quota is rounded up. |
+| `CpuLimitCores` | cores (fraction) | `ProcessorCount` or, if smaller, the cgroup CPU quota (Linux). Read at most once a minute. |
+| `UptimeMs` | ms | Time since the process started, on a monotonic clock. |
+| `CpuTimeMs` | ms, cumulative | CPU time used, user and kernel. |
+| `UserCpuTimeMs` | ms, cumulative | CPU time in user mode. |
+| `KernelCpuTimeMs` | ms, cumulative | CPU time in kernel mode. |
+| `WorkingSetBytes` | bytes | Physical memory of the process. |
+| `ManagedHeapBytes` | bytes | Managed heap in use now, objects not yet collected included. |
+| `HeapSizeBytes` | bytes or `null`, last GC | Size of the managed heap. |
+| `CommittedBytes` | bytes or `null`, last GC | Memory committed by the garbage collector. |
+| `FragmentedBytes` | bytes or `null`, last GC | Free space inside the heap. |
+| `Gen0SizeBytes` | bytes or `null`, last GC | Size of generation 0 after the collection. |
+| `Gen1SizeBytes` | bytes or `null`, last GC | Size of generation 1 after the collection. |
+| `Gen2SizeBytes` | bytes or `null`, last GC | Size of generation 2 after the collection. |
+| `LohSizeBytes` | bytes or `null`, last GC | Size of the large object heap after the collection. |
+| `PohSizeBytes` | bytes or `null`, last GC | Size of the pinned object heap after the collection. |
+| `MemoryLoadBytes` | bytes or `null`, last GC | Physical memory in use on the machine or in the container. |
+| `HighMemoryLoadBytes` | bytes | Memory load above which the collector works harder to free memory. |
+| `GcHeapLimitBytes` | bytes | Memory the collector may use (`TotalAvailableMemoryBytes`). In a container with a memory limit this is by default 75 % of that limit, not the limit itself. |
+| `TotalAllocatedBytes` | bytes, cumulative | Bytes allocated on the managed heap. |
+| `GcPauseTimePercent` | % or `null`, last GC | Share of time paused by the collector **since the process started** (an average, not a current value). For the current value use `Process.GcPausePercent` in the history. |
+| `GcTotalPauseMs` | ms, cumulative | Time paused by the collector. |
+| `LastGcPauseMs` | ms or `null`, last GC | Pause of that collection; a background collection pauses twice, both are added. |
+| `Gen0Collections` | count, cumulative | Collections that included generation 0 (every collection). |
+| `Gen1Collections` | count, cumulative | Collections that included generation 1. |
+| `Gen2Collections` | count, cumulative | Full collections. |
+| `PinnedObjects` | count or `null`, last GC | Pinned objects the collection met. |
+| `FinalizationPending` | count or `null`, last GC | Objects that were ready for finalization. |
+| `ServerGc` | boolean | Whether the server garbage collector is used. |
+| `LatencyMode` | string | `GCSettings.LatencyMode` at the time of the report. |
+| `ThreadPoolThreads` | threads | Threads that exist in the pool. |
+| `ThreadPoolMinThreads` | threads | Worker threads the pool creates without delay. |
+| `ThreadPoolMaxThreads` | threads | Most worker threads the pool may have. |
+| `ThreadPoolBusyThreads` | threads | Worker threads in use. |
+| `ThreadPoolPendingItems` | items | Work items waiting. |
+| `ThreadPoolCompletedItems` | items, cumulative | Work items completed. |
+| `ThreadPoolDelayMs` | ms or `null` | How long a queued work item waited for a thread: each report queues one probe unless one is still waiting, and shows the last measured delay, or the age of the waiting probe if longer. `null` until a probe has run or has waited since an earlier report. |
+| `ExceptionCount` | throws, cumulative | Exceptions thrown since observability was switched on, caught or not. Like .NET's `dotnet.exceptions` it counts every throw, so an exception that passes through several `await`s counts more than once. |
+| `LockContentions` | count, cumulative | Times a thread had to wait for a `Monitor` lock. |
+| `ActiveTimers` | timers | Timers scheduled. |
+
 ## History
 
 Unless disabled, `UseObservability` also records numeric metrics to disk so a dashboard can browse past days:
@@ -58,7 +112,8 @@ Unless disabled, `UseObservability` also records numeric metrics to disk so a da
   query running or next in line; up to 32 more of its queries wait behind it, in order, so one connection cannot
   keep others waiting for more than one query. A further one is answered at once with `ProtocolReason.RATE_LIMITED`
   and no data.
-- Derived rates are recorded too: `Process.CpuPercent`, `Process.AllocationBytesPerSecond`, `Process.GcPerSecond`,
+- Derived figures are recorded too: `Process.CpuPercent` (of `CpuLimitCores`), `Process.GcPausePercent` (the increase
+  of `GcTotalPauseMs` over the interval, 0 to 100), `Process.AllocationBytesPerSecond`, `Process.GcPerSecond`,
   `Buffers.RentsPerSecond`, `Buffers.BytesRentedPerSecond`, `Dispatch.ExecutionsPerSecond` and
   `Dispatch.ErrorsPerSecond`. Their interval is measured with a monotonic clock, so a correction of the wall clock
   does not distort them.

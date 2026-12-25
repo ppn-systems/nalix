@@ -482,7 +482,7 @@ public sealed partial class WebSocketConnection :
 
     #region Internal Pooling
 
-    internal ConnectionEventArgs AcquireEventArgs() => ConnectionBacking.AcquireEventArgs(Volatile.Read(ref _backing), this);
+    internal ConnectionEventArgs AcquireEventArgs() => ConnectionBacking.AcquireEventArgs(Volatile.Read(ref _backing));
 
     void IPooledEventArgsOwner.ReturnEventArgs(ConnectionEventArgs args) => ConnectionBacking.ReturnEventArgs(Volatile.Read(ref _backing), args);
 

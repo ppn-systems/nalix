@@ -118,7 +118,7 @@ internal sealed class NetworkBanRepository
             // Minimal lock to collect snapshot
             foreach (KeyValuePair<SocketEndpoint, ConnectionGuard.ConnectionLimitEntry> kvp in map)
             {
-                long bannedUntil = Interlocked.Read(ref kvp.Value.BannedUntilTicks);
+                long bannedUntil = Volatile.Read(ref kvp.Value.BannedUntilTicks);
                 int banCount = kvp.Value.BanCount;
 
                 // Only save entries that are currently banned or have a progressive ban count (to retain decay state)
@@ -132,7 +132,7 @@ internal sealed class NetworkBanRepository
                     {
                         kvp.Value.SpinLock.Enter(ref lockTaken);
                         lastBanTime = kvp.Value.LastBanTimeTicks;
-                        lastSeen = Interlocked.Read(ref kvp.Value.LastSeenAtTicks);
+                        lastSeen = Volatile.Read(ref kvp.Value.LastSeenAtTicks);
                     }
                     finally
                     {

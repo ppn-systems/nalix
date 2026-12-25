@@ -38,7 +38,7 @@ internal sealed class ConnectionRateMeter
             double elapsed = (nowTicks - _ewmaLastUpdateTicks) / (double)TimeSpan.TicksPerSecond;
             if (elapsed > 0)
             {
-                long currentTotal = Interlocked.Read(ref totalAttempts);
+                long currentTotal = Volatile.Read(ref totalAttempts);
                 long windowAttempts = currentTotal - _ewmaLastConnectionAttempts;
                 double currentRate = windowAttempts / elapsed;
 
