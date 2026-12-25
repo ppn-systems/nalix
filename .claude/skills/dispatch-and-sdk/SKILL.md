@@ -39,6 +39,7 @@ Covers server-side `Nalix.Runtime` (`Dispatching/`, `Handlers/`, `Middleware/`, 
   - `On<T>()`, `OnExact<T>()` (no subtype match), `OnOnce<T>()`, and `SubscribeTemp<T>()` return `IDisposable` handles that **must** be disposed (`NALIX116` flags discarded handles). `SubscribeTemp<T>()` invokes `onDisconnected` on drop **but does not auto-dispose itself**. Group multiple handles with `.Subscribe(...)` (`CompositeSubscription`).
 - **Caller Cancellation vs Network Errors (`#711`, `#713`):**
   - When the caller's `CancellationToken` triggers during a send, request, or session resume, propagate `OperationCanceledException` directly — **never** wrap caller cancellation inside `NetworkException`.
+- **Handlers may throw:** an `OnError` or `OnDisconnected` handler that throws never leaves a connection half closed. Raise them with `TransportSession.ReportError` / `RaiseDisconnected`, end the connection, then `Rethrow` the first exception. A datagram session has nobody to rethrow to: there it becomes the reason of the disconnect.
 - **`PendingRequest` Pooling & Retries:**
   - `PendingRequest` packs generation + settled state into one 64-bit word updated via CAS so a late timer callback can never time out a re-rented request.
   - A callback belongs to the use the request had when it registered: whoever calls an `IPendingRequestObserver` later (the table, an event handler) hands back the `CurrentUse` it stored at registration, never one read at call time.

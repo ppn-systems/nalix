@@ -62,6 +62,10 @@ public sealed class DatagramSession : TransportSession
     private int _flushRequested;
     private TaskCompletionSource? _established;
     private Exception? _closeError;
+
+    // Why the current connection is ending: set under the engine lock when its teardown is scheduled. What the engine
+    // delivers from then on is released and not handed out.
+    private Exception? _endReason;
     private int _disposed;
 
     /// <summary>
@@ -192,6 +196,7 @@ public sealed class DatagramSession : TransportSession
             {
                 _socket = socket;
                 _closeError = null;
+                _endReason = null;
                 _established = established;
                 _engine = new DatagramEngine(
                     options, new DatagramPeerLimits(ticket.ReceiveBufferBytes, ticket.ChannelReceiveBufferBytes),
@@ -461,16 +466,10 @@ public sealed class DatagramSession : TransportSession
             {
                 continue; // ICMP errors are not authenticated: ignore them.
             }
-            catch (SocketException ex)
-            {
-                this.DispatchEvent(this.OnError, ex);
-                this.Teardown(raiseDisconnected: !this.IsDisconnectSuppressed, ex);
-                return;
-            }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
-                this.DispatchEvent(this.OnError, ex);
-                this.Teardown(raiseDisconnected: !this.IsDisconnectSuppressed, ex);
+                Exception? thrown = this.ReportError(this.OnError, ex);
+                this.Teardown(raiseDisconnected: !this.IsDisconnectSuppressed, ex, thrown);
                 return;
             }
 
@@ -674,7 +673,9 @@ public sealed class DatagramSession : TransportSession
     {
         List<(BufferLease Message, DeliveryMethod Method, byte Channel)> batch;
         Exception? closed;
+        Exception? thrown = null;
         bool connectFailed;
+        bool ended;
         lock (_engineLock)
         {
             if (_deliveries.Count == 0 && _closeError is null)
@@ -692,6 +693,7 @@ public sealed class DatagramSession : TransportSession
             // A close before the session was established fails the ConnectAsync waiting for it, with the close as
             // the reason; that call tears the engine down without OnDisconnected, as no OnConnected was raised.
             connectFailed = closed is not null && _established!.TrySetException(closed);
+            ended = _endReason is not null;
         }
 
         foreach ((BufferLease message, DeliveryMethod _, byte _) in batch)
@@ -699,7 +701,7 @@ public sealed class DatagramSession : TransportSession
             IBufferLease current = message;
             try
             {
-                if (FramePipeline.TryProcessInbound(ref current, this.State.Secret.AsSpan(), this.Options.Algorithm, out _))
+                if (!ended && FramePipeline.TryProcessInbound(ref current, this.State.Secret.AsSpan(), this.Options.Algorithm, out _))
                 {
                     this.DispatchPendingMessage(current);
                     this.DispatchLeaseEvent(this.OnMessageReceived, current);
@@ -707,7 +709,9 @@ public sealed class DatagramSession : TransportSession
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
-                this.DispatchEvent(this.OnError, ex);
+                // An OnError handler that throws ends the session: there is nobody the exception could go on to.
+                thrown = this.ReportError(this.OnError, ex);
+                ended = thrown is not null;
             }
             finally
             {
@@ -722,19 +726,52 @@ public sealed class DatagramSession : TransportSession
 
         batch.Clear();
 
-        if (closed is not null && !connectFailed)
+        if ((closed ?? thrown) is { } reason && !connectFailed)
         {
-            this.ScheduleTeardown(closed);
+            this.ScheduleTeardown(reason, isClose: closed is not null);
         }
     }
 
     /// <summary>
-    /// Tears the session down on the thread pool. A method of its own: a lambda capturing the error in
-    /// <see cref="DispatchBatch"/> made the compiler allocate its closure on every call, closed or not.
+    /// Tears the session down on the thread pool, once per connection. A close the engine reported takes the place of
+    /// another reason for as long as the teardown has not run.
     /// </summary>
-    private void ScheduleTeardown(Exception closed) => _ = Task.Run(() => this.Teardown(raiseDisconnected: true, closed));
+    private void ScheduleTeardown(Exception reason, bool isClose)
+    {
+        lock (_engineLock)
+        {
+            bool scheduled = _endReason is not null;
+            if (!scheduled || isClose)
+            {
+                _endReason = reason;
+            }
 
-    private void Teardown(bool raiseDisconnected, Exception? reason = null)
+            if (scheduled)
+            {
+                return;
+            }
+        }
+
+        _ = Task.Run(this.RunScheduledTeardown);
+    }
+
+    private void RunScheduledTeardown()
+    {
+        Exception? reason;
+        lock (_engineLock)
+        {
+            reason = _endReason;
+        }
+
+        // Null: ConnectAsync has replaced the connection this was meant for.
+        if (reason is not null)
+        {
+            this.Teardown(raiseDisconnected: true, reason);
+        }
+    }
+
+    /// <remarks><paramref name="thrown"/>, or else what an <see cref="OnDisconnected"/> handler throws, goes on at the end.</remarks>
+    private void Teardown(bool raiseDisconnected, Exception? reason = null, Exception? thrown = null)
     {
         Socket? socket;
         CancellationTokenSource? cts;
@@ -777,9 +814,11 @@ public sealed class DatagramSession : TransportSession
             this.DispatchPendingDisconnect(error);
             if (raiseDisconnected)
             {
-                this.RaiseDisconnected(this.OnDisconnected, error);
+                thrown = this.RaiseDisconnected(this.OnDisconnected, error, thrown);
             }
         }
+
+        Rethrow(thrown);
     }
 
     private static void TrySetDontFragment(Socket socket)

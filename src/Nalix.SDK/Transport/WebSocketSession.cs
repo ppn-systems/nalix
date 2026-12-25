@@ -331,7 +331,12 @@ public class WebSocketSession : TransportSession
         }
     }
 
-    private async Task DisconnectInternalAsync(ClientWebSocket? expectedSocket = null, bool waitForLoop = false, bool raiseDisconnected = true, Exception? cause = null)
+    /// <remarks>
+    /// Every step runs, whatever a handler does: the session has let go of the socket, so nobody could close it later.
+    /// Errors met on the way are reported once it is closed. The first exception a handler threw, starting with
+    /// <paramref name="thrown"/>, goes on at the end.
+    /// </remarks>
+    private async Task DisconnectInternalAsync(ClientWebSocket? expectedSocket = null, bool waitForLoop = false, bool raiseDisconnected = true, Exception? cause = null, Exception? thrown = null)
     {
         ClientWebSocket? socket;
         CancellationTokenSource? loopCts;
@@ -362,6 +367,7 @@ public class WebSocketSession : TransportSession
 
         // Send the close frame before stopping the receive loop: cancelling a pending ClientWebSocket.ReceiveAsync
         // aborts the socket, after which no close frame can be sent and the server only sees the TCP connection drop.
+        Exception? closeError = null;
         if (socket is not null)
         {
             try
@@ -374,13 +380,11 @@ public class WebSocketSession : TransportSession
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
-                if (Volatile.Read(ref _disposed) == 0)
-                {
-                    this.DispatchEvent(this.OnError, ex);
-                }
+                closeError = ex;
             }
         }
 
+        Exception? cancelError = null;
         try
         {
 #pragma warning disable CA1849
@@ -389,10 +393,7 @@ public class WebSocketSession : TransportSession
         }
         catch (ObjectDisposedException ex)
         {
-            if (Volatile.Read(ref _disposed) == 0)
-            {
-                this.DispatchEvent(this.OnError, ex);
-            }
+            cancelError = ex;
         }
         finally
         {
@@ -403,7 +404,14 @@ public class WebSocketSession : TransportSession
         {
             socket.Dispose();
             this.KeepAlive.Stop();
+        }
 
+        EventHandler<Exception>? onError = Volatile.Read(ref _disposed) == 0 ? this.OnError : null;
+        thrown = this.ReportError(onError, closeError, thrown);
+        thrown = this.ReportError(onError, cancelError, thrown);
+
+        if (socket is not null)
+        {
             // Keep the transport's reason (for example the server's close status) so in-flight requests can see why.
             NetworkException disconnectEx = cause is null
                 ? new("The WebSocket session was disconnected.")
@@ -420,7 +428,7 @@ public class WebSocketSession : TransportSession
             // OnDisconnected per real transport close" not a guarantee callers can build on.
             if (raiseDisconnected)
             {
-                this.RaiseDisconnected(this.OnDisconnected, disconnectEx);
+                thrown = this.RaiseDisconnected(this.OnDisconnected, disconnectEx, thrown);
             }
         }
 
@@ -436,12 +444,11 @@ public class WebSocketSession : TransportSession
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
-                if (Volatile.Read(ref _disposed) == 0)
-                {
-                    this.DispatchEvent(this.OnError, ex);
-                }
+                thrown = this.ReportError(Volatile.Read(ref _disposed) == 0 ? this.OnError : null, ex, thrown);
             }
         }
+
+        Rethrow(thrown);
     }
 
     /// <summary>
@@ -550,8 +557,8 @@ public class WebSocketSession : TransportSession
     /// <inheritdoc/>
     internal override async Task FaultFromKeepAliveAsync(Exception ex)
     {
-        this.DispatchEvent(this.OnError, ex);
-        await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true, cause: ex).ConfigureAwait(false);
+        Exception? thrown = this.ReportError(this.OnError, ex);
+        await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true, cause: ex, thrown: thrown).ConfigureAwait(false);
     }
 
     #endregion APIs
@@ -571,20 +578,14 @@ public class WebSocketSession : TransportSession
 
     private void HandleError(Exception ex, ClientWebSocket? originatingSocket = null)
     {
-        if (originatingSocket is not null && !ReferenceEquals(Volatile.Read(ref _socket), originatingSocket))
+        if (!this.TakeFault(originatingSocket, Volatile.Read(ref _socket), ex, "SDK.WebSocketSession:HandleError"))
         {
             return;
         }
 
-        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Session.TransportError))
-        {
-            DiagnosticsEvents.Write(DiagnosticsEvents.Session.TransportError, new DiagnosticLog("SDK.WebSocketSession:HandleError", "transport-error", ex));
-        }
-        this.DispatchEvent(this.OnError, ex);
-        // Do not go through the public DisconnectAsync() path — that marks the disconnect as
-        // intentional (app-initiated), which would suppress auto-reconnect for what is actually
-        // an unexpected fault.
+        Exception? thrown = this.ReportError(this.OnError, ex);
         _ = this.DisconnectInternalAsync(expectedSocket: originatingSocket, raiseDisconnected: !this.IsDisconnectSuppressed, cause: ex);
+        Rethrow(thrown);
     }
 
     private void HandleReceiveMessage([Borrowed] IBufferLease lease)
