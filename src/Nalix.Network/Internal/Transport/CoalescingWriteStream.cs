@@ -3,6 +3,7 @@
 
 using System;
 using System.IO;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,11 @@ namespace Nalix.Network.Internal.Transport;
 /// written out by the first write that arrives after <see cref="Uncork"/> (or once it reaches
 /// <see cref="MaxBufferedBytes"/>), together with that write's own bytes, so message order is kept.
 /// The gate only matters for <see cref="FlushPendingAsync"/>, which runs outside the WebSocket's own write serialization.
+/// <para>
+/// Reads go straight into the caller's memory. The WebSocket asks for no more than one frame at a time, so when
+/// <see cref="ReadAheadRule"/> says to look and the socket holds more than the read asks for, it is all read into a
+/// <see cref="ReadAheadBuffer"/> at once.
+/// </para>
 /// </remarks>
 internal sealed class CoalescingWriteStream(Stream inner) : Stream
 {
@@ -29,6 +35,9 @@ internal sealed class CoalescingWriteStream(Stream inner) : Stream
     private byte[]? _buffer;
     private int _buffered;
     private volatile bool _corked;
+    private ReadAheadBuffer _readAhead;
+
+    private ReadAheadRule _readAheadRule;
 
     /// <summary>Starts holding writes back. The caller must send one more message after <see cref="Uncork"/>.</summary>
     public void Cork() => _corked = true;
@@ -45,13 +54,31 @@ internal sealed class CoalescingWriteStream(Stream inner) : Stream
     public override int ReadTimeout { get => inner.ReadTimeout; set => inner.ReadTimeout = value; }
     public override int WriteTimeout { get => inner.WriteTimeout; set => inner.WriteTimeout = value; }
 
-    public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+    public override int Read(byte[] buffer, int offset, int count)
+        => this.ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-        => inner.ReadAsync(buffer, offset, count, cancellationToken);
+        => this.ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
     public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        => inner.ReadAsync(buffer, cancellationToken);
+    {
+        if ((_readAhead.HasData || _readAheadRule.ShouldLook) && _readAhead.TryEnter())
+        {
+            return this.READ_AHEAD_ASYNC(buffer, cancellationToken);
+        }
+
+        ValueTask<int> read = inner.ReadAsync(buffer, cancellationToken);
+        if (!read.IsCompletedSuccessfully)
+        {
+            // Wrapping it to see the count would cost every idle connection.
+            _readAheadRule.NoteWait();
+            return read;
+        }
+
+        int count = read.Result;
+        _readAheadRule.NoteRead(count, buffer.Length);
+        return new ValueTask<int>(count);
+    }
 
     public override void Write(byte[] buffer, int offset, int count)
     {
@@ -139,6 +166,49 @@ internal sealed class CoalescingWriteStream(Stream inner) : Stream
 
     public override void SetLength(long value) => throw new NotSupportedException();
 
+    /// <summary>A read that may be served by the read-ahead buffer. The caller has entered it.</summary>
+    private ValueTask<int> READ_AHEAD_ASYNC(Memory<byte> destination, CancellationToken cancellationToken)
+    {
+        if (_readAhead.HasData)
+        {
+            int count = _readAhead.Take(destination.Span);
+            _readAhead.Exit();
+            return new ValueTask<int>(count);
+        }
+
+        // Only what is already there is read ahead: the buffer is never held while waiting for the peer.
+        if (destination.Length < ReadAheadBuffer.Size && inner is NetworkStream network)
+        {
+            bool found = network.Socket.Available > destination.Length;
+            _readAheadRule.NoteLook(found);
+            if (found)
+            {
+                return this.FILL_READ_AHEAD_ASYNC(destination, cancellationToken);
+            }
+        }
+
+        // The read below is not noted, so without this a read that could not look would keep every later one trying.
+        _readAheadRule.NoteWait();
+        _readAhead.Exit();
+        return inner.ReadAsync(destination, cancellationToken);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<int> FILL_READ_AHEAD_ASYNC(Memory<byte> destination, CancellationToken cancellationToken)
+    {
+        try
+        {
+            int read = await inner.ReadAsync(_readAhead.Rent(), cancellationToken).ConfigureAwait(false);
+            _readAheadRule.NoteRead(read, ReadAheadBuffer.Size);
+            _readAhead.Commit(read);
+            return _readAhead.Take(destination.Span);
+        }
+        finally
+        {
+            _readAhead.Exit();
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
@@ -149,6 +219,7 @@ internal sealed class CoalescingWriteStream(Stream inner) : Stream
                 BufferLease.ByteArrayPool.Return(buffer);
             }
 
+            _readAhead.Close();
             inner.Dispose();
             _gate.Dispose();
         }

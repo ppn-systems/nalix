@@ -151,8 +151,6 @@ public sealed class PacketSender : IPacketSender
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static ValueTask SEND_CORE_ASYNC(IConnection connection, IConnection.ITransport transport, IPacket packet, bool needEncrypt, CancellationToken ct)
     {
-        int packetLength = packet.Length;
-
 #if DEBUG
         if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
         {
@@ -160,7 +158,7 @@ public sealed class PacketSender : IPacketSender
                 DiagnosticsEvents.Internal.Debug,
                 new DiagnosticLog(
                     "RT.PacketSender:SendCoreAsync",
-                    $"send-core-async packet={packet.GetType().Name} length={packetLength} encrypt={needEncrypt}"));
+                    $"send-core-async packet={packet.GetType().Name} length={packet.Length} encrypt={needEncrypt}"));
         }
 #endif
 

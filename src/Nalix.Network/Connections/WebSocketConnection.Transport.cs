@@ -61,6 +61,9 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
     private int _receiveStarted;
     private Task? _receiveLoopTask;
 
+    // 1 while the receive loop is inside ReceiveAsync. The loop is its only writer.
+    private int _readPending;
+
     // The close status sent when the connection closes; 0 until a caller picks one (NormalClosure is the default).
     private int _closeStatus;
     private string? _closeReason;
@@ -404,58 +407,69 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
         WebSocket webSocket = _webSocket;
         NetworkWebSocketOptions options = _wsOptions;
 
-        // Allocate a buffer matching FragmentOptions.MaxChunkSize (typically 1.4KB) to eliminate 64KB per-connection bloat.
+        // FragmentOptions.MaxChunkSize bytes (32,000 by default), not MaxMessageSize: a larger message grows its own buffer.
         int length = GET_RECEIVE_BUFFER_SIZE();
         byte[] buffer = BufferLease.ByteArrayPool.Rent(length);
         WebSocketCloseStatus? violation = null;
 
         try
         {
-            while (!cancellationToken.IsCancellationRequested && webSocket.State == WebSocketState.Open && !owner.IsDisposed)
+            // One registration for the whole loop: a cancelable token handed to ReceiveAsync is registered on every read,
+            // and every connection of a listener takes the lock of that one token source.
+            using (cancellationToken.UnsafeRegister(ABORT_PENDING_READ, this))
             {
-                // The Memory overload: the ArraySegment one wraps every result in a new Task and WebSocketReceiveResult.
-                ValueWebSocketReceiveResult result = await webSocket.ReceiveAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
-
-                if (result.MessageType == WebSocketMessageType.Close)
+                while (webSocket.State == WebSocketState.Open && !owner.IsDisposed)
                 {
-                    break;
-                }
-
-                if (result.MessageType == WebSocketMessageType.Text)
-                {
-                    violation = WebSocketCloseStatus.InvalidMessageType;
-                    break;
-                }
-
-                owner.AddBytesReceived(result.Count);
-                owner.UpdateLastPingTime();
-
-                if (result.EndOfMessage)
-                {
-                    // Fast path: the entire message fit in our buffer
-                    if (result.Count > options.MaxMessageSize)
+                    if (!owner.TRY_BEGIN_READ(cancellationToken))
                     {
-                        violation = WebSocketCloseStatus.MessageTooBig;
                         break;
                     }
 
-                    if (result.Count == 0)
-                    {
-                        continue;
-                    }
+                    // The Memory overload: the ArraySegment one wraps every result in a new Task and WebSocketReceiveResult.
+                    ValueWebSocketReceiveResult result = await webSocket.ReceiveAsync(buffer.AsMemory(0, length), CancellationToken.None).ConfigureAwait(false);
+                    owner.END_READ();
 
-                    // Rent a lease and copy data so the receive loop can continue immediately
-                    BufferLease lease = BufferLease.CopyFrom(new ReadOnlySpan<byte>(buffer, 0, result.Count));
-
-                    owner.TriggerProcessEvent(lease);
-                }
-                else
-                {
-                    // Slow path: the message is larger than the buffer, we need to assemble it
-                    violation = await HANDLE_LARGE_MESSAGE_ASYNC(owner, webSocket, options, buffer, result.Count, cancellationToken).ConfigureAwait(false);
-                    if (violation is not null)
+                    if (result.MessageType == WebSocketMessageType.Close)
                     {
                         break;
+                    }
+
+                    if (result.MessageType == WebSocketMessageType.Text)
+                    {
+                        violation = WebSocketCloseStatus.InvalidMessageType;
+                        break;
+                    }
+
+                    owner.AddBytesReceived(result.Count);
+                    owner.UpdateLastPingTime();
+
+                    if (result.EndOfMessage)
+                    {
+                        // Fast path: the entire message fit in our buffer
+                        if (result.Count > options.MaxMessageSize)
+                        {
+                            violation = WebSocketCloseStatus.MessageTooBig;
+                            break;
+                        }
+
+                        if (result.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        // Rent a lease and copy data so the receive loop can continue immediately
+                        BufferLease lease = BufferLease.CopyFrom(new ReadOnlySpan<byte>(buffer, 0, result.Count));
+
+                        owner.TriggerProcessEvent(lease);
+                    }
+                    else
+                    {
+                        // Slow path: the message is larger than the buffer, we need to assemble it
+                        violation = await HANDLE_LARGE_MESSAGE_ASYNC(owner, webSocket, options, buffer, result.Count, cancellationToken).ConfigureAwait(false);
+                        if (violation is not null)
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -493,6 +507,37 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
     }
 
     /// <summary>
+    /// Marks a read as pending and returns <see langword="true"/>, unless the token is already cancelled. The exchange
+    /// is a full fence: either this sees the cancellation, or <see cref="ABORT_PENDING_READ"/> sees the mark.
+    /// </summary>
+    private bool TRY_BEGIN_READ(CancellationToken cancellationToken)
+    {
+        _ = Interlocked.Exchange(ref _readPending, 1);
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            return true;
+        }
+
+        this.END_READ();
+        return false;
+    }
+
+    private void END_READ() => Volatile.Write(ref _readPending, 0);
+
+    /// <summary>
+    /// Runs when the token of the receive loop is cancelled. Only a pending read needs the abort: otherwise the loop
+    /// sees the token itself and ends with a close frame.
+    /// </summary>
+    private static void ABORT_PENDING_READ(object? state)
+    {
+        WebSocketConnection connection = (WebSocketConnection)state!;
+        if (Volatile.Read(ref connection._readPending) != 0)
+        {
+            connection._webSocket.Abort();
+        }
+    }
+
+    /// <summary>
     /// Assembles a message that spans several reads and hands it to the connection. Returns the close status to end the
     /// connection with when the message breaks a limit, or <see langword="null"/> otherwise.
     /// </summary>
@@ -525,7 +570,16 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
             ValueWebSocketReceiveResult result;
             do
             {
-                result = await webSocket.ReceiveAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                if (!owner.TRY_BEGIN_READ(cancellationToken))
+                {
+                    // Cancelled in the middle of a message: the connection is cut off, as when the read is pending.
+                    webSocket.Abort();
+                    throw new OperationCanceledException(cancellationToken);
+                }
+
+                result = await webSocket.ReceiveAsync(buffer.AsMemory(0, length), CancellationToken.None).ConfigureAwait(false);
+                owner.END_READ();
+
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
                     return null;
