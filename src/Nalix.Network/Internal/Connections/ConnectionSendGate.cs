@@ -64,7 +64,9 @@ internal sealed class ConnectionSendGate : IAsyncDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryAcquireScope(CancellationToken cancellationToken)
     {
-        if (!cancellationToken.IsCancellationRequested && this.Lock.Wait(0, cancellationToken))
+#pragma warning disable CA2016 // The token was looked at just now; handing it on would register a callback for a call that never waits.
+        if (!cancellationToken.IsCancellationRequested && this.Lock.Wait(0))
+#pragma warning restore CA2016
         {
             _ = this.EnterScope();
             return true;

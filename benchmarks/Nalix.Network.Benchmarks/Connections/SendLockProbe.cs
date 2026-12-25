@@ -28,8 +28,13 @@ internal static class SendLockProbe
 #pragma warning disable CA2000 // The pool manager lives as long as the process.
         Nalix.Framework.Memory.Objects.ObjectPoolManager.Configure(new Nalix.Framework.Memory.Objects.ObjectPoolManager());
 #pragma warning restore CA2000
-        Uncontended(threads: 1);
-        Uncontended(threads: 4);
+        using CancellationTokenSource source = new();
+        foreach (CancellationToken token in (CancellationToken[])[CancellationToken.None, source.Token])
+        {
+            Uncontended(threads: 1, token);
+            Uncontended(threads: 4, token);
+        }
+
         foreach (int waiters in (int[])[1, 2, 16, 1_000])
         {
             // A server sends from thread pool threads; a thread of its own shows what a state machine costs
@@ -39,7 +44,7 @@ internal static class SendLockProbe
         }
     }
 
-    private static void Uncontended(int threads)
+    private static void Uncontended(int threads, CancellationToken token)
     {
         const int Operations = 1_000_000;
 
@@ -55,13 +60,14 @@ internal static class SendLockProbe
             IConnection.ITransport transport = pairs[index].Connection.Transport;
             for (int i = 0; i < Operations; i++)
             {
-                IAsyncDisposable scope = transport.AcquireSendLockAsync(CancellationToken.None).GetAwaiter().GetResult();
+                IAsyncDisposable scope = transport.AcquireSendLockAsync(token).GetAwaiter().GetResult();
                 scope.DisposeAsync().GetAwaiter().GetResult();
             }
         });
 #pragma warning restore CA2012
 
-        Report($"(a) acquire+release, {threads} thread(s)", Operations, Operations * threads, workers.Run);
+        string kind = token.CanBeCanceled ? "cancelable token" : "None";
+        Report($"(a) acquire+release, {threads} thread(s), {kind}", Operations, Operations * threads, workers.Run);
 
         foreach (Pair pair in pairs)
         {
