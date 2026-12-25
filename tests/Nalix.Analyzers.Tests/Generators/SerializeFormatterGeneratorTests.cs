@@ -803,4 +803,36 @@ public sealed class SerializeFormatterGeneratorTests
         Assert.DoesNotContain(result.GeneratedSources, static s => s.HintName.Contains("WithPrivateFieldFormatter", System.StringComparison.Ordinal));
         Assert.Contains(result.GeneratedSources, static s => s.HintName.Contains("AllPublicFormatter", System.StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Generate_DateTimeOffsetMember_IsNotWrittenAsItsMemoryImage()
+    {
+        const string source = """
+            using System;
+            using Nalix.Abstractions.Serialization;
+
+            namespace GenHarness.Temporal;
+
+            public struct Mine
+            {
+                public long A;
+            }
+
+            [GenerateFormatter]
+            public partial struct Stamped
+            {
+                [SerializeOrder(0)] public DateTimeOffset At;
+                [SerializeOrder(1)] public Mine Raw;
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new SerializeFormatterGenerator(), source);
+
+        // DateTimeOffset has a wire form of its own (UTC ticks and offset minutes), unlike any other struct here.
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        string text = result.GeneratedSources.Single(static s => s.HintName.Contains("StampedFormatter", System.StringComparison.Ordinal)).Text;
+        Assert.Contains("writer.WriteUnmanaged(value.Raw);", text, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("writer.WriteUnmanaged(value.At);", text, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("ReadUnmanaged<global::System.DateTimeOffset>", text, System.StringComparison.Ordinal);
+    }
 }

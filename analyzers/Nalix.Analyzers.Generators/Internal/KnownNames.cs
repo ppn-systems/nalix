@@ -8,6 +8,7 @@ internal class KnownNames
     // Namespace
     public const string CodecMemoryNamespace = "Nalix.Environment.Memory";
     public const string AbstractionsNamespace = "Nalix.Abstractions";
+    public const string PrimitivesNamespace = "Nalix.Abstractions.Primitives";
     public const string PacketBaseNamespace = "Nalix.Codec.DataFrames";
     public const string CodecExtensionsNamespace = "Nalix.Codec.Extensions";
     public const string LiteSerializerNamespace = "Nalix.Codec.Serialization";
@@ -55,6 +56,10 @@ internal class KnownNames
     public const string DateOnlyName = "DateOnly";
     public const string FormatterName = "Formatter";
     public const string DateTimeOffsetName = "DateTimeOffset";
+    public const string HalfName = "Half";
+    public const string Int128Name = "Int128";
+    public const string UInt128Name = "UInt128";
+    public const string PacketHeaderName = "PacketHeader";
 
     // Attributes
     public const string SkipCleanName = "SkipClean";
