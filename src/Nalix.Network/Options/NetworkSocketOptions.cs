@@ -158,8 +158,10 @@ public sealed partial class NetworkSocketOptions : ConfigurationLoader, IValidat
 
     /// <summary>
     /// Gets or sets the maximum time in milliseconds to wait for a TCP send to acquire the lock and complete (<c>0</c> = infinite, default <c>30000</c>).
+    /// A send that runs out of this time after its write has begun closes the connection.
     /// </summary>
-    [IniComment("Maximum time in milliseconds to wait for a TCP send to acquire the lock and complete (0 = infinite, default 30000)")]
+    [IniComment("Maximum time in milliseconds to wait for a TCP send to acquire the lock and complete (0 = infinite, default 30000). " +
+        "A send that runs out of this time after its write has begun closes the connection")]
     [ValueRange(0, 300_000)]
     public int SendTimeoutMs { get; set; } = 30_000;
 

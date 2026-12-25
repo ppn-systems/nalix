@@ -457,12 +457,8 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
             try
             {
                 await connection.SEND_ASYNC(socket, generation, msg, effectiveToken, acquireLock: false).ConfigureAwait(false);
-                if (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
-                {
-                    throw new TimeoutException("TCP send timed out.");
-                }
             }
-            catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
+            catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested)
             {
                 throw new TimeoutException("TCP send timed out.");
             }
@@ -498,12 +494,8 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
                 try
                 {
                     await connection.SEND_ASYNC(socket, generation, msg, effectiveToken, acquireLock: false).ConfigureAwait(false);
-                    if (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
-                    {
-                        throw new TimeoutException("TCP send timed out.");
-                    }
                 }
-                catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested && !connection.IsDisposed)
+                catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested && effectiveToken.IsCancellationRequested)
                 {
                     throw new TimeoutException("TCP send timed out.");
                 }

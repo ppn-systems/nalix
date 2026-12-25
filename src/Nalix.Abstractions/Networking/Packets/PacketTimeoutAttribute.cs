@@ -10,6 +10,7 @@ namespace Nalix.Abstractions.Networking.Packets;
 /// </summary>
 /// <remarks>
 /// If execution runs longer than this limit, the dispatcher may treat it as a timeout failure.
+/// A reply that is cancelled by it after its write has begun closes the connection of a stream transport.
 /// </remarks>
 /// <param name="timeoutMilliseconds">
 /// The timeout duration in milliseconds before the packet operation is considered to have timed out.
