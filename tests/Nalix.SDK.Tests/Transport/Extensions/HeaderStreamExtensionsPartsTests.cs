@@ -324,6 +324,7 @@ public sealed class HeaderStreamExtensionsPartsTests
         Array.ForEach(sessions, session => session.Drop(dropped));
         string?[] faults = await Task.WhenAll(calls.Select(static call => call.Outcome)).WaitAsync(TimeSpan.FromSeconds(30));
 
+        Array.ForEach(calls, static call => call.Dispose());
         Assert.All(faults, Assert.Null);
         Array.ForEach(sessions, AssertNothingLeft);
     }
@@ -391,7 +392,7 @@ public sealed class HeaderStreamExtensionsPartsTests
     }
 
     /// <summary>One call of the many, with the way it is meant to end and what the server does for it, step by step.</summary>
-    private sealed class Call(int id, PartSession session, Random random)
+    private sealed class Call(int id, PartSession session, Random random) : IDisposable
     {
         private const int Items = 4;
 
@@ -418,6 +419,9 @@ public sealed class HeaderStreamExtensionsPartsTests
         private ushort SequenceId => (ushort)(5000 + id);
 
         public void Start() => this.Outcome = this.RunAsync();
+
+        // Not at the end of the call: a drop may end it before Step cancels it.
+        public void Dispose() => _cts.Dispose();
 
         /// <summary>Sends the next frame of the answer, or ends the call; false when there is no more to do.</summary>
         public bool Step()
@@ -476,10 +480,6 @@ public sealed class HeaderStreamExtensionsPartsTests
             catch (Exception ex)
             {
                 return $"{_end} but {ex}";
-            }
-            finally
-            {
-                _cts.Dispose();
             }
         }
     }
