@@ -9,6 +9,7 @@ using Nalix.Environment.Memory;
 using Nalix.Framework;
 using Nalix.Framework.Injection;
 using Nalix.Observability.Contracts;
+using Nalix.Observability.Internal.Events;
 
 namespace Nalix.Observability.Internal;
 
@@ -40,6 +41,7 @@ internal static class ObservationWriter
         new(RuntimeObservationTargets.SESSIONS, RuntimeObservationSections.Sessions, static () => CORE(CoreTelemetryTarget.Sessions)),
         new(RuntimeObservationTargets.LISTENERS, RuntimeObservationSections.Listeners, static () => TransportReport<IListener>.Instance),
         new(RuntimeObservationTargets.PROTOCOLS, RuntimeObservationSections.Protocols, static () => TransportReport<IProtocol>.Instance),
+        new(RuntimeObservationTargets.EVENTS, RuntimeObservationSections.Events, static () => EventSubscription.Current),
     ];
 
     private const int MaxArrayItems = 4096;

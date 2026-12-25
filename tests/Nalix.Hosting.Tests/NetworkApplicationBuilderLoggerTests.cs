@@ -10,7 +10,7 @@ using Xunit;
 
 namespace Nalix.Hosting.Tests;
 
-[Collection(TestCollections.RealServer)]
+[Collection(TestCollections.Diagnostics)]
 public sealed class NetworkApplicationBuilderLoggerTests : IDisposable
 {
     [Fact]

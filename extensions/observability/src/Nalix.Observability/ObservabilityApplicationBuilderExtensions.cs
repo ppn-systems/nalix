@@ -3,6 +3,7 @@
 
 using Nalix.Hosting;
 using Nalix.Observability.Internal;
+using Nalix.Observability.Internal.Events;
 using Nalix.Observability.Internal.History;
 
 namespace Nalix.Observability;
@@ -36,6 +37,16 @@ public static class ObservabilityApplicationBuilderExtensions
 
         ObservabilityOptions options = new();
         configure(options);
+
+        // First, so that the warnings of the rest of the start-up are seen.
+        if (options.EventsEnabled)
+        {
+            EventSubscription.Start();
+        }
+        else
+        {
+            EventSubscription.Stop();
+        }
 
         ObservabilityKey.Load(options.PrivateKeyPath ?? ObservabilityKey.DefaultPath);
         ObservabilityLimits.PayloadBudget = options.MaxPayloadBytes;
