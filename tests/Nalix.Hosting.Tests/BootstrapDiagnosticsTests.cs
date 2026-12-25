@@ -12,8 +12,11 @@ using Nalix.Abstractions.Diagnostics;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Environment.Memory;
+using Nalix.Framework.Injection;
+using Nalix.Framework.Memory.Objects;
 using Nalix.Hosting.Protocols;
 using Nalix.Network.Connections;
+using Nalix.Tests.Shared;
 using NSubstitute;
 using Xunit;
 using FrameworkEvents = Nalix.Framework.DiagnosticsEvents;
@@ -30,6 +33,7 @@ public sealed class BootstrapDiagnosticsTests : IDisposable
     {
         Bootstrap.DiagnosticChannel?.Dispose();
         Bootstrap.DiagnosticChannel = null;
+        TestInstances.Clear();
     }
 
     [Fact]
@@ -109,8 +113,30 @@ public sealed class BootstrapDiagnosticsTests : IDisposable
     private static void Write(string message)
         => FrameworkEvents.Write(FrameworkEvents.Tasks.Failed, new DiagnosticLog("Test", message));
 
+    // The shared pool manager is set once per process and other tests clear InstanceManager, so take the one in
+    // place and register it again when it is gone.
+    private static void EnsurePools()
+    {
+        try
+        {
+            ObjectPoolManager.Configure(new ObjectPoolManager());
+        }
+        catch (InvalidOperationException)
+        {
+            // Already configured by another test of this process.
+        }
+
+        if (InstanceManager.Instance.GetExistingInstance<IObjectPoolManager>() is null)
+        {
+            InstanceManager.Instance.Register<IObjectPoolManager>(ObjectPoolManager.Shared);
+            InstanceManager.Instance.Register(ObjectPoolManager.Shared);
+        }
+    }
+
     private static void ProcessOneFrame(DefaultFrameProcessor processor)
     {
+        EnsurePools();
+
         using System.Net.Sockets.Socket socket = new(
             System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
         using Connection connection = new(socket, Substitute.For<IOpCodeExtractor>(), new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 1));

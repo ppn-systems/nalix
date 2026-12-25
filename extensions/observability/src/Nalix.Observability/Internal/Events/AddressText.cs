@@ -58,8 +58,11 @@ internal static partial class AddressText
             length--;
         }
 
-        int skip = run.Length > 1 && run[0] == ':' && run[1] != ':' ? 1 : 0;
-        if (length <= skip || (skip == 0 && start > 0 && IS_WORD(text[start - 1])) || !IS_V6(run[skip..length]))
+        // A run that begins inside a word ("source:2001:db8::1") starts after its first ':', as does one with a
+        // single ':' in front.
+        bool inWord = start > 0 && IS_WORD(text[start - 1]);
+        int skip = inWord || (run.Length > 1 && run[0] == ':' && run[1] != ':') ? run.IndexOf(':') + 1 : 0;
+        if (length <= skip || !IS_V6(run[skip..length]))
         {
             return match.Value;
         }

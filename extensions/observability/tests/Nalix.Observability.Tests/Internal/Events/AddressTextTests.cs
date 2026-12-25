@@ -27,6 +27,11 @@ public sealed class AddressTextTests
     [InlineData("version 14.4.5 at 12:30:45", "version 14.4.5 at 12:30:45")]
     [InlineData("NW.ConnectionGuard:TryAccept Type::Add Node::Start", "NW.ConnectionGuard:TryAccept Type::Add Node::Start")]
     [InlineData("not 1.2.3.4.5 nor 300.1.1.1 nor aa:bb:cc:dd:ee:ff", "not 1.2.3.4.5 nor 300.1.1.1 nor aa:bb:cc:dd:ee:ff")]
+    [InlineData("source:2001:db8::1", "source:<address>")]
+    [InlineData("remote:fe80::1", "remote:<address>")]
+    [InlineData("peer-address:::1", "peer-address:<address>")]
+    [InlineData("source:[2001:db8::1]:5000 closed", "source:<address> closed")]
+    [InlineData("Type::Add Node::Start Type::Dead a:b", "Type::Add Node::Start Type::Dead a:b")]
     [InlineData("nothing here", "nothing here")]
     public void Hide_WithText_ReplacesEveryAddressAndNothingElse(string text, string expected)
         => Assert.Equal(expected, AddressText.Hide(text));
