@@ -221,7 +221,7 @@ public sealed partial class SerializeFormatterGenerator
                 string fld = fieldRegistry.GetOrAddField(fmtType);
                 _ = code.AppendLine($"        ({fld} ??= FormatterProvider.Get<{fmtType}>()).Serialize(ref writer, value.{SerializationMember.AccessName(m)}!);");
             }
-            else if (CanUseDirectUnmanagedSerialization(type))
+            else if (WireRules.IsWrittenRaw(type))
             {
                 // Custom unmanaged struct (without [GenerateFormatter] or special wire format)
                 _ = code.AppendLine($"        writer.WriteUnmanaged(value.{SerializationMember.AccessName(m)});");
@@ -262,7 +262,7 @@ public sealed partial class SerializeFormatterGenerator
             return $"reader.{primitiveReadMethod}()";
         }
 
-        if (CanUseDirectUnmanagedSerialization(type))
+        if (WireRules.IsWrittenRaw(type))
         {
             return $"reader.ReadUnmanaged<{GetTypeName(type)}>()";
         }
@@ -310,7 +310,7 @@ public sealed partial class SerializeFormatterGenerator
                 // Primitive types
                 _ = code.AppendLine($"        {memberAccess} = reader.{primitiveReadMethod}();");
             }
-            else if (CanUseDirectUnmanagedSerialization(type))
+            else if (WireRules.IsWrittenRaw(type))
             {
                 // Custom unmanaged struct
                 _ = code.AppendLine($"        {memberAccess} = reader.ReadUnmanaged<{GetTypeName(type)}>();");
@@ -339,17 +339,6 @@ public sealed partial class SerializeFormatterGenerator
         }
         return code.ToString();
     }
-
-    private static bool CanUseDirectUnmanagedSerialization(ITypeSymbol type)
-        => type.IsUnmanagedType
-        && type.TypeKind == TypeKind.Struct
-        && type.SpecialType != SpecialType.System_Decimal
-        && !IsDateTimeOffset(type)
-        && !HasGenerateFormatterAttribute(type);
-
-    private static bool IsDateTimeOffset(ITypeSymbol type)
-        => type.Name == KnownNames.DateTimeOffsetName
-        && type.ContainingNamespace?.ToDisplayString() == "System";
 
     private static bool IsDedicatedPrimitiveSpecialType(ITypeSymbol type) => GetPrimitiveReadMethod(type) is not null;
 

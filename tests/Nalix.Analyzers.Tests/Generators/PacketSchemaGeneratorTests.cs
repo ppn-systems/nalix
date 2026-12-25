@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Linq;
+using Microsoft.CodeAnalysis;
 using Nalix.Analyzers.Generators;
 using Nalix.Analyzers.Tests.TestSupport;
 using Xunit;
@@ -397,8 +398,10 @@ public sealed class PacketSchemaGeneratorTests
         (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("FixedTuplePacket"));
         Assert.Contains("public static int Size => 10 + global::System.Runtime.CompilerServices.Unsafe.SizeOf<(byte, long)>();", text, System.StringComparison.Ordinal);
 
-        // StaticSize stays a lower bound: header, Code, and the tuple's unpadded items.
-        Assert.Contains("StaticSize = 19;", result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+        // StaticSize is as tight as Size: header, Code, and the tuple written raw, padding included.
+        Assert.Contains(
+            "StaticSize = 10 + global::System.Runtime.CompilerServices.Unsafe.SizeOf<(byte, long)>();",
+            result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
     }
 
     [Fact]
@@ -495,7 +498,7 @@ public sealed class PacketSchemaGeneratorTests
         (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("FormatterStructPacket"));
         Assert.Contains("size += 9; // PaddedDto Padded", text, System.StringComparison.Ordinal);
         Assert.Contains("this.Dynamic.Name", text, System.StringComparison.Ordinal);
-        Assert.Contains("size += 32; // RawHolder Raw", text, System.StringComparison.Ordinal);
+        Assert.Contains("size += global::System.Runtime.CompilerServices.Unsafe.SizeOf<global::GenHarness.Schema.RawHolder>(); // RawHolder Raw", text, System.StringComparison.Ordinal);
     }
 
     [Fact]
@@ -771,8 +774,11 @@ public sealed class PacketSchemaGeneratorTests
         Assert.Contains("Unsafe.SizeOf<global::GenHarness.Schema.OpaqueStruct>()", text, System.StringComparison.Ordinal);
         Assert.Contains("Unsafe.SizeOf<global::GenHarness.Schema.TupleFieldStruct>()", text, System.StringComparison.Ordinal);
 
-        // StaticSize is a lower bound: header plus one byte per runtime-sized struct.
-        Assert.Contains("StaticSize = 9;", result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+        Assert.Contains(
+            "StaticSize = 6 + global::System.Runtime.CompilerServices.Unsafe.SizeOf<nint>()"
+            + " + global::System.Runtime.CompilerServices.Unsafe.SizeOf<global::GenHarness.Schema.OpaqueStruct>()"
+            + " + global::System.Runtime.CompilerServices.Unsafe.SizeOf<global::GenHarness.Schema.TupleFieldStruct>();",
+            result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
     }
 
     [Fact]
@@ -823,5 +829,232 @@ public sealed class PacketSchemaGeneratorTests
         Assert.Contains(
             "PacketSchema<global::GenHarness.Schema.NestedFormatterPacket>.StaticSize = 8;",
             result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+    }
+
+    [Fact]
+    public void Generate_UserStructNamedGuid_TakesItsSizeFromTheRuntime()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            public struct Guid
+            {
+                public long A;
+                public long B;
+                public long C;
+            }
+
+            [Packet]
+            public sealed partial class ShadowPacket : PacketBase<ShadowPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6040;
+
+                [SerializeOrder(0)] public Guid Mine { get; set; }
+                [SerializeOrder(1)] public System.Guid Theirs { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("ShadowPacket"));
+        Assert.Contains(
+            "size += global::System.Runtime.CompilerServices.Unsafe.SizeOf<global::GenHarness.Schema.Guid>(); // Guid Mine",
+            text,
+            System.StringComparison.Ordinal);
+        Assert.Contains("size += 16; // Guid Theirs", text, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Generate_PrivateNestedStructMember_CountsOneByteInStaticSize()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            [Packet]
+            public sealed partial class HiddenPacket : PacketBase<HiddenPacket>, IPacketStaticOpcode
+            {
+                private struct Hidden
+                {
+                    public long A;
+                    public long B;
+                }
+
+                public static ushort StaticOpCode => 6041;
+
+                [SerializeOrder(0)] private Hidden Value { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("HiddenPacket"));
+        Assert.Contains("Unsafe.SizeOf<global::GenHarness.Schema.HiddenPacket.Hidden>()", text, System.StringComparison.Ordinal);
+        Assert.Contains("StaticSize = 7;", result.GeneratedSources.Single(static s => s.HintName == "PacketSchemaGenerated.g.cs").Text);
+    }
+
+    [Fact]
+    public void Generate_FormatterStructWithPrivateStructField_Compiles()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            [GenerateFormatter]
+            public struct Keeper
+            {
+                private struct Secret
+                {
+                    public long A;
+                }
+
+                [SerializeOrder(0)] private Secret _secret;
+            }
+
+            [Packet]
+            public sealed partial class KeeperPacket : PacketBase<KeeperPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6042;
+
+                [SerializeOrder(0)] public Keeper Value { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+    }
+
+    [Fact]
+    public void Generate_StructInGenericPacket_Compiles()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            public struct Holed
+            {
+                public byte A;
+                public long B;
+            }
+
+            [Packet]
+            public sealed partial class GenericStructPacket<T> : PacketBase<GenericStructPacket<T>>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6043;
+
+                [SerializeOrder(0)] public Holed One { get; set; }
+                [SerializeOrder(1)] public List<Holed>? Many { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("GenericStructPacket"));
+        Assert.Contains("Unsafe.SizeOf<global::GenHarness.Schema.Holed>()", text, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Generate_CollectionsOfRawStructs_MultipliesWithoutLoop()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            public struct Holed
+            {
+                public byte A;
+                public long B;
+            }
+
+            [GenerateFormatter]
+            public struct Framed
+            {
+                public byte A;
+                public long B;
+            }
+
+            [Packet]
+            public sealed partial class StructListPacket : PacketBase<StructListPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6044;
+
+                [SerializeOrder(0)] public List<Holed>? Many { get; set; }
+                [SerializeOrder(1)] public Memory<Framed> Images { get; set; }
+                [SerializeOrder(2)] public Memory<(byte, long)> Pairs { get; set; }
+            }
+            """;
+
+        GeneratorDriverHarness.Result result = GeneratorDriverHarness.Run(new PacketSchemaGenerator(), source);
+
+        GeneratorDriverHarness.AssertNoCompileErrors(result);
+        (string _, string text) = result.GeneratedSources.Single(static s => s.HintName.Contains("StructListPacket"));
+        Assert.Contains(
+            "this.Many.Count * global::System.Runtime.CompilerServices.Unsafe.SizeOf<global::GenHarness.Schema.Holed>()",
+            text,
+            System.StringComparison.Ordinal);
+        Assert.Contains(
+            "this.Images.Length * global::System.Runtime.CompilerServices.Unsafe.SizeOf<global::GenHarness.Schema.Framed>()",
+            text,
+            System.StringComparison.Ordinal);
+        Assert.Contains(
+            "this.Pairs.Length * global::System.Runtime.CompilerServices.Unsafe.SizeOf<(byte, long)>()",
+            text,
+            System.StringComparison.Ordinal);
+        Assert.DoesNotContain("for (", text, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Generate_ChangeInUnrelatedFile_DoesNotRunTheOutputStepAgain()
+    {
+        const string source = """
+            using Nalix.Abstractions.Networking.Packets;
+            using Nalix.Abstractions.Serialization;
+            using Nalix.Codec.DataFrames;
+
+            namespace GenHarness.Schema;
+
+            public struct Holed
+            {
+                public byte A;
+                public long B;
+            }
+
+            [Packet]
+            public sealed partial class CachedPacket : PacketBase<CachedPacket>, IPacketStaticOpcode
+            {
+                public static ushort StaticOpCode => 6045;
+
+                [SerializeOrder(0)] public Holed Value { get; set; }
+            }
+            """;
+
+        IncrementalStepRunReason[] reasons = GeneratorDriverHarness.RunOutputReasonsAfterAddingFile(
+            new PacketSchemaGenerator(), source, "namespace GenHarness.Other; public sealed class Unrelated { }");
+
+        Assert.NotEmpty(reasons);
+        Assert.All(reasons, static r => Assert.Equal(IncrementalStepRunReason.Cached, r));
     }
 }

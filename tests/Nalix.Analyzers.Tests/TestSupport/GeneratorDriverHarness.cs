@@ -49,20 +49,8 @@ internal static class GeneratorDriverHarness
     /// </summary>
     public static Result Run(IIncrementalGenerator[] generators, string source, string assemblyName = "GeneratorHarnessAssembly")
     {
-        SyntaxTree tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview));
-
-        string[] trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries) ?? [];
-
-        MetadataReference[] references = [.. trustedAssemblies
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(static path => MetadataReference.CreateFromFile(path))];
-
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            assemblyName,
-            [tree],
-            references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+        CSharpCompilation compilation = Compile(source, assemblyName);
+        SyntaxTree tree = compilation.SyntaxTrees[0];
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             [.. generators.Select(static g => g.AsSourceGenerator())],
@@ -75,6 +63,48 @@ internal static class GeneratorDriverHarness
                 .Select(static s => (s.HintName, s.SourceText.ToString()))];
 
         return new Result(diagnostics, (CSharpCompilation)outputCompilation, generatedSources);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="generator"/>, adds <paramref name="unrelatedSource"/> as a second file, runs it again and
+    /// returns why each output of the second run was or was not produced.
+    /// </summary>
+    public static IncrementalStepRunReason[] RunOutputReasonsAfterAddingFile(
+        IIncrementalGenerator generator, string source, string unrelatedSource)
+    {
+        CSharpCompilation compilation = Compile(source, "GeneratorHarnessAssembly");
+        CSharpParseOptions options = (CSharpParseOptions)compilation.SyntaxTrees[0].Options;
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [generator.AsSourceGenerator()],
+            parseOptions: options,
+            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true));
+        driver = driver.RunGenerators(compilation);
+        driver = driver.RunGenerators(compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(unrelatedSource, options)));
+
+        return [.. driver.GetRunResult().Results
+            .SelectMany(static r => r.TrackedOutputSteps)
+            .SelectMany(static s => s.Value)
+            .SelectMany(static s => s.Outputs)
+            .Select(static o => o.Reason)];
+    }
+
+    private static CSharpCompilation Compile(string source, string assemblyName)
+    {
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview));
+
+        string[] trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries) ?? [];
+
+        MetadataReference[] references = [.. trustedAssemblies
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(static path => MetadataReference.CreateFromFile(path))];
+
+        return CSharpCompilation.Create(
+            assemblyName,
+            [tree],
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
     }
 
     /// <summary>

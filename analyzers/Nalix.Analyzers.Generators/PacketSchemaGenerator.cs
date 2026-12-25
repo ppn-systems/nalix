@@ -27,7 +27,8 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         public string HintName { get; }
         public string SourceCode { get; }
         public string FullTypeName { get; }
-        public int StaticSize { get; }
+        /// <summary>Gets the expression the module initializer assigns to <c>StaticSize</c>.</summary>
+        public string StaticSize { get; }
         public string? GeneratedNamespace { get; }
         public Diagnostic? Diagnostic { get; }
 
@@ -38,7 +39,7 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         /// </summary>
         public bool CannotBeNamed { get; }
 
-        public PacketSchemaModel(string hintName, string sourceCode, string fullTypeName, int staticSize, string? generatedNamespace, Diagnostic? diagnostic, bool cannotBeNamed = false)
+        public PacketSchemaModel(string hintName, string sourceCode, string fullTypeName, string staticSize, string? generatedNamespace, Diagnostic? diagnostic, bool cannotBeNamed = false)
         {
             this.HintName = hintName;
             this.SourceCode = sourceCode;
@@ -83,7 +84,7 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
                 hash = (hash * 23) + (this.HintName?.GetHashCode() ?? 0);
                 hash = (hash * 23) + (this.SourceCode?.GetHashCode() ?? 0);
                 hash = (hash * 23) + (this.FullTypeName?.GetHashCode() ?? 0);
-                hash = (hash * 23) + this.StaticSize.GetHashCode();
+                hash = (hash * 23) + (this.StaticSize?.GetHashCode() ?? 0);
                 hash = (hash * 23) + (this.GeneratedNamespace?.GetHashCode() ?? 0);
                 hash = (hash * 23) + (this.Diagnostic?.GetHashCode() ?? 0);
                 hash = (hash * 23) + this.CannotBeNamed.GetHashCode();
@@ -149,13 +150,13 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         if (!IS_PARTIAL(symbol))
         {
             return new PacketSchemaModel(
-                hintName, "", fullTypeName, 0, generatedNamespace,
+                hintName, "", fullTypeName, "", generatedNamespace,
                 Diagnostic.Create(GeneratorDiagnosticDescriptors.PacketClassMustBePartial, symbol.Locations.FirstOrDefault() ?? Location.None, symbol.Name));
         }
 
-        string sourceCode = GENERATE_PACKET_PARTIAL(symbol, out int staticSize);
-        bool cannotBeNamed = symbol.IsGenericType
-            || !context.SemanticModel.Compilation.IsSymbolAccessibleWithin(symbol, context.SemanticModel.Compilation.Assembly);
+        Compilation compilation = context.SemanticModel.Compilation;
+        string sourceCode = GENERATE_PACKET_PARTIAL(symbol, compilation, out string staticSize);
+        bool cannotBeNamed = symbol.IsGenericType || !compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly);
         return new PacketSchemaModel(hintName, sourceCode, fullTypeName, staticSize, generatedNamespace, null, cannotBeNamed);
     }
 
@@ -217,19 +218,16 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
         context.AddSource("PacketSchemaGenerated.g.cs", SourceText.From(initBuilder.ToString(), Encoding.UTF8));
     }
 
-    // Mirrors SerializeFormatterGenerator.CanUseDirectUnmanagedSerialization: such members go through WriteUnmanaged.
-    private static bool IS_WRITTEN_RAW(ITypeSymbol type)
-        => type.TypeKind == TypeKind.Struct
-        && type.IsUnmanagedType
-        && type is INamedTypeSymbol { OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T }
-        && !type.GetAttributes().Any(a => a.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName);
-
-    private static string GENERATE_PACKET_PARTIAL(INamedTypeSymbol type, out int staticSize)
+    private static string GENERATE_PACKET_PARTIAL(INamedTypeSymbol type, Compilation compilation, out string staticSize)
     {
         string ns = type.ContainingNamespace.IsGlobalNamespace
                             ? ""
                             : $"namespace {type.ContainingNamespace.ToDisplayString()};";
-        staticSize = 0;
+        WireSize minSize = default;
+
+        // What the packet's own partial can name, and what the module initializer can.
+        bool InPacket(ITypeSymbol t) => compilation.IsSymbolAccessibleWithin(t, type);
+        bool InAssembly(ITypeSymbol t) => compilation.IsSymbolAccessibleWithin(t, compilation.Assembly);
 
         List<ISymbol> members = SerializationMember.Resolve(type);
 
@@ -271,38 +269,20 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
 
         if (isFixedSize)
         {
-            // Members written raw whose size the generator cannot compute (an all-unmanaged tuple, a struct
-            // holding one) still have a fixed size: Unsafe.SizeOf<T>(), padding included.
-            List<string> runtimeSizes = new();
-            int constantSize = 0;
+            WireSize size = default;
             foreach (ISymbol member in members)
             {
                 ITypeSymbol memberType = GET_MEMBER_TYPE(member);
-                int fixedMemberSize = GET_FIXED_SIZE(memberType);
+                WireSize? known = GET_SIZE(memberType, InPacket, isMember: true);
 
-                if (fixedMemberSize == 0 && IS_WRITTEN_RAW(memberType))
-                {
-                    runtimeSizes.Add($"global::System.Runtime.CompilerServices.Unsafe.SizeOf<{memberType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()");
-
-                    // StaticSize is a lower bound on the wire size; the items of a tuple are never padded away.
-                    staticSize += memberType.IsTupleType ? GET_MIN_SIZE(memberType) : 1;
-                    continue;
-                }
-
-                int size = fixedMemberSize > 0
-                    ? fixedMemberSize
-                    : 4; // minimum length-prefix for dynamic fields
-                constantSize += size;
-                staticSize += size;
+                // 4 is the minimum length-prefix of a dynamic field.
+                size += known ?? new WireSize(4);
+                minSize += known is null ? new WireSize(4) : GET_MIN_SIZE(memberType, InAssembly);
             }
-
-            string sizeExpression = runtimeSizes.Count == 0
-                ? constantSize.ToString()
-                : $"{constantSize} + {string.Join(" + ", runtimeSizes)}";
 
             _ = sb.AppendLine("    /// <inheritdoc/>");
             _ = sb.AppendLine($"    [global::{KnownNames.SerializationAbstractionsNamespace}.{KnownNames.SerializeIgnoreShortName}]");
-            _ = sb.AppendLine($"    public static int Size => {sizeExpression};");
+            _ = sb.AppendLine($"    public static int Size => {size};");
             _ = sb.AppendLine();
             _ = sb.AppendLine("    /// <inheritdoc/>");
             _ = sb.AppendLine($"    [global::{KnownNames.SerializationAbstractionsNamespace}.{KnownNames.SerializeIgnoreShortName}]");
@@ -327,18 +307,17 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
             {
                 ITypeSymbol memberType = GET_MEMBER_TYPE(member);
                 string memberName = SerializationMember.AccessName(member);
-                int fixedSize = GET_FIXED_SIZE(memberType);
 
-                if (fixedSize > 0)
+                if (GET_SIZE(memberType, InPacket, isMember: true) is { } known)
                 {
-                    _ = sb.AppendLine($"            size += {fixedSize}; // {memberType.Name} {memberName}");
-                    staticSize += fixedSize;
+                    _ = sb.AppendLine($"            size += {known}; // {memberType.Name} {memberName}");
                 }
                 else
                 {
-                    hasLoop |= EMIT_SIZE(sb, memberType, $"this.{memberName}", "            ");
-                    staticSize += GET_MIN_SIZE(memberType);
+                    hasLoop |= EMIT_SIZE(sb, memberType, $"this.{memberName}", "            ", InPacket);
                 }
+
+                minSize += GET_MIN_SIZE(memberType, InAssembly);
             }
 
             // A getter with a loop is left to the JIT: inlined into a caller, the loop compiles worse.
@@ -384,6 +363,7 @@ public sealed partial class PacketSchemaGenerator : IIncrementalGenerator
             _ = sb.AppendLine("}");
         }
 
+        staticSize = minSize.ToString();
         return sb.ToString();
     }
 }

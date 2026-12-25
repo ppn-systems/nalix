@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -11,12 +12,12 @@ namespace Nalix.Analyzers.Generators;
 
 public sealed partial class PacketSchemaGenerator
 {
-    // layout is true while sizing the fields of a struct written raw: there a field takes its in-memory size.
-    private static int GET_FIXED_SIZE(ITypeSymbol type, bool layout = false)
+    // The size of a type that takes the same number of bytes wherever it stands and on every platform, or 0.
+    private static int GET_CONSTANT_SIZE(ITypeSymbol type)
     {
         if (type.TypeKind == TypeKind.Enum)
         {
-            return GET_FIXED_SIZE(((INamedTypeSymbol)type).EnumUnderlyingType!);
+            return GET_CONSTANT_SIZE(((INamedTypeSymbol)type).EnumUnderlyingType!);
         }
 
 #pragma warning disable IDE0010 // Add missing cases
@@ -43,116 +44,63 @@ public sealed partial class PacketSchemaGenerator
         }
 #pragma warning restore IDE0010 // Add missing cases
 
-        // ---- All generic / named types ----
-        if (type is not INamedTypeSymbol named)
+        if (type.ContainingType is not null || type.ContainingNamespace?.ToDisplayString() != "System")
         {
             return 0;
         }
 
-        // Nullable<T>  →  NOT fixed (1-byte tag + optional payload)
-        if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+        return type.Name switch
         {
-            return 0;
-        }
-
-        // ValueTuple arities 2-5  →  never a compile-time constant. An all-unmanaged tuple member is
-        // written raw, so its size is the runtime's auto-layout size (padding included), which
-        // EMIT_SIZE emits as Unsafe.SizeOf; any other tuple, and any tuple inside T?,
-        // a collection or another tuple, is sized item by item.
-        if (IS_VALUE_TUPLE(named))
-        {
-            return 0;
-        }
-
-        // [FixedSize(N)] attribute
-        int attrSize = GET_FIXED_SIZE_FROM_ATTRIBUTE(named);
-        if (attrSize > 0)
-        {
-            return attrSize;
-        }
-
-        // A [GenerateFormatter] struct is written member by member, so on the wire it has no padding and
-        // no [SerializeIgnore] members: its size is the sum of its serialized members, not its layout.
-        if (!layout && named.TypeKind == TypeKind.Struct && HAS_GENERATE_FORMATTER(named))
-        {
-            return GET_SERIALIZED_MEMBERS_FIXED_SIZE(named);
-        }
-
-        // Hard-coded legacy names  (kept for backwards-compat)
-        if (named.Name == "Bytes32")
-        {
-            return 32;
-        }
-
-        if (named.Name == "Bytes64")
-        {
-            return 64;
-        }
-
-        // Well-known BCL structs that happen to be unmanaged
-        switch (named.Name)
-        {
-            case KnownNames.GuidName: return 16;
-            case KnownNames.TimeSpanName: return 8;
-            case KnownNames.TimeOnlyName: return 8;
-            case KnownNames.DateOnlyName: return 4;
-            case KnownNames.DateTimeOffsetName: return 16;
-            default:
-                break;
-        }
-
-        // BCL numeric structs whose real fields are hidden in reference assemblies,
-        // so the field walk below would size them from a placeholder field.
-        if (named.ContainingNamespace?.ToDisplayString() == "System")
-        {
-            switch (named.Name)
-            {
-                case "Half": return 2;
-                case "Int128":
-                case "UInt128": return 16;
-                default:
-                    break;
-            }
-        }
-
-        // nint/nuint are pointer-sized, and framework reference assemblies replace private struct
-        // fields with placeholders (_dummy, _dummyPrimitive), so a field walk would mis-size them
-        // (Range, Complex, KeyValuePair<,>, ...). EMIT_SIZE sizes these at runtime.
-        if (named.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr || HAS_PLACEHOLDER_FIELDS(named))
-        {
-            return 0;
-        }
-
-        // Generic unmanaged struct: walk fields and sum up
-        // (covers user-defined structs that carry only blittable fields)
-        if (named.TypeKind == TypeKind.Struct && IS_UNMANAGED_STRUCT(named))
-        {
-            return COMPUTE_STRUCT_FIELD_SUM(named);
-        }
-
-        // Everything else (string, arrays, collections, …) is dynamic
-        return 0;
+            KnownNames.HalfName => 2,
+            KnownNames.DateOnlyName => 4,
+            KnownNames.TimeSpanName or KnownNames.TimeOnlyName => 8,
+            KnownNames.GuidName or KnownNames.DateTimeOffsetName or KnownNames.Int128Name or KnownNames.UInt128Name => 16,
+            _ => 0,
+        };
     }
 
-    private static bool HAS_PLACEHOLDER_FIELDS(INamedTypeSymbol type)
+    // The wire size of a value of this type when it does not depend on the value, or null. isMember is true where the
+    // generated formatter writes the value itself; canName says which types the generated code can name.
+    private static WireSize? GET_SIZE(ITypeSymbol type, Func<ITypeSymbol, bool> canName, bool isMember)
     {
-        foreach (ISymbol member in type.GetMembers())
+        int constant = GET_CONSTANT_SIZE(type);
+        if (constant > 0)
         {
-            if (member is IFieldSymbol { IsStatic: false, Name: "_dummy" or "_dummyPrimitive" })
-            {
-                return true;
-            }
+            return new WireSize(constant);
         }
-        return false;
+
+        // Every packet writes its header, so that size stays a number in the generated text.
+        if (type.Name == KnownNames.PacketHeaderName
+            && type.ContainingNamespace?.ToDisplayString() == KnownNames.PrimitivesNamespace
+            && type.GetMembers("Size").OfType<IFieldSymbol>().FirstOrDefault()?.ConstantValue is int headerSize)
+        {
+            return new WireSize(headerSize);
+        }
+
+        // A [GenerateFormatter] struct is written member by member: no padding and no [SerializeIgnore] members.
+        if (type.TypeKind == TypeKind.Struct && WireRules.HasGenerateFormatter(type))
+        {
+            WireSize total = default;
+            foreach (ISymbol member in SerializationMember.Resolve(type))
+            {
+                if (GET_SIZE(GET_MEMBER_TYPE(member), canName, isMember: true) is not { } size)
+                {
+                    return null;
+                }
+
+                total += size;
+            }
+
+            return total;
+        }
+
+        // A tuple is written raw only as a member; anywhere else ValueTupleFormatter writes it item by item.
+        return WireRules.IsWrittenRaw(type) && (isMember || !type.IsTupleType) ? GET_MEMORY_IMAGE_SIZE(type, canName) : null;
     }
 
-    // Mirrors SerializeFormatterGenerator.CanUseDirectUnmanagedSerialization for types without a
-    // compile-time size: the formatter writes these with WriteUnmanaged, i.e. Unsafe.SizeOf<T>() bytes.
-    private static bool IS_RAW_UNMANAGED_STRUCT(ITypeSymbol type)
-        => type.TypeKind == TypeKind.Struct
-        && type.IsUnmanagedType
-        && type is INamedTypeSymbol { OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T }
-        && !type.GetAttributes().Any(a => a.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName);
+    // A struct that cannot be named counts 1: it takes at least that.
+    private static WireSize GET_MEMORY_IMAGE_SIZE(ITypeSymbol type, Func<ITypeSymbol, bool> canName)
+        => canName(type) ? WireSize.SizeOf(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)) : new WireSize(1);
 
     private static bool IS_BUFFER_LEASE(ITypeSymbol type) =>
         type.Name == "BufferLease" && type.ContainingNamespace?.ToDisplayString() == KnownNames.CodecMemoryNamespace;
@@ -165,16 +113,15 @@ public sealed partial class PacketSchemaGenerator
     // which writes item by item with no padding.
     // Returns true when a loop was written, for the value itself or for something inside it.
     private static bool EMIT_SIZE(
-        StringBuilder sb, ITypeSymbol type, string accessor, string indent,
+        StringBuilder sb, ITypeSymbol type, string accessor, string indent, Func<ITypeSymbol, bool> canName,
         int depth = 0, bool isMember = true, HashSet<ITypeSymbol>? expanding = null)
     {
         void Add(string size) => sb.Append(indent).Append("size += ").Append(size).AppendLine(";");
 
-        // ---- Fixed-size shortcut ----
-        int fixedSize = GET_FIXED_SIZE(type);
-        if (fixedSize > 0)
+        // ---- Size known without the value ----
+        if (GET_SIZE(type, canName, isMember) is { } size)
         {
-            Add(fixedSize.ToString());
+            Add(size.ToString());
             return false;
         }
 
@@ -196,16 +143,15 @@ public sealed partial class PacketSchemaGenerator
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableNamed)
         {
             ITypeSymbol inner = nullableNamed.TypeArguments[0];
-            int innerFixed = GET_FIXED_SIZE(inner);
-            if (innerFixed > 0)
+            if (GET_SIZE(inner, canName, isMember: false) is { } innerSize)
             {
-                Add($"({accessor}.HasValue ? 1 + {innerFixed} : 1)");
+                Add($"({accessor}.HasValue ? 1 + {innerSize} : 1)");
                 return false;
             }
 
             Add("1");
             _ = sb.Append(indent).AppendLine($"if ({accessor}.HasValue)").Append(indent).AppendLine("{");
-            bool innerLoops = EMIT_SIZE(sb, inner, $"{accessor}.Value", indent + "    ", depth, isMember: false, expanding);
+            bool innerLoops = EMIT_SIZE(sb, inner, $"{accessor}.Value", indent + "    ", canName, depth, isMember: false, expanding);
             _ = sb.Append(indent).AppendLine("}");
             return innerLoops;
         }
@@ -213,15 +159,14 @@ public sealed partial class PacketSchemaGenerator
         // ---- Arrays ----
         if (type is IArrayTypeSymbol arrayType)
         {
-            int elemFixed = GET_FIXED_SIZE(arrayType.ElementType);
-            if (elemFixed > 0)
+            if (GET_SIZE(arrayType.ElementType, canName, isMember: false) is { } elemSize)
             {
-                Add($"({accessor} is null ? 4 : 4 + ({accessor}.Length * {elemFixed}))");
+                Add($"({accessor} is null ? 4 : 4 + ({accessor}.Length * {elemSize.AsFactor()}))");
                 return false;
             }
 
             // A multidimensional array has no single index.
-            EMIT_SIZE_LOOP(sb, [arrayType.ElementType], accessor, indent, depth, arrayType.Rank == 1 ? "Length" : null, expanding);
+            EMIT_SIZE_LOOP(sb, [arrayType.ElementType], accessor, indent, canName, depth, arrayType.Rank == 1 ? "Length" : null, expanding);
             return true;
         }
 
@@ -230,17 +175,10 @@ public sealed partial class PacketSchemaGenerator
             // ---- ValueTuple ----
             if (IS_VALUE_TUPLE(named))
             {
-                // The formatter writes an all-unmanaged tuple member with WriteUnmanaged.
-                if (named.IsUnmanagedType && isMember)
-                {
-                    Add($"global::System.Runtime.CompilerServices.Unsafe.SizeOf<{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()");
-                    return false;
-                }
-
                 bool itemLoops = false;
                 for (int i = 0; i < named.TypeArguments.Length; i++)
                 {
-                    itemLoops |= EMIT_SIZE(sb, named.TypeArguments[i], $"{accessor}.Item{i + 1}", indent, depth, isMember: false, expanding);
+                    itemLoops |= EMIT_SIZE(sb, named.TypeArguments[i], $"{accessor}.Item{i + 1}", indent, canName, depth, isMember: false, expanding);
                 }
                 return itemLoops;
             }
@@ -253,54 +191,55 @@ public sealed partial class PacketSchemaGenerator
                 // List<T> / HashSet<T> / Queue<T> / Stack<T> / IReadOnlyList<T>
                 if (def is "System.Collections.Generic.List<T>" or "System.Collections.Generic.HashSet<T>" or "System.Collections.Generic.Queue<T>" or "System.Collections.Generic.Stack<T>" or "System.Collections.Generic.IReadOnlyList<T>")
                 {
-                    int elemFixed = GET_FIXED_SIZE(args[0]);
-                    if (elemFixed > 0)
+                    if (GET_SIZE(args[0], canName, isMember: false) is { } elemSize)
                     {
-                        Add($"({accessor} is null ? 4 : 4 + ({accessor}.Count * {elemFixed}))");
+                        Add($"({accessor} is null ? 4 : 4 + ({accessor}.Count * {elemSize.AsFactor()}))");
                         return false;
                     }
 
                     bool indexed = def is "System.Collections.Generic.List<T>" or "System.Collections.Generic.IReadOnlyList<T>";
-                    EMIT_SIZE_LOOP(sb, args, accessor, indent, depth, indexed ? "Count" : null, expanding);
+                    EMIT_SIZE_LOOP(sb, args, accessor, indent, canName, depth, indexed ? "Count" : null, expanding);
                     return true;
                 }
 
                 // ImmutableArray<T>
                 if (def == "System.Collections.Immutable.ImmutableArray<T>")
                 {
-                    int elemFixed = GET_FIXED_SIZE(args[0]);
-                    if (elemFixed > 0)
+                    if (GET_SIZE(args[0], canName, isMember: false) is { } elemSize)
                     {
-                        Add($"({accessor}.IsDefault ? 4 : 4 + ({accessor}.Length * {elemFixed}))");
+                        Add($"({accessor}.IsDefault ? 4 : 4 + ({accessor}.Length * {elemSize.AsFactor()}))");
                         return false;
                     }
 
-                    EMIT_SIZE_LOOP(sb, args, accessor, indent, depth, "Length", expanding, present: "!{0}.IsDefault");
+                    EMIT_SIZE_LOOP(sb, args, accessor, indent, canName, depth, "Length", expanding, present: "!{0}.IsDefault");
                     return true;
                 }
 
                 // Dictionary<TKey, TValue>
                 if (def == "System.Collections.Generic.Dictionary<TKey, TValue>")
                 {
-                    int keyFixed = GET_FIXED_SIZE(args[0]);
-                    int valFixed = GET_FIXED_SIZE(args[1]);
-                    if (keyFixed > 0 && valFixed > 0)
+                    if (GET_SIZE(args[0], canName, isMember: false) is { } keySize
+                        && GET_SIZE(args[1], canName, isMember: false) is { } valueSize)
                     {
-                        Add($"({accessor} is null ? 4 : 4 + ({accessor}.Count * ({keyFixed} + {valFixed})))");
+                        Add($"({accessor} is null ? 4 : 4 + ({accessor}.Count * ({keySize} + {valueSize})))");
                         return false;
                     }
 
-                    EMIT_SIZE_LOOP(sb, args, accessor, indent, depth, countProperty: null, expanding);
+                    EMIT_SIZE_LOOP(sb, args, accessor, indent, canName, depth, countProperty: null, expanding);
                     return true;
                 }
 
                 // Memory<T> / ReadOnlyMemory<T>  (T must be unmanaged)
                 if (def is "System.Memory<T>" or "System.ReadOnlyMemory<T>")
                 {
-                    int elemFixed = GET_FIXED_SIZE(args[0]);
+                    // MemoryFormatter writes Unsafe.SizeOf<T>() bytes for every element, whatever T is.
+                    int constant = GET_CONSTANT_SIZE(args[0]);
+                    WireSize? element = constant > 0 ? new WireSize(constant)
+                        : args[0].IsUnmanagedType ? GET_MEMORY_IMAGE_SIZE(args[0], canName)
+                        : null;
 
                     // Unsupported element type — emit 4 (length-prefix only)
-                    Add(elemFixed > 0 ? $"(4 + ({accessor}.Length * {elemFixed}))" : "4");
+                    Add(element is { } elemSize ? $"(4 + ({accessor}.Length * {elemSize.AsFactor()}))" : "4");
                     return false;
                 }
             }
@@ -309,13 +248,6 @@ public sealed partial class PacketSchemaGenerator
             if (IMPLEMENTSI_PACKET(named))
             {
                 Add($"({accessor} is null ? 0 : {accessor}.Length)");
-                return false;
-            }
-
-            // ---- Unmanaged struct written raw (padding included) ----
-            if (isMember && IS_RAW_UNMANAGED_STRUCT(named))
-            {
-                Add($"global::System.Runtime.CompilerServices.Unsafe.SizeOf<{named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()");
                 return false;
             }
         }
@@ -343,7 +275,7 @@ public sealed partial class PacketSchemaGenerator
             bool elementLoops = false;
             for (int i = 0; i < tuple.TupleElements.Length; i++)
             {
-                elementLoops |= EMIT_SIZE(sb, tuple.TupleElements[i].Type, $"{accessor}.Item{i + 1}", indent, depth, expanding: expanding);
+                elementLoops |= EMIT_SIZE(sb, tuple.TupleElements[i].Type, $"{accessor}.Item{i + 1}", indent, canName, depth, expanding: expanding);
             }
             return elementLoops;
         }
@@ -368,7 +300,7 @@ public sealed partial class PacketSchemaGenerator
         bool memberLoops = false;
         foreach (ISymbol member in members)
         {
-            memberLoops |= EMIT_SIZE(sb, GET_MEMBER_TYPE(member), $"{accessor}.{SerializationMember.AccessName(member)}", memberIndent, depth, expanding: expanding);
+            memberLoops |= EMIT_SIZE(sb, GET_MEMBER_TYPE(member), $"{accessor}.{SerializationMember.AccessName(member)}", memberIndent, canName, depth, expanding: expanding);
         }
 
         if (type.IsReferenceType)
@@ -384,7 +316,8 @@ public sealed partial class PacketSchemaGenerator
     // that an interface enumerator is never boxed, or else by foreach, whose enumerator is then a struct.
     // elemTypes holds the element type, or the key and value types of a dictionary.
     private static void EMIT_SIZE_LOOP(
-        StringBuilder sb, ITypeSymbol[] elemTypes, string accessor, string indent, int depth, string? countProperty,
+        StringBuilder sb, ITypeSymbol[] elemTypes, string accessor, string indent, Func<ITypeSymbol, bool> canName, int depth,
+        string? countProperty,
         HashSet<ITypeSymbol>? expanding, string present = "{0} is not null")
     {
         string source = $"_c{depth}";
@@ -410,7 +343,7 @@ public sealed partial class PacketSchemaGenerator
         for (int i = 0; i < elemTypes.Length; i++)
         {
             string element = elemTypes.Length == 1 ? item : $"{item}.{(i == 0 ? "Key" : "Value")}";
-            _ = EMIT_SIZE(sb, elemTypes[i], element, body + "    ", depth + 1, isMember: false, expanding);
+            _ = EMIT_SIZE(sb, elemTypes[i], element, body + "    ", canName, depth + 1, isMember: false, expanding);
         }
 
         _ = sb.Append(body).AppendLine("}");
@@ -418,37 +351,33 @@ public sealed partial class PacketSchemaGenerator
         _ = sb.Append(indent).AppendLine("}");
     }
 
+    // The part of StaticSize a member adds, never more than what is written for it.
     // visiting holds the [GenerateFormatter] types being summed, so a type that contains itself adds nothing more.
-    private static int GET_MIN_SIZE(ITypeSymbol type, HashSet<ITypeSymbol>? visiting = null)
+    private static WireSize GET_MIN_SIZE(
+        ITypeSymbol type, Func<ITypeSymbol, bool> canName, bool isMember = true, HashSet<ITypeSymbol>? visiting = null)
     {
-        int fixedSize = GET_FIXED_SIZE(type);
-        if (fixedSize > 0)
+        // A tuple that cannot be named is counted item by item, which is closer than 1.
+        if ((!type.IsTupleType || canName(type)) && GET_SIZE(type, canName, isMember) is { } known)
         {
-            return fixedSize;
+            return known;
         }
 
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T })
         {
-            return 1;
+            return new WireSize(1);
         }
 
         if (type is INamedTypeSymbol named && IMPLEMENTSI_PACKET(named))
         {
-            return 0;
-        }
-
-        // Any struct is at least one byte; StaticSize must never exceed the real wire size.
-        if (IS_RAW_UNMANAGED_STRUCT(type) && !type.IsTupleType)
-        {
-            return 1;
+            return default;
         }
 
         if (type.IsTupleType && type is INamedTypeSymbol tuple)
         {
-            int size = 0;
+            WireSize size = default;
             for (int i = 0; i < tuple.TupleElements.Length; i++)
             {
-                size += GET_MIN_SIZE(tuple.TupleElements[i].Type, visiting);
+                size += GET_MIN_SIZE(tuple.TupleElements[i].Type, canName, isMember: false, visiting);
             }
 
             return size;
@@ -456,57 +385,28 @@ public sealed partial class PacketSchemaGenerator
 
         // A nested [GenerateFormatter] class or struct is written member by member with no length prefix of its
         // own, so it can take fewer than four bytes (a single byte member is one byte on the wire).
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } formatted && HAS_GENERATE_FORMATTER(formatted))
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } formatted && WireRules.HasGenerateFormatter(formatted))
         {
             visiting ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
             if (!visiting.Add(formatted))
             {
-                return 0;
+                return default;
             }
 
-            int size = 0;
+            WireSize size = default;
             foreach (ISymbol member in SerializationMember.Resolve(formatted))
             {
-                size += GET_MIN_SIZE(GET_MEMBER_TYPE(member), visiting);
+                size += GET_MIN_SIZE(GET_MEMBER_TYPE(member), canName, isMember: true, visiting);
             }
 
             _ = visiting.Remove(formatted);
             return size;
         }
 
-        return 4;
+        return new WireSize(4);
     }
 
     // Roslyn displays tuple types as "(T1, T2)", so match on IsTupleType rather than the display string.
     private static bool IS_VALUE_TUPLE(INamedTypeSymbol type)
         => type.IsTupleType && type.TypeArguments.Length is >= 2 and <= 5;
-
-    private static bool HAS_GENERATE_FORMATTER(INamedTypeSymbol type)
-    {
-        foreach (AttributeData attr in type.GetAttributes())
-        {
-            if (attr.AttributeClass?.Name == KnownNames.GenerateFormatterAttributeName)
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // 0 when any serialized member has no fixed size; EMIT_SIZE then sizes it member by member.
-    private static int GET_SERIALIZED_MEMBERS_FIXED_SIZE(INamedTypeSymbol type)
-    {
-        int total = 0;
-        foreach (ISymbol member in SerializationMember.Resolve(type))
-        {
-            int size = GET_FIXED_SIZE(GET_MEMBER_TYPE(member));
-            if (size == 0)
-            {
-                return 0;
-            }
-
-            total += size;
-        }
-        return total;
-    }
 }
