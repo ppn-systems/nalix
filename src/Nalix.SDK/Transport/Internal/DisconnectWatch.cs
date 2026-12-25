@@ -47,13 +47,17 @@ internal sealed class DisconnectWatch : IPendingRequestObserver, IDisposable
     public bool AcceptsDirective => false;
 
     /// <inheritdoc/>
-    public void OnMessageReceived([Borrowed] IBufferLease buffer)
+    /// <remarks>A watch is used once.</remarks>
+    public int CurrentUse => 0;
+
+    /// <inheritdoc/>
+    public void OnMessageReceived([Borrowed] IBufferLease buffer, int use)
     {
         // The watch waits for a disconnect only; the reply is handled by the request that owns it.
     }
 
     /// <inheritdoc/>
-    public void OnDisconnected(Exception error) => _onDisconnected(error);
+    public void OnDisconnected(Exception error, int use) => _onDisconnected(error);
 
     /// <summary>Stops watching. Safe to call more than once.</summary>
     public void Dispose()
@@ -73,5 +77,5 @@ internal sealed class DisconnectWatch : IPendingRequestObserver, IDisposable
         }
     }
 
-    private void OnDisconnectedEvent(object? sender, Exception error) => this.OnDisconnected(error);
+    private void OnDisconnectedEvent(object? sender, Exception error) => _onDisconnected(error);
 }

@@ -181,10 +181,10 @@ public sealed class ReflectorManager
             }
         }
 
-        // A peer that closed before the session subscribed to it never raises ConnectionClosed again, so the
+        // A peer that began to close before the session subscribed to it may never tell the session, so the
         // session and its token would stay alive for good. The handler is subscribed and the session stored first,
         // and the flag read after, so a close signaled later still removes it.
-        if (requester.IsDisposed || target?.IsDisposed == true)
+        if (requester.IsClosing || target?.IsClosing == true)
         {
             this.RemoveSession(token);
         }

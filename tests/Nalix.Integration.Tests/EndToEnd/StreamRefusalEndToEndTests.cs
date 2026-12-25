@@ -116,6 +116,27 @@ public sealed class StreamRefusalEndToEndTests : IDisposable
         Assert.Equal(LimitedStreamRequest.OpCode, refusal.OpCode);
     }
 
+    [Fact]
+    public async Task RequestWithStreamAsync_WhenTheServerRefusesBeforeOrDuringTheAnswer_ThrowsRequestRejectedException()
+    {
+        ushort port = (ushort)TestPorts.Next();
+        await using NetworkApplication app = await StartServerAsync(port);
+        using TcpSession client = await ConnectAsync(port);
+
+        RequestRejectedException forbidden = await RefusedAsync(client, new ForbiddenStreamRequest());
+        RequestRejectedException faulted = await RefusedAsync(client, new FaultingStreamRequest { Items = 3 });
+        RequestRejectedException slow = await RefusedAsync(client, new SlowStreamRequest());
+
+        Assert.Equal((ProtocolReason.UNAUTHORIZED, ForbiddenStreamRequest.OpCode), (forbidden.Reason, forbidden.OpCode));
+        Assert.Equal(FaultingStreamRequest.OpCode, faulted.OpCode);
+        Assert.Equal(ProtocolReason.TIMEOUT, slow.Reason);
+    }
+
+    // The first item is the header as well: both parts are of one type.
+    private static async Task<RequestRejectedException> RefusedAsync(TcpSession client, IPacket request)
+        => await Assert.ThrowsAsync<RequestRejectedException>(
+            () => client.RequestWithStreamAsync<RefusalStreamItem, RefusalStreamItem>(request, static _ => true, timeoutMs: 60_000).WaitAsync(s_deadline));
+
     private static async Task<NetworkApplication> StartServerAsync(ushort port)
     {
         NetworkApplicationBuilder builder = NetworkApplication.CreateBuilder();

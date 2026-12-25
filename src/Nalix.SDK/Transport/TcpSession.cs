@@ -33,7 +33,6 @@ public class TcpSession : TransportSession
     private readonly Lock _connectCoalesceLock = new();
 #pragma warning disable CA2213 // Disposed through Interlocked.Exchange locals inside DisconnectInternalAsync/Dispose(bool).
     private Socket? _socket;
-    private Socket? _faultedSocket;
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
 #pragma warning restore CA2213
@@ -366,7 +365,12 @@ public class TcpSession : TransportSession
     private Task DrainOutputAsync()
         => Volatile.Read(ref _socket) is { } socket ? _sender.DrainAsync(socket) : Task.CompletedTask;
 
-    private async Task DisconnectInternalAsync(Socket? expectedSocket = null, bool waitForLoop = false, bool raiseDisconnected = true, Exception? cause = null)
+    /// <remarks>
+    /// Every step runs, whatever a handler does: the session has let go of the socket, so nobody could close it later.
+    /// Errors met on the way are reported once it is closed. The first exception a handler threw, starting with
+    /// <paramref name="thrown"/>, goes on at the end.
+    /// </remarks>
+    private async Task DisconnectInternalAsync(Socket? expectedSocket = null, bool waitForLoop = false, bool raiseDisconnected = true, Exception? cause = null, Exception? thrown = null)
     {
         Socket? socket;
         CancellationTokenSource? loopCts;
@@ -392,6 +396,7 @@ public class TcpSession : TransportSession
             socket = Interlocked.Exchange(ref _socket, null);
         }
 
+        Exception? cancelError = null;
         try
         {
 #pragma warning disable CA1849 // DisconnectInternalAsync is synchronous teardown; callers cannot await CancelAsync without changing API shape.
@@ -400,16 +405,14 @@ public class TcpSession : TransportSession
         }
         catch (ObjectDisposedException ex)
         {
-            if (Volatile.Read(ref _disposed) == 0)
-            {
-                this.DispatchEvent(this.OnError, ex);
-            }
+            cancelError = ex;
         }
         finally
         {
             loopCts?.Dispose();
         }
 
+        Exception? closeError = null;
         if (socket is not null)
         {
             try
@@ -419,24 +422,21 @@ public class TcpSession : TransportSession
                     socket.Shutdown(SocketShutdown.Both);
                 }
             }
-            catch (SocketException ex)
+            catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
             {
-                if (Volatile.Read(ref _disposed) == 0)
-                {
-                    this.DispatchEvent(this.OnError, ex);
-                }
-            }
-            catch (ObjectDisposedException ex)
-            {
-                if (Volatile.Read(ref _disposed) == 0)
-                {
-                    this.DispatchEvent(this.OnError, ex);
-                }
+                closeError = ex;
             }
 
             socket.Dispose();
             this.KeepAlive.Stop();
+        }
 
+        EventHandler<Exception>? onError = Volatile.Read(ref _disposed) == 0 ? this.OnError : null;
+        thrown = this.ReportError(onError, cancelError, thrown);
+        thrown = this.ReportError(onError, closeError, thrown);
+
+        if (socket is not null)
+        {
             // Keep the transport's reason (a reset, a keepalive failure) so OnDisconnected and in-flight requests can see why.
             NetworkException disconnectEx = cause is null
                 ? new("The TCP session was disconnected.")
@@ -449,7 +449,7 @@ public class TcpSession : TransportSession
 
             if (raiseDisconnected)
             {
-                this.RaiseDisconnected(this.OnDisconnected, disconnectEx);
+                thrown = this.RaiseDisconnected(this.OnDisconnected, disconnectEx, thrown);
             }
         }
 
@@ -461,12 +461,11 @@ public class TcpSession : TransportSession
             }
             catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
             {
-                if (Volatile.Read(ref _disposed) == 0)
-                {
-                    this.DispatchEvent(this.OnError, ex);
-                }
+                thrown = this.ReportError(Volatile.Read(ref _disposed) == 0 ? this.OnError : null, ex, thrown);
             }
         }
+
+        Rethrow(thrown);
     }
 
     /// <summary>
@@ -589,8 +588,8 @@ public class TcpSession : TransportSession
     /// <inheritdoc/>
     internal override async Task FaultFromKeepAliveAsync(Exception ex)
     {
-        this.DispatchEvent(this.OnError, ex);
-        await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true, cause: ex).ConfigureAwait(false);
+        Exception? thrown = this.ReportError(this.OnError, ex);
+        await this.DisconnectInternalAsync(waitForLoop: true, raiseDisconnected: true, cause: ex, thrown: thrown).ConfigureAwait(false);
     }
 
     #endregion APIs
@@ -612,35 +611,14 @@ public class TcpSession : TransportSession
 
     private void HandleError(Exception ex, Socket? originatingSocket = null)
     {
-        if (originatingSocket is not null && !ReferenceEquals(Volatile.Read(ref _socket), originatingSocket))
+        if (!this.TakeFault(originatingSocket, Volatile.Read(ref _socket), ex, "SDK.TcpSession:HandleError"))
         {
             return;
         }
 
-        // One report for a socket: the reader and a writer meet the same broken connection at the same time, and both
-        // get past the check above before either has taken the socket away.
-        if (originatingSocket is not null && ReferenceEquals(Interlocked.Exchange(ref _faultedSocket, originatingSocket), originatingSocket))
-        {
-            return;
-        }
-
-        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Session.TransportError))
-        {
-            DiagnosticsEvents.Write(DiagnosticsEvents.Session.TransportError, new DiagnosticLog("SDK.TcpSession:HandleError", "transport-error", ex));
-        }
-        try
-        {
-            this.DispatchEvent(this.OnError, ex);
-        }
-        finally
-        {
-            // In a finally: the socket is already marked as reported, so a handler that throws would otherwise leave
-            // nobody to disconnect it.
-            // Do not go through the public DisconnectAsync() path — that marks the disconnect as
-            // intentional (app-initiated), which would suppress auto-reconnect for what is actually
-            // an unexpected fault.
-            _ = this.DisconnectInternalAsync(expectedSocket: originatingSocket, raiseDisconnected: !this.IsDisconnectSuppressed, cause: ex);
-        }
+        Exception? thrown = this.ReportError(this.OnError, ex);
+        _ = this.DisconnectInternalAsync(expectedSocket: originatingSocket, raiseDisconnected: !this.IsDisconnectSuppressed, cause: ex);
+        Rethrow(thrown);
     }
 
     /// <summary>

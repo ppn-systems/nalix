@@ -3,6 +3,8 @@
 
 using System;
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking.Packets;
@@ -18,29 +20,30 @@ namespace Nalix.SDK.Transport.Internal;
 internal sealed class PendingRequestTable
 {
     private readonly Lock _lock = new();
-    private IPendingRequestObserver?[] _slots = new IPendingRequestObserver?[8];
+    private Registration[] _slots = new Registration[8];
     private int _count;
 
     /// <summary>Adds <paramref name="observer"/>; it stays until <see cref="Unregister"/> or a disconnect removes it.</summary>
     internal void Register(IPendingRequestObserver observer)
     {
+        Registration registration = new(observer, observer.CurrentUse);
         lock (_lock)
         {
-            IPendingRequestObserver?[] slots = _slots;
+            Registration[] slots = _slots;
             for (int i = 0; i < slots.Length; i++)
             {
-                if (slots[i] is null)
+                if (slots[i].Observer is null)
                 {
-                    slots[i] = observer;
+                    slots[i] = registration;
                     _ = Interlocked.Increment(ref _count);
                     return;
                 }
             }
 
             int oldLen = slots.Length;
-            IPendingRequestObserver?[] expanded = new IPendingRequestObserver?[oldLen * 2];
+            Registration[] expanded = new Registration[oldLen * 2];
             Array.Copy(slots, expanded, oldLen);
-            expanded[oldLen] = observer;
+            expanded[oldLen] = registration;
             _slots = expanded;
             _ = Interlocked.Increment(ref _count);
         }
@@ -56,12 +59,12 @@ internal sealed class PendingRequestTable
 
         lock (_lock)
         {
-            IPendingRequestObserver?[] slots = _slots;
+            Registration[] slots = _slots;
             for (int i = 0; i < slots.Length; i++)
             {
-                if (ReferenceEquals(slots[i], observer))
+                if (ReferenceEquals(slots[i].Observer, observer))
                 {
-                    slots[i] = null;
+                    slots[i] = default;
                     _ = Interlocked.Decrement(ref _count);
                     return;
                 }
@@ -81,87 +84,30 @@ internal sealed class PendingRequestTable
 
         ushort opCode = lease.Span.AsHeaderRef().OpCode;
 
-        IPendingRequestObserver? obs0 = null;
-        IPendingRequestObserver? obs1 = null;
-        IPendingRequestObserver? obs2 = null;
-        IPendingRequestObserver? obs3 = null;
-        IPendingRequestObserver[]? overflow = null;
-        int matchCount = 0;
-
+        Batch batch = default;
         lock (_lock)
         {
-            if (_count == 0)
-            {
-                return;
-            }
-
-            IPendingRequestObserver?[] slots = _slots;
+            Registration[] slots = _slots;
             for (int i = 0; i < slots.Length; i++)
             {
-                IPendingRequestObserver? obs = slots[i];
-                if (obs is null || (obs.OpCode != opCode && !(obs.AcceptsDirective && opCode == Directive.StaticOpCode)))
+                IPendingRequestObserver? obs = slots[i].Observer;
+                if (obs is not null && (obs.OpCode == opCode || (obs.AcceptsDirective && opCode == Directive.StaticOpCode)))
                 {
-                    continue;
+                    batch.Add(in slots[i], slots.Length);
                 }
-
-                switch (matchCount)
-                {
-                    case 0:
-                        obs0 = obs;
-                        break;
-                    case 1:
-                        obs1 = obs;
-                        break;
-                    case 2:
-                        obs2 = obs;
-                        break;
-                    case 3:
-                        obs3 = obs;
-                        break;
-                    default:
-                        overflow ??= ArrayPool<IPendingRequestObserver>.Shared.Rent(slots.Length);
-                        overflow[matchCount - 4] = obs;
-                        break;
-                }
-
-                matchCount++;
             }
         }
 
-        if (matchCount == 0)
+        try
         {
-            return;
-        }
-
-        obs0!.OnMessageReceived(lease);
-        if (matchCount > 1)
-        {
-            obs1!.OnMessageReceived(lease);
-        }
-        if (matchCount > 2)
-        {
-            obs2!.OnMessageReceived(lease);
-        }
-        if (matchCount > 3)
-        {
-            obs3!.OnMessageReceived(lease);
-        }
-
-        if (overflow is not null)
-        {
-            int extraCount = matchCount - 4;
-            try
+            for (int i = 0; i < batch.Count; i++)
             {
-                for (int i = 0; i < extraCount; i++)
-                {
-                    overflow[i].OnMessageReceived(lease);
-                }
+                batch[i].Observer!.OnMessageReceived(lease, batch[i].Use);
             }
-            finally
-            {
-                Array.Clear(overflow, 0, extraCount);
-                ArrayPool<IPendingRequestObserver>.Shared.Return(overflow);
-            }
+        }
+        finally
+        {
+            batch.Release();
         }
     }
 
@@ -173,90 +119,95 @@ internal sealed class PendingRequestTable
             return;
         }
 
-        IPendingRequestObserver? obs0 = null;
-        IPendingRequestObserver? obs1 = null;
-        IPendingRequestObserver? obs2 = null;
-        IPendingRequestObserver? obs3 = null;
-        IPendingRequestObserver[]? overflow = null;
-        int count = 0;
-
+        Batch batch = default;
         lock (_lock)
         {
-            if (_count == 0)
-            {
-                return;
-            }
-
-            IPendingRequestObserver?[] slots = _slots;
+            Registration[] slots = _slots;
             for (int i = 0; i < slots.Length; i++)
             {
-                IPendingRequestObserver? obs = slots[i];
-                if (obs is null)
+                if (slots[i].Observer is not null)
                 {
-                    continue;
+                    batch.Add(in slots[i], slots.Length);
+                    slots[i] = default;
                 }
-
-                slots[i] = null;
-                switch (count)
-                {
-                    case 0:
-                        obs0 = obs;
-                        break;
-                    case 1:
-                        obs1 = obs;
-                        break;
-                    case 2:
-                        obs2 = obs;
-                        break;
-                    case 3:
-                        obs3 = obs;
-                        break;
-                    default:
-                        overflow ??= ArrayPool<IPendingRequestObserver>.Shared.Rent(slots.Length);
-                        overflow[count - 4] = obs;
-                        break;
-                }
-
-                count++;
             }
 
             _ = Interlocked.Exchange(ref _count, 0);
         }
 
-        if (count == 0)
+        try
         {
-            return;
-        }
-
-        obs0!.OnDisconnected(error);
-        if (count > 1)
-        {
-            obs1!.OnDisconnected(error);
-        }
-        if (count > 2)
-        {
-            obs2!.OnDisconnected(error);
-        }
-        if (count > 3)
-        {
-            obs3!.OnDisconnected(error);
-        }
-
-        if (overflow is not null)
-        {
-            int extraCount = count - 4;
-            try
+            for (int i = 0; i < batch.Count; i++)
             {
-                for (int i = 0; i < extraCount; i++)
-                {
-                    overflow[i].OnDisconnected(error);
-                }
-            }
-            finally
-            {
-                Array.Clear(overflow, 0, extraCount);
-                ArrayPool<IPendingRequestObserver>.Shared.Return(overflow);
+                batch[i].Observer!.OnDisconnected(error, batch[i].Use);
             }
         }
+        finally
+        {
+            batch.Release();
+        }
+    }
+
+    /// <summary>An observer and the use it registered for: the use every callback of this registration belongs to.</summary>
+    private readonly struct Registration(IPendingRequestObserver observer, int use)
+    {
+        internal readonly IPendingRequestObserver? Observer = observer;
+        internal readonly int Use = use;
+    }
+
+    /// <summary>
+    /// The registrations one dispatch copies under the lock and calls after leaving it. Up to four need no array.
+    /// </summary>
+    private struct Batch
+    {
+        private Few _few;
+        private Registration[]? _more;
+
+        internal int Count { get; private set; }
+
+        [UnscopedRef]
+        internal readonly ref readonly Registration this[int index]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => ref index < Few.Length ? ref _few[index] : ref _more![index - Few.Length];
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void Add(in Registration registration, int capacity)
+        {
+            int index = this.Count++;
+            if (index < Few.Length)
+            {
+                _few[index] = registration;
+            }
+            else
+            {
+                this.AddMore(in registration, index - Few.Length, capacity);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void AddMore(in Registration registration, int index, int capacity)
+        {
+            _more ??= ArrayPool<Registration>.Shared.Rent(capacity);
+            _more[index] = registration;
+        }
+
+        internal readonly void Release()
+        {
+            if (_more is not null)
+            {
+                Array.Clear(_more, 0, this.Count - Few.Length);
+                ArrayPool<Registration>.Shared.Return(_more);
+            }
+        }
+    }
+
+    [InlineArray(Length)]
+    private struct Few
+    {
+        internal const int Length = 4;
+
+        private Registration _first;
     }
 }

@@ -77,6 +77,41 @@ public sealed class DatagramSessionRemoteCloseTests
         Assert.False(session.IsConnected);
     }
 
+    [Fact]
+    public async Task ConnectAsync_AfterAnOnErrorHandlerEndedTheSession_DeliversMessagesAgain()
+    {
+        using FakeDatagramServer first = new();
+        using FakeDatagramServer second = new();
+        using GrantingStreamSession stream = new(first.Ticket);
+        using DatagramSession session = new(stream);
+        TaskCompletionSource disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.OnDisconnected += (_, _) => disconnected.TrySetResult();
+        session.OnMessageReceived += (_, _) =>
+        {
+            if (!disconnected.Task.IsCompleted)
+            {
+                throw new InvalidOperationException("The message handler failed.");
+            }
+
+            _ = received.TrySetResult();
+        };
+        session.OnError += static (_, _) => throw new InvalidOperationException("The OnError handler failed.");
+
+        Task connect = session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+        first.SendMessageAndFlush(await first.ReceiveAsync(accept: true));
+        await connect.WaitAsync(s_timeout, TestContext.Current.CancellationToken);
+        await disconnected.Task.WaitAsync(s_timeout, TestContext.Current.CancellationToken);
+
+        stream.Ticket = second.Ticket;
+        connect = session.ConnectAsync(ct: TestContext.Current.CancellationToken);
+        second.SendMessageAndFlush(await second.ReceiveAsync(accept: true));
+
+        await connect.WaitAsync(s_timeout, TestContext.Current.CancellationToken);
+        await received.Task.WaitAsync(s_timeout, TestContext.Current.CancellationToken);
+        Assert.True(session.IsConnected);
+    }
+
     /// <summary>One server side of a datagram session, driven by hand over a loopback UDP socket.</summary>
     private sealed class FakeDatagramServer : IDisposable, IDatagramEngineHandler
     {
@@ -163,6 +198,8 @@ public sealed class DatagramSessionRemoteCloseTests
     /// <summary>A stream session that answers every ticket request with the given grant.</summary>
     private sealed class GrantingStreamSession(DatagramTicketInfo ticket) : TransportSession
     {
+        public DatagramTicketInfo Ticket { get; set; } = ticket;
+
         public override TransportOptions Options { get; } = new();
         public override bool IsConnected => true;
 
@@ -197,7 +234,7 @@ public sealed class DatagramSessionRemoteCloseTests
             if (packet is DatagramTicket { Stage: DatagramTicketStage.REQUEST })
             {
                 DatagramTicket reply = new();
-                reply.InitializeResponse(ticket);
+                reply.InitializeResponse(this.Ticket);
                 using BufferLease lease = BufferLease.CopyFrom(reply.Serialize());
                 OnMessageReceived?.Invoke(this, lease);
             }

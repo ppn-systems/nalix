@@ -160,7 +160,7 @@ public sealed class SessionHandlersResumeCountingTests : IDisposable
             _ = Interlocked.Increment(ref reads);
             return Task.CompletedTask;
         };
-        original.Dispose();
+        original.DestroyWithoutCloseEvent();
 
         FakeConnection resumed = this.NewConnection();
         await ResumeAsync(resumed, secret, original.ConnectionId).WaitAsync(s_timeout);

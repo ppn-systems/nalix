@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
+using Nalix.Network.Connections;
 using Nalix.Runtime.Groups;
 using Nalix.Runtime.Tests.TestSupport;
 using Xunit;
@@ -205,5 +206,23 @@ public sealed class InMemoryGroupStoreTests
 
             store.GetGroupMembers("new").Should().BeEmpty();
         }
+    }
+
+    [Fact]
+    public void AddToGroupAsync_WhileTheConnectionIsUnregistered_AddsNoMember()
+    {
+        InMemoryGroupStore store = new();
+        using ConnectionHub hub = new();
+        using GroupMembershipObserver observer = new(hub, store);
+        using FakeConnection connection = new();
+        hub.RegisterConnection(connection);
+
+        // Runs after the observer has taken the connection out of its groups; the connection is not disposed yet.
+        hub.ConnectionUnregistered += closing => _ = store.AddToGroupAsync("room", closing);
+
+        connection.Dispose();
+
+        store.GetGroupMembers("room").Should().BeEmpty();
+        store.GenerateReport().Should().Contain("Total Memberships  : 0");
     }
 }

@@ -160,6 +160,7 @@ public sealed class DatagramListenerTests
         listener.Activate();
         IConnection stream = CreateStreamConnection(1);
         _ = stream.IsDisposed.Returns(true);
+        _ = stream.IsClosing.Returns(true);
 
         _ = Assert.Throws<InvalidOperationException>(() => listener.IssueTicket(stream));
         Assert.Equal(0, listener.PendingTicketCount);

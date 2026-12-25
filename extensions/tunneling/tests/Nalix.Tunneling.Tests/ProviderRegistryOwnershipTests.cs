@@ -132,4 +132,19 @@ public sealed class ProviderRegistryOwnershipTests
         Assert.True(registry.TryGetProvider(7, out IConnection? connection));
         Assert.Same(owner, connection);
     }
+
+    [Fact]
+    public void TryRegister_WhileTheConnectionCloses_LeavesTheChannelFree()
+    {
+        ProviderRegistry registry = new();
+        using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Connection owner = new(socket, Substitute.For<IOpCodeExtractor>(), new IPEndPoint(IPAddress.Loopback, 0));
+        bool registered = true;
+        owner.ConnectionClosed += (_, _) => registered = registry.TryRegister(7, owner);
+
+        owner.Dispose();
+
+        Assert.False(registered);
+        Assert.False(registry.TryGetProvider(7, out _));
+    }
 }

@@ -1,4 +1,5 @@
 #nullable enable
+Nalix.Abstractions.Networking.IConnection.IsClosing.get -> bool
 Nalix.Abstractions.Networking.IConnection.ResetIdleTimeout() -> void
 Nalix.Abstractions.Networking.IConnectionPendingPackets
 Nalix.Abstractions.Networking.IConnectionPendingPackets.PendingPackets.get -> int

@@ -39,11 +39,13 @@ Covers server-side `Nalix.Runtime` (`Dispatching/`, `Handlers/`, `Middleware/`, 
   - `On<T>()`, `OnExact<T>()` (no subtype match), `OnOnce<T>()`, and `SubscribeTemp<T>()` return `IDisposable` handles that **must** be disposed (`NALIX116` flags discarded handles). `SubscribeTemp<T>()` invokes `onDisconnected` on drop **but does not auto-dispose itself**. Group multiple handles with `.Subscribe(...)` (`CompositeSubscription`).
 - **Caller Cancellation vs Network Errors (`#711`, `#713`):**
   - When the caller's `CancellationToken` triggers during a send, request, or session resume, propagate `OperationCanceledException` directly — **never** wrap caller cancellation inside `NetworkException`.
+- **Handlers may throw:** an `OnError` or `OnDisconnected` handler that throws never leaves a connection half closed. Raise them with `TransportSession.ReportError` / `RaiseDisconnected`, end the connection, then `Rethrow` the first exception. A datagram session has nobody to rethrow to: there it becomes the reason of the disconnect.
 - **`PendingRequest` Pooling & Retries:**
   - `PendingRequest` packs generation + settled state into one 64-bit word updated via CAS so a late timer callback can never time out a re-rented request.
+  - A callback belongs to the use the request had when it registered: whoever calls an `IPendingRequestObserver` later (the table, an event handler) hands back the `CurrentUse` it stored at registration, never one read at call time.
   - Client `RequestAsync` / `TryRequestAsync` timeout does not cancel server execution; only retry packets marked `[PacketIdempotent]` (`NALIX115`).
   - **Server rejection (opt-in):** the server answers a rate-limited request with `Directive` FAIL / `RATE_LIMITED` / `RETRY` carrying the request's `SequenceId`, `Arg0` = opcode, and (middleware only) `Arg1` = retry-after ms, `Arg2` = credit. `RequestOptions.FailOnDirective` turns it into `RequestRejectedException` (default off, so existing `TimeoutException` handling is unchanged); `RetryOnRejection` retries `RETRY`-advised rejections within `RetryCount`/`DeadlineMs`, honouring `RetryAfter` capped by `MaxRetryAfterMs`. Retry stays opt-in because non-idempotent writes must not be resent blindly. A pending request only sees Directive frames when it opted in (`IPendingRequestObserver.AcceptsDirective`).
-  - **Streams need no opt-in:** `StreamAsync` ends with `RequestRejectedException` on a FAIL or TIMEOUT directive (`Internal/RequestRefusal.cs` reads both paths; `RequestAsync` ignores TIMEOUT).
+  - **Streams need no opt-in:** `StreamAsync` and `RequestWithStreamAsync` end with `RequestRejectedException` on a FAIL or TIMEOUT directive (`Internal/RequestRefusal.cs` reads every path; `RequestAsync` ignores TIMEOUT). `RequestWithStreamAsync` releases what had arrived and never repeats the attempt.
 
 ## Detail Reference — Load When Needed
 

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Sources;
@@ -29,11 +30,17 @@ internal interface IPendingRequestObserver
     /// <summary>Gets a value indicating whether this request also wants the server's <c>SYSTEM_DIRECTIVE</c> frames.</summary>
     bool AcceptsDirective { get; }
 
+    /// <summary>
+    /// Gets which use of a pooled observer is current. A callback belongs to the use that was current when the observer
+    /// registered, so whoever calls it keeps that number and hands it back, however late the call comes.
+    /// </summary>
+    int CurrentUse { get; }
+
     /// <summary>Invoked synchronously by the session when an inbound frame with matching opcode arrives.</summary>
-    void OnMessageReceived([Borrowed] IBufferLease buffer);
+    void OnMessageReceived([Borrowed] IBufferLease buffer, int use);
 
     /// <summary>Invoked synchronously by the session when the underlying transport disconnects.</summary>
-    void OnDisconnected(Exception error);
+    void OnDisconnected(Exception error, int use);
 }
 
 /// <summary>
@@ -71,10 +78,9 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     private ushort _rejectSequenceId;
     private ushort _requestOpCode;
 
-    // Fallback delegates used only when the session is a custom/mock ITransportSession that does not
-    // participate in TransportSession's direct pending-request table.
-    private readonly EventHandler<IBufferLease> _onMessage;
-    private readonly EventHandler<Exception> _onDisconnected;
+    // Set only when the session is a custom/mock ITransportSession that does not participate in TransportSession's
+    // direct pending-request table.
+    private EventWatch? _eventWatch;
 
     private int _subscribed;
 
@@ -93,8 +99,6 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     {
         _core.RunContinuationsAsynchronously = true;
         _timeoutTimer = new Timer(s_timeoutCallback, this, Timeout.Infinite, Timeout.Infinite);
-        _onMessage = this.OnMessageReceivedEvent;
-        _onDisconnected = this.OnDisconnectedEvent;
     }
 
     /// <inheritdoc/>
@@ -203,8 +207,9 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         }
         else
         {
-            _session!.OnMessageReceived += _onMessage;
-            _session.OnDisconnected += _onDisconnected;
+            _eventWatch = new EventWatch(this, this.CurrentUse);
+            _session!.OnMessageReceived += _eventWatch.OnMessageReceived;
+            _session.OnDisconnected += _eventWatch.OnDisconnected;
         }
     }
 
@@ -222,8 +227,8 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         }
         else if (_session is not null)
         {
-            _session.OnMessageReceived -= _onMessage;
-            _session.OnDisconnected -= _onDisconnected;
+            _session.OnMessageReceived -= _eventWatch!.OnMessageReceived;
+            _session.OnDisconnected -= _eventWatch.OnDisconnected;
         }
     }
 
@@ -286,12 +291,11 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
             return;
         }
 
-        long remaining = deadline - System.Environment.TickCount64;
-        if (remaining > 0)
+        if (deadline > System.Environment.TickCount64)
         {
             if (!this.IsSettled)
             {
-                _ = _timeoutTimer.Change(remaining, Timeout.Infinite);
+                this.ArmTimer(deadline);
             }
 
             return;
@@ -305,6 +309,25 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         }
     }
 
+    /// <summary>
+    /// Arms the timer for <paramref name="deadline"/>, and again for as long as the current use has another one: a
+    /// callback that read the deadline of an earlier use may arrive here after a later use armed the timer itself.
+    /// </summary>
+    private void ArmTimer(long deadline)
+    {
+        while (deadline != 0)
+        {
+            _ = _timeoutTimer.Change(Math.Max(0, deadline - System.Environment.TickCount64), Timeout.Infinite);
+
+            long armed = deadline;
+            deadline = Volatile.Read(ref _deadline);
+            if (deadline == armed)
+            {
+                return;
+            }
+        }
+    }
+
     private void OnCanceled()
     {
         if (this.TrySettle(this.CurrentUse))
@@ -315,8 +338,13 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         }
     }
 
+    /// <summary>Hands a frame to the current use, for callers that hold the request themselves.</summary>
+    internal void OnMessageReceived([Borrowed] IBufferLease buffer) => this.OnMessageReceived(buffer, this.CurrentUse);
+
     /// <inheritdoc/>
-    public void OnMessageReceived([Borrowed] IBufferLease buffer)
+    // Not inlined: the JIT would copy all of it, with its exception regions, into the dispatch loop, which is slower.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void OnMessageReceived([Borrowed] IBufferLease buffer, int use)
     {
         // The session owns the lease and disposes it after this returns; never dispose it here.
         if (buffer.Length < PacketConstants.HeaderSize)
@@ -324,11 +352,11 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
             return;
         }
 
-        // The session invokes observers outside its lock, so this request may be returned and re-rented while
-        // the predicate runs. Remember which use of the instance this frame was dispatched to.
-        int use = this.CurrentUse;
+        // The session invokes observers outside its lock, so this request may have been returned and re-rented since,
+        // or be so while the predicate runs. Predicate first, use second: a use that is still current then vouches
+        // for the predicate, and settling checks it once more.
         Func<TPkt, bool>? predicate = Volatile.Read(ref _predicate);
-        if (predicate is null)
+        if (predicate is null || use != this.CurrentUse)
         {
             return;
         }
@@ -437,16 +465,15 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     }
 
     /// <inheritdoc/>
-    public void OnDisconnected(Exception error)
-        => this.TrySetException(new NetworkException(
-            $"Disconnected while waiting for {typeof(TPkt).Name}.",
-            error ?? new InvalidOperationException("The transport session was disconnected.")));
+    public void OnDisconnected(Exception error, int use)
+        => this.TrySetException(
+            new NetworkException(
+                $"Disconnected while waiting for {typeof(TPkt).Name}.",
+                error ?? new InvalidOperationException("The transport session was disconnected.")),
+            use);
 
-    private void OnMessageReceivedEvent(object? sender, [Borrowed] IBufferLease buffer)
-        => this.OnMessageReceived(buffer);
-
-    private void OnDisconnectedEvent(object? sender, Exception error)
-        => this.OnDisconnected(error);
+    /// <inheritdoc/>
+    int IPendingRequestObserver.CurrentUse => this.CurrentUse;
 
     private int CurrentUse => (int)(Volatile.Read(ref _status) >>> 32);
 
@@ -474,5 +501,16 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
         short token,
         ValueTaskSourceOnCompletedFlags flags)
         => _core.OnCompleted(continuation, state, token, flags);
+
+    /// <summary>
+    /// Watches a session's events for one use of a request. A list of handlers the session captured before they were
+    /// removed still calls this object, which knows the use it was made for.
+    /// </summary>
+    private sealed class EventWatch(PendingRequest<TPkt> request, int use)
+    {
+        internal void OnMessageReceived(object? _, [Borrowed] IBufferLease buffer) => request.OnMessageReceived(buffer, use);
+
+        internal void OnDisconnected(object? _, Exception error) => request.OnDisconnected(error, use);
+    }
 }
 #pragma warning restore CA1001

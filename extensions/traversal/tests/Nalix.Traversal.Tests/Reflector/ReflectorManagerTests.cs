@@ -1,7 +1,11 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Net;
+using System.Net.Sockets;
 using Nalix.Abstractions.Networking;
+using Nalix.Abstractions.Networking.Protocols;
+using Nalix.Network.Connections;
 using Nalix.Traversal.Reflector;
 using NSubstitute;
 
@@ -33,6 +37,7 @@ public sealed class ReflectorManagerTests
         ReflectorManager manager = new();
         IConnection requester = Substitute.For<IConnection>();
         _ = requester.IsDisposed.Returns(true);
+        _ = requester.IsClosing.Returns(true);
 
         ulong token = manager.CreateSession(1UL, 2UL, requester);
 
@@ -46,6 +51,7 @@ public sealed class ReflectorManagerTests
         ReflectorManager manager = new();
         IConnection target = Substitute.For<IConnection>();
         _ = target.IsDisposed.Returns(true);
+        _ = target.IsClosing.Returns(true);
 
         ulong token = manager.CreateSession(1UL, 2UL, Substitute.For<IConnection>(), target);
 
@@ -105,5 +111,26 @@ public sealed class ReflectorManagerTests
         ReflectorManager manager = new();
 
         manager.RemoveSession(123UL);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CreateSession_WhileAPeerCloses_DoesNotKeepSession(bool requesterCloses)
+    {
+        ReflectorManager manager = new();
+        using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Connection closing = new(socket, Substitute.For<IOpCodeExtractor>(), new IPEndPoint(IPAddress.Loopback, 0));
+        IConnection other = Substitute.For<IConnection>();
+        ulong token = 0;
+        closing.ConnectionClosed += (_, _) => token = requesterCloses
+            ? manager.CreateSession(1UL, 2UL, closing, other)
+            : manager.CreateSession(1UL, 2UL, other, closing);
+
+        closing.Dispose();
+
+        Assert.NotEqual(0UL, token);
+        Assert.False(manager.TryGetSession(token, out _));
+        Assert.Equal(0, manager.Count);
     }
 }

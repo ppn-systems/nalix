@@ -18,8 +18,10 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.DataFrames;
+using Nalix.Environment.Configuration;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Internal.Routing;
+using Nalix.Runtime.Options;
 using Nalix.Runtime.Routing;
 using Nalix.Runtime.Tests.TestSupport;
 using Xunit;
@@ -28,9 +30,16 @@ namespace Nalix.Runtime.Tests.Dispatching;
 
 [Collection(TestCollections.DispatchLoad)]
 [SuppressMessage("Reliability", "CA2007:Consider calling ConfigureAwait on the awaited task", Justification = "xUnit tests intentionally follow the test synchronization context.")]
-public sealed class PacketDispatchChannelConcurrencyTests
+public sealed class PacketDispatchChannelConcurrencyTests : IDisposable
 {
     private const ushort OpCode = 1;
+
+    private readonly DispatchOptions _options = ConfigurationManager.Instance.Get<DispatchOptions>();
+    private readonly int _configuredQueue;
+
+    public PacketDispatchChannelConcurrencyTests() => _configuredQueue = _options.MaxPerConnectionQueue;
+
+    public void Dispose() => _options.MaxPerConnectionQueue = _configuredQueue;
 
     [Theory]
     [InlineData(1)]
@@ -52,9 +61,13 @@ public sealed class PacketDispatchChannelConcurrencyTests
         }
     }
 
-    [Fact]
-    public async Task HandlePacket_WhileConnectionsOpenAndClose_DispatchesOrReleasesEachPacketOnceInOrder()
+    [Theory]
+    [InlineData(1024)]
+    [InlineData(0)] // no limit
+    public async Task HandlePacket_WhileConnectionsOpenAndClose_DispatchesOrReleasesEachPacketOnceInOrder(int maxPerConnectionQueue)
     {
+        _options.MaxPerConnectionQueue = maxPerConnectionQueue;
+
         const int producers = 32;
         const int workers = 8;
         const int liveConnections = 1_000;

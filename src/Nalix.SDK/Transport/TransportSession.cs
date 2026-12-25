@@ -3,9 +3,12 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions;
+using Nalix.Abstractions.Diagnostics;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Primitives;
 using Nalix.Environment.Memory;
@@ -71,6 +74,7 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     private int _deferReadyCount;
     private int _negotiationDepth;
     private int _outboundSeq;
+    private object? _faultedSocket;
     private readonly Internal.SessionEventDispatcher _events;
 
     /// <summary>
@@ -210,14 +214,78 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
     /// <summary>
     /// Raises <see cref="OnDisconnected"/> while keeping <see cref="ReconnectSupervisor"/> synchronized on the caller thread.
     /// </summary>
-    private protected void RaiseDisconnected(EventHandler<Exception>? handler, Exception error)
+    /// <returns>What <see cref="ReportError"/> returns for it.</returns>
+    private protected Exception? RaiseDisconnected(EventHandler<Exception>? handler, Exception error, Exception? thrown = null)
     {
         if (this.SupportsAutoReconnect)
         {
             this.ReconnectSupervisor.HandleTransportDisconnected(error);
         }
 
-        this.DispatchEvent(handler, error);
+        return this.ReportError(handler, error, thrown);
+    }
+
+    /// <summary>
+    /// Raises <see cref="OnError"/> and gives back what a handler threw, so that the caller first ends the connection
+    /// and then lets the exception go on with <see cref="Rethrow"/>.
+    /// </summary>
+    /// <param name="handler">The subscribers of the event.</param>
+    /// <param name="error">The error to report; nothing happens when it is <see langword="null"/>.</param>
+    /// <param name="thrown">What a handler threw earlier in the same work; the first exception is the one that goes on.</param>
+    private protected Exception? ReportError(EventHandler<Exception>? handler, Exception? error, Exception? thrown = null)
+    {
+        if (error is null)
+        {
+            return thrown;
+        }
+
+        try
+        {
+            this.DispatchEvent(handler, error);
+            return thrown;
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            return thrown ?? ex;
+        }
+    }
+
+    /// <summary>Throws <paramref name="thrown"/> with its own stack trace; does nothing when it is <see langword="null"/>.</summary>
+    private protected static void Rethrow(Exception? thrown)
+    {
+        if (thrown is not null)
+        {
+            ExceptionDispatchInfo.Throw(thrown);
+        }
+    }
+
+    /// <summary>
+    /// Decides whether <paramref name="error"/> is reported and ends the connection it was met on. Only the first error
+    /// of the current connection is: the reader and a writer meet the same broken connection at the same time.
+    /// </summary>
+    /// <param name="origin">The socket the error was met on, or <see langword="null"/> when it is not known.</param>
+    /// <param name="current">The socket of the current connection.</param>
+    /// <param name="error">The error.</param>
+    /// <param name="source">The name the diagnostic event carries.</param>
+    /// <remarks>
+    /// After <see langword="true"/> nobody else ends the connection, so the caller has to, whatever a handler of the report does.
+    /// It does not go through the public <see cref="DisconnectAsync"/>, which marks the disconnect as intended by the
+    /// application and would suppress the auto-reconnect.
+    /// </remarks>
+    private protected bool TakeFault(object? origin, object? current, Exception error, string source)
+    {
+        if (origin is not null
+            && (!ReferenceEquals(current, origin) || ReferenceEquals(Interlocked.Exchange(ref _faultedSocket, origin), origin)))
+        {
+            return false;
+        }
+
+        if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Session.TransportError))
+        {
+            DiagnosticsEvents.Write(DiagnosticsEvents.Session.TransportError, new DiagnosticLog(source, "transport-error", error));
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -461,7 +529,7 @@ public abstract class TransportSession : IDisposable, IAsyncDisposable, ITranspo
         {
             await this.DisposeAsyncCore().ConfigureAwait(false);
         }
-        catch (Exception ex) when (Nalix.Abstractions.Exceptions.ExceptionClassifier.IsNonFatal(ex))
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
             // A disconnect that fails while closing must not prevent the resources from being released.
         }

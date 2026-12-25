@@ -48,8 +48,7 @@ public sealed partial class DatagramConnection :
     IConnectionTrafficMetrics,
     IConnectionPendingPackets,
     IPooledConnectContextPool,
-    IPooledEventArgsOwner,
-    ICloseSignaledConnection
+    IPooledEventArgsOwner
 {
     #region Fields
 
@@ -96,12 +95,9 @@ public sealed partial class DatagramConnection :
     /// <inheritdoc/>
     public bool IsDisposed => _disposed || Volatile.Read(ref _backing) is null;
 
-    /// <summary>
-    /// Gets a value indicating whether close signaling has begun or the connection backing has already been released.
-    /// </summary>
-    internal bool IsCloseSignaled => ConnectionBacking.IsCloseSignaled(Volatile.Read(ref _backing));
-
-    bool ICloseSignaledConnection.IsCloseSignaled => this.IsCloseSignaled;
+    /// <inheritdoc/>
+    // The backing is asked first: one read just before it went back to the pool may show the flag already reset.
+    bool IConnection.IsClosing => ConnectionBacking.IsCloseSignaled(Volatile.Read(ref _backing)) || this.IsDisposed;
 
     /// <inheritdoc/>
     public bool ExcludeFromIdleTimeout { get; set; }
@@ -197,8 +193,8 @@ public sealed partial class DatagramConnection :
     /// <inheritdoc/>
     public event EventHandler<IConnectionEventArgs> ConnectionClosed
     {
-        add => _ = Volatile.Read(ref _backing)?.ConnectionClosed += value;
-        remove => _ = Volatile.Read(ref _backing)?.ConnectionClosed -= value;
+        add => Volatile.Read(ref _backing)?.ConnectionClosed += value;
+        remove => Volatile.Read(ref _backing)?.ConnectionClosed -= value;
     }
 
     /// <inheritdoc/>
@@ -288,7 +284,7 @@ public sealed partial class DatagramConnection :
 
         try
         {
-            if (Interlocked.Exchange(ref backing.CloseSignaled, 1) == 0 && backing.ConnectionClosed is { } closed)
+            if (Interlocked.Exchange(ref backing.CloseSignaled, 1) == 0 && backing.ConnectionClosedHandlers is { } closed)
             {
                 ConnectionEventArgs args = this.AcquireEventArgs();
                 args.Initialize(this);

@@ -15,7 +15,7 @@ using Nalix.SDK.Transport.Extensions;
 namespace Nalix.SDK.Benchmarks;
 
 /// <summary>
-/// The receiving side of <c>StreamAsync</c>, on a session that only raises its event: no socket. Every thread has a
+/// The receiving side of <c>StreamAsync</c> and <c>RequestWithStreamAsync</c>, on a session that only raises its event: no socket. Every thread has a
 /// session of its own, and everything an operation waits for is already there, so none of them hops to another thread.
 /// </summary>
 internal static class StreamBenchmarks
@@ -29,6 +29,7 @@ internal static class StreamBenchmarks
             OtherFrame(threads);
             Chunk(threads);
             Whole(threads);
+            Parts(threads);
         }
     }
 
@@ -111,6 +112,63 @@ internal static class StreamBenchmarks
                 }
 
                 items.Result[0].Dispose();
+            };
+        });
+    }
+
+    /// <summary>
+    /// <c>RequestWithStreamAsync</c>: a frame for somebody else and an item, with N calls under way, and one whole call. The
+    /// filter refuses the item, so that the calls hold nothing however long the row runs.
+    /// </summary>
+    private static void Parts(int threads)
+    {
+        foreach (int open in s_open)
+        {
+            foreach ((string name, IPacket packet, ushort sequence) in new (string, IPacket, ushort)[]
+            {
+                ("frame for somebody else", new Control(), 50_000),
+                ("item", new BenchmarkChunk(), (ushort)((open / 2) + 1)),
+            })
+            {
+                Measure.Row($"stream parts {name}, open={open}", threads, thread =>
+                {
+                    RaisingSession session = new();
+                    for (int i = 0; i < open; i++)
+                    {
+                        // A day: the calls stay under way until the process ends.
+                        _ = session.RequestWithStreamAsync<BenchmarkHeader, BenchmarkChunk>(
+                            Request((ushort)(i + 1)), static _ => false, timeoutMs: 86_400_000);
+                    }
+
+                    BufferLease frame = Frame(packet, sequence);
+                    return () => session.Raise(frame);
+                });
+            }
+        }
+
+        Measure.Row("stream parts request to end, one item", threads, _ =>
+        {
+            RaisingSession session = new();
+            BenchmarkStreamRequest request = Request(1);
+            BufferLease header = Frame(new BenchmarkHeader(), 1);
+            BufferLease item = Frame(new BenchmarkChunk { IsEndOfStream = true }, 1);
+            session.Sent = () =>
+            {
+                session.Raise(header);
+                session.Raise(item);
+            };
+
+            return () =>
+            {
+                Task<(BenchmarkHeader Header, List<BenchmarkChunk> Items1)> call =
+                    session.RequestWithStreamAsync<BenchmarkHeader, BenchmarkChunk>(request, static _ => true);
+                if (!call.IsCompletedSuccessfully)
+                {
+                    throw new InvalidOperationException("The call was expected to complete at once.");
+                }
+
+                call.Result.Header.Dispose();
+                call.Result.Items1[0].Dispose();
             };
         });
     }
@@ -214,6 +272,16 @@ public sealed partial class BenchmarkStreamRequest : PacketBase<BenchmarkStreamR
 {
     /// <inheritdoc/>
     public static ushort StaticOpCode => 0x7B01;
+}
+
+/// <summary>The packet in front of the items of a benchmarked <c>RequestWithStreamAsync</c>.</summary>
+[Packet]
+[GenerateFormatter]
+[SerializePackable(SerializeLayout.Explicit)]
+public sealed partial class BenchmarkHeader : PacketBase<BenchmarkHeader>, IPacketStaticOpcode
+{
+    /// <inheritdoc/>
+    public static ushort StaticOpCode => 0x7B03;
 }
 
 /// <summary>One chunk of a benchmarked stream.</summary>

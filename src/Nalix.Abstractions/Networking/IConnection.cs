@@ -20,6 +20,18 @@ public partial interface IConnection : IDisposable, IConnectionErrorTracked
     bool IsDisposed { get; }
 
     /// <summary>
+    /// Gets a value indicating whether the connection is closing or closed: <see langword="true"/> from the moment the
+    /// close begins, also while the handlers of <see cref="ConnectionClosed"/> run, and after disposal.
+    /// </summary>
+    /// <remarks>
+    /// Code that keeps something for a connection until it closes attaches it (and its close handler) first and reads
+    /// this property afterwards. When it is <see langword="true"/>, the close may already have passed the handler by and
+    /// the code has to let go itself. <see cref="IsDisposed"/> does not tell: it turns <see langword="true"/> only after
+    /// every close handler has run. The default implementation returns <see cref="IsDisposed"/>.
+    /// </remarks>
+    bool IsClosing => this.IsDisposed;
+
+    /// <summary>
     /// Gets the unique identifier for the connection.
     /// </summary>
     ulong ConnectionId { get; }
