@@ -119,8 +119,7 @@ public sealed class NetworkApplicationBuilder : INetworkApplicationBuilder
 
         // A previous UseLogger call left a subscribed channel behind; drop it so each event is logged once.
         Bootstrap.DiagnosticChannel?.Dispose();
-        Bootstrap.DiagnosticChannel = new DiagnosticChannel(logger);
-        Bootstrap.DiagnosticChannel.Subscribe();
+        Bootstrap.DiagnosticChannel = Bootstrap.ForwardDiagnostics(logger);
 
         return this;
     }

@@ -26,6 +26,12 @@ public sealed class ObservabilityOptions
     public int MaxPayloadBytes { get; set; } = 96 * 1024;
 
     /// <summary>
+    /// Gets or sets a value indicating whether the warnings and errors of the server are kept for the
+    /// <c>Events</c> section.
+    /// </summary>
+    public bool EventsEnabled { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets a value indicating whether numeric metrics are recorded to disk so a dashboard can browse past days.
     /// </summary>
     public bool HistoryEnabled { get; set; } = true;
@@ -45,5 +51,6 @@ public sealed class ObservabilityOptions
     /// </summary>
     public RuntimeObservationTargets HistoryTargets { get; set; } =
         RuntimeObservationTargets.PROCESS | RuntimeObservationTargets.CONNECTIONS |
-        RuntimeObservationTargets.DISPATCH | RuntimeObservationTargets.SESSIONS;
+        RuntimeObservationTargets.DISPATCH | RuntimeObservationTargets.SESSIONS |
+        RuntimeObservationTargets.EVENTS;
 }

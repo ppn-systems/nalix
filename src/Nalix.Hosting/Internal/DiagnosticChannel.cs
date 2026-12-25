@@ -30,115 +30,6 @@ internal sealed class DiagnosticChannel :
         Runtime.DiagnosticsEvents.ListenerName,
     };
 
-    // CA2244: Runtime and Network Internal event names intentionally share the same
-    // constant values (e.g. "Internal.Trace") and identical log level mappings.
-    // The duplicate entries are harmless because both modules use the same levels.
-#pragma warning disable CA2244
-    private static readonly Dictionary<string, LogLevel> s_eventLevels = new(StringComparer.Ordinal)
-    {
-        // Framework.Tasks
-        [Framework.DiagnosticsEvents.Tasks.Started] = LogLevel.Debug,
-        [Framework.DiagnosticsEvents.Tasks.Failed] = LogLevel.Warning,
-        [Framework.DiagnosticsEvents.Tasks.Completed] = LogLevel.Debug,
-        [Framework.DiagnosticsEvents.Tasks.Disposed] = LogLevel.Information,
-        [Framework.DiagnosticsEvents.Tasks.Cancelled] = LogLevel.Information,
-        [Framework.DiagnosticsEvents.Tasks.Dispatcher] = LogLevel.Information,
-        [Framework.DiagnosticsEvents.Tasks.RecurringExecuted] = LogLevel.Debug,
-
-        // Framework.Memory
-        [Framework.DiagnosticsEvents.Memory.PoolTrimmed] = LogLevel.Debug,
-        [Framework.DiagnosticsEvents.Memory.PoolReturned] = LogLevel.Debug,
-        [Framework.DiagnosticsEvents.Memory.PoolExpanded] = LogLevel.Debug,
-        [Framework.DiagnosticsEvents.Memory.BufferReleased] = LogLevel.Debug,
-        [Framework.DiagnosticsEvents.Memory.BufferAllocated] = LogLevel.Debug,
-        [Framework.DiagnosticsEvents.Memory.PoolFailure] = LogLevel.Warning,
-        [Framework.DiagnosticsEvents.Memory.SentinelWarning] = LogLevel.Warning,
-
-        // Framework.Injection
-        [Framework.DiagnosticsEvents.Injection.Resolved] = LogLevel.Debug,
-        [Framework.DiagnosticsEvents.Injection.Failure] = LogLevel.Warning,
-        [Framework.DiagnosticsEvents.Injection.Registered] = LogLevel.Debug,
-
-        // Environment.Configuration
-        [Environment.DiagnosticsEvents.Configuration.Flush] = LogLevel.Debug,
-        [Environment.DiagnosticsEvents.Configuration.Cache] = LogLevel.Debug,
-        [Environment.DiagnosticsEvents.Configuration.Container] = LogLevel.Debug,
-        [Environment.DiagnosticsEvents.Configuration.Directory] = LogLevel.Debug,
-        [Environment.DiagnosticsEvents.Configuration.Failure] = LogLevel.Warning,
-        [Environment.DiagnosticsEvents.Configuration.Reload] = LogLevel.Information,
-        [Environment.DiagnosticsEvents.Configuration.PathChanged] = LogLevel.Information,
-        [Environment.DiagnosticsEvents.Configuration.ManualOverrideOverwritten] = LogLevel.Warning,
-
-        // Environment.IO
-        [Environment.DiagnosticsEvents.IO.Cleanup] = LogLevel.Debug,
-        [Environment.DiagnosticsEvents.IO.Directory] = LogLevel.Debug,
-
-        // Environment.Random
-        [Environment.DiagnosticsEvents.Random.Init] = LogLevel.Information,
-
-        // Environment.Time
-        [Environment.DiagnosticsEvents.Time.Reset] = LogLevel.Information,
-        [Environment.DiagnosticsEvents.Time.Synchronized] = LogLevel.Information,
-
-        // Network.Listeners
-        [Network.DiagnosticsEvents.Listeners.Started] = LogLevel.Information,
-        [Network.DiagnosticsEvents.Listeners.Stopped] = LogLevel.Information,
-        [Network.DiagnosticsEvents.Listeners.BindFailed] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Listeners.AcceptFailed] = LogLevel.Warning,
-
-        // Network.Connections
-        [Network.DiagnosticsEvents.Connections.Opened] = LogLevel.Debug,
-        [Network.DiagnosticsEvents.Connections.Closed] = LogLevel.Debug,
-        [Network.DiagnosticsEvents.Connections.Rejected] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Connections.Timeout] = LogLevel.Debug,
-
-        // Network.Transport
-        [Network.DiagnosticsEvents.Transport.ReceiveFailed] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Transport.SendFailed] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Transport.SocketError] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Transport.Disconnected] = LogLevel.Debug,
-        [Network.DiagnosticsEvents.Transport.MalformedFrame] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Transport.OversizedFrame] = LogLevel.Warning,
-
-        // Network.Security
-        [Network.DiagnosticsEvents.Security.RateLimited] = LogLevel.Debug,
-        [Network.DiagnosticsEvents.Security.Blacklisted] = LogLevel.Information,
-        [Network.DiagnosticsEvents.Security.Banned] = LogLevel.Information,
-        [Network.DiagnosticsEvents.Security.SuspiciousPacket] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Security.DdosDetected] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Security.LimitDriftCorrected] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Security.CleanupError] = LogLevel.Warning,
-
-        // Network.Internal
-        [Network.DiagnosticsEvents.Internal.Trace] = LogLevel.Trace,
-        [Network.DiagnosticsEvents.Internal.Debug] = LogLevel.Debug,
-        [Network.DiagnosticsEvents.Internal.Information] = LogLevel.Information,
-        [Network.DiagnosticsEvents.Internal.Warning] = LogLevel.Warning,
-        [Network.DiagnosticsEvents.Internal.Error] = LogLevel.Error,
-        [Network.DiagnosticsEvents.Internal.Critical] = LogLevel.Critical,
-        [Network.DiagnosticsEvents.Internal.LoopFaulted] = LogLevel.Error,
-        [Network.DiagnosticsEvents.Internal.ResourceExhausted] = LogLevel.Warning,
-
-        // Codec.Serialization
-        [Codec.DiagnosticsEvents.Serialization.FormatterRegistered] = LogLevel.Debug,
-        [Codec.DiagnosticsEvents.Serialization.Failure] = LogLevel.Error,
-        [Codec.DiagnosticsEvents.Serialization.Initialization] = LogLevel.Debug,
-
-        [Codec.DiagnosticsEvents.Packet.Malformed] = LogLevel.Trace,
-        [Codec.DiagnosticsEvents.Serialization.Poisoned] = LogLevel.Trace,
-
-        // Environment.Random Failure
-        [Environment.DiagnosticsEvents.Random.Failure] = LogLevel.Critical,
-
-        // Runtime.Internal
-        [Runtime.DiagnosticsEvents.Internal.Trace] = LogLevel.Trace,
-        [Runtime.DiagnosticsEvents.Internal.Debug] = LogLevel.Debug,
-        [Runtime.DiagnosticsEvents.Internal.Information] = LogLevel.Information,
-        [Runtime.DiagnosticsEvents.Internal.Warning] = LogLevel.Warning,
-        [Runtime.DiagnosticsEvents.Internal.Error] = LogLevel.Error,
-        [Runtime.DiagnosticsEvents.Internal.Critical] = LogLevel.Critical,
-    };
-#pragma warning restore CA2244
 
     private readonly ILogger? _logger = InstanceManager.Instance.GetExistingInstance<ILogger>();
 
@@ -287,6 +178,106 @@ internal sealed class DiagnosticChannel :
 
     #region Private Helpers
 
+    // The level of every event name; a name that is missing counts as Trace. A switch, not a map: every subscriber
+    // asks for every IsEnabled question of the modules. Runtime.Internal and Network.Internal share their names.
+    private static LogLevel MapLogLevel(string eventName) => eventName switch
+    {
+        // Framework.Tasks
+        Framework.DiagnosticsEvents.Tasks.Started => LogLevel.Debug,
+        Framework.DiagnosticsEvents.Tasks.Failed => LogLevel.Warning,
+        Framework.DiagnosticsEvents.Tasks.Completed => LogLevel.Debug,
+        Framework.DiagnosticsEvents.Tasks.Disposed => LogLevel.Information,
+        Framework.DiagnosticsEvents.Tasks.Cancelled => LogLevel.Information,
+        Framework.DiagnosticsEvents.Tasks.Dispatcher => LogLevel.Information,
+        Framework.DiagnosticsEvents.Tasks.RecurringExecuted => LogLevel.Debug,
+
+        // Framework.Memory
+        Framework.DiagnosticsEvents.Memory.PoolTrimmed => LogLevel.Debug,
+        Framework.DiagnosticsEvents.Memory.PoolReturned => LogLevel.Debug,
+        Framework.DiagnosticsEvents.Memory.PoolExpanded => LogLevel.Debug,
+        Framework.DiagnosticsEvents.Memory.BufferReleased => LogLevel.Debug,
+        Framework.DiagnosticsEvents.Memory.BufferAllocated => LogLevel.Debug,
+        Framework.DiagnosticsEvents.Memory.PoolFailure => LogLevel.Warning,
+        Framework.DiagnosticsEvents.Memory.SentinelWarning => LogLevel.Warning,
+
+        // Framework.Injection
+        Framework.DiagnosticsEvents.Injection.Resolved => LogLevel.Debug,
+        Framework.DiagnosticsEvents.Injection.Failure => LogLevel.Warning,
+        Framework.DiagnosticsEvents.Injection.Registered => LogLevel.Debug,
+
+        // Environment.Configuration
+        Environment.DiagnosticsEvents.Configuration.Flush => LogLevel.Debug,
+        Environment.DiagnosticsEvents.Configuration.Cache => LogLevel.Debug,
+        Environment.DiagnosticsEvents.Configuration.Container => LogLevel.Debug,
+        Environment.DiagnosticsEvents.Configuration.Directory => LogLevel.Debug,
+        Environment.DiagnosticsEvents.Configuration.Failure => LogLevel.Warning,
+        Environment.DiagnosticsEvents.Configuration.Reload => LogLevel.Information,
+        Environment.DiagnosticsEvents.Configuration.PathChanged => LogLevel.Information,
+        Environment.DiagnosticsEvents.Configuration.ManualOverrideOverwritten => LogLevel.Warning,
+
+        // Environment.IO
+        Environment.DiagnosticsEvents.IO.Cleanup => LogLevel.Debug,
+        Environment.DiagnosticsEvents.IO.Directory => LogLevel.Debug,
+
+        // Environment.Random
+        Environment.DiagnosticsEvents.Random.Init => LogLevel.Information,
+
+        // Environment.Time
+        Environment.DiagnosticsEvents.Time.Reset => LogLevel.Information,
+        Environment.DiagnosticsEvents.Time.Synchronized => LogLevel.Information,
+
+        // Network.Listeners
+        Network.DiagnosticsEvents.Listeners.Started => LogLevel.Information,
+        Network.DiagnosticsEvents.Listeners.Stopped => LogLevel.Information,
+        Network.DiagnosticsEvents.Listeners.BindFailed => LogLevel.Warning,
+        Network.DiagnosticsEvents.Listeners.AcceptFailed => LogLevel.Warning,
+
+        // Network.Connections
+        Network.DiagnosticsEvents.Connections.Opened => LogLevel.Debug,
+        Network.DiagnosticsEvents.Connections.Closed => LogLevel.Debug,
+        Network.DiagnosticsEvents.Connections.Rejected => LogLevel.Warning,
+        Network.DiagnosticsEvents.Connections.Timeout => LogLevel.Debug,
+
+        // Network.Transport
+        Network.DiagnosticsEvents.Transport.ReceiveFailed => LogLevel.Warning,
+        Network.DiagnosticsEvents.Transport.SendFailed => LogLevel.Warning,
+        Network.DiagnosticsEvents.Transport.SocketError => LogLevel.Warning,
+        Network.DiagnosticsEvents.Transport.Disconnected => LogLevel.Debug,
+        Network.DiagnosticsEvents.Transport.MalformedFrame => LogLevel.Warning,
+        Network.DiagnosticsEvents.Transport.OversizedFrame => LogLevel.Warning,
+
+        // Network.Security
+        Network.DiagnosticsEvents.Security.RateLimited => LogLevel.Debug,
+        Network.DiagnosticsEvents.Security.Blacklisted => LogLevel.Information,
+        Network.DiagnosticsEvents.Security.Banned => LogLevel.Information,
+        Network.DiagnosticsEvents.Security.SuspiciousPacket => LogLevel.Warning,
+        Network.DiagnosticsEvents.Security.DdosDetected => LogLevel.Warning,
+        Network.DiagnosticsEvents.Security.LimitDriftCorrected => LogLevel.Warning,
+        Network.DiagnosticsEvents.Security.CleanupError => LogLevel.Warning,
+
+        // Network.Internal
+        Network.DiagnosticsEvents.Internal.Trace => LogLevel.Trace,
+        Network.DiagnosticsEvents.Internal.Debug => LogLevel.Debug,
+        Network.DiagnosticsEvents.Internal.Information => LogLevel.Information,
+        Network.DiagnosticsEvents.Internal.Warning => LogLevel.Warning,
+        Network.DiagnosticsEvents.Internal.Error => LogLevel.Error,
+        Network.DiagnosticsEvents.Internal.Critical => LogLevel.Critical,
+        Network.DiagnosticsEvents.Internal.LoopFaulted => LogLevel.Error,
+        Network.DiagnosticsEvents.Internal.ResourceExhausted => LogLevel.Warning,
+
+        // Codec.Serialization
+        Codec.DiagnosticsEvents.Serialization.FormatterRegistered => LogLevel.Debug,
+        Codec.DiagnosticsEvents.Serialization.Failure => LogLevel.Error,
+        Codec.DiagnosticsEvents.Serialization.Initialization => LogLevel.Debug,
+
+        Codec.DiagnosticsEvents.Packet.Malformed => LogLevel.Trace,
+        Codec.DiagnosticsEvents.Serialization.Poisoned => LogLevel.Trace,
+
+        // Environment.Random Failure
+        Environment.DiagnosticsEvents.Random.Failure => LogLevel.Critical,
+        _ => LogLevel.Trace,
+    };
+
     private static string GetCategory(string eventName) => eventName.Replace(".DiagnosticsEvents", "", StringComparison.Ordinal);
 
     private bool IsEventEnabled(string eventName)
@@ -298,8 +289,6 @@ internal sealed class DiagnosticChannel :
 
         return _logger.IsEnabled(MapLogLevel(eventName));
     }
-
-    private static LogLevel MapLogLevel(string eventName) => s_eventLevels.TryGetValue(eventName, out LogLevel level) ? level : LogLevel.Trace;
 
     #endregion Private Helpers
 

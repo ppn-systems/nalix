@@ -8,6 +8,7 @@ using Nalix.Environment.Memory;
 using Nalix.Framework;
 using Nalix.Observability.Contracts;
 using Nalix.Observability.Internal;
+using Nalix.Observability.Internal.Events;
 using Nalix.Observability.Tests.TestSupport;
 
 namespace Nalix.Observability.Tests.Internal;
@@ -48,6 +49,7 @@ public sealed class ObservationWriterTests
         (RuntimeObservationTargets.SESSIONS, RuntimeObservationSections.Sessions),
         (RuntimeObservationTargets.LISTENERS, RuntimeObservationSections.Listeners),
         (RuntimeObservationTargets.PROTOCOLS, RuntimeObservationSections.Protocols),
+        (RuntimeObservationTargets.EVENTS, RuntimeObservationSections.Events),
     ];
 
     [Fact]
@@ -86,6 +88,7 @@ public sealed class ObservationWriterTests
     public void Write_WhenAllTargetsRequested_WritesEveryResolvableSection()
     {
         RegisterCoreReportables();
+        EventSubscription.Start();
         try
         {
             using BufferLease lease = ObservationWriter.Write(RuntimeObservationTargets.ALL, out RuntimeObservationTargets written);
@@ -99,6 +102,7 @@ public sealed class ObservationWriterTests
         }
         finally
         {
+            EventSubscription.Stop();
             UnregisterCoreReportables();
         }
     }

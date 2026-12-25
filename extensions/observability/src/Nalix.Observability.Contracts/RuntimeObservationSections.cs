@@ -54,4 +54,7 @@ public static class RuntimeObservationSections
 
     /// <summary>Section name for <see cref="RuntimeObservationTargets.PROTOCOLS"/>.</summary>
     public const string Protocols = "Protocols";
+
+    /// <summary>Section name for <see cref="RuntimeObservationTargets.EVENTS"/>.</summary>
+    public const string Events = "Events";
 }

@@ -17,7 +17,6 @@ using Nalix.Abstractions.Security;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Extensions;
 using Nalix.Framework.Injection;
-using Nalix.Framework.Memory.Objects;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Options;
 
@@ -39,32 +38,12 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     private const int HighestPriorityIndex = (int)PacketPriority.URGENT;
     private const int PriorityLevels = HighestPriorityIndex + 1;
 
+    /// <summary>How often a claim refills the budgets while a connection is ready before it gives up.</summary>
+    private const int MaxBudgetRefills = 4;
+
     #endregion Constants
 
     #region Fields
-
-    private static ObjectPoolManager? s_pool;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ObjectPoolManager? GetPool()
-    {
-        ObjectPoolManager? pool = Volatile.Read(ref s_pool);
-        if (pool is not null)
-        {
-            return pool;
-        }
-
-        try
-        {
-            pool = ObjectPoolManager.Shared;
-            Volatile.Write(ref s_pool, pool);
-            return pool;
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
-    }
 
     private readonly DropPolicy _dropPolicy;
     private readonly DispatchOptions _options;
@@ -98,7 +77,6 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     private readonly IConnectionHub? _hub;
 
     private int _activeConnections;
-    private int _readyConnections;
     private long _totalEvicted;
     private long _peakPacketCount;
     private PaddedSequence _packetCount;
@@ -110,17 +88,12 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     /// <summary>
     /// Gets the total queued packet count across all connections.
     /// </summary>
-    public long TotalPackets => Interlocked.Read(ref _packetCount.Value);
+    public long TotalPackets => Volatile.Read(ref _packetCount.Value);
 
     /// <summary>
     /// Gets the highest number of queued packets reached.
     /// </summary>
-    public long PeakPackets => Interlocked.Read(ref _peakPacketCount);
-
-    /// <summary>
-    /// Gets a value indicating whether any packet is available.
-    /// </summary>
-    public bool HasPacket => Interlocked.Read(ref _packetCount.Value) > 0;
+    public long PeakPackets => Volatile.Read(ref _peakPacketCount);
 
     /// <summary>
     /// Gets the total number of active connections currently tracked by the channel.
@@ -129,8 +102,27 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
 
     /// <summary>
     /// Gets the number of connections that currently have at least one packet ready to be dispatched.
+    /// Counted on each read by walking every tracked connection, so it is meant for reports, not for hot paths.
     /// </summary>
-    public int ReadyConnections => Volatile.Read(ref _readyConnections);
+    public int ReadyConnections
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _stateBuckets.Length; i++)
+            {
+                for (Node? node = Volatile.Read(ref _stateBuckets[i]); node is not null; node = node.Next)
+                {
+                    if (node.State is { IsActive: true, IsReady: true })
+                    {
+                        count++;
+                    }
+                }
+            }
+
+            return count;
+        }
+    }
 
     /// <summary>
     /// Gets a value indicating whether at least one connection sits in a ready queue waiting to be
@@ -157,7 +149,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     /// <summary>
     /// Gets the total number of packets evicted (dropped) because of capacity limits.
     /// </summary>
-    public long TotalEvicted => Interlocked.Read(ref _totalEvicted);
+    public long TotalEvicted => Volatile.Read(ref _totalEvicted);
 
     /// <summary>
     /// Gets a snapshot of the number of ready connections per priority level.
@@ -244,22 +236,21 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public bool TryClaim([NotNullWhen(true)] out IDispatchSession session)
     {
-        // Attempt 1: Weighted selection based on current budgets
         if (this.TryClaimWeighted(out session))
         {
             return true;
         }
 
-        // Attempt 2: If we failed to claim but packets or ready entries remain, all active
-        // priorities might have exhausted their budgets. Reset and try one more time.
-        // Ready entries must count too: a removed connection leaves a stale entry in the
-        // ready queue after its packets were drained (HasPacket == false). Without a reset
-        // an exhausted budget would never let a worker purge that entry, so
-        // HasClaimableConnection would stay true and idle workers would never park (busy spin).
-        if (this.HasPacket || this.HasClaimableConnection)
+        // Every ready level may have used up its budget: refill and try again. Another worker can take the refilled
+        // units first. Ready entries are what counts, also the stale one a removed connection left behind: without a
+        // refill it would never be purged and HasClaimableConnection would keep idle workers awake.
+        for (int refill = 0; refill < MaxBudgetRefills && this.HasClaimableConnection; refill++)
         {
             this.ResetBudgets();
-            return this.TryClaimWeighted(out session);
+            if (this.TryClaimWeighted(out session))
+            {
+                return true;
+            }
         }
 
         session = null!;
@@ -280,27 +271,33 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
                 continue;
             }
 
-            // Second check: do we have budget left for this priority?
-            int b = Volatile.Read(ref _prioBudgets[p]);
-            if (b <= 0)
+            // Second check: a level with competitors pays for the claim from its budget. A level that is the only
+            // ready one has nothing to be weighed against. Levels above and below both count, whatever their budget:
+            // letting the lowest level pass for free under a spent higher one would starve that one for good.
+            bool paid = !this.IsOnlyReadyLevel(p);
+            if (paid)
             {
-                continue;
+                int b = Volatile.Read(ref _prioBudgets[p]);
+                if (b <= 0)
+                {
+                    continue;
+                }
+
+                // Attempt to claim one budget slot atomically.
+                if (Interlocked.CompareExchange(ref _prioBudgets[p], b - 1, b) != b)
+                {
+                    // Failed to claim (contention or budget changed), retry this level one more time.
+                    p++;
+                    continue;
+                }
             }
 
-            // Attempt to claim one budget slot atomically.
-            if (Interlocked.CompareExchange(ref _prioBudgets[p], b - 1, b) != b)
-            {
-                // Failed to claim (contention or budget changed), retry this level one more time.
-                p++;
-                continue;
-            }
-
-            // Successfully claimed budget. Now try to read the connection from the queue.
+            // Now try to read the connection from the queue.
             if (!_readyByPrio[p].TryDequeue(out ConnectionState? state) || state is null)
             {
                 // Queue was empty (race between Volatile.Read and TryRead).
                 // Refund the budget and move to the next priority.
-                _ = Interlocked.Increment(ref _prioBudgets[p]);
+                this.Refund(p, paid);
                 continue;
             }
 
@@ -310,22 +307,44 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
             {
                 // Connection died: purging its stale entry is not a dispatch, so refund the
                 // budget slot and try another one at THIS priority.
-                _ = Interlocked.Increment(ref _prioBudgets[p]);
+                this.Refund(p, paid);
                 p++;
                 continue;
             }
 
-            // Claim succeeded — return an exclusive session.
+            // Claim succeeded — open the connection's session.
             // The connection is NOT re-enqueued here; that happens when the
             // session is disposed (via Release) if packets remain.
-            ObjectPoolManager? pool = GetPool();
-            DispatchSession sessionInstance = pool is not null ? pool.Get<DispatchSession>() : new DispatchSession();
-            sessionInstance.Initialize(state, this, pool);
-            session = sessionInstance;
+            state.Session.Open();
+            session = state.Session;
             return true;
         }
 
         return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private bool IsOnlyReadyLevel(int priority)
+    {
+        for (int p = HighestPriorityIndex; p >= LowestPriorityIndex; p--)
+        {
+            if (p != priority && Volatile.Read(ref _readyEntriesByPrio[p]) > 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>Only a claim that paid gets its unit back; a free one would raise the budget above its weight.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private void Refund(int priority, bool paid)
+    {
+        if (paid)
+        {
+            _ = Interlocked.Increment(ref _prioBudgets[priority]);
+        }
     }
 
     /// <summary>
@@ -338,10 +357,6 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     {
         if (!state.IsActive)
         {
-            if (state.TryReleaseReady())
-            {
-                DecrementNonNegative(ref _readyConnections);
-            }
             return;
         }
 
@@ -355,14 +370,10 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
             }
         }
 
-        if (state.TryReleaseReady())
-        {
-            DecrementNonNegative(ref _readyConnections);
-        }
+        _ = state.TryReleaseReady();
 
         if (state.TotalCount > 0 && state.TryMarkReady())
         {
-            _ = Interlocked.Increment(ref _readyConnections);
             this.EnqueueReady(state, state.GetHighestPriority());
         }
     }
@@ -372,9 +383,12 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
     {
         for (int i = 0; i < PriorityLevels; i++)
         {
-            // Reset each priority budget back to its original weight.
+            // Only a spent budget is written: every worker shares these words.
             // We use Exchange to ensure the write is visible and atomic.
-            _ = Interlocked.Exchange(ref _prioBudgets[i], _prioWeights[i]);
+            if (Volatile.Read(ref _prioBudgets[i]) != _prioWeights[i])
+            {
+                _ = Interlocked.Exchange(ref _prioBudgets[i], _prioWeights[i]);
+            }
         }
     }
 
@@ -550,7 +564,6 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         // to "ready"; the per-priority ready queue then acts as a wake-up list.
         if (state.TryMarkReady())
         {
-            _ = Interlocked.Increment(ref _readyConnections);
             this.EnqueueReady(state, priority);
             readyEmitted = true;
         }
@@ -784,7 +797,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
                     : null;
             }
 
-            ConnectionState createdState = new(connection, _boundedPerPriorityMode, _boundedPerPriorityCapacity);
+            ConnectionState createdState = new(this, connection, _boundedPerPriorityMode, _boundedPerPriorityCapacity);
 
             if (tombstone is not null)
             {
@@ -871,12 +884,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
 
         DecrementNonNegative(ref _activeConnections);
 
-        if (state!.TryReleaseReady())
-        {
-            DecrementNonNegative(ref _readyConnections);
-        }
-
-        int drained = state.DrainAndDisposeAll();
+        int drained = state!.DrainAndDisposeAll();
         if (drained > 0)
         {
             DecrementNonNegative(ref _packetCount.Value, drained);
@@ -973,51 +981,27 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
 
     /// <summary>
     /// Grants exclusive processing rights over a single connection's mailbox.
-    /// While the session is active, only the holder may dequeue packets from
+    /// While the session is open, only the holder may dequeue packets from
     /// the underlying connection, guaranteeing strict in-order delivery.
-    /// Instances are pooled via ObjectPoolManager to avoid per-claim heap allocations.
+    /// Each connection keeps its one instance, which every claim opens again.
     /// </summary>
     [SkipLocalsInit]
-    private sealed class DispatchSession : IDispatchSession, IPoolable
+    private sealed class DispatchSession(ConnectionState state, DispatchChannel<TPacket> owner) : IDispatchSession
     {
-        private ConnectionState? _state;
-        private DispatchChannel<TPacket>? _owner;
-        private ObjectPoolManager? _originPool;
-        private int _disposed;
+        /// <summary>Touched by the holder only; the ready queue publishes it to the next one.</summary>
+        private bool _open;
 
         /// <inheritdoc/>
-        public IConnection Connection => _state!.Connection;
+        public IConnection Connection => state.Connection;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void Initialize(ConnectionState state, DispatchChannel<TPacket> owner, ObjectPoolManager? pool)
-        {
-            _state = state;
-            _owner = owner;
-            _originPool = pool;
-            _disposed = 0;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void ResetForPool()
-        {
-            _state = null;
-            _owner = null;
-            _originPool = null;
-            _disposed = 0;
-        }
+        public void Open() => _open = true;
 
         /// <inheritdoc/>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public bool TryDequeue([NotNullWhen(true)] out IBufferLease raw)
         {
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                raw = null!;
-                return false;
-            }
-
-            ConnectionState? state = _state;
-            if (state is null || !state.IsActive || state.TotalCount <= 0)
+            if (!_open || !state.IsActive || state.TotalCount <= 0)
             {
                 raw = null!;
                 return false;
@@ -1026,7 +1010,7 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
             if (TryDequeueHighest(state, out raw, out int dequeuedFrom))
             {
                 _ = state.OnDequeued(dequeuedFrom);
-                DecrementNonNegative(ref _owner!._packetCount.Value);
+                DecrementNonNegative(ref owner._packetCount.Value);
                 return true;
             }
 
@@ -1042,21 +1026,15 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            if (!_open)
             {
                 return;
             }
 
-            DispatchChannel<TPacket>? owner = _owner;
-            ConnectionState? state = _state;
-            ObjectPoolManager? pool = _originPool;
+            _open = false;
 
-            if (owner is not null && state is not null)
-            {
-                owner.Release(state);
-            }
-
-            pool?.Return(this);
+            // Nothing of this instance may be touched after this: another worker can claim the connection at once.
+            owner.Release(state);
         }
     }
 
@@ -1084,9 +1062,8 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         private readonly Channel<IBufferLease> _channel = Channel.CreateUnbounded<IBufferLease>(
             new UnboundedChannelOptions
             {
-                // SingleReader = true: only one DispatchSession consumer holds
-                // exclusive access via Interlocked.Exchange(ref _disposed, 1) in
-                // DispatchSession.Dispose.  No concurrent readers are possible.
+                // SingleReader = true: the regular reader is the DispatchSession of
+                // whoever holds the connection's claim.
                 //
                 // SingleWriter = false: MPSC — multiple ThreadPool process callbacks
                 // (up to MaxPerConnectionPendingPackets = 16) can call TryEnqueue
@@ -1241,9 +1218,12 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
 
         #region Constructor
 
-        public ConnectionState(IConnection connection, bool boundedMode, int boundedCapacity)
+        public ConnectionState(DispatchChannel<TPacket> owner, IConnection connection, bool boundedMode, int boundedCapacity)
         {
             _activeFlag = 1;
+            // Allocated here, next to its state: sessions made by the claiming workers instead measured
+            // slower with several of them.
+            this.Session = new DispatchSession(this, owner);
 
             _connection = connection;
             _boundedMode = boundedMode;
@@ -1261,6 +1241,11 @@ internal sealed class DispatchChannel<TPacket> : IDispatchChannel<TPacket>, IDis
         public int NonEmptyMask => Volatile.Read(ref _nonEmptyMask);
 
         public bool IsActive => Volatile.Read(ref _activeFlag) == 1;
+
+        public bool IsReady => Volatile.Read(ref _readyFlag) == 1;
+
+        /// <summary>The one session of this connection, open while a worker holds the claim.</summary>
+        public DispatchSession Session { get; }
 
         #endregion Properties
 

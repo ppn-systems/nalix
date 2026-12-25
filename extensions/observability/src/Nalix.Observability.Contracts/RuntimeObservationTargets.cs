@@ -88,7 +88,12 @@ public enum RuntimeObservationTargets : uint
     PROTOCOLS = 1u << 13,
 
     /// <summary>
+    /// Warnings and errors the server reported: totals, groups of equal events and the most recent ones.
+    /// </summary>
+    EVENTS = 1u << 14,
+
+    /// <summary>
     /// Every subsystem known to this contract version.
     /// </summary>
-    ALL = (1u << 14) - 1
+    ALL = (1u << 15) - 1
 }
