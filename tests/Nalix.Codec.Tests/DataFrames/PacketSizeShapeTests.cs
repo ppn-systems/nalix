@@ -192,7 +192,8 @@ public sealed partial class PacketSizeShapeTests
         Assert.Equal(0, allocated);
     }
 
-    // Recorded on the code before the Length getter and StringFormatter changed.
+    // Recorded on the code before the Length getter and StringFormatter changed. The length of memory-tuple was
+    // corrected from 10 since: MemoryFormatter writes Unsafe.SizeOf<T>() bytes for its element.
     private static readonly Dictionary<string, string> s_recorded = new()
     {
         ["scalar-default"] = "length=48 span=48:30DD04E44259905A array=30DD04E44259905A short=ArgumentException",
@@ -229,7 +230,7 @@ public sealed partial class PacketSizeShapeTests
         ["tuple-values"] = "length=37 span=37:142E9865BD1CE2D1 array=142E9865BD1CE2D1 short=ArgumentException",
         ["wide-tuple-default"] = "length=6 span=SerializationFailureException array=SerializationFailureException short=ArgumentException",
         ["wide-tuple-values"] = "length=6 span=SerializationFailureException array=SerializationFailureException short=ArgumentException",
-        ["memory-tuple"] = "length=10 span=SerializationFailureException array=SerializationFailureException short=ArgumentException",
+        ["memory-tuple"] = "length=18 span=SerializationFailureException array=SerializationFailureException short=ArgumentException",
         ["grid-values"] = "length=32 span=SerializationFailureException array=SerializationFailureException short=ArgumentException"
     };
 }
