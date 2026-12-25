@@ -573,15 +573,11 @@ public sealed class PacketDispatchChannel
                      * parked flags in RequestWake(). With both sides fenced, either this worker sees
                      * the new work, or the producer sees this worker parked and sets its signal, so
                      * a wake cannot be lost and no timer poll is needed.
+                     *
+                     * There is no active waiting here: the thread pool already waits actively for a moment
+                     * before it puts a thread to sleep, and a second wait in front of it only cost CPU.
                      */
                     _ = Interlocked.Exchange(ref parked[index], 1);
-
-                    int spins = 0;
-                    while (!_dispatch.HasClaimableConnection && spins < 16)
-                    {
-                        Thread.SpinWait(8);
-                        spins++;
-                    }
 
                     if (_dispatch.HasClaimableConnection ||
                         Volatile.Read(ref _running) == 0 || ct.IsCancellationRequested)

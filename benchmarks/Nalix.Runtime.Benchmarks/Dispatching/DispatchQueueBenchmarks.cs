@@ -206,8 +206,9 @@ public class DispatchWorkerBenchmarks
 }
 
 /// <summary>
-/// One packet at a time to dispatch workers that have nothing else to do, so that nearly every packet wakes one.
-/// The reported time is the round trip from the receiving thread to the release of the packet.
+/// One packet at a time to dispatch workers that have nothing else to do: the next one is sent as soon as the
+/// previous one is released, so it meets a worker on its way to sleep or already parked. The reported time is the
+/// round trip from the receiving thread to the release of the packet.
 /// </summary>
 [MemoryDiagnoser]
 [GcServer(true)]
