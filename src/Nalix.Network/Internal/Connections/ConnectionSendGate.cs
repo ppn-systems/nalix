@@ -33,12 +33,12 @@ internal sealed class ConnectionSendGate : IAsyncDisposable
     public readonly SemaphoreSlim Lock = new(1, 1);
 #pragma warning restore CA2213
 
-    // 1 while the lock was handed out as a scope and that scope has not been disposed yet.
-    private int _held;
+    // Set while the lock was handed out as a scope and that scope has not been disposed yet.
+    private bool _held;
     private int _pendingSends;
 
-    // 1 once a waiting send went past the limit and the connection was told to close.
-    private int _overflowed;
+    // Set once a waiting send went past the limit and the connection was told to close.
+    private bool _overflowed;
     private CancellationTokenSource? _timeoutCts;
 
     /// <summary>Counts one more pending send, or refuses it when <paramref name="maxPending"/> are already pending.</summary>
@@ -116,7 +116,7 @@ internal sealed class ConnectionSendGate : IAsyncDisposable
 
     private void CloseOverflowing(IConnection connection, int maxPending)
     {
-        if (Interlocked.Exchange(ref _overflowed, 1) != 0)
+        if (Interlocked.Exchange(ref _overflowed, true))
         {
             return;
         }
@@ -135,7 +135,7 @@ internal sealed class ConnectionSendGate : IAsyncDisposable
 
     private ConnectionSendGate EnterScope()
     {
-        Volatile.Write(ref _held, 1);
+        Volatile.Write(ref _held, true);
         return this;
     }
 
@@ -145,7 +145,7 @@ internal sealed class ConnectionSendGate : IAsyncDisposable
     /// </summary>
     public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _held, 0) == 1)
+        if (Interlocked.Exchange(ref _held, false))
         {
             _ = this.Lock.Release();
         }

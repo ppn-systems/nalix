@@ -38,6 +38,10 @@ namespace Nalix.Integration.Tests.EndToEnd;
 public sealed class PendingReplyLimitEndToEndTests : IDisposable
 {
     private const string Host = "127.0.0.1";
+
+    // BufferPoolManager takes a return for a double one, and does not count it, when another pooled buffer has the same
+    // identity hash. A lease that is really kept back shows up many times over: one per waiting request.
+    private const int UncountedReturns = 2;
     private const string WebSocketPath = "/ws/";
     private static readonly TimeSpan s_deadline = TimeSpan.FromSeconds(30);
 
@@ -97,7 +101,7 @@ public sealed class PendingReplyLimitEndToEndTests : IDisposable
             await sending.WaitAsync(s_deadline);
         }
 
-        await WaitUntilAsync(() => probe.Pending == 0 && this.Outstanding() <= outstanding);
+        await WaitUntilAsync(() => probe.Pending == 0 && this.Outstanding() <= outstanding + UncountedReturns);
         // The limit, the one being written and one for each thread that comes at the same moment.
         Assert.InRange(probe.Most, Limit + 1, Limit + 1 + (2 * System.Environment.ProcessorCount));
         Assert.Single(_limitWarnings);
@@ -167,7 +171,7 @@ public sealed class PendingReplyLimitEndToEndTests : IDisposable
             await WaitUntilAsync(() => probe.Pending == 0);
         }
 
-        await WaitUntilAsync(() => this.Outstanding() <= outstanding);
+        await WaitUntilAsync(() => this.Outstanding() <= outstanding + UncountedReturns);
         Assert.Empty(_errors);
         Assert.Equal(0, _dispatch!.CaptureStatistics().HandlerErrors);
         Assert.Equal(0, Volatile.Read(ref _hookCalls));
