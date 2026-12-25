@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nalix.Abstractions;
@@ -92,7 +93,7 @@ internal sealed class PendingRequestTable
                 IPendingRequestObserver? obs = slots[i].Observer;
                 if (obs is not null && (obs.OpCode == opCode || (obs.AcceptsDirective && opCode == Directive.StaticOpCode)))
                 {
-                    batch.Add(slots[i], slots.Length);
+                    batch.Add(in slots[i], slots.Length);
                 }
             }
         }
@@ -126,7 +127,7 @@ internal sealed class PendingRequestTable
             {
                 if (slots[i].Observer is not null)
                 {
-                    batch.Add(slots[i], slots.Length);
+                    batch.Add(in slots[i], slots.Length);
                     slots[i] = default;
                 }
             }
@@ -164,21 +165,32 @@ internal sealed class PendingRequestTable
 
         internal int Count { get; private set; }
 
-        internal readonly Registration this[int index] => index < Few.Length ? _few[index] : _more![index - Few.Length];
-
-        internal void Add(Registration registration, int capacity)
+        [UnscopedRef]
+        internal readonly ref readonly Registration this[int index]
         {
-            if (this.Count < Few.Length)
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => ref index < Few.Length ? ref _few[index] : ref _more![index - Few.Length];
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void Add(in Registration registration, int capacity)
+        {
+            int index = this.Count++;
+            if (index < Few.Length)
             {
-                _few[this.Count] = registration;
+                _few[index] = registration;
             }
             else
             {
-                _more ??= ArrayPool<Registration>.Shared.Rent(capacity);
-                _more[this.Count - Few.Length] = registration;
+                this.AddMore(in registration, index - Few.Length, capacity);
             }
+        }
 
-            this.Count++;
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void AddMore(in Registration registration, int index, int capacity)
+        {
+            _more ??= ArrayPool<Registration>.Shared.Rent(capacity);
+            _more[index] = registration;
         }
 
         internal readonly void Release()

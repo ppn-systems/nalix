@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Sources;
@@ -341,6 +342,8 @@ internal sealed class PendingRequest<TPkt> : IValueTaskSource<TPkt>, IPendingReq
     internal void OnMessageReceived([Borrowed] IBufferLease buffer) => this.OnMessageReceived(buffer, this.CurrentUse);
 
     /// <inheritdoc/>
+    // Not inlined: the JIT would copy all of it, with its exception regions, into the dispatch loop, which is slower.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void OnMessageReceived([Borrowed] IBufferLease buffer, int use)
     {
         // The session owns the lease and disposes it after this returns; never dispose it here.
