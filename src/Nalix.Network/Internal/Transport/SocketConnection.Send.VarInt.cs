@@ -82,7 +82,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.ON_SYNC_WRITE_FAILED();
+                this.ON_WRITE_FAILED();
                 return result;
             }
 
@@ -141,7 +141,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.ON_SYNC_WRITE_FAILED();
+                this.ON_WRITE_FAILED();
                 return result;
             }
 
@@ -174,42 +174,6 @@ internal sealed partial class SocketConnection
         try
         {
             WRITE_VARINT_FRAME_HEADER(MemoryExtensions.AsSpan(heapBuf), data.Length, varIntSize, data.Span);
-
-            int sent = 0;
-            while (sent < totalLength)
-            {
-                ValueTask<int> vt = _socket.SendAsync(MemoryExtensions.AsMemory(heapBuf, sent, totalLength - sent), SocketFlags.None, cancellationToken);
-                if (vt.IsCompletedSuccessfully)
-                {
-                    int n = vt.Result;
-                    if (n == 0)
-                    {
-                        BufferLease.ByteArrayPool.Return(heapBuf);
-                        this.CANCEL_RECEIVE_ONCE();
-                        this.INVOKE_CLOSE_ONCE();
-                        return ValueTask.FromResult(SendResult.PeerClosed);
-                    }
-                    sent += n;
-                    _ = Interlocked.Add(ref _bytesSent, n);
-                }
-                else
-                {
-                    return AWAIT_VARINT_SEND(this, vt, heapBuf, sent, totalLength, cancellationToken);
-                }
-            }
-
-            this.INVOKE_POST_CALLBACK();
-            BufferLease.ByteArrayPool.Return(heapBuf);
-            return ValueTask.FromResult(SendResult.Success);
-        }
-        catch (SocketException ex) when (ex.SocketErrorCode is
-               SocketError.ConnectionReset or
-               SocketError.ConnectionAborted or
-               SocketError.Shutdown or
-               SocketError.OperationAborted)
-        {
-            BufferLease.ByteArrayPool.Return(heapBuf);
-            return ValueTask.FromResult(SendResult.Aborted);
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
@@ -217,60 +181,7 @@ internal sealed partial class SocketConnection
             return ValueTask.FromResult(SendResult.Failed);
         }
 
-        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        static async ValueTask<SendResult> AWAIT_VARINT_SEND(SocketConnection self, ValueTask<int> vt, byte[] heapBuf, int sent, int totalLength, CancellationToken token)
-        {
-            try
-            {
-                int n = await vt.ConfigureAwait(false);
-                if (n == 0)
-                {
-                    self.CANCEL_RECEIVE_ONCE();
-                    self.INVOKE_CLOSE_ONCE();
-                    return SendResult.PeerClosed;
-                }
-
-                sent += n;
-                _ = Interlocked.Add(ref self._bytesSent, n);
-
-                while (sent < totalLength)
-                {
-                    n = await self._socket.SendAsync(MemoryExtensions.AsMemory(heapBuf, sent, totalLength - sent), SocketFlags.None, token).ConfigureAwait(false);
-                    if (n == 0)
-                    {
-                        self.CANCEL_RECEIVE_ONCE();
-                        self.INVOKE_CLOSE_ONCE();
-                        return SendResult.PeerClosed;
-                    }
-
-                    sent += n;
-                    _ = Interlocked.Add(ref self._bytesSent, n);
-                }
-                self.INVOKE_POST_CALLBACK();
-                return SendResult.Success;
-            }
-            catch (SocketException ex) when (ex.SocketErrorCode is
-                   SocketError.ConnectionReset or
-                   SocketError.ConnectionAborted or
-                   SocketError.Shutdown or
-                   SocketError.OperationAborted)
-            {
-                return SendResult.Aborted;
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                // Let the caller tell its own cancellation apart from the send timeout, and both from a failure.
-                throw;
-            }
-            catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-            {
-                return SendResult.Failed;
-            }
-            finally
-            {
-                BufferLease.ByteArrayPool.Return(heapBuf);
-            }
-        }
+        return this.SEND_BUFFER_ASYNC(heapBuf, 0, totalLength, pooled: true, raiseSent: true, cancellationToken);
     }
 
     [DebuggerStepThrough]

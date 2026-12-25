@@ -82,14 +82,19 @@ internal sealed partial class SocketConnection
         return this.SEND_SAFE(data, totalLength, generation, sendTimeoutMs);
     }
 
-    /// <summary>Test seam: invoked after a synchronous write failed and released the write lock, before the session is closed.</summary>
-    internal static Action<SocketConnection>? s_afterSyncWriteFailedHook;
+    /// <summary>Test seam: invoked after a write failed and released the write lock, before the session is closed.</summary>
+    internal static Action<SocketConnection>? s_afterWriteFailedHook;
 
-    /// <summary>Closes the session after a synchronous write failed. Called after the write lock is released.</summary>
-    private void ON_SYNC_WRITE_FAILED()
+    /// <summary>
+    /// Closes the session after a write that had begun did not end with success: a part of its frame may be on the wire, and
+    /// nothing may follow it. The close is only queued, so the socket is shut down here, before the send ends for its caller
+    /// and the next writer gets the send lock.
+    /// </summary>
+    private void ON_WRITE_FAILED()
     {
-        s_afterSyncWriteFailedHook?.Invoke(this);
+        s_afterWriteFailedHook?.Invoke(this);
         this.CANCEL_RECEIVE_ONCE();
+        this.SHUTDOWN_SOCKET();
         this.INVOKE_CLOSE_ONCE();
     }
 
@@ -163,7 +168,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.ON_SYNC_WRITE_FAILED();
+                this.ON_WRITE_FAILED();
                 return result;
             }
 
@@ -230,7 +235,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.ON_SYNC_WRITE_FAILED();
+                this.ON_WRITE_FAILED();
                 return result;
             }
 
@@ -354,7 +359,7 @@ internal sealed partial class SocketConnection
         ValueTask<SendResult> vt;
         try
         {
-            vt = this.SEND_BUFFER_ASYNC(buffer, offset, totalLength, pooled: false, cancellationToken);
+            vt = this.SEND_BUFFER_ASYNC(buffer, offset, totalLength, pooled: false, raiseSent: true, cancellationToken);
         }
         catch
         {
@@ -399,19 +404,29 @@ internal sealed partial class SocketConnection
             return ValueTask.FromResult(SendResult.Failed);
         }
 
-        return this.SEND_BUFFER_ASYNC(heapBuf, 0, totalLength, pooled: true, cancellationToken);
+        return this.SEND_BUFFER_ASYNC(heapBuf, 0, totalLength, pooled: true, raiseSent: true, cancellationToken);
     }
 
     /// <summary>
     /// Writes <c>buffer[offset..offset+totalLength)</c> (a complete frame) to the socket.
     /// When <paramref name="pooled"/> is <see langword="true"/> the buffer is returned to the pool once the write ends.
+    /// <paramref name="raiseSent"/> is <see langword="false"/> for a fragment: its message raises the sent callback once.
+    /// Every asynchronous write goes through here. A token cancelled before the first byte is offered ends the send and
+    /// leaves the connection as it is; once the write has begun, any end but success closes it.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private ValueTask<SendResult> SEND_BUFFER_ASYNC(byte[] heapBuf, int offset, int totalLength, bool pooled, CancellationToken cancellationToken)
+    private ValueTask<SendResult> SEND_BUFFER_ASYNC(byte[] heapBuf, int offset, int totalLength, bool pooled, bool raiseSent, CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            RETURN_IF_POOLED(heapBuf, pooled);
+            return ValueTask.FromCanceled<SendResult>(cancellationToken);
+        }
+
+        int sent = 0;
+        SendResult result = SendResult.PeerClosed;
         try
         {
-            int sent = 0;
             while (sent < totalLength)
             {
                 ValueTask<int> vt = _socket.SendAsync(MemoryExtensions
@@ -422,10 +437,7 @@ internal sealed partial class SocketConnection
                     int n = vt.Result;
                     if (n == 0)
                     {
-                        RETURN_IF_POOLED(heapBuf, pooled);
-                        this.CANCEL_RECEIVE_ONCE();
-                        this.INVOKE_CLOSE_ONCE();
-                        return ValueTask.FromResult(SendResult.PeerClosed);
+                        break;
                     }
 
                     sent += n;
@@ -433,13 +445,18 @@ internal sealed partial class SocketConnection
                 }
                 else
                 {
-                    return AWAIT_SEND(this, vt, heapBuf, offset, sent, totalLength, pooled, cancellationToken);
+                    return AWAIT_SEND(this, vt, heapBuf, offset, sent, totalLength, pooled, raiseSent, cancellationToken);
                 }
             }
 
-            this.INVOKE_POST_CALLBACK();
-            RETURN_IF_POOLED(heapBuf, pooled);
-            return ValueTask.FromResult(SendResult.Success);
+            if (sent == totalLength)
+            {
+                result = SendResult.Success;
+                if (raiseSent)
+                {
+                    this.INVOKE_POST_CALLBACK();
+                }
+            }
         }
         catch (SocketException ex) when (ex.SocketErrorCode is
                SocketError.ConnectionReset or
@@ -447,30 +464,33 @@ internal sealed partial class SocketConnection
                SocketError.Shutdown or
                SocketError.OperationAborted)
         {
-            RETURN_IF_POOLED(heapBuf, pooled);
-            return ValueTask.FromResult(SendResult.Aborted);
+            result = SendResult.Aborted;
         }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
         {
-            RETURN_IF_POOLED(heapBuf, pooled);
-            return ValueTask.FromResult(SendResult.TimedOut);
+            result = SendResult.TimedOut;
         }
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
-            RETURN_IF_POOLED(heapBuf, pooled);
-            return ValueTask.FromResult(SendResult.Failed);
+            result = SendResult.Failed;
         }
 
+        if (sent < totalLength)
+        {
+            this.ON_WRITE_FAILED();
+        }
+
+        RETURN_IF_POOLED(heapBuf, pooled);
+        return ValueTask.FromResult(result);
+
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        static async ValueTask<SendResult> AWAIT_SEND(SocketConnection self, ValueTask<int> vt, byte[] heapBuf, int offset, int sent, int totalLength, bool pooled, CancellationToken token)
+        static async ValueTask<SendResult> AWAIT_SEND(SocketConnection self, ValueTask<int> vt, byte[] heapBuf, int offset, int sent, int totalLength, bool pooled, bool raiseSent, CancellationToken token)
         {
             try
             {
                 int n = await vt.ConfigureAwait(false);
                 if (n == 0)
                 {
-                    self.CANCEL_RECEIVE_ONCE();
-                    self.INVOKE_CLOSE_ONCE();
                     return SendResult.PeerClosed;
                 }
 
@@ -482,8 +502,6 @@ internal sealed partial class SocketConnection
                     n = await self._socket.SendAsync(MemoryExtensions.AsMemory(heapBuf, offset + sent, totalLength - sent), SocketFlags.None, token).ConfigureAwait(false);
                     if (n == 0)
                     {
-                        self.CANCEL_RECEIVE_ONCE();
-                        self.INVOKE_CLOSE_ONCE();
                         return SendResult.PeerClosed;
                     }
 
@@ -491,7 +509,11 @@ internal sealed partial class SocketConnection
                     _ = Interlocked.Add(ref self._bytesSent, n);
                 }
 
-                self.INVOKE_POST_CALLBACK();
+                if (raiseSent)
+                {
+                    self.INVOKE_POST_CALLBACK();
+                }
+
                 return SendResult.Success;
             }
             catch (SocketException ex) when (ex.SocketErrorCode is
@@ -513,6 +535,12 @@ internal sealed partial class SocketConnection
             }
             finally
             {
+                // Anything short of the whole frame, a cancellation that leaves as an exception included.
+                if (sent < totalLength)
+                {
+                    self.ON_WRITE_FAILED();
+                }
+
                 RETURN_IF_POOLED(heapBuf, pooled);
             }
         }
@@ -703,7 +731,7 @@ internal sealed partial class SocketConnection
 
             if (result != SendResult.Success)
             {
-                this.ON_SYNC_WRITE_FAILED();
+                this.ON_WRITE_FAILED();
             }
             return result;
         }
@@ -757,7 +785,8 @@ internal sealed partial class SocketConnection
 
                     BUILD_FRAGMENT_FRAME(rented.AsSpan(0, totalFrameLen), payload.Slice(offset, chunkLen).Span);
 
-                    SendResult res = await SEND_RAW_FRAME_ASYNC(self, rented.AsMemory(0, totalFrameLen), token).ConfigureAwait(false);
+                    SendResult res = await self.SEND_BUFFER_ASYNC(rented, 0, totalFrameLen, pooled: false, raiseSent: false, token)
+                                               .ConfigureAwait(false);
                     if (res != SendResult.Success)
                     {
                         return res;
@@ -783,84 +812,6 @@ internal sealed partial class SocketConnection
             // Copy the chunk body into the wire frame immediately after the
             // fragment header (which was already written).
             chunkBody.CopyTo(frame[(HeaderSize + FragmentHeader.WireSize)..]);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static ValueTask<SendResult> SEND_RAW_FRAME_ASYNC(SocketConnection self, ReadOnlyMemory<byte> frame, CancellationToken token)
-        {
-            int sent = 0;
-            while (sent < frame.Length)
-            {
-                ValueTask<int> vt = self._socket.SendAsync(frame[sent..], SocketFlags.None, token);
-                if (vt.IsCompletedSuccessfully)
-                {
-                    int n = vt.Result;
-                    if (n == 0)
-                    {
-                        self.CANCEL_RECEIVE_ONCE();
-                        self.INVOKE_CLOSE_ONCE();
-                        return ValueTask.FromResult(SendResult.PeerClosed);
-                    }
-
-                    sent += n;
-                    _ = Interlocked.Add(ref self._bytesSent, n);
-                }
-                else
-                {
-                    return AWAIT_RAW_SEND(self, vt, frame, sent, token);
-                }
-            }
-
-            return ValueTask.FromResult(SendResult.Success);
-
-            [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-            static async ValueTask<SendResult> AWAIT_RAW_SEND(SocketConnection self, ValueTask<int> vt, ReadOnlyMemory<byte> frame, int sent, CancellationToken token)
-            {
-                try
-                {
-                    int n = await vt.ConfigureAwait(false);
-                    if (n == 0)
-                    {
-                        self.CANCEL_RECEIVE_ONCE();
-                        self.INVOKE_CLOSE_ONCE();
-                        return SendResult.PeerClosed;
-                    }
-
-                    sent += n;
-                    _ = Interlocked.Add(ref self._bytesSent, n);
-
-                    while (sent < frame.Length)
-                    {
-                        n = await self._socket.SendAsync(frame[sent..], SocketFlags.None, token).ConfigureAwait(false);
-                        if (n == 0)
-                        {
-                            self.CANCEL_RECEIVE_ONCE();
-                            self.INVOKE_CLOSE_ONCE();
-                            return SendResult.PeerClosed;
-                        }
-
-                        sent += n;
-                        _ = Interlocked.Add(ref self._bytesSent, n);
-                    }
-                    return SendResult.Success;
-                }
-                catch (SocketException ex) when (ex.SocketErrorCode is
-                       SocketError.ConnectionReset or
-                       SocketError.ConnectionAborted or
-                       SocketError.Shutdown or
-                       SocketError.OperationAborted)
-                {
-                    return SendResult.Aborted;
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
-                {
-                    return SendResult.Failed;
-                }
-            }
         }
     }
 

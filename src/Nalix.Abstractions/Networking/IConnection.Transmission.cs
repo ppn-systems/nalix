@@ -35,7 +35,10 @@ public partial interface IConnection
         /// Sends a message asynchronously over the connection.
         /// </summary>
         /// <param name="message">The data to send.</param>
-        /// <param name="cancellationToken">A token to cancel the sending operation.</param>
+        /// <param name="cancellationToken">
+        /// A token to cancel the sending operation. A send that is cancelled or runs out of time after its write has begun closes the
+        /// connection of a stream transport.
+        /// </param>
         /// <returns>A task that represents the asynchronous sending operation.</returns>
         /// <remarks>
         /// If the connection has been authenticated, the data will be encrypted before sending.
@@ -81,7 +84,10 @@ public partial interface IConnection
         /// <see cref="AcquireSendLockAsync"/>.
         /// </summary>
         /// <param name="message">The data to send.</param>
-        /// <param name="cancellationToken">A token to cancel the sending operation.</param>
+        /// <param name="cancellationToken">
+        /// A token to cancel the sending operation. A send that is cancelled or runs out of time after its write has begun closes the
+        /// connection of a stream transport.
+        /// </param>
         ValueTask SendAsyncCore(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default) =>
             this.SendAsync(message, cancellationToken);
 
@@ -93,7 +99,10 @@ public partial interface IConnection
         /// and must keep it alive until the returned task completes.
         /// </summary>
         /// <param name="frame">The frame to send.</param>
-        /// <param name="cancellationToken">A token to cancel the sending operation.</param>
+        /// <param name="cancellationToken">
+        /// A token to cancel the sending operation. A send that is cancelled or runs out of time after its write has begun closes the
+        /// connection of a stream transport.
+        /// </param>
         ValueTask SendAsyncCore([Borrowed] IBufferLease frame, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(frame);
@@ -107,7 +116,10 @@ public partial interface IConnection
         /// the peer still receives each frame as its own message.
         /// </summary>
         /// <param name="frames">The frames to send. The caller keeps ownership and must keep them alive until the returned task completes.</param>
-        /// <param name="cancellationToken">A token to cancel the sending operation.</param>
+        /// <param name="cancellationToken">
+        /// A token to cancel the sending operation. A send that is cancelled or runs out of time after its write has begun closes the
+        /// connection of a stream transport.
+        /// </param>
         ValueTask SendAsyncCore(ReadOnlyMemory<IBufferLease> frames, CancellationToken cancellationToken = default)
         {
             return frames.Length == 1

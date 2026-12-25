@@ -34,7 +34,7 @@ public sealed class SocketConnectionDisposeTests : IDisposable
     public void Dispose()
     {
         SocketConnection.s_afterShutdownHook = null;
-        SocketConnection.s_afterSyncWriteFailedHook = null;
+        SocketConnection.s_afterWriteFailedHook = null;
 
         foreach (IDisposable resource in _resources)
         {
@@ -144,7 +144,7 @@ public sealed class SocketConnectionDisposeTests : IDisposable
         int generation = instance.Generation;
 
         int generationAfterDispose = 0;
-        SocketConnection.s_afterSyncWriteFailedHook = socket =>
+        SocketConnection.s_afterWriteFailedHook = socket =>
         {
             if (!ReferenceEquals(socket, instance))
             {

@@ -1292,6 +1292,18 @@ internal sealed partial class SocketConnection : IDisposable, IPoolable
         }
 
         this.CANCEL_RECEIVE_ONCE();
+        this.SHUTDOWN_SOCKET();
+    }
+
+    /// <summary>
+    /// Shuts both directions of the socket down, unless this instance is disposed or <see cref="Unwrap"/> handed the socket out.
+    /// </summary>
+    private void SHUTDOWN_SOCKET()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _socketDetached) != 0)
+        {
+            return;
+        }
 
         try
         {

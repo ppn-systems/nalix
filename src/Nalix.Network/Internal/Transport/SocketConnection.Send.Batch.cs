@@ -103,7 +103,7 @@ internal sealed partial class SocketConnection
             }
 
             // SEND_BUFFER_ASYNC returns the buffer to the pool and raises the post callback once.
-            SendResult result = await this.SEND_BUFFER_ASYNC(buffer, 0, totalLength, pooled: true, cancellationToken).ConfigureAwait(false);
+            SendResult result = await this.SEND_BUFFER_ASYNC(buffer, 0, totalLength, pooled: true, raiseSent: true, cancellationToken).ConfigureAwait(false);
             if (result != SendResult.Success)
             {
                 return result;
