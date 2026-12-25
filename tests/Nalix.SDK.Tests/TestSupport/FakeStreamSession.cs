@@ -17,18 +17,21 @@ namespace Nalix.SDK.Tests.TestSupport;
 
 internal sealed class FakeStreamSession : TransportSession
 {
-    private readonly Func<int, NullableStreamItem[]> _responseFactory;
+    private readonly Func<int, IPacket[]> _responseFactory;
     private int _sendCount;
 
     public FakeStreamSession(params NullableStreamItem[] responses) : this(_ => responses)
     {
     }
 
-    public FakeStreamSession(Func<int, NullableStreamItem[]> responseFactory)
+    public FakeStreamSession(Func<int, IPacket[]> responseFactory)
         => _responseFactory = responseFactory;
 
     public override TransportOptions Options { get; } = new();
     public override bool IsConnected => true;
+
+    /// <summary>Gets the number of packets sent.</summary>
+    public int SendCount => Volatile.Read(ref _sendCount);
 
     public override event EventHandler? OnConnected
     {
@@ -36,11 +39,7 @@ internal sealed class FakeStreamSession : TransportSession
         remove { }
     }
 
-    public override event EventHandler<Exception>? OnDisconnected
-    {
-        add { }
-        remove { }
-    }
+    public override event EventHandler<Exception>? OnDisconnected;
 
     public override event EventHandler<IBufferLease>? OnMessageReceived;
 
@@ -62,7 +61,7 @@ internal sealed class FakeStreamSession : TransportSession
     {
         int attempt = Interlocked.Increment(ref _sendCount);
 
-        foreach (NullableStreamItem response in _responseFactory(attempt))
+        foreach (IPacket response in _responseFactory(attempt))
         {
             Emit(response);
         }
@@ -70,12 +69,15 @@ internal sealed class FakeStreamSession : TransportSession
         return Task.CompletedTask;
     }
 
+    public void RaiseDisconnect(Exception error) => this.OnDisconnected?.Invoke(this, error);
+
     public void Emit(IPacket response) => this.Emit(response.Serialize());
 
     public void Emit(byte[] data)
     {
         using BufferLease lease = BufferLease.CopyFrom(data);
-        this.OnMessageReceived?.Invoke(this, lease);
+        // As the real transports raise it: through Options.Dispatcher when one is set.
+        this.DispatchLeaseEvent(this.OnMessageReceived, lease);
     }
 
     public override Task SendAsync(ReadOnlyMemory<byte> payload, bool? encrypt = null, CancellationToken ct = default)

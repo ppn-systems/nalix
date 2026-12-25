@@ -26,6 +26,9 @@ foreach (string suite in suites)
         case "predicate":
             TableBenchmarks.Predicate();
             break;
+        case "stream":
+            StreamBenchmarks.Run();
+            break;
         case "cycle":
             TableBenchmarks.Cycle();
             break;
