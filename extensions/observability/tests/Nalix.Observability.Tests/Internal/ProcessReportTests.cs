@@ -205,11 +205,12 @@ public sealed class ProcessReportTests
         {
             Assert.True(running.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
 
+            int threads = ThreadPool.ThreadCount;
             using JsonDocument document = ReportJson.Capture(ProcessReport.Instance);
             int busy = document.RootElement.GetProperty("ThreadPoolBusyThreads").GetInt32();
-            ThreadPool.GetMaxThreads(out int max, out _);
 
-            Assert.InRange(busy, workers, max);
+            // No more workers can be in use than the pool has threads.
+            Assert.InRange(busy, workers, Math.Max(threads, ThreadPool.ThreadCount));
         }
         finally
         {
