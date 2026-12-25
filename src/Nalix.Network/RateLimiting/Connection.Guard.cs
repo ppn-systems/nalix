@@ -182,7 +182,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
         _subnetQuota = new SubnetQuotaTracker(_config);
         _accessListReloader = new AccessListReloader(_accessList, TaskNaming.Recurring.CleanupJobId(RecurringName + ".reload", this.GetHashCode()));
         _map = new System.Collections.Concurrent.ConcurrentDictionary<SocketEndpoint, ConnectionLimitEntry>();
-        _evictionSampler = new(_map, CAN_EVICT, static entry => Interlocked.Read(ref entry.LastSeenAtTicks));
+        _evictionSampler = new(_map, CAN_EVICT, static entry => Volatile.Read(ref entry.LastSeenAtTicks));
 
         _banCountDecayWindowTicks = ConfigurationManager.Instance.Get<ConnectionBanStoreOptions>().BanCountDecayWindow.Ticks;
 
@@ -424,7 +424,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
         }
 
         return _map.TryGetValue(key, out ConnectionLimitEntry? entry)
-            && Interlocked.Read(ref entry.BannedUntilTicks) > Clock.NowUtc().Ticks;
+            && Volatile.Read(ref entry.BannedUntilTicks) > Clock.NowUtc().Ticks;
     }
 
     /// <summary>
@@ -464,7 +464,7 @@ public sealed partial class ConnectionGuard : IConnectionGuard, IProofOfWorkPoli
             return false;
         }
 
-        long attempts = Interlocked.Read(ref _totalConnectionAttempts);
+        long attempts = Volatile.Read(ref _totalConnectionAttempts);
         if (attempts % 100 == 0)
         {
             _rateMeter.Update(ref _totalConnectionAttempts);

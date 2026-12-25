@@ -566,7 +566,7 @@ public sealed partial class Connection :
     /// Acquires an EventArgs from the connection's local pool for packet processing, or from the shared pool when
     /// the local one is exhausted.
     /// </summary>
-    internal ConnectionEventArgs AcquireEventArgs() => ConnectionBacking.AcquireEventArgs(Volatile.Read(ref _backing), this);
+    internal ConnectionEventArgs AcquireEventArgs() => ConnectionBacking.AcquireEventArgs(Volatile.Read(ref _backing));
 
     void IPooledEventArgsOwner.ReturnEventArgs(ConnectionEventArgs args) => ConnectionBacking.ReturnEventArgs(Volatile.Read(ref _backing), args);
 

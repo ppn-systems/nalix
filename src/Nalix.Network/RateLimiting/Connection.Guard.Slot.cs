@@ -98,7 +98,7 @@ public sealed partial class ConnectionGuard
     private static bool CAN_EVICT(ConnectionLimitEntry entry, long nowTicks)
         => entry.Info.CurrentConnections <= 0
         && !entry.IsRemoved
-        && Interlocked.Read(ref entry.BannedUntilTicks) <= nowTicks
+        && Volatile.Read(ref entry.BannedUntilTicks) <= nowTicks
         && Volatile.Read(ref entry.BanCount) <= 0;
 
     /// <summary>
@@ -195,7 +195,7 @@ public sealed partial class ConnectionGuard
             // Update LastSeen (Lock-free since it's just a long write and we don't strictly need exact consistency for cleanup/debug)
             _ = Interlocked.Exchange(ref entry.LastSeenAtTicks, nowTicks);
 
-            long bannedUntil = Interlocked.Read(ref entry.BannedUntilTicks);
+            long bannedUntil = Volatile.Read(ref entry.BannedUntilTicks);
 
             bool trimLockTaken = false;
             try
@@ -262,7 +262,7 @@ public sealed partial class ConnectionGuard
                             TimeSpan banDuration = this.CALCULATE_PROGRESSIVE_BAN_DURATION(entry.BanCount);
 
                             // Escalation only ever extends the ban: a longer ban already in force (manual or persisted) is kept.
-                            long newBanUntilTicks = Math.Max(Interlocked.Read(ref entry.BannedUntilTicks), nowTicks + banDuration.Ticks);
+                            long newBanUntilTicks = Math.Max(Volatile.Read(ref entry.BannedUntilTicks), nowTicks + banDuration.Ticks);
                             _ = Interlocked.Exchange(ref entry.BannedUntilTicks, newBanUntilTicks);
                             bannedUntil = newBanUntilTicks; // Update local variable for the log call below
                             _banRepository.MarkDirty();
@@ -334,7 +334,7 @@ public sealed partial class ConnectionGuard
                         TimeSpan banDuration = this.CALCULATE_PROGRESSIVE_BAN_DURATION(entry.BanCount);
 
                         // A longer ban set since the check above (for example a manual one) is kept.
-                        long banUntilTicks = Math.Max(Interlocked.Read(ref entry.BannedUntilTicks), nowTicks + banDuration.Ticks);
+                        long banUntilTicks = Math.Max(Volatile.Read(ref entry.BannedUntilTicks), nowTicks + banDuration.Ticks);
                         _ = Interlocked.Exchange(ref entry.BannedUntilTicks, banUntilTicks);
                         _banRepository.MarkDirty();
 

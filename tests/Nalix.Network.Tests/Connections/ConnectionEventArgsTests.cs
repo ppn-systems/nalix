@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Net.WebSockets;
+using System.Threading;
 using FluentAssertions;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Networking;
@@ -60,6 +61,56 @@ public sealed class ConnectionEventArgsTests
         first.Dispose();
         second.Initialize(connection);
         second.Dispose();
+    }
+
+    [Fact]
+    public void Dispose_FromTwoThreadsAtOnce_ReleasesTheLeaseOnce()
+    {
+        const int Rounds = 100_000;
+        using WebSocketConnection connection = new(
+            Substitute.For<WebSocket>(), Substitute.For<IOpCodeExtractor>(), new IPEndPoint(IPAddress.Loopback, 0));
+        IBufferLease lease = Substitute.For<IBufferLease>();
+        int released = 0;
+        lease.When(static l => l.Dispose()).Do(_ => Interlocked.Increment(ref released));
+        ConnectionEventArgs args = null!;
+        int round = 0;
+        int finished = 0;
+
+        // The second thread spins on the round number, so both calls start as close together as the machine allows.
+        Thread other = new(() =>
+        {
+            SpinWait spin = default;
+            for (int next = 1; next <= Rounds; next++)
+            {
+                while (Volatile.Read(ref round) < next)
+                {
+                    spin.SpinOnce(sleep1Threshold: -1);
+                }
+
+                args.Dispose();
+                Volatile.Write(ref finished, next);
+            }
+        })
+        { IsBackground = true };
+        other.Start();
+
+        for (int next = 1; next <= Rounds; next++)
+        {
+            args = connection.AcquireEventArgs();
+            args.Initialize(lease, connection);
+            Volatile.Write(ref round, next);
+            args.Dispose();
+
+            SpinWait spin = default;
+            while (Volatile.Read(ref finished) < next)
+            {
+                spin.SpinOnce(sleep1Threshold: -1);
+            }
+        }
+
+        other.Join();
+
+        _ = released.Should().Be(Rounds);
     }
 
     [Fact]

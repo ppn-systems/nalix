@@ -256,7 +256,7 @@ public sealed partial class ConnectionGuard
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool SHOULD_REMOVE_ENTRY(ConnectionLimitEntry entry, DateTime cutoff, long decayWindowTicks)
     {
-        long bannedUntil = Interlocked.Read(ref entry.BannedUntilTicks);
+        long bannedUntil = Volatile.Read(ref entry.BannedUntilTicks);
         if (bannedUntil > cutoff.Ticks)
         {
             return false;

@@ -18,7 +18,7 @@ internal static class ThrottledEventGate
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryAcquire(ref long lastEventTicks, ref long suppressedCount, long nowTicks, long windowTicks, out long suppressed)
     {
-        long lastTicks = Interlocked.Read(ref lastEventTicks);
+        long lastTicks = Volatile.Read(ref lastEventTicks);
 
         if (nowTicks - lastTicks >= windowTicks)
         {
@@ -31,7 +31,7 @@ internal static class ThrottledEventGate
 
         _ = Interlocked.Increment(ref suppressedCount);
 
-        long newLastTicks = Interlocked.Read(ref lastEventTicks);
+        long newLastTicks = Volatile.Read(ref lastEventTicks);
         if (nowTicks - newLastTicks >= windowTicks)
         {
             if (Interlocked.CompareExchange(ref lastEventTicks, nowTicks, newLastTicks) == newLastTicks)
