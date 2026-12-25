@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Networking.Packets;
+using Nalix.Abstractions.Networking.Protocols;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport.Internal;
 
@@ -37,9 +38,9 @@ public static class StreamExtensions
     /// <param name="inactivityTimeoutMs">
     /// Milliseconds to wait for the next chunk before failing the stream with a <see cref="TimeoutException"/>.
     /// <c>0</c> (default) disables this check. A refusal ends the stream anyway, but some cases get no answer: a second
-    /// refusal within 1 s for a missing permission, a rate limit, a handler timeout or a frame the server had no room
-    /// for, a handler that yields nothing, an unregistered packet. Then only this, <paramref name="ct"/> or a disconnect
-    /// ends the enumeration.
+    /// refusal within 1 s by a middleware (missing permission, rate limit, handler timeout) or for a frame the server
+    /// had no room for, a handler that yields nothing, an unregistered packet. Then only this, <paramref name="ct"/> or
+    /// a disconnect ends the enumeration.
     /// </param>
     /// <returns>An asynchronous enumerable stream of responses.</returns>
     /// <exception cref="ArgumentNullException">Thrown if client or request is null.</exception>
@@ -137,8 +138,9 @@ public static class StreamExtensions
     /// Collects a stream into a list with a per-attempt timeout.
     /// </summary>
     /// <remarks>
-    /// A refused attempt is repeated when the server advises <c>RETRY</c>, an attempt is left and the wait it asks for
-    /// (at most <see cref="RequestOptions.MaxRetryAfterMs"/>) fits into the time the attempt had left.
+    /// A refused attempt is repeated when the server advises <c>RETRY</c>, an attempt is left and the wait (the server's
+    /// retry-after, 1 s for a rate limit that names none, at most <see cref="RequestOptions.MaxRetryAfterMs"/>, or the
+    /// <see cref="RequestOptions.RetryDelayMs"/> backoff if longer) fits into the time the attempt had left.
     /// </remarks>
     /// <exception cref="TimeoutException">No attempt completed in time.</exception>
     /// <exception cref="RequestRejectedException">The server refused an attempt and it is not repeated.</exception>
@@ -469,6 +471,9 @@ public static class StreamExtensions
             lastException);
     }
 
+    // The server answers a rate limit that names no wait (no room for the frame) once a second: sooner may go unanswered.
+    private static readonly TimeSpan s_unnamedRateLimitWait = TimeSpan.FromSeconds(1);
+
     // A refused attempt is repeated when the server advises it, an attempt is left and the wait it asks for fits into
     // the time the refused attempt had left: without that wait the next one would only be refused again.
     private static async ValueTask<bool> WaitToRetryAsync(
@@ -476,7 +481,8 @@ public static class StreamExtensions
         long attemptStarted, CancellationToken ct)
         => refusal.IsRetryable && attempt < maxAttempts
             && await ((options ?? RequestOptions.Default) with { DeadlineMs = timeoutMs })
-                .DelayBeforeRetryAsync(attempt, attemptStarted, ct, refusal.RetryAfter).ConfigureAwait(false);
+                .DelayBeforeRetryAsync(attempt, attemptStarted, ct, refusal.RetryAfter
+                    ?? (refusal.Reason == ProtocolReason.RATE_LIMITED ? s_unnamedRateLimitWait : null)).ConfigureAwait(false);
 
     private static CancellationTokenSource CreateAttemptTokenSource(int timeoutMs, CancellationToken ct)
     {

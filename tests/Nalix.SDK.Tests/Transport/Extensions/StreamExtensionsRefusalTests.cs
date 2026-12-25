@@ -227,7 +227,7 @@ public sealed class StreamExtensionsRefusalTests
     public async Task Helpers_WhenRetryableAttemptIsFollowedByAnAcceptedOne_ReturnItsItems(Helper helper)
     {
         FakeStreamSession session = new(attempt => attempt == 1
-            ? [Chunk(Sequence + 1, 1), Refusal(Sequence + 1)]
+            ? [Chunk(Sequence + 1, 1), Refusal(Sequence + 1, retryAfterMs: 1)]
             : [Chunk((ushort)(Sequence + attempt), 2, last: true)]);
 
         List<int?> items = await RunAsync(helper, session);
@@ -278,7 +278,7 @@ public sealed class StreamExtensionsRefusalTests
     [InlineData(Helper.StreamInto)]
     public async Task Helpers_WhenEveryAttemptIsRefused_ThrowTheLastRefusal(Helper helper)
     {
-        FakeStreamSession session = new(attempt => [Refusal((ushort)(Sequence + attempt), credit: (ushort)attempt)]);
+        FakeStreamSession session = new(attempt => [Refusal((ushort)(Sequence + attempt), retryAfterMs: 1, credit: (ushort)attempt)]);
 
         RequestRejectedException refusal = await Assert.ThrowsAsync<RequestRejectedException>(() => RunAsync(helper, session));
 
@@ -297,6 +297,90 @@ public sealed class StreamExtensionsRefusalTests
         _ = await Assert.ThrowsAsync<RequestRejectedException>(() => RunAsync(helper, session));
 
         Assert.Equal(1, session.SendCount);
+    }
+
+    [Fact]
+    public async Task CollectStreamAsync_WhenRateLimitNamesNoWait_RepeatsOnlyAfterASecond()
+    {
+        List<long> sent = [];
+        FakeStreamSession session = new(attempt =>
+        {
+            sent.Add(Stopwatch.GetTimestamp());
+            return attempt == 1 ? [Refusal(Sequence + 1)] : [Chunk(Sequence + attempt, 2, last: true)];
+        });
+
+        _ = await RunAsync(Helper.Collect, session);
+
+        // A little under the second: a timer may fire a tick early.
+        Assert.Equal(2, sent.Count);
+        Assert.True(Stopwatch.GetElapsedTime(sent[0], sent[1]) >= TimeSpan.FromMilliseconds(950));
+    }
+
+    // With one second per attempt, a wait of one second never fits and no wait always does.
+    [Theory]
+    [InlineData(ProtocolReason.RATE_LIMITED, 1)]
+    [InlineData(ProtocolReason.INTERNAL_ERROR, 2)]
+    public async Task CollectStreamAsync_WhenRefusalNamesNoWait_HoldsBackOnlyARateLimit(ProtocolReason reason, int requests)
+    {
+        FakeStreamSession session = new(attempt => [Refusal(Sequence + attempt, reason: reason)]);
+        int made = 0;
+
+        _ = await Assert.ThrowsAsync<RequestRejectedException>(() => session.CollectStreamAsync<NullableStreamItem>(
+            () => Request((ushort)(Sequence + ++made)), timeoutMs: 1000));
+
+        Assert.Equal(requests, session.SendCount);
+    }
+
+    [Fact]
+    public async Task CollectStreamAsync_WhenTheWaitNoLongerFitsWhatIsLeft_ThrowsWithoutASecondRequest()
+    {
+        FakeStreamSession session = new(attempt => attempt == 1 ? [] : [Chunk(Sequence + attempt, 2, last: true)]);
+        int made = 0;
+        Task<List<NullableStreamItem>> call = session.CollectStreamAsync<NullableStreamItem>(
+            () => Request((ushort)(Sequence + ++made)), timeoutMs: 5000);
+
+        // The delay is the input of the test: the share of the attempt that has passed when the refusal arrives.
+        // 4 s fit into the attempt's 5 s, not into what is left of them.
+        await Task.Delay(1500);
+        session.Emit(Refusal(Sequence + 1, retryAfterMs: 4000));
+
+        _ = await Assert.ThrowsAsync<RequestRejectedException>(() => call);
+        Assert.Equal(1, session.SendCount);
+    }
+
+    [Fact]
+    public async Task CollectStreamAsync_WhenCallerCancelsDuringTheWait_ThrowsAtOnce()
+    {
+        FakeStreamSession session = new(_ => [Refusal(Sequence + 1, retryAfterMs: 20_000)]);
+        using CancellationTokenSource cts = new();
+
+        // The refusal is answered inside the send, so the call returns only once it is waiting to repeat.
+        Task<List<NullableStreamItem>> call = session.CollectStreamAsync<NullableStreamItem>(
+            () => Request(Sequence + 1), timeoutMs: 30_000, ct: cts.Token);
+        Assert.False(call.IsCompleted);
+        await cts.CancelAsync();
+
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, session.SendCount);
+    }
+
+    [Fact]
+    public async Task StreamAsync_WhenSessionDisconnectsAfterAChunk_YieldsItBeforeThrowing()
+    {
+        FakeStreamSession session = new(_ => []);
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(3));
+        InvalidOperationException lost = new("connection lost");
+        await using IAsyncEnumerator<NullableStreamItem> stream =
+            session.StreamAsync<NullableStreamItem>(Request(Sequence), ct: cts.Token).GetAsyncEnumerator();
+
+        ValueTask<bool> first = stream.MoveNextAsync();
+        session.Emit(Chunk(Sequence, 1));
+        session.RaiseDisconnect(lost);
+
+        Assert.True(await first);
+        Assert.Equal(1, stream.Current.Capacity);
+        InvalidOperationException thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () => await stream.MoveNextAsync());
+        Assert.Same(lost, thrown);
     }
 
     [Fact]

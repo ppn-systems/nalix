@@ -63,7 +63,7 @@ internal sealed class StreamReceiver<TResponse> : IDisposable
 
         while (_channel.Reader.TryRead(out TResponse? leftover))
         {
-            DisposePacket(leftover);
+            (leftover as IDisposable)?.Dispose();
         }
     }
 
@@ -111,7 +111,7 @@ internal sealed class StreamReceiver<TResponse> : IDisposable
 
         if (packet is not TResponse chunk)
         {
-            DisposePacket(packet);
+            (packet as IDisposable)?.Dispose();
             return;
         }
 
@@ -121,7 +121,7 @@ internal sealed class StreamReceiver<TResponse> : IDisposable
 
         if (!_channel.Writer.TryWrite(chunk))
         {
-            DisposePacket(chunk);
+            (chunk as IDisposable)?.Dispose();
             return;
         }
 
@@ -133,12 +133,4 @@ internal sealed class StreamReceiver<TResponse> : IDisposable
 
     private void OnDisconnected(object? sender, Exception error)
         => _channel.Writer.TryComplete(error ?? new NetworkException("Client disconnected unexpectedly during stream."));
-
-    private static void DisposePacket(IPacket packet)
-    {
-        if (packet is IDisposable disposable)
-        {
-            disposable.Dispose();
-        }
-    }
 }

@@ -18,7 +18,7 @@ dotnet add package Nalix.SDK
 | :--- | :--- | :--- |
 | Transport sessions | Shared client session base and concrete transports | `TransportSession`, `TcpSession`, `WebSocketSession`, `DatagramSession` |
 | Request/response | Correlated typed request matching with timeout support | `RequestAsync<TResponse>`, `RequestOptions` |
-| Fail-fast on server rejection (opt-in for requests, always for streams) | A FAIL directive (e.g. `RATE_LIMITED`) for a pending request or a running stream throws instead of waiting out the timeout; optional bounded retry honouring `RetryAfter` | `RequestOptions.FailOnDirective`, `RequestOptions.RetryOnRejection`, `RequestRejectedException` |
+| Fail-fast on server rejection (opt-in for requests, no option for streams) | A FAIL directive (e.g. `RATE_LIMITED`) for a pending request or a running stream throws instead of waiting out the timeout; optional bounded retry honouring `RetryAfter` | `RequestOptions.FailOnDirective`, `RequestOptions.RetryOnRejection`, `RequestRejectedException` |
 | Handshake and resume | X25519 connection setup and session resumption | `ConnectAsync`, `ConnectWithResumeAsync` |
 | Cipher control | Runtime cipher switching and rotation | `UpdateCipherAsync` |
 | Subscriptions | Typed packet event handlers | `On<TPacket>()`, `OnExact<TPacket>()` |

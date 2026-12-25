@@ -39,11 +39,7 @@ internal sealed class FakeStreamSession : TransportSession
         remove { }
     }
 
-    public override event EventHandler<Exception>? OnDisconnected
-    {
-        add { }
-        remove { }
-    }
+    public override event EventHandler<Exception>? OnDisconnected;
 
     public override event EventHandler<IBufferLease>? OnMessageReceived;
 
@@ -72,6 +68,8 @@ internal sealed class FakeStreamSession : TransportSession
 
         return Task.CompletedTask;
     }
+
+    public void RaiseDisconnect(Exception error) => this.OnDisconnected?.Invoke(this, error);
 
     public void Emit(IPacket response) => this.Emit(response.Serialize());
 
