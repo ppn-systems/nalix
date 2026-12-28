@@ -224,10 +224,15 @@ internal struct FieldElement
     // ── Multiply ─────────────────────────────────────────────────────────────
 
     /// <summary>h = this * g  (schoolbook multiplication mod p)</summary>
+    /// <remarks>
+    /// Must stay out of line, as must <see cref="Square"/>. Inlined into <see cref="Invert"/>, the two give one very large
+    /// function whose carry chains LLVM vectorizes; its AArch64 backend then stops with "Cannot select: i32 = extract_vector_elt",
+    /// which breaks Mono AOT publishes with LLVM for Android arm64.
+    /// </remarks>
     /// <param name="g"></param>
     /// <param name="result"></param>
     [System.Runtime.CompilerServices.MethodImpl(
-        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining |
+        System.Runtime.CompilerServices.MethodImplOptions.NoInlining |
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public readonly void Multiply(in FieldElement g, out FieldElement result)
     {
@@ -259,8 +264,9 @@ internal struct FieldElement
     // ── Square ───────────────────────────────────────────────────────────────
 
     /// <summary>h = this²</summary>
+    /// <remarks>Must stay out of line, for the reason given at <see cref="Multiply"/>.</remarks>
     [System.Runtime.CompilerServices.MethodImpl(
-        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining |
+        System.Runtime.CompilerServices.MethodImplOptions.NoInlining |
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public readonly void Square(out FieldElement result)
     {
