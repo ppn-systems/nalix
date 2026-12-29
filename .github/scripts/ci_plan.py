@@ -59,7 +59,7 @@ SHARDS = [
     {"name": "windows-client", "kind": "test", "os": "windows-latest", "coverage": False, "projects": [
         "tests/Nalix.Abstractions.Tests", "tests/Nalix.Environment.Tests", "tests/Nalix.Codec.Tests",
         "tests/Nalix.SDK.Tests"]},
-    {"name": "build", "kind": "build", "projects": ["src/*", "extensions/*/src/*", "analyzers/*"]},
+    {"name": "build", "kind": "build", "projects": ["src/*", "extensions/*/src/*", "extensions/*/analyzers/*", "analyzers/*"]},
     {"name": "lint", "kind": "lint", "projects": [], "inputs": [".github/workflows/*", ".github/scripts/*"]},
 ]
 

@@ -1,0 +1,104 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 18
+VisualStudioVersion = 18.6.11819.183 stable
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "analyzers", "analyzers", "{B2D1A010-0010-4A10-9010-000000000010}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{B2D1A020-0020-4A20-9020-000000000020}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{B2D1A030-0030-4A30-9030-000000000030}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Analyzers", "analyzers\Nalix.Database.Analyzers\Nalix.Database.Analyzers.csproj", "{B2D1A101-1F01-4A11-9001-100000000001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Generators", "analyzers\Nalix.Database.Generators\Nalix.Database.Generators.csproj", "{B2D1A102-1F02-4A12-9002-100000000002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Abstractions", "src\Nalix.Database.Abstractions\Nalix.Database.Abstractions.csproj", "{B2D1A201-2F01-4A21-9011-200000000001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Contracts", "src\Nalix.Database.Contracts\Nalix.Database.Contracts.csproj", "{B2D1A202-2F02-4A22-9012-200000000002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database", "src\Nalix.Database\Nalix.Database.csproj", "{B2D1A203-2F03-4A23-9013-200000000003}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Hosting", "src\Nalix.Database.Hosting\Nalix.Database.Hosting.csproj", "{B2D1A204-2F04-4A24-9014-200000000004}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Analyzers.Tests", "tests\Nalix.Database.Analyzers.Tests\Nalix.Database.Analyzers.Tests.csproj", "{B2D1A301-3F01-4A31-9021-300000000001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Abstractions.Tests", "tests\Nalix.Database.Abstractions.Tests\Nalix.Database.Abstractions.Tests.csproj", "{B2D1A302-3F02-4A32-9022-300000000002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Contracts.Tests", "tests\Nalix.Database.Contracts.Tests\Nalix.Database.Contracts.Tests.csproj", "{B2D1A303-3F03-4A33-9023-300000000003}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Tests", "tests\Nalix.Database.Tests\Nalix.Database.Tests.csproj", "{B2D1A304-3F04-4A34-9024-300000000004}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Hosting.Tests", "tests\Nalix.Database.Hosting.Tests\Nalix.Database.Hosting.Tests.csproj", "{B2D1A305-3F05-4A35-9025-300000000005}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B2D1A101-1F01-4A11-9001-100000000001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A101-1F01-4A11-9001-100000000001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A101-1F01-4A11-9001-100000000001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A101-1F01-4A11-9001-100000000001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A102-1F02-4A12-9002-100000000002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A102-1F02-4A12-9002-100000000002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A102-1F02-4A12-9002-100000000002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A102-1F02-4A12-9002-100000000002}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A201-2F01-4A21-9011-200000000001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A201-2F01-4A21-9011-200000000001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A201-2F01-4A21-9011-200000000001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A201-2F01-4A21-9011-200000000001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A202-2F02-4A22-9012-200000000002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A202-2F02-4A22-9012-200000000002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A202-2F02-4A22-9012-200000000002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A202-2F02-4A22-9012-200000000002}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A203-2F03-4A23-9013-200000000003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A203-2F03-4A23-9013-200000000003}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A203-2F03-4A23-9013-200000000003}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A203-2F03-4A23-9013-200000000003}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A204-2F04-4A24-9014-200000000004}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A204-2F04-4A24-9014-200000000004}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A204-2F04-4A24-9014-200000000004}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A204-2F04-4A24-9014-200000000004}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A301-3F01-4A31-9021-300000000001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A301-3F01-4A31-9021-300000000001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A301-3F01-4A31-9021-300000000001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A301-3F01-4A31-9021-300000000001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A302-3F02-4A32-9022-300000000002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A302-3F02-4A32-9022-300000000002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A302-3F02-4A32-9022-300000000002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A302-3F02-4A32-9022-300000000002}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A303-3F03-4A33-9023-300000000003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A303-3F03-4A33-9023-300000000003}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A303-3F03-4A33-9023-300000000003}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A303-3F03-4A33-9023-300000000003}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A304-3F04-4A34-9024-300000000004}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A304-3F04-4A34-9024-300000000004}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A304-3F04-4A34-9024-300000000004}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A304-3F04-4A34-9024-300000000004}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A305-3F05-4A35-9025-300000000005}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A305-3F05-4A35-9025-300000000005}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A305-3F05-4A35-9025-300000000005}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A305-3F05-4A35-9025-300000000005}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{B2D1A101-1F01-4A11-9001-100000000001} = {B2D1A010-0010-4A10-9010-000000000010}
+		{B2D1A102-1F02-4A12-9002-100000000002} = {B2D1A010-0010-4A10-9010-000000000010}
+		{B2D1A201-2F01-4A21-9011-200000000001} = {B2D1A020-0020-4A20-9020-000000000020}
+		{B2D1A202-2F02-4A22-9012-200000000002} = {B2D1A020-0020-4A20-9020-000000000020}
+		{B2D1A203-2F03-4A23-9013-200000000003} = {B2D1A020-0020-4A20-9020-000000000020}
+		{B2D1A204-2F04-4A24-9014-200000000004} = {B2D1A020-0020-4A20-9020-000000000020}
+		{B2D1A301-3F01-4A31-9021-300000000001} = {B2D1A030-0030-4A30-9030-000000000030}
+		{B2D1A302-3F02-4A32-9022-300000000002} = {B2D1A030-0030-4A30-9030-000000000030}
+		{B2D1A303-3F03-4A33-9023-300000000003} = {B2D1A030-0030-4A30-9030-000000000030}
+		{B2D1A304-3F04-4A34-9024-300000000004} = {B2D1A030-0030-4A30-9030-000000000030}
+		{B2D1A305-3F05-4A35-9025-300000000005} = {B2D1A030-0030-4A30-9030-000000000030}
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {B2D1A000-0000-4A00-9000-000000000000}
+	EndGlobalSection
+EndGlobal
