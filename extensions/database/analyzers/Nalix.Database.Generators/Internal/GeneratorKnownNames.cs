@@ -6,4 +6,7 @@ namespace Nalix.Database.Generators.Internal;
 internal static class GeneratorKnownNames
 {
     internal const string TableAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.TableAttribute";
+    internal const string KeyAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.KeyAttribute";
+    internal const string IndexAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.IndexAttribute";
+    internal const string AutoIncrementAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.AutoIncrementAttribute";
 }

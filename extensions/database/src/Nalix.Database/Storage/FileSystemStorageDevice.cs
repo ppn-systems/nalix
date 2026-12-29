@@ -1,0 +1,127 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.Diagnostics.CodeAnalysis;
+using Microsoft.Win32.SafeHandles;
+using Nalix.Database.Abstractions.Storage;
+
+namespace Nalix.Database.Storage;
+
+/// <summary>
+/// OS file-system implementation of <see cref="IStorageDevice"/> rooted at a directory,
+/// backed by <see cref="RandomAccess"/> and <see cref="SafeFileHandle"/>.
+/// </summary>
+public sealed class FileSystemStorageDevice : IStorageDevice
+{
+    private readonly string _rootFullPath;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="FileSystemStorageDevice"/> class.
+    /// </summary>
+    /// <param name="rootDirectory">The directory path where database files are stored.</param>
+    public FileSystemStorageDevice(string rootDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
+
+        _rootFullPath = Path.GetFullPath(rootDirectory);
+        _ = Directory.CreateDirectory(_rootFullPath);
+    }
+
+    /// <inheritdoc/>
+    public bool FileExists(string relativePath) => File.Exists(this.RESOLVE_PATH(relativePath));
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> ListFiles()
+    {
+        if (!Directory.Exists(_rootFullPath))
+        {
+            return [];
+        }
+
+        string[] files = Directory.GetFiles(_rootFullPath, "*", SearchOption.TopDirectoryOnly);
+        string[] result = new string[files.Length];
+        for (int i = 0; i < files.Length; i++)
+        {
+            result[i] = Path.GetFileName(files[i]);
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc/>
+    public void DeleteFile(string relativePath)
+    {
+        string path = this.RESOLVE_PATH(relativePath);
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <inheritdoc/>
+    public void MoveFile(string sourceRelativePath, string destinationRelativePath, bool overwrite)
+    {
+        string source = this.RESOLVE_PATH(sourceRelativePath);
+        string destination = this.RESOLVE_PATH(destinationRelativePath);
+        File.Move(source, destination, overwrite);
+    }
+
+    /// <inheritdoc/>
+    [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "SafeFileHandle ownership is transferred to FileSystemStorageFile.")]
+    public IStorageFile OpenFile(string relativePath, bool writable, bool truncate = false)
+    {
+        string path = this.RESOLVE_PATH(relativePath);
+        FileMode mode = writable
+            ? (truncate ? FileMode.Create : FileMode.OpenOrCreate)
+            : FileMode.Open;
+        FileAccess access = writable ? FileAccess.ReadWrite : FileAccess.Read;
+        FileShare share = writable ? FileShare.Read : FileShare.ReadWrite;
+
+        SafeFileHandle handle = File.OpenHandle(path, mode, access, share, FileOptions.RandomAccess);
+        return new FileSystemStorageFile(handle);
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+    }
+
+    private string RESOLVE_PATH(string relativePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+
+        string combined = Path.GetFullPath(Path.Combine(_rootFullPath, relativePath));
+        string prefix = _rootFullPath.AsSpan().EndsWith(Path.DirectorySeparatorChar)
+            ? _rootFullPath
+            : _rootFullPath + Path.DirectorySeparatorChar;
+
+        if (!combined.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(combined, _rootFullPath, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException("Storage path escapes the configured root directory.");
+        }
+
+        return combined;
+    }
+
+    private sealed class FileSystemStorageFile(SafeFileHandle handle) : IStorageFile
+    {
+        private readonly SafeFileHandle _handle = handle;
+
+        public long Length => RandomAccess.GetLength(_handle);
+
+        public int ReadAt(long offset, Span<byte> destination)
+            => RandomAccess.Read(_handle, destination, offset);
+
+        public void WriteAt(long offset, ReadOnlySpan<byte> source)
+            => RandomAccess.Write(_handle, source, offset);
+
+        public void SetLength(long length)
+            => RandomAccess.SetLength(_handle, length);
+
+        public void Flush(bool flushToDisk)
+            => RandomAccess.FlushToDisk(_handle);
+
+        public void Dispose() => _handle.Dispose();
+    }
+}

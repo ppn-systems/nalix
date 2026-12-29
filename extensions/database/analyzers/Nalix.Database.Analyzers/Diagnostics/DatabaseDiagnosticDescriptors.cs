@@ -17,4 +17,40 @@ internal static class DatabaseDiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: "Tables in Nalix.Database must be partial structs so source-generated row layouts stay zero-allocation and Native AOT compatible.");
+
+    internal static readonly DiagnosticDescriptor TableMustHaveSingleKey = new(
+        id: "NLXDB002",
+        title: "Table struct must declare exactly one [Key] member",
+        messageFormat: "Table '{0}' must declare exactly one public instance field or property annotated with [Key]",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Every table in Nalix.Database requires a single primary key column annotated with [Key].");
+
+    internal static readonly DiagnosticDescriptor UnsupportedColumnOrKeyType = new(
+        id: "NLXDB003",
+        title: "Unsupported table column or key type",
+        messageFormat: "Member '{0}' on table '{1}' uses unsupported type '{2}'",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Table columns must use supported primitive, Guid, string, or byte[] types, and [Key] columns must be comparable.");
+
+    internal static readonly DiagnosticDescriptor InvalidAutoIncrementTarget = new(
+        id: "NLXDB004",
+        title: "Invalid [AutoIncrement] target",
+        messageFormat: "[AutoIncrement] on '{0}' is only valid on a [Key] member of type int, uint, long, or ulong",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "[AutoIncrement] can only be applied to an integral [Key] column.");
+
+    internal static readonly DiagnosticDescriptor IndexTargetMemberNotFound = new(
+        id: "NLXDB005",
+        title: "Index target member not found",
+        messageFormat: "[Index(\"{0}\")] on table '{1}' does not match any public instance column member",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Struct-level [Index] attributes must name an existing public instance field or property on the table.");
 }

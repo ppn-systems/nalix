@@ -46,5 +46,6 @@ public sealed class DatabaseSchemaGeneratorTests
         GeneratorDriverRunResult result = driver.RunGenerators(compilation).GetRunResult();
 
         Assert.Empty(result.Diagnostics);
+        _ = Assert.Single(result.GeneratedTrees);
     }
 }

@@ -56,7 +56,7 @@ public sealed class TableDeclarationAnalyzerTests
     }
 
     [Fact]
-    public async Task Analyze_WhenTableIsPartialStruct_ReportsNoDiagnostics()
+    public async Task Analyze_WhenTableIsPartialStructWithValidKey_ReportsNoDiagnostics()
     {
         const string Source = """
             using Nalix.Database.Abstractions.Attributes;
@@ -66,6 +66,7 @@ public sealed class TableDeclarationAnalyzerTests
             [Table]
             public partial struct GoodTable
             {
+                [Key]
                 public ulong Id;
             }
             """;
@@ -73,6 +74,97 @@ public sealed class TableDeclarationAnalyzerTests
         ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
 
         Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenTableHasNoKey_ReportsNlxdb002()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct KeylessTable
+            {
+                public ulong Id;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB002", diagnostic.Id);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenColumnTypeIsUnsupported_ReportsNlxdb003()
+    {
+        const string Source = """
+            using System.Collections.Generic;
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct BadColumnTable
+            {
+                [Key]
+                public ulong Id;
+                public List<int> Tags;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB003", diagnostic.Id);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenAutoIncrementOnStringKey_ReportsNlxdb004()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct BadAutoIncTable
+            {
+                [Key]
+                [AutoIncrement]
+                public string Id;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB004", diagnostic.Id);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenStructIndexTargetMissing_ReportsNlxdb005()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            [Index("MissingColumn")]
+            public partial struct BadIndexTable
+            {
+                [Key]
+                public ulong Id;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB005", diagnostic.Id);
     }
 
     private static async Task<ImmutableArray<Diagnostic>> RUN_ANALYZER_ASYNC(string source)
