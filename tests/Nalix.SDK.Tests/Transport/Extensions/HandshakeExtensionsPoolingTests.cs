@@ -41,7 +41,7 @@ public sealed class HandshakeExtensionsPoolingTests
             Task handshake = session.HandshakeAsync(TestContext.Current.CancellationToken).AsTask();
             session.RaiseMessage();
 
-            NetworkException error = await Assert.ThrowsAsync<NetworkException>(() => handshake);
+            ServerIdentityException error = await Assert.ThrowsAsync<ServerIdentityException>(() => handshake);
 
             Assert.Contains("proof is invalid", error.Message, StringComparison.Ordinal);
             Assert.Equal(0L, (long)pools.GetTypeInfo<SessionChallenge>()["Outstanding"]);
@@ -116,7 +116,7 @@ public sealed class HandshakeExtensionsPoolingTests
             Task handshake = session.HandshakeAsync(TestContext.Current.CancellationToken).AsTask();
             session.RaiseMessagesBackToBack(challenge, powRequired);
 
-            _ = await Assert.ThrowsAsync<NetworkException>(() => handshake);
+            _ = await Assert.ThrowsAsync<ServerIdentityException>(() => handshake);
 
             Assert.Equal(0L, (long)pools.GetTypeInfo<Control>()["Outstanding"]);
         }

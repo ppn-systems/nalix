@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using FluentAssertions;
+using Nalix.Abstractions.Exceptions;
 using Nalix.Abstractions.Identity;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
@@ -366,6 +367,19 @@ TestEnvironment.SetupCertificate();
         Assert.False(state.EncryptionEnabled);
     }
 
+    [Fact]
+    public async Task ConnectWithResumeDetailedAsync_WhenResponseProofIsInvalidWithoutFallback_ThrowsServerIdentityException()
+    {
+        ulong token = Snowflake.NewId(SnowflakeType.Session).ToUInt64();
+        Bytes32 secret = FakeServerSecret(0x78);
+
+        _ = await Assert.ThrowsAsync<ServerIdentityException>(() => ResumeAgainstFakeServerAsync(
+            secret,
+            token,
+            request => (request.SessionToken, request.Proof),
+            static (session, port) => session.ConnectWithResumeDetailedAsync("127.0.0.1", port, TestContext.Current.CancellationToken)));
+    }
+
     private static Bytes32 FakeServerSecret(byte first)
     {
         byte[] secretBytes = new byte[32];
@@ -373,10 +387,20 @@ TestEnvironment.SetupCertificate();
         return new Bytes32(secretBytes);
     }
 
-    // Runs ResumeSessionAsync against a raw socket that reads the plaintext request and answers with one
-    // plaintext RESPONSE (Reason = NONE) whose token and proof come from respond.
-    private static async Task<(ProtocolReason Reason, SessionState State)> ResumeAgainstFakeServerAsync(
+    private static Task<(ProtocolReason Reason, SessionState State)> ResumeAgainstFakeServerAsync(
         Bytes32 secret, ulong token, Func<SessionResume, (ulong Token, Bytes32 Proof)> respond)
+        => ResumeAgainstFakeServerAsync(secret, token, respond, static async (session, port) =>
+        {
+            await session.ConnectAsync("127.0.0.1", port, TestContext.Current.CancellationToken);
+#pragma warning disable CS0612
+            return await session.ResumeSessionAsync(TestContext.Current.CancellationToken);
+#pragma warning restore CS0612
+        });
+
+    // Runs resume against a raw socket that reads the plaintext request and answers with one plaintext RESPONSE
+    // (Reason = NONE) whose token and proof come from respond. The session does not fall back to a handshake.
+    private static async Task<(ProtocolReason Reason, SessionState State)> ResumeAgainstFakeServerAsync(
+        Bytes32 secret, ulong token, Func<SessionResume, (ulong Token, Bytes32 Proof)> respond, Func<TcpSession, ushort, ValueTask<ProtocolReason>> resume)
     {
         using System.Net.Sockets.TcpListener listener = new(IPAddress.Loopback, 0);
         listener.Start();
@@ -411,16 +435,15 @@ TestEnvironment.SetupCertificate();
             Address = "127.0.0.1",
             Port = port,
             AutoReconnectEnabled = false,
+            ResumeEnabled = true,
+            ResumeFallbackToHandshake = false,
             ResumeTimeoutMillis = 5000
         });
         session.State.Secret = secret;
         session.State.SessionToken = token;
         session.State.EncryptionEnabled = false;
 
-        await session.ConnectAsync("127.0.0.1", port, TestContext.Current.CancellationToken);
-#pragma warning disable CS0612
-        ProtocolReason reason = await session.ResumeSessionAsync(TestContext.Current.CancellationToken);
-#pragma warning restore CS0612
+        ProtocolReason reason = await resume(session, port);
 
         await serverTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         return (reason, session.State);

@@ -292,7 +292,7 @@ internal sealed class ClientHandshake : IDisposable
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Handshake.ProofInvalid, new DiagnosticLog("SDK.HandshakeExtensions:Handshake", "server-proof-invalid possible-mitm=true"));
             }
-            throw new NetworkException("SessionChallenge proof is invalid. Possible Man-in-the-Middle attack.");
+            throw new ServerIdentityException("SessionChallenge proof is invalid. Possible Man-in-the-Middle attack.");
         }
 
         _sessionKey = HandshakeX25519.DeriveSessionKey(_masterSecret, _clientNonce, serverHello.Nonce, _transcriptHash);
@@ -338,7 +338,7 @@ internal sealed class ClientHandshake : IDisposable
             Bytes32 expectedFinish = HandshakeX25519.ComputeServerFinishProof(_masterSecret, _transcriptHash);
             if (serverFinish.Proof != expectedFinish)
             {
-                throw new NetworkException("SessionEstablished proof is invalid.");
+                throw new ServerIdentityException("SessionEstablished proof is invalid.");
             }
 
             this.Commit(serverFinish, tofuFetchedKeyHex);
