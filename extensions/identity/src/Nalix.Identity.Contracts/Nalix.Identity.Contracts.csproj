@@ -15,13 +15,24 @@
 		<RootNamespace>Nalix.Identity.Contracts</RootNamespace>
 		<EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<PackageTags>Nalix,Identity,Authentication,Contracts,AOT</PackageTags>
+		<Description><![CDATA[
+Nalix.Identity.Contracts defines the wire protocol packets, authentication payloads, and shared identity contracts for the Nalix.Identity ecosystem.
+
+It provides source-generated packet schemas and serialization contracts shared cleanly between Nalix servers and client SDK consumers.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Wire Contracts: Standardized authentication request/response and token exchange packet definitions.
+- Source-Generated Serialization: Full [GenerateFormatter] compatibility for zero-allocation wire framing.
+- Decoupled Architecture: Lightweight contracts package with no server runtime dependencies.
+- Native AOT Ready: Fully trimmable and AOT-compatible across net10.0 and net11.0.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Environment" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Codec" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 
 </Project>

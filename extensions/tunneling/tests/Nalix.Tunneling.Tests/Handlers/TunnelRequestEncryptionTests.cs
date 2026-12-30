@@ -8,7 +8,6 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
-using Nalix.Codec.Internal;
 using Nalix.Runtime.Dispatching;
 using Nalix.Tunneling.Handlers;
 using Nalix.Tunneling.Tests.TestSupport;

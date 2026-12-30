@@ -5,10 +5,10 @@ using System;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Security;
 
-namespace Nalix.Integration.Tests.TestSupport;
+namespace Nalix.Observability.Tests.TestSupport;
 
 /// <summary>A handler that fails every request with an exception that names an address.</summary>
-[PacketHandler("Integration.Failing")]
+[PacketHandler("Observability.Failing")]
 public static class FailingHandlers
 {
     [PacketPermission(PermissionLevel.NONE)]

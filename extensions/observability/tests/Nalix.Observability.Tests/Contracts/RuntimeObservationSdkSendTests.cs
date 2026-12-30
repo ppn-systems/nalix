@@ -7,7 +7,7 @@ using Nalix.Codec.DataFrames;
 using Nalix.Environment.Memory;
 using Nalix.Observability.Contracts;
 
-namespace Nalix.SDK.Tests.Transport;
+namespace Nalix.Observability.Tests.Contracts;
 
 /// <summary>
 /// Regression tests that exercise the SDK client send-frame allocation path

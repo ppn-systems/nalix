@@ -1,8 +1,9 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Reflection;
-using System.Threading;
+using System;
+using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
@@ -11,7 +12,6 @@ using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Runtime.Dispatching;
 using Nalix.Runtime.Routing;
-using Nalix.Runtime.Internal.Compilation;
 using Nalix.Tunneling.Handlers;
 using Nalix.Tunneling.Tests.TestSupport;
 using NSubstitute;
@@ -31,9 +31,9 @@ public sealed class ProviderSenderLifetimeTests
         ProviderRegistry providers = new();
         ProviderHandler providerHandler = new(providers, NullLogger.Instance);
         PacketDispatchOptions<IPacket> dispatch = new PacketDispatchOptions<IPacket>().WithHandler(providerHandler);
-        Assert.True(dispatch.TryResolveHandler((ushort)ProtocolOpCode.TUNNEL_PROVIDE, out PacketHandler<IPacket> handler));
+        Assert.True(DispatchProbe.TryResolve(dispatch, (ushort)ProtocolOpCode.TUNNEL_PROVIDE, out ResolvedHandler handler));
 
-        await DispatchAsync(dispatch, handler, new TunnelProvide { ChannelId = 3 }, provider);
+        await DispatchProbe.ExecuteAsync(dispatch, handler, new TunnelProvide { ChannelId = 3 }, provider);
         Assert.True(providers.TryGetProvider(3, out _), "TUNNEL_PROVIDE did not register the provider.");
 
         Task connect = RunConnectAsync(providers);
@@ -42,13 +42,6 @@ public sealed class ProviderSenderLifetimeTests
         Assert.False(connect.IsFaulted, $"TUNNEL_CONNECT faulted: {connect.Exception?.GetBaseException().Message}");
         byte[] request = Assert.Single(provider.FakeTcp.SentMessages.Skip(1).Where(m => BitConverter.ToUInt16(m, 0) == (ushort)ProtocolOpCode.TUNNEL_REQUEST));
         Assert.True((request[2] & EncryptedFlag) != 0, "TUNNEL_REQUEST must be encrypted.");
-    }
-
-    private static async Task DispatchAsync(PacketDispatchOptions<IPacket> dispatch, PacketHandler<IPacket> handler, IPacket packet, FakeConnection connection)
-    {
-        MethodInfo execute = typeof(PacketDispatchOptions<IPacket>).GetMethod("ExecuteResolvedHandlerAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        ValueTask pending = (ValueTask)execute.Invoke(dispatch, [handler, packet, connection, false, CancellationToken.None])!;
-        await pending;
     }
 
     private static FakeConnection CreateSessionConnection()

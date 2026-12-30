@@ -11,6 +11,18 @@
 		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<PackageTags>Nalix,RBAC,Authorization,Security,AOT</PackageTags>
+		<Description><![CDATA[
+Nalix.Rbac provides role-based access control, role catalog management, and authorization policy enforcement for Nalix servers.
+
+It integrates with Nalix.Hosting and Nalix.Framework to evaluate role hierarchies and permission checks on incoming requests.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Role Catalog & Service: In-memory role catalog with hierarchical permission resolution and sync handlers.
+- Policy Enforcement: Fast permission evaluation integrated with Nalix packet dispatch pipelines.
+- Hosting Support: Simple UseRbac() builder extension for configuring options and services.
+- Native AOT Ready: Deterministic, trimmable implementation targeting net10.0 and net11.0.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -22,12 +34,9 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\src\Nalix.Hosting\Nalix.Hosting.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
-	</ItemGroup>
-
-	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Framework" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Hosting" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 
 </Project>

@@ -9,7 +9,7 @@ using Nalix.Codec.ProtocolFrames;
 using Nalix.Codec.Serialization;
 using Nalix.Observability.Contracts;
 
-namespace Nalix.Codec.Tests.Serialization;
+namespace Nalix.Observability.Tests.Contracts;
 
 public sealed class RuntimeObservationSerializationTests
 {
@@ -231,15 +231,6 @@ public sealed class RuntimeObservationSerializationTests
         Assert.Equal(ObservabilityAccessStage.REQUEST, result.Stage);
     }
 
-    // =====================================================================
-    //  Regression tests: RuntimeObservation variable-size payload
-    // =====================================================================
-
-    /// <summary>
-    /// Proves that the generated <see cref="RuntimeObservation.Length"/> property
-    /// includes the dynamic <c>ObservationData</c> payload bytes, not just the
-    /// 4-byte length-prefix. A static-size-only bug would report a shorter length.
-    /// </summary>
     [Fact]
     public void Length_WhenObservationDataIsNonEmpty_IncludesDynamicPayload()
     {
@@ -252,7 +243,6 @@ public sealed class RuntimeObservationSerializationTests
             ProtocolReason.NONE,
             observationData: payload);
 
-        // Expected: Header(6) + Stage(1) + Targets(4) + Reason(2) + SampledAt(8) + IsEndOfStream(1) + LengthPrefix(4) + Payload(8) = 34
         int expectedMinLength = PacketSchema<RuntimeObservation>.StaticSize + payload.Length;
 
         try
@@ -287,12 +277,6 @@ public sealed class RuntimeObservationSerializationTests
         }
     }
 
-    /// <summary>
-    /// Serializes <see cref="RuntimeObservation"/> with non-empty <c>ObservationData</c>
-    /// and asserts that the actual number of written bytes equals the reported
-    /// <see cref="RuntimeObservation.Length"/>. Also asserts the tail bytes of the
-    /// serialized output match the payload.
-    /// </summary>
     [Fact]
     public void Serialize_WhenObservationDataIsNonEmpty_ByteCountMatchesLength()
     {
@@ -311,8 +295,6 @@ public sealed class RuntimeObservationSerializationTests
         try
         {
             Assert.Equal(reportedLength, serialized.Length);
-
-            // The last N bytes of the serialized output must be the payload.
             Assert.True(serialized.Length >= payload.Length,
                 string.Format("Serialized output ({0} bytes) is shorter than payload ({1} bytes).",
                     serialized.Length, payload.Length));
@@ -349,11 +331,6 @@ public sealed class RuntimeObservationSerializationTests
         }
     }
 
-    /// <summary>
-    /// Roundtrip test with non-empty <c>ObservationData</c>.
-    /// Verifies that <c>Stage</c>, <c>Target</c>, <c>Reason</c>, and the exact
-    /// payload bytes survive serialization and deserialization.
-    /// </summary>
     [Fact]
     public void Deserialize_WhenObservationDataIsNonEmpty_PreservesPayload()
     {
@@ -411,16 +388,9 @@ public sealed class RuntimeObservationSerializationTests
         }
     }
 
-    /// <summary>
-    /// Comparison test: verifies that a fixed-size packet (<see cref="Control"/>)
-    /// and a variable-size packet (<see cref="RuntimeObservation"/>) both produce
-    /// correct serialized byte counts. If only RuntimeObservation fails, the
-    /// regression is specific to variable-size source-generated metadata.
-    /// </summary>
     [Fact]
     public void Length_WhenFixedAndVariableSizePacketsAreCompared_MatchSerializedByteCounts()
     {
-        // Control is fixed-size; always works.
         using Control control = Control.Create();
         control.Initialize(ControlType.PING, sequenceId: 1, flags: PacketFlags.SYSTEM, reasonCode: ProtocolReason.NONE);
 
@@ -428,7 +398,6 @@ public sealed class RuntimeObservationSerializationTests
         Assert.Equal(control.Length, controlBytes.Length);
         Assert.Equal(PacketSchema<Control>.StaticSize, control.Length);
 
-        // RuntimeObservation is variable-size with payload.
         byte[] payload = [0xAA, 0xBB, 0xCC];
         RuntimeObservation ro = RuntimeObservation.Create();
         ro.Initialize(
@@ -439,7 +408,6 @@ public sealed class RuntimeObservationSerializationTests
 
         byte[] roBytes = ro.Serialize();
 
-        // Variable-size must be strictly larger than StaticSize when payload is non-empty.
         Assert.True(ro.Length > PacketSchema<RuntimeObservation>.StaticSize,
             string.Format(
                 "RuntimeObservation.Length ({0}) == StaticSize ({1}) despite non-empty ObservationData ({2} bytes). " +
@@ -449,10 +417,6 @@ public sealed class RuntimeObservationSerializationTests
         Assert.Equal(ro.Length, roBytes.Length);
     }
 
-    /// <summary>
-    /// Varies the payload size to prove the generated Length scales with
-    /// <c>ObservationData.Length</c>, not a compile-time constant.
-    /// </summary>
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -482,7 +446,6 @@ public sealed class RuntimeObservationSerializationTests
 
         if (payloadSize > 0)
         {
-            // Verify payload bytes are present in the serialized output.
             ReadOnlySpan<byte> tail = serialized.AsSpan(serialized.Length - payloadSize);
             Assert.True(tail.SequenceEqual(payload.AsSpan()),
                 string.Format(
@@ -493,25 +456,12 @@ public sealed class RuntimeObservationSerializationTests
         }
     }
 
-    /// <summary>
-    /// Verifies that the <see cref="PacketSchema{RuntimeObservation}.StaticSize"/>
-    /// is the expected static overhead: Header(6) + Stage(1) + Targets(4) +
-    /// Reason(2) + SampledAt(8) + IsEndOfStream(1) + LengthPrefix(4) = 26.
-    /// If this value is wrong, all dynamic-length tests will produce incorrect
-    /// expected values, masking the real bug.
-    /// </summary>
     [Fact]
     public void StaticSize_WhenRuntimeObservationSchemaIsBuilt_IsTwentySixBytes()
     {
         int staticSize = PacketSchema<RuntimeObservation>.StaticSize;
-
-        // Header(6) + Stage(1) + Targets(4) + Reason(2) + SampledAt(8) + IsEndOfStream(1) + LengthPrefix(4) = 26
         Assert.Equal(26, staticSize);
     }
-
-    // =====================================================================
-    //  Diagnostic helpers
-    // =====================================================================
 
     private static RuntimeObservation CreateRuntimeObservationTestPacket()
     {

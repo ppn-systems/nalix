@@ -12,13 +12,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Nalix.Environment" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Framework" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Hosting" Version="$(NalixPackageVersion)" />
     <ProjectReference Include="..\..\src\Nalix.Database.Abstractions\Nalix.Database.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Nalix.Database\Nalix.Database.csproj" />
     <ProjectReference Include="..\..\src\Nalix.Database.Hosting\Nalix.Database.Hosting.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Hosting\Nalix.Hosting.csproj" />
     <ProjectReference Include="..\..\analyzers\Nalix.Database.Generators\Nalix.Database.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
   </ItemGroup>
 

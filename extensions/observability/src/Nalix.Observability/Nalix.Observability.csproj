@@ -5,8 +5,20 @@
 		<IsAotCompatible>true</IsAotCompatible>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
+		<PackageTags>Nalix,Observability,Metrics,Diagnostics,AOT</PackageTags>
+		<Description><![CDATA[
+Nalix.Observability provides real-time metrics collection, process and thread-pool probes, historical snapshots, and diagnostic reporting for Nalix servers.
+
+It integrates with Nalix.Hosting and Nalix.Framework to surface transport health, exception counters, and runtime telemetry with minimal overhead.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Runtime Probes: Built-in process, GC, thread-pool, exception counter, and transport observation collectors.
+- Historical Snapshots: Disk-backed observation writer and history queries for post-incident diagnostics.
+- Hosting Integration: Simple UseObservability() wiring for Nalix.Hosting builders.
+- Native AOT Ready: Zero-allocation probe paths compatible with net10.0 and net11.0 trimming.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
-	
+
 	<ItemGroup>
 		<ProjectReference Include="..\Nalix.Observability.Contracts\Nalix.Observability.Contracts.csproj" />
 	</ItemGroup>
@@ -14,15 +26,11 @@
 	<ItemGroup>
 		<InternalsVisibleTo Include="Nalix.Observability.Tests" Condition="'$(NalixInternalsVisibleTo)' != 'false'" />
 	</ItemGroup>
-	
-	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\src\Nalix.Hosting\Nalix.Hosting.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
-	</ItemGroup>
 
-	<!-- Source generator for [PacketController] handler registration and [Injectable] activation -->
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Framework" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Hosting" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 
 </Project>

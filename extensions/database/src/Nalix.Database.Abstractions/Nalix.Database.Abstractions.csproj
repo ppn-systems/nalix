@@ -3,6 +3,18 @@
 	<PropertyGroup>
 		<AssemblyName>Nalix.Database.Abstractions</AssemblyName>
 		<RootNamespace>Nalix.Database.Abstractions</RootNamespace>
+		<PackageTags>Nalix,Database,Abstractions,AOT,Schema</PackageTags>
+		<Description><![CDATA[
+Nalix.Database.Abstractions defines the foundational schema attributes, change-tracking contracts, query descriptors, and Roslyn compile-time tooling for the Nalix.Database ecosystem.
+
+It provides the zero-allocation metadata model, table and index declarations, and incremental source generation contracts shared across server engines and hosting integrations.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Schema Contracts: Declarative table, column, primary-key, foreign-key, and index attributes for AOT-safe modeling.
+- Compile-Time Tooling: Bundled Nalix.Database.Analyzers and Nalix.Database.Generators for compile-time schema validation and code generation.
+- Query & Change Tracking: Unified query descriptors, cursor contracts, and row-change tracking primitives.
+- Native AOT Ready: Zero-reflection contract surface targeting net10.0 and net11.0.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -10,21 +22,29 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Environment" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Codec" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers\Nalix.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.CodeFixes\Nalix.Analyzers.CodeFixes.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 		<ProjectReference Include="..\..\analyzers\Nalix.Database.Analyzers\Nalix.Database.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 		<ProjectReference Include="..\..\analyzers\Nalix.Database.Generators\Nalix.Database.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 	</ItemGroup>
 
-	<ItemGroup>
-		<None Include="$(MSBuildProjectDirectory)\..\..\..\..\build\bin\$(Configuration)\Nalix.Database.Analyzers\netstandard2.0\Nalix.Database.Analyzers.dll" Pack="true" Visible="false" PackagePath="analyzers/dotnet/cs" Condition="Exists('$(MSBuildProjectDirectory)\..\..\..\..\build\bin\$(Configuration)\Nalix.Database.Analyzers\netstandard2.0\Nalix.Database.Analyzers.dll')" />
-		<None Include="$(MSBuildProjectDirectory)\..\..\..\..\build\bin\$(Configuration)\Nalix.Database.Generators\netstandard2.0\Nalix.Database.Generators.dll" Pack="true" Visible="false" PackagePath="analyzers/dotnet/cs" Condition="Exists('$(MSBuildProjectDirectory)\..\..\..\..\build\bin\$(Configuration)\Nalix.Database.Generators\netstandard2.0\Nalix.Database.Generators.dll')" />
-	</ItemGroup>
+	<Target Name="_IncludeDatabaseAnalyzersInPackage" BeforeTargets="_GetPackageFiles">
+		<ItemGroup>
+			<None Include="$(MSBuildProjectDirectory)\..\..\..\..\build\bin\$(Configuration)\Nalix.Database.Analyzers\netstandard2.0\Nalix.Database.Analyzers.dll"
+			      Pack="true"
+			      Visible="false"
+			      PackagePath="analyzers/dotnet/cs"
+			      Condition="Exists('$(MSBuildProjectDirectory)\..\..\..\..\build\bin\$(Configuration)\Nalix.Database.Analyzers\netstandard2.0\Nalix.Database.Analyzers.dll')" />
+			<None Include="$(MSBuildProjectDirectory)\..\..\..\..\build\bin\$(Configuration)\Nalix.Database.Generators\netstandard2.0\Nalix.Database.Generators.dll"
+			      Pack="true"
+			      Visible="false"
+			      PackagePath="analyzers/dotnet/cs"
+			      Condition="Exists('$(MSBuildProjectDirectory)\..\..\..\..\build\bin\$(Configuration)\Nalix.Database.Generators\netstandard2.0\Nalix.Database.Generators.dll')" />
+		</ItemGroup>
+	</Target>
 
 </Project>

@@ -13,7 +13,6 @@ using Nalix.Abstractions;
 using Nalix.Codec.Pooling;
 using Nalix.Codec.Transforms;
 using Nalix.Environment.Memory;
-using Nalix.Runtime.Internal.Compilation;
 using Nalix.Tunneling.Handlers;
 using Nalix.Tunneling.Tests.TestSupport;
 using NSubstitute;
@@ -29,7 +28,7 @@ public sealed class ConsumerHandlerTests
     [InlineData(PermissionLevel.GUEST)]
     public void TunnelConnect_WhenLevelBelowUser_ReturnsUnauthorized(PermissionLevel level)
     {
-        PacketHandler<IPacket> handler = DispatchProbe.ResolveHandler(CreateHandler(new Harness()), (ushort)ProtocolOpCode.TUNNEL_CONNECT);
+        ResolvedHandler handler = DispatchProbe.ResolveHandler(CreateHandler(new Harness()), (ushort)ProtocolOpCode.TUNNEL_CONNECT);
 
         bool allowed = DispatchProbe.CanExecute(handler, new TunnelConnect { ChannelId = 1 }, new FakeConnection { Level = level }, out ProtocolReason reason);
 
@@ -40,7 +39,7 @@ public sealed class ConsumerHandlerTests
     [Fact]
     public void TunnelConnect_WhenLevelIsUser_IsAllowed()
     {
-        PacketHandler<IPacket> handler = DispatchProbe.ResolveHandler(CreateHandler(new Harness()), (ushort)ProtocolOpCode.TUNNEL_CONNECT);
+        ResolvedHandler handler = DispatchProbe.ResolveHandler(CreateHandler(new Harness()), (ushort)ProtocolOpCode.TUNNEL_CONNECT);
 
         bool allowed = DispatchProbe.CanExecute(handler, new TunnelConnect { ChannelId = 1 }, new FakeConnection { Level = PermissionLevel.USER }, out _);
 

@@ -1,14 +1,96 @@
 <Project>
-  <Import Project="$(MSBuildThisFileDirectory)..\src\Version.props" Condition="Exists('$(MSBuildThisFileDirectory)..\src\Version.props')" />
-
-  <!-- Extensions are not NuGet packages: release-extensions.yml ships them as release zip assets. -->
   <PropertyGroup>
+    <NalixPackageVersion Condition="'$(NalixPackageVersion)' == ''">14.4.6</NalixPackageVersion>
+    <Version Condition="'$(Version)' == ''">1.0.0</Version>
+    <_NalixIsPublicApiProject>false</_NalixIsPublicApiProject>
+    <_NalixIsExtensionLibrary>false</_NalixIsExtensionLibrary>
+    <_NalixIsExtensionLibrary Condition="!$(MSBuildProjectName.EndsWith('.Tests')) And !$(MSBuildProjectName.EndsWith('.Benchmarks')) And !$(MSBuildProjectName.EndsWith('.Analyzers')) And !$(MSBuildProjectName.EndsWith('.Generators'))">true</_NalixIsExtensionLibrary>
+
+    <RepositoryRoot Condition="'$(RepositoryRoot)' == ''">$(MSBuildThisFileDirectory)..\</RepositoryRoot>
+    <BaseIntermediateOutputPath>$(RepositoryRoot)build\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <OutputPath>$(RepositoryRoot)build\bin\$(Configuration)\$(MSBuildProjectName)\</OutputPath>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_NalixIsExtensionLibrary)' != 'true'">
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(_NalixIsExtensionLibrary)' == 'true' And '$(ExtensionVersion)' != ''">
+    <Version>$(ExtensionVersion)</Version>
+    <PackageVersion>$(ExtensionVersion)</PackageVersion>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_NalixIsExtensionLibrary)' == 'true'">
+    <IsPackable>true</IsPackable>
+    <OutputType>Library</OutputType>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <Deterministic>true</Deterministic>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <TrimMode>partial</TrimMode>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+
+    <Product>Nalix® .NET</Product>
+    <Authors>PPN Systems</Authors>
+    <Company>PPN Systems</Company>
+    <RepositoryType>git</RepositoryType>
+    <NeutralLanguage>en-US</NeutralLanguage>
+    <DebugSymbols>true</DebugSymbols>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <ProduceReferenceAssembly>True</ProduceReferenceAssembly>
+
+    <_NalixNumericVersion>$(Version.Split('-')[0])</_NalixNumericVersion>
+    <AssemblyVersion>$(_NalixNumericVersion).0</AssemblyVersion>
+    <FileVersion>$(_NalixNumericVersion).0</FileVersion>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_NalixIsExtensionLibrary)' == 'true' And '$(Configuration)' == 'Release'">
+    <Optimize>true</Optimize>
+    <DebugType>portable</DebugType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <UseSharedCompilation Condition="'$(ContinuousIntegrationBuild)' == 'true'">false</UseSharedCompilation>
+
+    <PackageIcon>nalix.png</PackageIcon>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <RepositoryUrl>https://github.com/ppn-systems/Nalix</RepositoryUrl>
+    <PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
+    <PackageProjectUrl>https://docs.ppnsys.com</PackageProjectUrl>
+    <Copyright>Copyright (c) 2025-2026 PPN Systems. All rights reserved.</Copyright>
+    <PackageTags>Nalix,.NET 10,library,network,security</PackageTags>
+
+    <AssemblyOriginatorKeyFile Condition="Exists('$(RepositoryRoot)src\Nalix.snk')">$(RepositoryRoot)src\Nalix.snk</AssemblyOriginatorKeyFile>
+    <AssemblyOriginatorKeyFile Condition="'$(AssemblyOriginatorKeyFile)' == '' And Exists('$(RepositoryRoot)Nalix.snk')">$(RepositoryRoot)Nalix.snk</AssemblyOriginatorKeyFile>
+    <SignAssembly Condition="'$(AssemblyOriginatorKeyFile)' != ''">true</SignAssembly>
+
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PackageVersion Condition="'$(PackageVersion)' == ''">$(Version)</PackageVersion>
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(Version)+$(SourceRevisionId)</InformationalVersion>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_NalixIsExtensionLibrary)' == 'true'">
+    <_NalixPackageReadme Condition="Exists('$(MSBuildProjectDirectory)\README.md')">$(MSBuildProjectDirectory)\README.md</_NalixPackageReadme>
+    <_NalixPackageReadme Condition="'$(_NalixPackageReadme)' == '' And Exists('$(MSBuildProjectDirectory)\..\Nalix.Database\README.md')">$(MSBuildProjectDirectory)\..\Nalix.Database\README.md</_NalixPackageReadme>
+    <_NalixPackageReadme Condition="'$(_NalixPackageReadme)' == '' And Exists('$(MSBuildProjectDirectory)\..\Nalix.Identity\README.md')">$(MSBuildProjectDirectory)\..\Nalix.Identity\README.md</_NalixPackageReadme>
+    <_NalixPackageReadme Condition="'$(_NalixPackageReadme)' == '' And Exists('$(MSBuildProjectDirectory)\..\Nalix.Observability\README.md')">$(MSBuildProjectDirectory)\..\Nalix.Observability\README.md</_NalixPackageReadme>
+    <_NalixPackageReadme Condition="'$(_NalixPackageReadme)' == '' And Exists('$(MSBuildProjectDirectory)\..\Nalix.Rbac\README.md')">$(MSBuildProjectDirectory)\..\Nalix.Rbac\README.md</_NalixPackageReadme>
+    <_NalixPackageReadme Condition="'$(_NalixPackageReadme)' == '' And Exists('$(MSBuildProjectDirectory)\..\Nalix.Traversal\README.md')">$(MSBuildProjectDirectory)\..\Nalix.Traversal\README.md</_NalixPackageReadme>
+    <_NalixPackageReadme Condition="'$(_NalixPackageReadme)' == '' And Exists('$(MSBuildProjectDirectory)\..\Nalix.Tunneling\README.md')">$(MSBuildProjectDirectory)\..\Nalix.Tunneling\README.md</_NalixPackageReadme>
+    <_NalixPackageReadme Condition="'$(_NalixPackageReadme)' == '' And Exists('$(RepositoryRoot)README.md')">$(RepositoryRoot)README.md</_NalixPackageReadme>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_NalixIsExtensionLibrary)' == 'true' And '$(Configuration)' != 'Debug'">
+    <None Include="$(RepositoryRoot)LICENSE" Condition="Exists('$(RepositoryRoot)LICENSE')" Pack="true" PackagePath="\" />
+    <None Include="$(_NalixPackageReadme)" Condition="'$(_NalixPackageReadme)' != '' And Exists('$(_NalixPackageReadme)')" Pack="true" PackagePath="" />
+    <None Include="$(RepositoryRoot)assets\nalix.png" Condition="Exists('$(RepositoryRoot)assets\nalix.png')" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
   <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
-    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\build\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
-    <OutputPath>$(MSBuildThisFileDirectory)..\build\bin\$(Configuration)\$(MSBuildProjectName)\</OutputPath>
     <UseSharedCompilation Condition="'$(GITHUB_ACTIONS)' == 'true'">false</UseSharedCompilation>
 
     <IsTestProject>true</IsTestProject>
@@ -30,6 +112,6 @@
     </PackageReference>
     <PackageReference Include="NSubstitute" Version="5.3.0" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.8" />
-    <ProjectReference Include="$(MSBuildThisFileDirectory)..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible" />
+    <PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
   </ItemGroup>
 </Project>

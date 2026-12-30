@@ -5,7 +5,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Serialization;
 using Nalix.Codec.DataFrames;
 
-namespace Nalix.Integration.Tests.TestSupport;
+namespace Nalix.Observability.Tests.TestSupport;
 
 /// <summary>A request whose handler throws.</summary>
 [Packet]

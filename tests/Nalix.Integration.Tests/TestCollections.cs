@@ -19,9 +19,6 @@ public static class TestCollections
 
     /// <summary>Tests that replace the process-wide byte array pool or count what is out of it.</summary>
     public const string BufferPool = "Buffer pool serial";
-
-    /// <summary>Tests that look at the diagnostic listeners and the event memory, which belong to the process.</summary>
-    public const string ObservationEvents = "ObservationEventsTests";
 }
 
 [CollectionDefinition(TestCollections.NetworkConfig)]
@@ -32,6 +29,3 @@ public sealed class DispatchChurnCollection;
 
 [CollectionDefinition(TestCollections.BufferPool, DisableParallelization = true)]
 public sealed class BufferPoolCollection;
-
-[CollectionDefinition(TestCollections.ObservationEvents, DisableParallelization = true)]
-public sealed class ObservationEventsCollection;

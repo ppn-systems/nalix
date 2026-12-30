@@ -11,7 +11,6 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
-using Nalix.Runtime.Internal.Compilation;
 using Nalix.Traversal.Handlers;
 using Nalix.Traversal.Packets;
 using Nalix.Traversal.Tests.TestSupport;
@@ -25,7 +24,7 @@ public sealed class PeerSignalHandlerTests
     [Fact]
     public void PeerSignal_WhenLevelBelowUser_ReturnsUnauthorized()
     {
-        PacketHandler<IPacket> handler = DispatchProbe.ResolveHandler(new PeerSignalHandler(), (ushort)ProtocolOpCode.TRAVERSAL_PEER_SIGNAL);
+        ResolvedHandler handler = DispatchProbe.ResolveHandler(new PeerSignalHandler(), (ushort)ProtocolOpCode.TRAVERSAL_PEER_SIGNAL);
 
         bool allowed = DispatchProbe.CanExecute(handler, new PeerSignal(), new FakeConnection { Level = PermissionLevel.NONE }, out ProtocolReason reason);
 

@@ -8,7 +8,7 @@
 		See CONTRIBUTING.md ("Public API tracking") for the update workflow.
 	-->
 	<PropertyGroup>
-		<_NalixIsPublicApiProject Condition="'$(IsPackable)' == 'true'">true</_NalixIsPublicApiProject>
+		<_NalixIsPublicApiProject Condition="'$(_NalixIsPublicApiProject)' == '' And '$(IsPackable)' == 'true'">true</_NalixIsPublicApiProject>
 	</PropertyGroup>
 
 	<ItemGroup Condition="'$(_NalixIsPublicApiProject)' == 'true'">

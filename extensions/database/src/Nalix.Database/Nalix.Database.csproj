@@ -4,6 +4,18 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<AssemblyName>Nalix.Database</AssemblyName>
 		<RootNamespace>Nalix.Database</RootNamespace>
+		<PackageTags>Nalix,Database,WAL,MVCC,AOT</PackageTags>
+		<Description><![CDATA[
+Nalix.Database is a high-performance, AOT-compatible embedded transactional database engine for the Nalix ecosystem. It combines in-memory direct key maps, secondary indexes, and lock-free copy-on-write MVCC snapshots with durable write-ahead logging and incremental snapshots.
+
+Designed for latency-sensitive .NET 10 and .NET 11 workloads, it supports zero-allocation query cursors, incremental table subscriptions, tiered cold-page storage, and durable scheduled jobs.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Direct Key Maps & MVCC: O(1) DirectKeyMap<TKey> storage paired with lock-free copy-on-write MVCC read snapshots.
+- Durable WAL & Indexing: Segmented WriteAheadLog with .idx LSN offset index for fast O(1) replay and recovery.
+- Incremental Subscriptions & Jobs: Real-time table change fan-out and durable scheduled jobs integrated with ITaskManager.
+- Native AOT & Zero-Alloc: Source-generated row codecs and cursors with full net10.0 and net11.0 trimming support.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -12,16 +24,13 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\Nalix.Database.Abstractions\Nalix.Database.Abstractions.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Environment" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Framework" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Codec" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers\Nalix.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.CodeFixes\Nalix.Analyzers.CodeFixes.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 		<ProjectReference Include="..\..\analyzers\Nalix.Database.Analyzers\Nalix.Database.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 		<ProjectReference Include="..\..\analyzers\Nalix.Database.Generators\Nalix.Database.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 	</ItemGroup>

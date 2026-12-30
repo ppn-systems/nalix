@@ -9,10 +9,9 @@ using System.Net.Sockets;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Network.Connections;
-using Nalix.Tunneling;
 using Xunit;
 
-namespace Nalix.Integration.Tests.Tunneling;
+namespace Nalix.Tunneling.Tests;
 
 /// <summary>
 /// A tunnel unwraps both connections into raw sockets. These tests use real <see cref="Connection"/> objects, not fakes, so
@@ -36,8 +35,8 @@ public sealed class TunnelSessionRealConnectionTests : IDisposable
     [Fact]
     public async Task StartTunnel_WithRealConnections_CarriesBytesInBothDirections()
     {
-        (Socket consumerServer, Socket consumerPeer) = CreatePair();
-        (Socket providerServer, Socket providerPeer) = CreatePair();
+        (Socket consumerServer, Socket consumerPeer) = this.CreatePair();
+        (Socket providerServer, Socket providerPeer) = this.CreatePair();
 
         Connection consumer = new(consumerServer, new DummyOpCodeExtractor());
         Connection provider = new(providerServer, new DummyOpCodeExtractor());
