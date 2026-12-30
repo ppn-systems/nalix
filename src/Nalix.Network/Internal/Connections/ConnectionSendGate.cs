@@ -80,8 +80,13 @@ internal sealed class ConnectionSendGate : IAsyncDisposable
     /// lock or its token is cancelled. If that is one more than <paramref name="maxPending"/>, <paramref name="connection"/>
     /// is closed; the send still waits, and closing lets the waiting sends end in turn.
     /// </summary>
+    /// <param name="connection">The connection the send belongs to.</param>
+    /// <param name="maxPending">Most sends that may wait at once (<c>0</c> means no limit).</param>
+    /// <param name="timeoutMs">Longest wait in milliseconds, after which the send fails (<c>0</c> means no limit).</param>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    /// <exception cref="TimeoutException">The lock did not come free within <paramref name="timeoutMs"/>.</exception>
     [MethodImpl(MethodImplOptions.NoInlining)] // Keeps the way of a free lock as small as it was.
-    public ValueTask<IAsyncDisposable> AcquireScopeAsync(IConnection connection, int maxPending, CancellationToken cancellationToken)
+    public ValueTask<IAsyncDisposable> AcquireScopeAsync(IConnection connection, int maxPending, int timeoutMs, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -93,7 +98,7 @@ internal sealed class ConnectionSendGate : IAsyncDisposable
             this.CloseOverflowing(connection, maxPending);
         }
 
-        return this.AWAIT_SCOPE_ASYNC(cancellationToken);
+        return this.AWAIT_SCOPE_ASYNC(timeoutMs > 0 ? timeoutMs : Timeout.Infinite, cancellationToken);
     }
 
     // Counts one pending send; false when that makes more than maxPending of them (0 means no limit).
@@ -102,11 +107,14 @@ internal sealed class ConnectionSendGate : IAsyncDisposable
         => Interlocked.Increment(ref _pendingSends) <= maxPending || maxPending <= 0;
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<IAsyncDisposable> AWAIT_SCOPE_ASYNC(CancellationToken cancellationToken)
+    private async ValueTask<IAsyncDisposable> AWAIT_SCOPE_ASYNC(int timeoutMs, CancellationToken cancellationToken)
     {
         try
         {
-            await this.Lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!await this.Lock.WaitAsync(timeoutMs, cancellationToken).ConfigureAwait(false))
+            {
+                throw new TimeoutException("Timed out waiting for the send lock.");
+            }
         }
         finally
         {

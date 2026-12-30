@@ -243,7 +243,7 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
         ConnectionSendGate gate = _sendGate;
         return gate.TryAcquireScope(cancellationToken)
             ? new ValueTask<IAsyncDisposable>(gate)
-            : gate.AcquireScopeAsync(this, _socketOptions.MaxPendingSends, cancellationToken);
+            : gate.AcquireScopeAsync(this, _socketOptions.MaxPendingSends, timeoutMs: 0, cancellationToken);
     }
 
     /// <inheritdoc/>

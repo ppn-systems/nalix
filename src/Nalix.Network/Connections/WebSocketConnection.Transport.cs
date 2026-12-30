@@ -273,7 +273,7 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
         ConnectionSendGate gate = _sendGate;
         return gate.TryAcquireScope(cancellationToken)
             ? new ValueTask<IAsyncDisposable>(gate)
-            : gate.AcquireScopeAsync(this, _wsOptions.MaxPendingSends, cancellationToken);
+            : gate.AcquireScopeAsync(this, _wsOptions.MaxPendingSends, _wsOptions.SendTimeoutMs, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -368,8 +368,54 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
     /// </summary>
     private async ValueTask SEND_AND_NOTIFY_ASYNC(ReadOnlyMemory<byte> message, CancellationToken cancellationToken)
     {
-        await this.SEND_CORE_ASYNC(message, cancellationToken).ConfigureAwait(false);
+        ValueTask write = this.SEND_CORE_ASYNC(message, cancellationToken);
+
+        // Only a write that has to wait for the peer pays for a timer.
+        if (write.IsCompleted)
+        {
+            await write.ConfigureAwait(false);
+        }
+        else
+        {
+            await this.AWAIT_WRITE_WITH_TIMEOUT_ASYNC(write, cancellationToken).ConfigureAwait(false);
+        }
+
         this.TriggerPostProcessEvent();
+    }
+
+    /// <summary>
+    /// Waits for a write in progress, for at most <see cref="NetworkWebSocketOptions.SendTimeoutMs"/>. A write that takes
+    /// longer aborts the WebSocket, as cancelling its token does: a part of its message may be on the wire.
+    /// </summary>
+    private async ValueTask AWAIT_WRITE_WITH_TIMEOUT_ASYNC(ValueTask write, CancellationToken cancellationToken)
+    {
+#pragma warning disable CA2000 // ReleaseTimeout below disposes the source or keeps it for the next send.
+        CancellationTokenSource? timeoutCts = _sendGate.AcquireTimeout(_wsOptions.SendTimeoutMs, CancellationToken.None, out bool pooled);
+#pragma warning restore CA2000
+        bool timedOut;
+        try
+        {
+            using CancellationTokenRegistration abort = timeoutCts is null
+                ? default
+                : timeoutCts.Token.UnsafeRegister(static state => ((WebSocket)state!).Abort(), _webSocket);
+            await write.ConfigureAwait(false);
+
+            // The abort can close the connection before the write fails, and such a failure is not reported.
+            timedOut = timeoutCts is { IsCancellationRequested: true };
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex) && timeoutCts is { IsCancellationRequested: true } && !cancellationToken.IsCancellationRequested)
+        {
+            timedOut = true;
+        }
+        finally
+        {
+            _sendGate.ReleaseTimeout(timeoutCts, pooled, ref _backing);
+        }
+
+        if (timedOut)
+        {
+            throw new TimeoutException("WebSocket send timed out.");
+        }
     }
 
     /// <inheritdoc/>
