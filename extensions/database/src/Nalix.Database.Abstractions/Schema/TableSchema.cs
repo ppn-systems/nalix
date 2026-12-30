@@ -21,11 +21,6 @@ public sealed class TableSchema
     public string Name { get; }
 
     /// <summary>
-    /// Gets a value indicating whether clients may replicate this table directly.
-    /// </summary>
-    public bool IsPublic { get; }
-
-    /// <summary>
     /// Gets a value indicating whether this table is a transient event stream.
     /// </summary>
     public bool IsEphemeral { get; }
@@ -50,14 +45,12 @@ public sealed class TableSchema
     /// </summary>
     /// <param name="id">The table identifier.</param>
     /// <param name="name">The canonical table name.</param>
-    /// <param name="isPublic">Whether clients may replicate this table directly.</param>
     /// <param name="isEphemeral">Whether this table is a transient event stream.</param>
     public TableSchema(
         TableId id,
         string name,
-        bool isPublic = false,
         bool isEphemeral = false)
-        : this(id, name, isPublic, isEphemeral, keyColumnOrdinal: -1, columns: [], indexes: [])
+        : this(id, name, isEphemeral, keyColumnOrdinal: -1, columns: [], indexes: [])
     {
     }
 
@@ -66,7 +59,6 @@ public sealed class TableSchema
     /// </summary>
     /// <param name="id">The table identifier.</param>
     /// <param name="name">The canonical table name.</param>
-    /// <param name="isPublic">Whether clients may replicate this table directly.</param>
     /// <param name="isEphemeral">Whether this table is a transient event stream.</param>
     /// <param name="keyColumnOrdinal">The zero-based ordinal of the primary key column, or <c>-1</c>.</param>
     /// <param name="columns">The ordered column definitions.</param>
@@ -74,7 +66,6 @@ public sealed class TableSchema
     public TableSchema(
         TableId id,
         string name,
-        bool isPublic,
         bool isEphemeral,
         int keyColumnOrdinal,
         IReadOnlyList<ColumnSchema> columns,
@@ -86,7 +77,6 @@ public sealed class TableSchema
 
         this.Id = id;
         this.Name = name;
-        this.IsPublic = isPublic;
         this.IsEphemeral = isEphemeral;
         this.KeyColumnOrdinal = keyColumnOrdinal;
         this.Columns = columns;

@@ -11,12 +11,11 @@ public sealed class TableSchemaTests
     [Fact]
     public void Ctor_WithValidArguments_PreservesMetadata()
     {
-        TableSchema schema = new(new TableId(7U), "players", isPublic: true);
+        TableSchema schema = new(new TableId(7U), "players", isEphemeral: true);
 
         Assert.Equal(7U, schema.Id.Value);
         Assert.Equal("players", schema.Name);
-        Assert.True(schema.IsPublic);
-        Assert.False(schema.IsEphemeral);
+        Assert.True(schema.IsEphemeral);
         Assert.Equal(-1, schema.KeyColumnOrdinal);
         Assert.Empty(schema.Columns);
         Assert.Empty(schema.Indexes);

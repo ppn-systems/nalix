@@ -130,7 +130,6 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         public string AccessibilityKeyword { get; }
         public string TableName { get; }
         public uint TableId { get; }
-        public bool IsPublic { get; }
         public bool IsEphemeral { get; }
         public int KeyColumnOrdinal { get; }
         public ImmutableArray<ColumnModel> Columns { get; }
@@ -142,7 +141,6 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             string accessibilityKeyword,
             string tableName,
             uint tableId,
-            bool isPublic,
             bool isEphemeral,
             int keyColumnOrdinal,
             ImmutableArray<ColumnModel> columns,
@@ -153,7 +151,6 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             this.AccessibilityKeyword = accessibilityKeyword;
             this.TableName = tableName;
             this.TableId = tableId;
-            this.IsPublic = isPublic;
             this.IsEphemeral = isEphemeral;
             this.KeyColumnOrdinal = keyColumnOrdinal;
             this.Columns = columns;
@@ -167,7 +164,6 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 this.AccessibilityKeyword != other.AccessibilityKeyword ||
                 this.TableName != other.TableName ||
                 this.TableId != other.TableId ||
-                this.IsPublic != other.IsPublic ||
                 this.IsEphemeral != other.IsEphemeral ||
                 this.KeyColumnOrdinal != other.KeyColumnOrdinal ||
                 this.Columns.Length != other.Columns.Length ||
@@ -258,7 +254,6 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         }
 
         string tableName = symbol.Name;
-        bool isPublic = false;
         bool isEphemeral = false;
 
         ImmutableArray<AttributeData> attrs = context.Attributes;
@@ -279,10 +274,6 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 if (arg.Key == "Name" && arg.Value.Value is string explicitName && !string.IsNullOrWhiteSpace(explicitName))
                 {
                     tableName = explicitName;
-                }
-                else if (arg.Key == "IsPublic" && arg.Value.Value is bool pub)
-                {
-                    isPublic = pub;
                 }
                 else if (arg.Key == "IsEphemeral" && arg.Value.Value is bool eph)
                 {
@@ -387,7 +378,6 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             accessibility,
             tableName,
             Fnv1a32(tableName),
-            isPublic,
             isEphemeral,
             keyColumnOrdinal,
             columnsBuilder.ToImmutable(),
@@ -457,7 +447,6 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         _ = sb.AppendLine("    private static readonly TableSchema s_tableSchema = new(");
         _ = sb.Append("        new TableId(").Append(model.TableId).AppendLine("U),");
         _ = sb.Append("        \"").Append(Escape(model.TableName)).AppendLine("\",");
-        _ = sb.Append("        isPublic: ").Append(model.IsPublic ? "true" : "false").AppendLine(",");
         _ = sb.Append("        isEphemeral: ").Append(model.IsEphemeral ? "true" : "false").AppendLine(",");
         _ = sb.Append("        keyColumnOrdinal: ").Append(model.KeyColumnOrdinal).AppendLine(",");
         _ = sb.AppendLine("        columns: new ColumnSchema[]");

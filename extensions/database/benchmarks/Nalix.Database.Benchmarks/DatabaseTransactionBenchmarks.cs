@@ -3,11 +3,8 @@
 
 using BenchmarkDotNet.Attributes;
 using Nalix.Database.Abstractions.Primitives;
-using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Concurrency;
-using Nalix.Database.Contracts.Replication;
 using Nalix.Database.Options;
-using Nalix.Environment.Memory;
 using Nalix.Framework.Tasks;
 
 namespace Nalix.Database.Benchmarks;
@@ -19,9 +16,6 @@ public class DatabaseTransactionBenchmarks : IDisposable
     private DatabaseDataSource _bufferedDb = null!;
     private DatabasePartition _bufferedPartition = null!;
     private TaskManager _taskManager = null!;
-    private ReplicaStore _replicaStore = null!;
-    private byte[] _changeBatchPayload = null!;
-    private ulong _replicaLsn;
 
     [GlobalSetup]
     public void Setup()
@@ -63,15 +57,6 @@ public class DatabaseTransactionBenchmarks : IDisposable
 
         _taskManager = new TaskManager();
         _bufferedPartition = new DatabasePartition(_bufferedDb, _taskManager);
-
-        _replicaStore = new ReplicaStore().RegisterTable<ulong, BenchAccount>();
-        BenchAccount row = new() { Id = 1UL, Handle = "hot_player", Balance = 5000L, ShardId = 1U };
-        int rowLen = BenchAccount.GetSerializedSize(in row);
-        _changeBatchPayload = new byte[ChangeBatchFormat.EntryHeaderSize + rowLen];
-        DataWriter writer = new(_changeBatchPayload);
-        ChangeBatchFormat.WriteEntryHeader(ref writer, BenchAccount.Schema.Id, ChangeAction.Update, rowLen);
-        BenchAccount.Write(ref writer, in row);
-        _replicaLsn = 1UL;
     }
 
     [GlobalCleanup]
@@ -123,11 +108,4 @@ public class DatabaseTransactionBenchmarks : IDisposable
             acc.Balance += delta;
             _ = accounts.Update(in acc);
         });
-
-    [Benchmark]
-    public void ReplicaStore_ApplyChangeBatch_ZeroAlloc()
-    {
-        _replicaLsn++;
-        _replicaStore.ApplyChangeBatch(new LogSequenceNumber(_replicaLsn), _changeBatchPayload);
-    }
 }

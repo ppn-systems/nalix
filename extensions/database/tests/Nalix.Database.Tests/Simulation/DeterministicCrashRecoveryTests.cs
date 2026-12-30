@@ -9,7 +9,7 @@ using Nalix.Database.Storage;
 
 namespace Nalix.Database.Tests.Simulation;
 
-[Table("dst_accounts", IsPublic = true)]
+[Table("dst_accounts")]
 public partial struct DstAccount
 {
     [Key]

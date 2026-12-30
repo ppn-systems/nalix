@@ -10,8 +10,7 @@ using Nalix.Environment.Memory;
 namespace Nalix.Database.Abstractions.Serialization;
 
 /// <summary>
-/// Canonical binary framing helpers shared between <c>Nalix.Database</c> (WAL / commit observers)
-/// and <c>Nalix.Database.Contracts</c> (logical replication change sets and snapshots).
+/// Canonical binary framing helpers used by <c>Nalix.Database</c> for Write-Ahead Log (WAL) entries, snapshots, and post-commit change observers.
 /// </summary>
 public static class ChangeBatchFormat
 {

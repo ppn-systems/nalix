@@ -10,7 +10,7 @@ using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Abstractions.Tests.Schema;
 
-[Table("players", IsPublic = true)]
+[Table("players")]
 [Index(nameof(ZoneId))]
 public partial struct TestPlayerRow
 {
@@ -35,7 +35,6 @@ public sealed class GeneratedTableRowTests
         TableSchema schema = TestPlayerRow.Schema;
 
         Assert.Equal("players", schema.Name);
-        Assert.True(schema.IsPublic);
         Assert.False(schema.IsEphemeral);
         Assert.Equal(6, schema.Columns.Count);
         Assert.Equal(0, schema.KeyColumnOrdinal);

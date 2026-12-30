@@ -32,11 +32,6 @@ public sealed class TableAttribute : Attribute
     public string? Name { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether clients may replicate this table directly.
-    /// </summary>
-    public bool IsPublic { get; set; }
-
-    /// <summary>
     /// Gets or sets a value indicating whether this table is a transient event stream rather than persisted state.
     /// </summary>
     public bool IsEphemeral { get; set; }

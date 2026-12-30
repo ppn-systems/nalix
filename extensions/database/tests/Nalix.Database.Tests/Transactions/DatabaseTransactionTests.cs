@@ -6,7 +6,7 @@ using Nalix.Database.Abstractions.Exceptions;
 
 namespace Nalix.Database.Tests.Transactions;
 
-[Table("tx_players", IsPublic = true)]
+[Table("tx_players")]
 [Index(nameof(GuildId))]
 public partial struct TxPlayer
 {
@@ -21,7 +21,7 @@ public partial struct TxPlayer
     public int Score;
 }
 
-[Table("tx_events", IsPublic = true, IsEphemeral = true)]
+[Table("tx_events", IsEphemeral = true)]
 public partial struct TxEvent
 {
     [Key]
