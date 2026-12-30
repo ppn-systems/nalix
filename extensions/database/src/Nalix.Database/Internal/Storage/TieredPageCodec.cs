@@ -179,16 +179,13 @@ internal static class TieredPageCodec
         int uncompressedBytes = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(12, 4));
         uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4));
 
-        if (liveRowCount < 0 || uncompressedBytes < 0)
+        if (liveRowCount <= 0 || uncompressedBytes <= 0)
         {
-            throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' contains negative metadata.");
+            throw new DatabaseCorruptionException(
+                $"Tiered swap file '{fileName}' contains invalid metadata (liveRowCount={liveRowCount}, uncompressedBytes={uncompressedBytes}).");
         }
 
         TRow[] slots = System.Buffers.ArrayPool<TRow>.Shared.Rent(capacitySlots);
-        if (uncompressedBytes == 0)
-        {
-            return slots;
-        }
 
         int storedBytes = checked((int)(file.Length - HeaderSize));
         byte[] rawBuf = BufferLease.ByteArrayPool.Rent(uncompressedBytes);

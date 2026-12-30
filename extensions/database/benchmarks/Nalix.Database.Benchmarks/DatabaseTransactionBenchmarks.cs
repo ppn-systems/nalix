@@ -11,7 +11,7 @@ using Nalix.Framework.Tasks;
 namespace Nalix.Database.Benchmarks;
 
 [Config(typeof(DatabaseBenchmarkConfig))]
-public class DatabaseTransactionBenchmarks : IDisposable
+public sealed class DatabaseTransactionBenchmarks : IDisposable
 {
     private string _tempDir = null!;
     private DatabaseDataSource _volatileDb = null!;
@@ -71,35 +71,34 @@ public class DatabaseTransactionBenchmarks : IDisposable
         _batchTasks = new ValueTask<LogSequenceNumber>[64];
     }
 
+    [IterationCleanup]
+    public void IterationCleanup()
+    {
+        _ = _bufferedMemDb?.CreateSnapshot(pruneWalSegments: true);
+        _ = _bufferedDiskDb?.CreateSnapshot(pruneWalSegments: true);
+        _ = _groupCommitDiskDb?.CreateSnapshot(pruneWalSegments: true);
+    }
+
     [GlobalCleanup]
     public void Cleanup() => this.Dispose();
 
     public void Dispose()
     {
-        this.Dispose(true);
-        GC.SuppressFinalize(this);
-    }
+        _groupCommitPartition?.Dispose();
+        _taskManager?.Dispose();
+        _groupCommitDiskDb?.Dispose();
+        _bufferedDiskDb?.Dispose();
+        _bufferedMemDb?.Dispose();
+        _volatileDb?.Dispose();
 
-    protected virtual void Dispose(bool disposing)
-    {
-        if (disposing)
+        if (!string.IsNullOrEmpty(_tempDir) && Directory.Exists(_tempDir))
         {
-            _groupCommitPartition?.Dispose();
-            _taskManager?.Dispose();
-            _groupCommitDiskDb?.Dispose();
-            _bufferedDiskDb?.Dispose();
-            _bufferedMemDb?.Dispose();
-            _volatileDb?.Dispose();
-
-            if (!string.IsNullOrEmpty(_tempDir) && Directory.Exists(_tempDir))
+            try
             {
-                try
-                {
-                    Directory.Delete(_tempDir, recursive: true);
-                }
-                catch (IOException)
-                {
-                }
+                Directory.Delete(_tempDir, recursive: true);
+            }
+            catch (IOException)
+            {
             }
         }
     }

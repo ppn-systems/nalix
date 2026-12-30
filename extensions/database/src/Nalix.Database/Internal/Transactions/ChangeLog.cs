@@ -61,6 +61,7 @@ internal sealed class ChangeLog
     private int _historyCount;
     private int _effectiveCount;
     private bool _useDictionary;
+    private bool _hasDuplicateKeys;
 
     public int EffectiveCount => _effectiveCount;
 
@@ -83,6 +84,18 @@ internal sealed class ChangeLog
             {
                 _ = _indexByKey.Remove(_keys[i]);
             }
+
+            if (savepoint.Count == 0)
+            {
+                _hasDuplicateKeys = false;
+            }
+            else if (_hasDuplicateKeys)
+            {
+                for (int i = 0; i < savepoint.Count; i++)
+                {
+                    _indexByKey[_keys[i]] = i;
+                }
+            }
         }
 
         _count = savepoint.Count;
@@ -96,6 +109,15 @@ internal sealed class ChangeLog
         if (this.TryFindExistingIndex(key, out int idx))
         {
             ChangeRecord previous = _records[idx];
+            if (previous.Action == ChangeAction.Delete)
+            {
+                this.PushHistory(idx, in previous);
+                _hasDuplicateKeys = true;
+                this.AppendNew(key, new ChangeRecord(table, address, ChangeAction.Insert, -1));
+                _effectiveCount++;
+                return;
+            }
+
             this.PushHistory(idx, in previous);
             if (previous.Action == ChangeAction.None)
             {
@@ -183,6 +205,7 @@ internal sealed class ChangeLog
         _count = 0;
         _historyCount = 0;
         _effectiveCount = 0;
+        _hasDuplicateKeys = false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -190,7 +213,7 @@ internal sealed class ChangeLog
     {
         if (!_useDictionary)
         {
-            for (int i = 0; i < _count; i++)
+            for (int i = _count - 1; i >= 0; i--)
             {
                 if (_keys[i].Equals(key))
                 {

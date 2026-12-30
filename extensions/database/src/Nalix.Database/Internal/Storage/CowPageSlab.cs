@@ -19,11 +19,20 @@ internal sealed class CowPageSlab<TRow>(TRow[] slots)
 
     public void Release()
     {
-        if (Interlocked.Decrement(ref _refCount) == 0)
+        int remaining = Interlocked.Decrement(ref _refCount);
+        if (remaining < 0)
         {
-            ArrayPool<TRow>.Shared.Return(
-                this.Slots,
-                clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+            _ = Interlocked.Increment(ref _refCount);
+            return;
         }
+
+        if (remaining != 0)
+        {
+            return;
+        }
+
+        ArrayPool<TRow>.Shared.Return(
+            this.Slots,
+            clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
     }
 }

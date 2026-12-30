@@ -46,9 +46,9 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         {
             unchecked
             {
-                int hash = StringComparer.Ordinal.GetHashCode(this.PropertyName);
-                hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.KeyTypeFullName);
-                hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.RowTypeFullName);
+                int hash = this.PropertyName is null ? 0 : StringComparer.Ordinal.GetHashCode(this.PropertyName);
+                hash = (hash * 397) ^ (this.KeyTypeFullName is null ? 0 : StringComparer.Ordinal.GetHashCode(this.KeyTypeFullName));
+                hash = (hash * 397) ^ (this.RowTypeFullName is null ? 0 : StringComparer.Ordinal.GetHashCode(this.RowTypeFullName));
                 hash = (hash * 397) ^ (this.AutoInitializeInConstructor ? 1 : 0);
                 return hash;
             }
@@ -61,7 +61,7 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         public string ClassName { get; }
         public string AccessibilityKeyword { get; }
         public string SealedKeyword { get; }
-        public bool HasCustomConstructor { get; }
+        public bool HasThreeArgConstructor { get; }
         public ImmutableArray<ContextTableModel> Tables { get; }
 
         public ContextModel(
@@ -69,14 +69,14 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
             string className,
             string accessibilityKeyword,
             string sealedKeyword,
-            bool hasCustomConstructor,
+            bool hasThreeArgConstructor,
             ImmutableArray<ContextTableModel> tables)
         {
             this.NamespaceName = namespaceName;
             this.ClassName = className;
             this.AccessibilityKeyword = accessibilityKeyword;
             this.SealedKeyword = sealedKeyword;
-            this.HasCustomConstructor = hasCustomConstructor;
+            this.HasThreeArgConstructor = hasThreeArgConstructor;
             this.Tables = tables;
         }
 
@@ -86,8 +86,18 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
                 this.ClassName != other.ClassName ||
                 this.AccessibilityKeyword != other.AccessibilityKeyword ||
                 this.SealedKeyword != other.SealedKeyword ||
-                this.HasCustomConstructor != other.HasCustomConstructor ||
-                this.Tables.Length != other.Tables.Length)
+                this.HasThreeArgConstructor != other.HasThreeArgConstructor ||
+                this.Tables.IsDefault != other.Tables.IsDefault)
+            {
+                return false;
+            }
+
+            if (this.Tables.IsDefault)
+            {
+                return true;
+            }
+
+            if (this.Tables.Length != other.Tables.Length)
             {
                 return false;
             }
@@ -109,8 +119,8 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         {
             unchecked
             {
-                int hash = StringComparer.Ordinal.GetHashCode(this.NamespaceName);
-                hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.ClassName);
+                int hash = this.NamespaceName is null ? 0 : StringComparer.Ordinal.GetHashCode(this.NamespaceName);
+                hash = (hash * 397) ^ (this.ClassName is null ? 0 : StringComparer.Ordinal.GetHashCode(this.ClassName));
                 return hash;
             }
         }
@@ -163,14 +173,22 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
             ? string.Empty
             : symbol.ContainingNamespace.ToDisplayString();
 
-        bool hasCustomCtor = false;
+        INamedTypeSymbol? dbDataSourceSym = compilation.GetTypeByMetadataName("Nalix.Database.DatabaseDataSource");
+        INamedTypeSymbol? dbPartitionSym = compilation.GetTypeByMetadataName("Nalix.Database.DatabasePartition");
+        bool hasThreeArgCtor = false;
         ImmutableArray<IMethodSymbol> ctors = symbol.InstanceConstructors;
         for (int i = 0; i < ctors.Length; i++)
         {
             IMethodSymbol ctor = ctors[i];
-            if (!ctor.IsImplicitlyDeclared && ctor.Parameters.Length >= 1)
+            if (!ctor.IsImplicitlyDeclared &&
+                ctor.Parameters.Length == 3 &&
+                dbDataSourceSym is not null &&
+                dbPartitionSym is not null &&
+                SymbolEqualityComparer.Default.Equals(ctor.Parameters[0].Type, dbDataSourceSym) &&
+                SymbolEqualityComparer.Default.Equals(ctor.Parameters[1].Type, dbPartitionSym) &&
+                ctor.Parameters[2].Type.SpecialType == SpecialType.System_Boolean)
             {
-                hasCustomCtor = true;
+                hasThreeArgCtor = true;
                 break;
             }
         }
@@ -205,49 +223,44 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
             symbol.Name,
             accessibility,
             symbol.IsSealed ? " sealed" : string.Empty,
-            hasCustomCtor,
+            hasThreeArgCtor,
             tables.ToImmutable());
     }
 
     private static void EmitContext(SourceProductionContext context, ContextModel model)
     {
-        string readScopeName = $"{model.ClassName}ReadScope";
-        string writeScopeName = $"{model.ClassName}WriteScope";
+        string escapedClassName = SchemaModelHelpers.EscapeIdentifier(model.ClassName);
+        string readScopeName = SchemaModelHelpers.EscapeIdentifier($"{model.ClassName}ReadScope");
+        string writeScopeName = SchemaModelHelpers.EscapeIdentifier($"{model.ClassName}WriteScope");
 
         StringBuilder sb = new(4096);
         _ = sb.AppendLine("// <auto-generated />");
         _ = sb.AppendLine("#pragma warning disable");
         _ = sb.AppendLine("#nullable enable");
         _ = sb.AppendLine();
-        _ = sb.AppendLine("using System;");
-        _ = sb.AppendLine("using System.Threading;");
-        _ = sb.AppendLine("using System.Threading.Tasks;");
-        _ = sb.AppendLine("using Nalix.Database;");
-        _ = sb.AppendLine("using Nalix.Database.Abstractions.Primitives;");
-        _ = sb.AppendLine("using Nalix.Database.Concurrency;");
-        _ = sb.AppendLine();
 
         if (!string.IsNullOrEmpty(model.NamespaceName))
         {
-            _ = sb.Append("namespace ").Append(model.NamespaceName).AppendLine(";");
+            _ = sb.Append("namespace ").Append(SchemaModelHelpers.EscapeNamespace(model.NamespaceName)).AppendLine(";");
             _ = sb.AppendLine();
         }
 
         // ReadScope
         _ = sb.Append(model.AccessibilityKeyword).Append(" readonly struct ").AppendLine(readScopeName);
         _ = sb.AppendLine("{");
-        _ = sb.AppendLine("    private readonly ReadOnlySnapshot _snapshot;");
-        _ = sb.Append("    internal ").Append(readScopeName).AppendLine("(ReadOnlySnapshot snapshot) => _snapshot = snapshot;");
-        _ = sb.AppendLine("    public ReadOnlySnapshot Snapshot => _snapshot;");
+        _ = sb.AppendLine("    private readonly global::Nalix.Database.ReadOnlySnapshot _snapshot;");
+        _ = sb.Append("    internal ").Append(readScopeName)
+            .AppendLine("(global::Nalix.Database.ReadOnlySnapshot snapshot) => _snapshot = snapshot;");
+        _ = sb.AppendLine("    public global::Nalix.Database.ReadOnlySnapshot Snapshot => _snapshot;");
         for (int i = 0; i < model.Tables.Length; i++)
         {
             ContextTableModel t = model.Tables[i];
-            _ = sb.Append("    public ReadTableSet<")
+            _ = sb.Append("    public global::Nalix.Database.ReadTableSet<")
                 .Append(t.KeyTypeFullName)
                 .Append(", ")
                 .Append(t.RowTypeFullName)
                 .Append("> ")
-                .Append(t.PropertyName)
+                .Append(SchemaModelHelpers.EscapeIdentifier(t.PropertyName))
                 .Append(" => _snapshot.Table<")
                 .Append(t.KeyTypeFullName)
                 .Append(", ")
@@ -260,18 +273,19 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         // WriteScope
         _ = sb.Append(model.AccessibilityKeyword).Append(" readonly struct ").AppendLine(writeScopeName);
         _ = sb.AppendLine("{");
-        _ = sb.AppendLine("    private readonly DatabaseTransaction _transaction;");
-        _ = sb.Append("    internal ").Append(writeScopeName).AppendLine("(DatabaseTransaction transaction) => _transaction = transaction;");
-        _ = sb.AppendLine("    public DatabaseTransaction Transaction => _transaction;");
+        _ = sb.AppendLine("    private readonly global::Nalix.Database.DatabaseTransaction _transaction;");
+        _ = sb.Append("    internal ").Append(writeScopeName)
+            .AppendLine("(global::Nalix.Database.DatabaseTransaction transaction) => _transaction = transaction;");
+        _ = sb.AppendLine("    public global::Nalix.Database.DatabaseTransaction Transaction => _transaction;");
         for (int i = 0; i < model.Tables.Length; i++)
         {
             ContextTableModel t = model.Tables[i];
-            _ = sb.Append("    public TableSet<")
+            _ = sb.Append("    public global::Nalix.Database.TableSet<")
                 .Append(t.KeyTypeFullName)
                 .Append(", ")
                 .Append(t.RowTypeFullName)
                 .Append("> ")
-                .Append(t.PropertyName)
+                .Append(SchemaModelHelpers.EscapeIdentifier(t.PropertyName))
                 .Append(" => _transaction.Table<")
                 .Append(t.KeyTypeFullName)
                 .Append(", ")
@@ -282,14 +296,15 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         _ = sb.AppendLine();
 
         // Partial Context
-        _ = sb.Append(model.AccessibilityKeyword).Append(model.SealedKeyword).Append(" partial class ").Append(model.ClassName)
-            .Append(" : IDatabaseContext<").Append(model.ClassName).AppendLine(">");
+        _ = sb.Append(model.AccessibilityKeyword).Append(model.SealedKeyword).Append(" partial class ").Append(escapedClassName)
+            .Append(" : global::Nalix.Database.IDatabaseContext<").Append(escapedClassName).AppendLine(">");
         _ = sb.AppendLine("{");
 
-        if (!model.HasCustomConstructor)
+        if (!model.HasThreeArgConstructor)
         {
-            _ = sb.Append("    public ").Append(model.ClassName)
-                .AppendLine("(DatabaseDataSource dataSource, DatabasePartition? partition = null, bool ownsDataSource = false)");
+            _ = sb.Append("    public ").Append(escapedClassName)
+                .AppendLine("(global::Nalix.Database.DatabaseDataSource dataSource, " +
+                    "global::Nalix.Database.Concurrency.DatabasePartition? partition = null, bool ownsDataSource = false)");
             _ = sb.AppendLine("        : base(dataSource, partition, ownsDataSource)");
             _ = sb.AppendLine("    {");
             for (int i = 0; i < model.Tables.Length; i++)
@@ -297,7 +312,7 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
                 ContextTableModel t = model.Tables[i];
                 if (t.AutoInitializeInConstructor)
                 {
-                    _ = sb.Append("        this.").Append(t.PropertyName)
+                    _ = sb.Append("        this.").Append(SchemaModelHelpers.EscapeIdentifier(t.PropertyName))
                         .Append(" = this.Set<").Append(t.KeyTypeFullName).Append(", ").Append(t.RowTypeFullName).AppendLine(">();");
                 }
             }
@@ -305,9 +320,9 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
             _ = sb.AppendLine();
         }
 
-        _ = sb.AppendLine("    public static void ConfigureTables(DatabaseDataSourceBuilder builder)");
+        _ = sb.AppendLine("    public static void ConfigureTables(global::Nalix.Database.DatabaseDataSourceBuilder builder)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(builder);");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(builder);");
         for (int i = 0; i < model.Tables.Length; i++)
         {
             ContextTableModel t = model.Tables[i];
@@ -320,38 +335,43 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public static ").Append(model.ClassName)
-            .AppendLine(" CreateInstance(DatabaseDataSource dataSource, DatabasePartition? partition, bool ownsDataSource)");
-        _ = sb.Append("        => new ").Append(model.ClassName).AppendLine("(dataSource, partition, ownsDataSource);");
+        _ = sb.Append("    public static ").Append(escapedClassName)
+            .AppendLine(" CreateInstance(global::Nalix.Database.DatabaseDataSource dataSource, " +
+                "global::Nalix.Database.Concurrency.DatabasePartition? partition, bool ownsDataSource)");
+        _ = sb.Append("        => new ").Append(escapedClassName).AppendLine("(dataSource, partition, ownsDataSource);");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public static ").Append(model.ClassName)
-            .AppendLine(" Create(Action<DatabaseDataSourceBuilder>? configure = null)");
-        _ = sb.Append("        => DatabaseContext.Create<").Append(model.ClassName).AppendLine(">(configure);");
+        _ = sb.Append("    public static ").Append(escapedClassName)
+            .AppendLine(" Create(global::System.Action<global::Nalix.Database.DatabaseDataSourceBuilder>? configure = null)");
+        _ = sb.Append("        => global::Nalix.Database.DatabaseContext.Create<").Append(escapedClassName).AppendLine(">(configure);");
         _ = sb.AppendLine();
 
         // Read overloads
-        _ = sb.Append("    public void Read(Action<").Append(readScopeName).AppendLine("> reader)");
+        _ = sb.Append("    public void Read(global::System.Action<").Append(readScopeName).AppendLine("> reader)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(reader);");
+        _ = sb.AppendLine("        this.ThrowIfDisposed();");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(reader);");
         _ = sb.Append("        this.DataSource.Read(reader, static (snap, cb) => { cb(new ")
             .Append(readScopeName)
             .AppendLine("(snap)); return 0; });");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public TResult Read<TResult>(Func<").Append(readScopeName).AppendLine(", TResult> reader)");
+        _ = sb.Append("    public TResult Read<TResult>(global::System.Func<").Append(readScopeName).AppendLine(", TResult> reader)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(reader);");
+        _ = sb.AppendLine("        this.ThrowIfDisposed();");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(reader);");
         _ = sb.Append("        return this.DataSource.Read(reader, static (snap, cb) => cb(new ")
             .Append(readScopeName)
             .AppendLine("(snap)));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public TResult Read<TState, TResult>(TState state, Func<").Append(readScopeName).AppendLine(", TState, TResult> reader)");
+        _ = sb.Append("    public TResult Read<TState, TResult>(TState state, global::System.Func<")
+            .Append(readScopeName).AppendLine(", TState, TResult> reader)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(reader);");
+        _ = sb.AppendLine("        this.ThrowIfDisposed();");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(reader);");
         _ = sb.Append("        return this.DataSource.Read((state, reader), static (snap, s) => s.reader(new ")
             .Append(readScopeName)
             .AppendLine("(snap), s.state));");
@@ -359,31 +379,36 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         _ = sb.AppendLine();
 
         // SaveChanges overloads
-        _ = sb.Append("    public LogSequenceNumber SaveChanges(Action<").Append(writeScopeName).AppendLine("> work)");
+        _ = sb.Append("    public global::Nalix.Database.Abstractions.Primitives.LogSequenceNumber SaveChanges(global::System.Action<")
+            .Append(writeScopeName).AppendLine("> work)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
+        _ = sb.AppendLine("        this.ThrowIfDisposed();");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(work);");
         _ = sb.Append("        return this.DataSource.ExecuteTransaction(work, static (tx, cb) => cb(new ")
             .Append(writeScopeName)
             .AppendLine("(tx)));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public LogSequenceNumber SaveChanges<TState>(TState state, Action<")
+        _ = sb.Append("    public global::Nalix.Database.Abstractions.Primitives.LogSequenceNumber SaveChanges<TState>(" +
+                "TState state, global::System.Action<")
             .Append(writeScopeName)
             .AppendLine(", TState> work)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
+        _ = sb.AppendLine("        this.ThrowIfDisposed();");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(work);");
         _ = sb.Append("        return this.DataSource.ExecuteTransaction((state, work), static (tx, s) => s.work(new ")
             .Append(writeScopeName)
             .AppendLine("(tx), s.state));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public TResult SaveChanges<TResult>(Func<")
+        _ = sb.Append("    public TResult SaveChanges<TResult>(global::System.Func<")
             .Append(writeScopeName)
-            .AppendLine(", TResult> work, out LogSequenceNumber committedLsn)");
+            .AppendLine(", TResult> work, out global::Nalix.Database.Abstractions.Primitives.LogSequenceNumber committedLsn)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
+        _ = sb.AppendLine("        this.ThrowIfDisposed();");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(work);");
         _ = sb.Append("        return this.DataSource.ExecuteTransaction(work, static (tx, cb) => cb(new ")
             .Append(writeScopeName)
             .AppendLine("(tx)), out committedLsn);");
@@ -391,37 +416,46 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         _ = sb.AppendLine();
 
         // SaveChangesAsync overloads
-        _ = sb.Append("    public ValueTask<LogSequenceNumber> SaveChangesAsync(Action<")
+        _ = sb.Append("    public global::System.Threading.Tasks.ValueTask<global::Nalix.Database.Abstractions.Primitives.LogSequenceNumber> " +
+                "SaveChangesAsync(global::System.Action<")
             .Append(writeScopeName)
-            .AppendLine("> work, CancellationToken cancellationToken = default)");
+            .AppendLine("> work, global::System.Threading.CancellationToken cancellationToken = default)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
+        _ = sb.AppendLine("        this.ThrowIfDisposed();");
+        _ = sb.AppendLine("        cancellationToken.ThrowIfCancellationRequested();");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(work);");
         _ = sb.AppendLine("        return this.Partition is { } part");
         _ = sb.Append("            ? part.ExecuteAsync(work, static (tx, cb) => cb(new ")
             .Append(writeScopeName)
             .AppendLine("(tx)), cancellationToken)");
-        _ = sb.AppendLine("            : ValueTask.FromResult(this.SaveChanges(work));");
+        _ = sb.AppendLine("            : global::System.Threading.Tasks.ValueTask.FromResult(this.SaveChanges(work));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public ValueTask<LogSequenceNumber> SaveChangesAsync<TState>(TState state, Action<")
+        _ = sb.Append("    public global::System.Threading.Tasks.ValueTask<global::Nalix.Database.Abstractions.Primitives.LogSequenceNumber> " +
+                "SaveChangesAsync<TState>(TState state, global::System.Action<")
             .Append(writeScopeName)
-            .AppendLine(", TState> work, CancellationToken cancellationToken = default)");
+            .AppendLine(", TState> work, global::System.Threading.CancellationToken cancellationToken = default)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
+        _ = sb.AppendLine("        this.ThrowIfDisposed();");
+        _ = sb.AppendLine("        cancellationToken.ThrowIfCancellationRequested();");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(work);");
         _ = sb.AppendLine("        return this.Partition is { } part");
         _ = sb.Append("            ? part.ExecuteAsync((state, work), static (tx, s) => s.work(new ")
             .Append(writeScopeName)
             .AppendLine("(tx), s.state), cancellationToken)");
-        _ = sb.AppendLine("            : ValueTask.FromResult(this.SaveChanges(state, work));");
+        _ = sb.AppendLine("            : global::System.Threading.Tasks.ValueTask.FromResult(this.SaveChanges(state, work));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public ValueTask<(LogSequenceNumber Lsn, TResult Result)> SaveChangesAsync<TState, TResult>(TState state, Func<")
+        _ = sb.Append("    public global::System.Threading.Tasks.ValueTask<(global::Nalix.Database.Abstractions.Primitives.LogSequenceNumber Lsn, " +
+                "TResult Result)> SaveChangesAsync<TState, TResult>(TState state, global::System.Func<")
             .Append(writeScopeName)
-            .AppendLine(", TState, TResult> work, CancellationToken cancellationToken = default)");
+            .AppendLine(", TState, TResult> work, global::System.Threading.CancellationToken cancellationToken = default)");
         _ = sb.AppendLine("    {");
-        _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
+        _ = sb.AppendLine("        this.ThrowIfDisposed();");
+        _ = sb.AppendLine("        cancellationToken.ThrowIfCancellationRequested();");
+        _ = sb.AppendLine("        global::System.ArgumentNullException.ThrowIfNull(work);");
         _ = sb.AppendLine("        if (this.Partition is { } part)");
         _ = sb.AppendLine("        {");
         _ = sb.Append("            return part.ExecuteAsync((state, work), static (tx, s) => s.work(new ")
@@ -430,14 +464,14 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         _ = sb.AppendLine("        }");
         _ = sb.Append("        TResult res = this.DataSource.ExecuteTransaction((state, work), static (tx, s) => s.work(new ")
             .Append(writeScopeName)
-            .AppendLine("(tx), s.state), out LogSequenceNumber lsn);");
-        _ = sb.AppendLine("        return ValueTask.FromResult((lsn, res));");
+            .AppendLine("(tx), s.state), out global::Nalix.Database.Abstractions.Primitives.LogSequenceNumber lsn);");
+        _ = sb.AppendLine("        return global::System.Threading.Tasks.ValueTask.FromResult((lsn, res));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine("}");
 
-        string hintPrefix = string.IsNullOrEmpty(model.NamespaceName)
+        string hintPrefix = (string.IsNullOrEmpty(model.NamespaceName)
             ? model.ClassName
-            : $"{model.NamespaceName}.{model.ClassName}";
+            : $"{model.NamespaceName}.{model.ClassName}").Replace("@", string.Empty);
         context.AddSource($"{hintPrefix}.DatabaseContext.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
 

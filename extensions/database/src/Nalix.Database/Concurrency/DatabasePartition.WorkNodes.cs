@@ -37,7 +37,7 @@ public sealed partial class DatabasePartition
         private ObjectPool? _ownerPool;
         private LogSequenceNumber _pendingResult;
         private Exception? _pendingException;
-        private int _returned;
+        private int _releaseFlags;
 
         public ActionWorkNode()
             => _core.RunContinuationsAsynchronously = true;
@@ -50,8 +50,7 @@ public sealed partial class DatabasePartition
             _ownerPool = ownerPool;
             _pendingResult = LogSequenceNumber.Zero;
             _pendingException = null;
-            _returned = 0;
-            _core.Reset();
+            _releaseFlags = 0;
         }
 
         [SuppressMessage(
@@ -69,6 +68,8 @@ public sealed partial class DatabasePartition
             {
                 _core.SetException(ex);
             }
+
+            this.MarkWorkerCompleted();
         }
 
         [SuppressMessage(
@@ -116,14 +117,19 @@ public sealed partial class DatabasePartition
             {
                 _core.SetResult(_pendingResult);
             }
+
+            this.MarkWorkerCompleted();
         }
 
         public void PublishFlushFailure(Exception exception)
-            => _core.SetException(_pendingException ?? exception);
+        {
+            _core.SetException(_pendingException ?? exception);
+            this.MarkWorkerCompleted();
+        }
 
         public void ReturnAborted()
         {
-            if (Interlocked.Exchange(ref _returned, 1) == 0 && _ownerPool is { } pool)
+            if (Interlocked.CompareExchange(ref _releaseFlags, 3, 0) == 0 && _ownerPool is { } pool)
             {
                 pool.Return(this);
             }
@@ -135,7 +141,8 @@ public sealed partial class DatabasePartition
             _ownerPool = null;
             _pendingResult = LogSequenceNumber.Zero;
             _pendingException = null;
-            _returned = 0;
+            _releaseFlags = 0;
+            _core.Reset();
         }
 
         public LogSequenceNumber GetResult(short token)
@@ -146,10 +153,18 @@ public sealed partial class DatabasePartition
             }
             finally
             {
-                if (Interlocked.Exchange(ref _returned, 1) == 0 && _ownerPool is { } pool)
+                if ((Interlocked.Or(ref _releaseFlags, 2) & 3) == 3 && _ownerPool is { } pool)
                 {
                     pool.Return(this);
                 }
+            }
+        }
+
+        private void MarkWorkerCompleted()
+        {
+            if ((Interlocked.Or(ref _releaseFlags, 1) & 3) == 3 && _ownerPool is { } pool)
+            {
+                pool.Return(this);
             }
         }
 
@@ -169,7 +184,7 @@ public sealed partial class DatabasePartition
         private ObjectPool? _ownerPool;
         private LogSequenceNumber _pendingResult;
         private Exception? _pendingException;
-        private int _returned;
+        private int _releaseFlags;
 
         public StateWorkNode()
             => _core.RunContinuationsAsynchronously = true;
@@ -183,8 +198,7 @@ public sealed partial class DatabasePartition
             _ownerPool = ownerPool;
             _pendingResult = LogSequenceNumber.Zero;
             _pendingException = null;
-            _returned = 0;
-            _core.Reset();
+            _releaseFlags = 0;
         }
 
         [SuppressMessage(
@@ -202,6 +216,8 @@ public sealed partial class DatabasePartition
             {
                 _core.SetException(ex);
             }
+
+            this.MarkWorkerCompleted();
         }
 
         [SuppressMessage(
@@ -249,14 +265,19 @@ public sealed partial class DatabasePartition
             {
                 _core.SetResult(_pendingResult);
             }
+
+            this.MarkWorkerCompleted();
         }
 
         public void PublishFlushFailure(Exception exception)
-            => _core.SetException(_pendingException ?? exception);
+        {
+            _core.SetException(_pendingException ?? exception);
+            this.MarkWorkerCompleted();
+        }
 
         public void ReturnAborted()
         {
-            if (Interlocked.Exchange(ref _returned, 1) == 0 && _ownerPool is { } pool)
+            if (Interlocked.CompareExchange(ref _releaseFlags, 3, 0) == 0 && _ownerPool is { } pool)
             {
                 pool.Return(this);
             }
@@ -269,7 +290,8 @@ public sealed partial class DatabasePartition
             _ownerPool = null;
             _pendingResult = LogSequenceNumber.Zero;
             _pendingException = null;
-            _returned = 0;
+            _releaseFlags = 0;
+            _core.Reset();
         }
 
         public LogSequenceNumber GetResult(short token)
@@ -280,10 +302,18 @@ public sealed partial class DatabasePartition
             }
             finally
             {
-                if (Interlocked.Exchange(ref _returned, 1) == 0 && _ownerPool is { } pool)
+                if ((Interlocked.Or(ref _releaseFlags, 2) & 3) == 3 && _ownerPool is { } pool)
                 {
                     pool.Return(this);
                 }
+            }
+        }
+
+        private void MarkWorkerCompleted()
+        {
+            if ((Interlocked.Or(ref _releaseFlags, 1) & 3) == 3 && _ownerPool is { } pool)
+            {
+                pool.Return(this);
             }
         }
 
@@ -303,7 +333,7 @@ public sealed partial class DatabasePartition
         private ObjectPool? _ownerPool;
         private (LogSequenceNumber Lsn, TResult Result) _pendingResult;
         private Exception? _pendingException;
-        private int _returned;
+        private int _releaseFlags;
 
         public ResultWorkNode()
             => _core.RunContinuationsAsynchronously = true;
@@ -317,8 +347,7 @@ public sealed partial class DatabasePartition
             _ownerPool = ownerPool;
             _pendingResult = default;
             _pendingException = null;
-            _returned = 0;
-            _core.Reset();
+            _releaseFlags = 0;
         }
 
         [SuppressMessage(
@@ -336,6 +365,8 @@ public sealed partial class DatabasePartition
             {
                 _core.SetException(ex);
             }
+
+            this.MarkWorkerCompleted();
         }
 
         [SuppressMessage(
@@ -386,14 +417,19 @@ public sealed partial class DatabasePartition
             {
                 _core.SetResult(_pendingResult);
             }
+
+            this.MarkWorkerCompleted();
         }
 
         public void PublishFlushFailure(Exception exception)
-            => _core.SetException(_pendingException ?? exception);
+        {
+            _core.SetException(_pendingException ?? exception);
+            this.MarkWorkerCompleted();
+        }
 
         public void ReturnAborted()
         {
-            if (Interlocked.Exchange(ref _returned, 1) == 0 && _ownerPool is { } pool)
+            if (Interlocked.CompareExchange(ref _releaseFlags, 3, 0) == 0 && _ownerPool is { } pool)
             {
                 pool.Return(this);
             }
@@ -406,7 +442,8 @@ public sealed partial class DatabasePartition
             _ownerPool = null;
             _pendingResult = default;
             _pendingException = null;
-            _returned = 0;
+            _releaseFlags = 0;
+            _core.Reset();
         }
 
         public (LogSequenceNumber Lsn, TResult Result) GetResult(short token)
@@ -417,10 +454,18 @@ public sealed partial class DatabasePartition
             }
             finally
             {
-                if (Interlocked.Exchange(ref _returned, 1) == 0 && _ownerPool is { } pool)
+                if ((Interlocked.Or(ref _releaseFlags, 2) & 3) == 3 && _ownerPool is { } pool)
                 {
                     pool.Return(this);
                 }
+            }
+        }
+
+        private void MarkWorkerCompleted()
+        {
+            if ((Interlocked.Or(ref _releaseFlags, 1) & 3) == 3 && _ownerPool is { } pool)
+            {
+                pool.Return(this);
             }
         }
 

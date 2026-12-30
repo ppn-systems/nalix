@@ -21,8 +21,15 @@ public sealed class ChangeBatchFormatTests
         byte[] buffer = new byte[ChangeBatchFormat.EntryHeaderSize + rowLen];
 
         DataWriter writer = new(buffer);
-        ChangeBatchFormat.WriteEntryHeader(ref writer, TestPlayerRow.Schema.Id, ChangeAction.Insert, rowLen);
-        TestPlayerRow.Write(ref writer, in row);
+        try
+        {
+            ChangeBatchFormat.WriteEntryHeader(ref writer, TestPlayerRow.Schema.Id, ChangeAction.Insert, rowLen);
+            TestPlayerRow.Write(ref writer, in row);
+        }
+        finally
+        {
+            writer.Dispose();
+        }
 
         DataReader reader = new(buffer);
         Assert.True(ChangeBatchFormat.TryReadEntrySpan(
@@ -47,7 +54,7 @@ public sealed class ChangeBatchFormatTests
     public void ReadCompatible_AcrossAllNumericWideningsAndNullables_PreservesExactValues()
     {
         byte[] buffer = new byte[256];
-        DataWriter writer = new(buffer);
+        using DataWriter writer = new(buffer);
         writer.Write((byte)42);
         writer.Write((sbyte)-17);
         writer.Write((short)-1234);
@@ -76,7 +83,7 @@ public sealed class ChangeBatchFormatTests
     public void ReadCompatible_WhenSourceTypeCannotWidenToTarget_ThrowsDatabaseSchemaMismatchException()
     {
         byte[] buffer = new byte[16];
-        DataWriter writer = new(buffer);
+        using DataWriter writer = new(buffer);
         writer.Write(123L);
         int writtenCount = writer.WrittenCount;
 
@@ -91,7 +98,7 @@ public sealed class ChangeBatchFormatTests
     public void SkipColumnValue_AcrossAllColumnDataTypesAndNullables_AdvancesReaderCleanly()
     {
         byte[] buffer = new byte[512];
-        DataWriter writer = new(buffer);
+        using DataWriter writer = new(buffer);
         writer.Write(true);
         writer.Write((byte)1);
         writer.Write((sbyte)-2);
@@ -145,5 +152,85 @@ public sealed class ChangeBatchFormatTests
 
         Assert.False(reader.IsFailed);
         Assert.Equal(0, reader.BytesRemaining);
+    }
+
+    [Fact]
+    public void ReadDecimal_WithCorruptScaleOrFlags_ThrowsDatabaseCorruptionException()
+    {
+        byte[] scaleBuffer = new byte[16];
+        using (DataWriter writer = new(scaleBuffer))
+        {
+            writer.Write(0);
+            writer.Write(0);
+            writer.Write(0);
+            writer.Write(29 << 16);
+        }
+
+        _ = Assert.Throws<DatabaseCorruptionException>(() =>
+        {
+            DataReader reader = new(scaleBuffer);
+            _ = ChangeBatchFormat.ReadValidatedDecimal(ref reader);
+        });
+
+        _ = Assert.Throws<DatabaseCorruptionException>(() =>
+        {
+            DataReader reader = new(scaleBuffer);
+            _ = ChangeBatchFormat.ReadDecimalCompatible(ref reader, ColumnDataType.Decimal, sourceIsNullable: false);
+        });
+
+        byte[] reservedBitsBuffer = new byte[16];
+        using (DataWriter writer = new(reservedBitsBuffer))
+        {
+            writer.Write(0);
+            writer.Write(0);
+            writer.Write(0);
+            writer.Write(1);
+        }
+
+        _ = Assert.Throws<DatabaseCorruptionException>(() =>
+        {
+            DataReader reader = new(reservedBitsBuffer);
+            _ = ChangeBatchFormat.ReadValidatedDecimal(ref reader);
+        });
+
+        _ = Assert.Throws<DatabaseCorruptionException>(() =>
+        {
+            DataReader reader = new(reservedBitsBuffer);
+            _ = ChangeBatchFormat.ReadDecimalCompatible(ref reader, ColumnDataType.Decimal, sourceIsNullable: false);
+        });
+    }
+
+    [Fact]
+    public void ReadVariableLength_WithNegativeLengthLessThanMinusOne_ThrowsDatabaseCorruptionException()
+    {
+        byte[] buffer = new byte[4];
+        using (DataWriter writer = new(buffer))
+        {
+            writer.Write(-2);
+        }
+
+        _ = Assert.Throws<DatabaseCorruptionException>(() =>
+        {
+            DataReader reader = new(buffer);
+            ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.String, isNullable: false);
+        });
+
+        _ = Assert.Throws<DatabaseCorruptionException>(() =>
+        {
+            DataReader reader = new(buffer);
+            ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Binary, isNullable: false);
+        });
+
+        _ = Assert.Throws<DatabaseCorruptionException>(() =>
+        {
+            DataReader reader = new(buffer);
+            _ = ChangeBatchFormat.ReadStringCompatible(ref reader, ColumnDataType.String);
+        });
+
+        _ = Assert.Throws<DatabaseCorruptionException>(() =>
+        {
+            DataReader reader = new(buffer);
+            _ = ChangeBatchFormat.ReadByteArrayCompatible(ref reader, ColumnDataType.Binary);
+        });
     }
 }

@@ -56,7 +56,13 @@ internal sealed class TieredStorageManager(
             return;
         }
 
-        _ = this.EvictToTarget(budget, _options.MinResidentPagesPerTieredTable);
+        try
+        {
+            _ = this.EvictToTarget(budget, _options.MinResidentPagesPerTieredTable);
+        }
+        catch (IOException)
+        {
+        }
     }
 
     public int EvictToTarget(long targetResidentBytes, int minResidentPagesPerTable)

@@ -4,6 +4,7 @@
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Internal.Storage;
+using Nalix.Database.Internal.Tables;
 
 namespace Nalix.Database;
 
@@ -16,12 +17,16 @@ public ref struct RangeRowCursor<TRow, TColumn>
     where TRow : struct
 {
     private readonly List<DataPage<TRow>>? _pages;
+    private readonly ITableStorage? _storage;
+    private readonly uint _expectedVersion;
     private OrderedRangeAddressCursor<TColumn> _addressCursor;
     private TRow _current;
 
-    internal RangeRowCursor(List<DataPage<TRow>> pages, OrderedRangeAddressCursor<TColumn> addressCursor)
+    internal RangeRowCursor(List<DataPage<TRow>> pages, ITableStorage storage, OrderedRangeAddressCursor<TColumn> addressCursor)
     {
         _pages = pages;
+        _storage = storage;
+        _expectedVersion = storage.MutationVersion;
         _addressCursor = addressCursor;
         _current = default;
     }
@@ -43,9 +48,14 @@ public ref struct RangeRowCursor<TRow, TColumn>
     /// <returns><see langword="true"/> if a matching row was read; otherwise, <see langword="false"/>.</returns>
     public bool MoveNext()
     {
-        if (_pages is null)
+        if (_pages is null || _storage is null)
         {
             return false;
+        }
+
+        if (_expectedVersion != _storage.MutationVersion)
+        {
+            throw new InvalidOperationException("Collection was modified during cursor enumeration.");
         }
 
         while (_addressCursor.TryGetNext(out RowAddress addr))

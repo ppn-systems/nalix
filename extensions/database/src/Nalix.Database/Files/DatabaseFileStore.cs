@@ -49,6 +49,11 @@ public sealed class DatabaseFileStore
     /// <returns>The SHA-256 content identifier.</returns>
     public BlobId Put(ReadOnlySpan<byte> content, string name = "", bool compress = true)
     {
+        if (_dataSource.IsReadLockHeld)
+        {
+            throw new InvalidOperationException("Cannot store external files while holding a read snapshot lock.");
+        }
+
         using DatabaseFileSpool spool = this.BeginUpload(name, compress && content.Length >= 128);
         spool.Write(content);
         return spool.Commit();
@@ -63,6 +68,10 @@ public sealed class DatabaseFileStore
     public DatabaseFileSpool BeginUpload(string name = "", bool compress = true)
     {
         ObjectDisposedException.ThrowIf(_dataSource.IsDisposed, _dataSource);
+        if (_dataSource.IsReadLockHeld)
+        {
+            throw new InvalidOperationException("Cannot begin external file upload while holding a read snapshot lock.");
+        }
 
         long id = Interlocked.Increment(ref _nextSpoolId);
         string tempName = string.Format(CultureInfo.InvariantCulture, "spool_{0:X16}.tmp", id);
@@ -149,7 +158,11 @@ public sealed class DatabaseFileStore
                             out int chunkRawLen,
                             out uint chunkHash);
 
-                        if (storedLen <= 0 || chunkRawLen <= 0 || written + chunkRawLen > totalLen)
+                        if (storedLen <= 0 ||
+                            chunkRawLen <= 0 ||
+                            chunkRawLen > DatabaseFileSpool.ChunkSize ||
+                            storedLen > compBuf.Length ||
+                            chunkRawLen > totalLen - written)
                         {
                             throw new DatabaseCorruptionException($"Blob '{fileName}' has invalid chunk dimensions.");
                         }
@@ -275,6 +288,15 @@ public sealed class DatabaseFileStore
                     out int chunkRawLen,
                     out uint chunkHash);
 
+                if (storedLen <= 0 ||
+                    chunkRawLen <= 0 ||
+                    chunkRawLen > DatabaseFileSpool.ChunkSize ||
+                    storedLen > compBuf.Length ||
+                    chunkRawLen > rawLength - logicalPos)
+                {
+                    throw new DatabaseCorruptionException($"Blob '{fileName}' has invalid chunk dimensions.");
+                }
+
                 long chunkEnd = logicalPos + chunkRawLen;
                 if (chunkEnd <= offset)
                 {
@@ -305,6 +327,11 @@ public sealed class DatabaseFileStore
                 logicalPos = chunkEnd;
             }
 
+            if (copied != toRead)
+            {
+                throw new DatabaseCorruptionException($"Blob '{fileName}' has truncated compressed payload.");
+            }
+
             return copied;
         }
         finally
@@ -319,20 +346,28 @@ public sealed class DatabaseFileStore
     /// </summary>
     public bool Delete(BlobId id)
     {
+        if (_dataSource.IsAnyStateLockHeld)
+        {
+            throw new InvalidOperationException("Cannot delete external files while holding a database state lock.");
+        }
+
         if (id.IsEmpty)
         {
             return false;
         }
 
-        bool removed = _dataSource.DeleteStoredFileRow(id);
-        string fileName = GetBlobFileName(id);
-        if (_device.FileExists(fileName))
+        lock (_dataSource.IoGate)
         {
-            _device.DeleteFile(fileName);
-            return true;
-        }
+            bool removed = _dataSource.DeleteStoredFileRow(id);
+            string fileName = GetBlobFileName(id);
+            if (_device.FileExists(fileName))
+            {
+                _device.DeleteFile(fileName);
+                return true;
+            }
 
-        return removed;
+            return removed;
+        }
     }
 
     /// <summary>
@@ -366,20 +401,23 @@ public sealed class DatabaseFileStore
         bool isCompressed,
         string name)
     {
-        string finalName = GetBlobFileName(blobId);
-        if (_device.FileExists(finalName) && _dataSource.TryGetStoredFileRow(blobId, out StoredFileRow existing))
+        lock (_dataSource.IoGate)
         {
-            _device.DeleteFile(tempFileName);
-            storedBytes = existing.StoredSizeBytes;
-            isCompressed = existing.IsCompressed;
-        }
-        else
-        {
-            _device.MoveFile(tempFileName, finalName, overwrite: true);
-        }
+            string finalName = GetBlobFileName(blobId);
+            if (_device.FileExists(finalName) && _dataSource.TryGetStoredFileRow(blobId, out StoredFileRow existing))
+            {
+                _device.DeleteFile(tempFileName);
+                storedBytes = existing.StoredSizeBytes;
+                isCompressed = existing.IsCompressed;
+            }
+            else
+            {
+                _device.MoveFile(tempFileName, finalName, overwrite: true);
+            }
 
-        long nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        _dataSource.UpsertStoredFileRow(blobId, rawBytes, storedBytes, isCompressed, nowMs, name);
+            long nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+            _dataSource.UpsertStoredFileRow(blobId, rawBytes, storedBytes, isCompressed, nowMs, name);
+        }
     }
 
     internal static string GetBlobFileName(BlobId id)
@@ -411,9 +449,16 @@ public sealed class DatabaseFileStore
         expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4));
         chunkCount = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(20, 4));
 
-        if (rawLength < 0L || chunkCount < 0)
+        if (rawLength < 0L ||
+            rawLength > long.MaxValue - DatabaseFileSpool.HeaderSize ||
+            chunkCount < 0)
         {
-            throw new DatabaseCorruptionException($"Blob '{fileName}' contains negative metadata.");
+            throw new DatabaseCorruptionException($"Blob '{fileName}' contains invalid metadata.");
+        }
+
+        if (!isCompressed && DatabaseFileSpool.HeaderSize + rawLength > file.Length)
+        {
+            throw new DatabaseCorruptionException($"Blob '{fileName}' has truncated raw payload.");
         }
     }
 }

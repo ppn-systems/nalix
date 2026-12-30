@@ -243,7 +243,7 @@ public sealed class DatabaseSubscriptionManager
                 for (int i = 0; i < initial.Count; i++)
                 {
                     TRow row = initial[i].Row;
-                    totalBytes += ChangeBatchFormat.EntryHeaderSize + TRow.GetSerializedSize(in row);
+                    totalBytes = checked(totalBytes + ChangeBatchFormat.EntryHeaderSize + TRow.GetSerializedSize(in row));
                 }
 
                 using BufferLease lease = BufferLease.Rent(totalBytes);
@@ -270,7 +270,7 @@ public sealed class DatabaseSubscriptionManager
         return handle;
     }
 
-    internal void FlushStagedDeltas(ITableStorage[] orderedTables)
+    internal void FlushCommittedDeltas(ITableStorage[] orderedTables)
     {
         if (!this.HasActiveSubscriptions)
         {
@@ -281,7 +281,7 @@ public sealed class DatabaseSubscriptionManager
         {
             for (int i = 0; i < orderedTables.Length; i++)
             {
-                orderedTables[i].SubscriptionHub?.FlushStaged();
+                orderedTables[i].SubscriptionHub?.FlushCommitted();
             }
         }
     }

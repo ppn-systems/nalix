@@ -42,17 +42,25 @@ internal sealed class SnapshotChunkWriter : IDisposable
             ? BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(ChunkSize))
             : [];
 
-        Span<byte> hdr = stackalloc byte[HeaderSize];
-        SnapshotMagic.CopyTo(hdr[..6]);
-        hdr[6] = SnapshotVersion;
-        hdr[7] = ChecksumAlgXxHash32;
-        BinaryPrimitives.WriteUInt64LittleEndian(hdr.Slice(8, 8), lsn.Value);
-        BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(16, 4), persistentTableCount);
-        BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(20, 4), 0);
+        try
+        {
+            Span<byte> hdr = stackalloc byte[HeaderSize];
+            SnapshotMagic.CopyTo(hdr[..6]);
+            hdr[6] = SnapshotVersion;
+            hdr[7] = ChecksumAlgXxHash32;
+            BinaryPrimitives.WriteUInt64LittleEndian(hdr.Slice(8, 8), lsn.Value);
+            BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(16, 4), persistentTableCount);
+            BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(20, 4), 0);
 
-        _chainHash = XxHash32.Compute(hdr);
-        _file.WriteAt(0L, hdr);
-        _fileOffset = HeaderSize;
+            _chainHash = XxHash32.Compute(hdr);
+            _file.WriteAt(0L, hdr);
+            _fileOffset = HeaderSize;
+        }
+        catch
+        {
+            this.Dispose();
+            throw;
+        }
     }
 
     public void WriteByte(byte value)

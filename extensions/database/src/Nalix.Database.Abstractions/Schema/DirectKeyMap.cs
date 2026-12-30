@@ -33,6 +33,7 @@ public sealed class DirectKeyMap<TKey>
         typeof(TKey) == typeof(long);
 
     private readonly IEqualityComparer<TKey>? _comparer;
+    private readonly bool _useDirect;
     private RowAddress[]?[]? _pages;
     private ushort[]? _pageCounts;
     private Stack<RowAddress[]>? _freePages;
@@ -47,7 +48,10 @@ public sealed class DirectKeyMap<TKey>
     /// </summary>
     /// <param name="comparer">Optional equality comparer used by the sparse dictionary fallback.</param>
     public DirectKeyMap(IEqualityComparer<TKey>? comparer = null)
-        => _comparer = comparer;
+    {
+        _comparer = comparer;
+        _useDirect = s_supportsDirect && (comparer is null || ReferenceEquals(comparer, EqualityComparer<TKey>.Default));
+    }
 
     /// <summary>
     /// Gets the total number of mapped keys across both direct pages and sparse fallback storage.
@@ -68,7 +72,13 @@ public sealed class DirectKeyMap<TKey>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(TKey key, out RowAddress address)
     {
-        if (s_supportsDirect && _directCount > 0 && TryToNonNegativeIndex(key, out ulong index))
+        if (key is null)
+        {
+            address = RowAddress.Null;
+            return false;
+        }
+
+        if (_useDirect && _directCount > 0 && TryToNonNegativeIndex(key, out ulong index))
         {
             long pageIdx = (long)(index >> PageShift);
             long rel = pageIdx - _basePageIndex;
@@ -77,13 +87,17 @@ public sealed class DirectKeyMap<TKey>
                 RowAddress[]? page = _pages![(int)rel];
                 if (page is not null)
                 {
-                    address = page[(int)(index & PageMask)];
-                    return !address.IsNull;
+                    RowAddress candidate = page[(int)(index & PageMask)];
+                    if (!candidate.IsNull)
+                    {
+                        address = candidate;
+                        return true;
+                    }
                 }
             }
         }
 
-        if (_sparseMap is { Count: > 0 } && key is not null)
+        if (_sparseMap is { Count: > 0 })
         {
             return _sparseMap.TryGetValue(key, out address);
         }
@@ -110,12 +124,22 @@ public sealed class DirectKeyMap<TKey>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryAdd(TKey key, RowAddress address)
     {
+        if (key is null)
+        {
+            throw new ArgumentNullException(nameof(key));
+        }
+
+        if (address.IsNull)
+        {
+            throw new ArgumentException("RowAddress cannot be Null.", nameof(address));
+        }
+
         if (_sparseMap is { Count: > 0 } && _sparseMap.ContainsKey(key))
         {
             return false;
         }
 
-        if (s_supportsDirect && TryToNonNegativeIndex(key, out ulong index))
+        if (_useDirect && TryToNonNegativeIndex(key, out ulong index))
         {
             long pageIdx = (long)(index >> PageShift);
             if (_directCount == 0 && _windowPageCount == 0)
@@ -154,7 +178,12 @@ public sealed class DirectKeyMap<TKey>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Remove(TKey key)
     {
-        if (s_supportsDirect && _directCount > 0 && TryToNonNegativeIndex(key, out ulong index))
+        if (key is null)
+        {
+            return false;
+        }
+
+        if (_useDirect && _directCount > 0 && TryToNonNegativeIndex(key, out ulong index))
         {
             long pageIdx = (long)(index >> PageShift);
             long rel = pageIdx - _basePageIndex;

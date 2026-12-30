@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
@@ -48,13 +49,37 @@ internal sealed partial class TableStorage<TKey, TRow>
         for (int p = 0; p < _pages.Count; p++)
         {
             DataPage<TRow> page = _pages[p];
-            page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
-            while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
+            TRow[]? tempTieredSlots = null;
+            try
             {
-                if (page.TryGetRow(slotIndex, generation, out TRow row))
+                if (!page.IsResident && _tieredDevice is not null)
                 {
+                    tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredDevice, this.Schema.Id, page.PageId, _pageSlotCapacity);
+                }
+
+                page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+                while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
+                {
+                    TRow row;
+                    if (tempTieredSlots is not null)
+                    {
+                        row = tempTieredSlots[slotIndex];
+                    }
+                    else if (!page.TryGetResidentRow(slotIndex, generation, out row) &&
+                             !page.TryGetRow(slotIndex, generation, out row))
+                    {
+                        continue;
+                    }
+
                     total += sizeof(int) + TRow.GetSerializedSize(in row);
                     count++;
+                }
+            }
+            finally
+            {
+                if (tempTieredSlots is not null)
+                {
+                    ArrayPool<TRow>.Shared.Return(tempTieredSlots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
                 }
             }
         }
@@ -68,14 +93,38 @@ internal sealed partial class TableStorage<TKey, TRow>
         for (int p = 0; p < _pages.Count; p++)
         {
             DataPage<TRow> page = _pages[p];
-            page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
-            while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
+            TRow[]? tempTieredSlots = null;
+            try
             {
-                if (page.TryGetRow(slotIndex, generation, out TRow row))
+                if (!page.IsResident && _tieredDevice is not null)
                 {
+                    tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredDevice, this.Schema.Id, page.PageId, _pageSlotCapacity);
+                }
+
+                page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+                while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
+                {
+                    TRow row;
+                    if (tempTieredSlots is not null)
+                    {
+                        row = tempTieredSlots[slotIndex];
+                    }
+                    else if (!page.TryGetResidentRow(slotIndex, generation, out row) &&
+                             !page.TryGetRow(slotIndex, generation, out row))
+                    {
+                        continue;
+                    }
+
                     int rowBytes = TRow.GetSerializedSize(in row);
                     ChangeBatchFormat.WriteSnapshotRowHeader(ref writer, rowBytes);
                     TRow.Write(ref writer, in row);
+                }
+            }
+            finally
+            {
+                if (tempTieredSlots is not null)
+                {
+                    ArrayPool<TRow>.Shared.Return(tempTieredSlots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
                 }
             }
         }
@@ -346,6 +395,7 @@ internal sealed partial class TableStorage<TKey, TRow>
 
         page.FreeSlot(address.SlotIndex, address.Generation);
         this.MarkPageHasFreeSlot(address.PageId);
+        _ = unchecked(_mutationVersion++);
     }
 
     public void UndoUpdate(RowAddress address, int savedRowIndex)
@@ -360,6 +410,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         currentRef = oldRow;
+        _ = unchecked(_mutationVersion++);
     }
 
     public void UndoDelete(RowAddress address, int savedRowIndex)
@@ -375,11 +426,147 @@ internal sealed partial class TableStorage<TKey, TRow>
         {
             _secondaryIndexes[i].Insert(address, in restored);
         }
+
+        _ = unchecked(_mutationVersion++);
+    }
+
+    public void PrepareWalBatchOperation(
+        ChangeAction action,
+        ReadOnlySpan<byte> rowPayload,
+        uint writerSchemaHash,
+        ColumnSchema[] writerColumns,
+        bool allowAutomaticSchemaUpgrade)
+    {
+        if (action is ChangeAction.None or ChangeAction.Insert)
+        {
+            return;
+        }
+
+        TRow row = this.DecodeWalRow(rowPayload, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
+        TKey key = TRow.GetKey(in row);
+
+        if (action == ChangeAction.Delete)
+        {
+            if (_primaryIndex.TryGetValue(key, out RowAddress delAddr))
+            {
+                DataPage<TRow> page = _pages[(int)delAddr.PageId];
+                if (page.TryGetRow(delAddr.SlotIndex, delAddr.Generation, out TRow existing))
+                {
+                    for (int i = 0; i < _secondaryIndexes.Length; i++)
+                    {
+                        _secondaryIndexes[i].Remove(delAddr, in existing);
+                    }
+                }
+
+                _ = _primaryIndex.Remove(key);
+                page.FreeSlot(delAddr.SlotIndex, delAddr.Generation);
+                this.MarkPageHasFreeSlot(delAddr.PageId);
+            }
+
+            return;
+        }
+
+        if (action == ChangeAction.Update && _primaryIndex.TryGetValue(key, out RowAddress addr))
+        {
+            DataPage<TRow> page = _pages[(int)addr.PageId];
+            if (page.TryGetRow(addr.SlotIndex, addr.Generation, out TRow existing))
+            {
+                for (int i = 0; i < _secondaryIndexes.Length; i++)
+                {
+                    _secondaryIndexes[i].Remove(addr, in existing);
+                }
+
+                _walDetachedAddresses ??= [];
+                _ = _walDetachedAddresses.Add(addr);
+            }
+        }
+    }
+
+    public void CommitWalBatchOperation(
+        ChangeAction action,
+        ReadOnlySpan<byte> rowPayload,
+        uint writerSchemaHash,
+        ColumnSchema[] writerColumns,
+        bool allowAutomaticSchemaUpgrade)
+    {
+        if (action is ChangeAction.None or ChangeAction.Delete)
+        {
+            return;
+        }
+
+        TRow row = this.DecodeWalRow(rowPayload, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
+        TKey key = TRow.GetKey(in row);
+
+        if (action == ChangeAction.Update &&
+            _primaryIndex.TryGetValue(key, out RowAddress addr) &&
+            _walDetachedAddresses is not null &&
+            _walDetachedAddresses.Remove(addr))
+        {
+            if (_isAutoIncrement)
+            {
+                ulong numericKey = ToUInt64(key);
+                if (numericKey > _nextAutoIncrementValue)
+                {
+                    _nextAutoIncrementValue = numericKey;
+                }
+            }
+
+            DataPage<TRow> page = _pages[(int)addr.PageId];
+            page.GetRowRef(addr.SlotIndex, addr.Generation) = row;
+            for (int i = 0; i < _secondaryIndexes.Length; i++)
+            {
+                _secondaryIndexes[i].Insert(addr, in row);
+            }
+
+            return;
+        }
+
+        this.ApplyUpsert(in row);
+    }
+
+    private TRow DecodeWalRow(
+        ReadOnlySpan<byte> rowPayload,
+        uint writerSchemaHash,
+        ColumnSchema[] writerColumns,
+        bool allowAutomaticSchemaUpgrade)
+    {
+        DataReader reader = new(rowPayload);
+        TRow row;
+        if (writerSchemaHash != this.Schema.SchemaHash)
+        {
+            if (!allowAutomaticSchemaUpgrade)
+            {
+                throw new DatabaseSchemaMismatchException(
+                    $"WAL schema mismatch for table '{this.Schema.Name}' (expected 0x{this.Schema.SchemaHash:X8}, found 0x{writerSchemaHash:X8}).");
+            }
+
+            row = TRow.ReadCompatible(ref reader, writerColumns);
+        }
+        else
+        {
+            row = TRow.Read(ref reader);
+        }
+
+        if (reader.BytesRemaining != 0)
+        {
+            throw new DatabaseSchemaMismatchException($"WAL row byte layout mismatch for table '{this.Schema.Name}'.");
+        }
+
+        return row;
     }
 
     private void ApplyUpsert(in TRow row)
     {
         TKey key = TRow.GetKey(in row);
+        if (_isAutoIncrement)
+        {
+            ulong numericKey = ToUInt64(key);
+            if (numericKey > _nextAutoIncrementValue)
+            {
+                _nextAutoIncrementValue = numericKey;
+            }
+        }
+
         if (_primaryIndex.TryGetValue(key, out RowAddress existingAddr))
         {
             DataPage<TRow> page = _pages[(int)existingAddr.PageId];
@@ -427,6 +614,8 @@ internal sealed partial class TableStorage<TKey, TRow>
         _tieredEvictor = (pageId, slots, occupiedBits, liveCount)
             => TieredPageCodec.WritePage(device, this.Schema.Id, pageId, _pageSlotCapacity, slots, occupiedBits, liveCount, compressSwap);
         _tieredBytesDelta = manager.AddResidentBytes;
+        _tieredSwapDeleter = pageId => device.DeleteFile(TieredPageCodec.GetSwapFileName(this.Schema.Id, pageId));
+        _tieredEvictedDelta = manager.IncrementEvictedPageCount;
     }
 
     public void CollectTieredEvictionCandidates(ref PooledValueBuffer<TieredPageCandidate> candidates, int minResidentPagesToKeep)
@@ -442,7 +631,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             for (int i = 0; i < _pages.Count; i++)
             {
                 DataPage<TRow> page = _pages[i];
-                if (page.IsResident && page.LiveRowCount > 0)
+                if (page.IsResident)
                 {
                     local.Add(new TieredPageCandidate(this, page.PageId, page.LastAccessSequence, page.ResidentBytes));
                 }
@@ -474,9 +663,14 @@ internal sealed partial class TableStorage<TKey, TRow>
             return false;
         }
 
-        if (_pages[(int)pageId].TryEvict())
+        DataPage<TRow> page = _pages[(int)pageId];
+        if (page.TryEvict())
         {
-            _tieredManager?.IncrementEvictedPageCount(1);
+            if (page.HasSwapFile)
+            {
+                _tieredManager?.IncrementEvictedPageCount(1);
+            }
+
             return true;
         }
 
@@ -514,16 +708,29 @@ internal sealed partial class TableStorage<TKey, TRow>
 
         List<MvccPagePin<TRow>> pins = new(_pages.Count);
         int totalRows = 0;
-        for (int p = 0; p < _pages.Count; p++)
+        try
         {
-            DataPage<TRow> page = _pages[p];
-            if (page.TryCaptureMvccPin(out MvccPagePin<TRow> pin))
+            for (int p = 0; p < _pages.Count; p++)
             {
-                pins.Add(pin);
-                totalRows += page.LiveRowCount;
+                DataPage<TRow> page = _pages[p];
+                if (page.TryCaptureMvccPin(out MvccPagePin<TRow> pin))
+                {
+                    pins.Add(pin);
+                    totalRows += page.LiveRowCount;
+                }
             }
-        }
 
-        return new MvccTableSnapshot<TRow>(this.Schema.Id, [.. pins], totalRows);
+            return new MvccTableSnapshot<TRow>(this.Schema.Id, [.. pins], totalRows);
+        }
+        catch
+        {
+            Span<MvccPagePin<TRow>> captured = CollectionsMarshal.AsSpan(pins);
+            for (int k = 0; k < captured.Length; k++)
+            {
+                captured[k].Release();
+            }
+
+            throw;
+        }
     }
 }

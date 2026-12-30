@@ -71,7 +71,7 @@ public ref struct RangeQuery<TRow, TColumn>
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
         RangeQuery<TRow, TColumn> copy = this;
-        copy._skip += count;
+        copy._skip = int.MaxValue - copy._skip < count ? int.MaxValue : copy._skip + count;
         return copy;
     }
 

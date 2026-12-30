@@ -43,8 +43,15 @@ public sealed class TableRowTests
         int size = TestPlayerRow.GetSerializedSize(in original);
         byte[] buffer = new byte[size];
         DataWriter writer = new(buffer);
-        TestPlayerRow.Write(ref writer, in original);
-        Assert.Equal(size, writer.WrittenCount);
+        try
+        {
+            TestPlayerRow.Write(ref writer, in original);
+            Assert.Equal(size, writer.WrittenCount);
+        }
+        finally
+        {
+            writer.Dispose();
+        }
 
         DataReader reader = new(buffer);
         TestPlayerRow decoded = TestPlayerRow.Read(ref reader);
@@ -69,7 +76,14 @@ public sealed class TableRowTests
         int nullSize = TestPlayerRow.GetSerializedSize(in withNulls);
         byte[] nullBuffer = new byte[nullSize];
         DataWriter nullWriter = new(nullBuffer);
-        TestPlayerRow.Write(ref nullWriter, in withNulls);
+        try
+        {
+            TestPlayerRow.Write(ref nullWriter, in withNulls);
+        }
+        finally
+        {
+            nullWriter.Dispose();
+        }
 
         DataReader nullReader = new(nullBuffer);
         TestPlayerRow decodedNulls = TestPlayerRow.Read(ref nullReader);

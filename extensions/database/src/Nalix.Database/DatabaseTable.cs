@@ -18,6 +18,7 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
     where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
     where TRow : struct, IKeyedTableRow<TRow, TKey>
 {
+    private readonly DatabaseContext? _context;
     private readonly DatabaseDataSource? _dataSource;
     private readonly DatabasePartition? _partition;
     private readonly TableStorage<TKey, TRow>? _storage;
@@ -30,9 +31,19 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
     public DatabaseTable(DatabaseDataSource dataSource, DatabasePartition? partition = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
+        _context = null;
         _dataSource = dataSource;
         _partition = partition;
         _storage = dataSource.TryResolveTableStorage<TKey, TRow>();
+    }
+
+    internal DatabaseTable(DatabaseContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        _context = context;
+        _dataSource = context.DataSource;
+        _partition = null;
+        _storage = context.DataSource.TryResolveTableStorage<TKey, TRow>();
     }
 
     /// <summary>Gets a value indicating whether this table handle is bound to a <see cref="DatabaseDataSource"/>.</summary>
@@ -114,9 +125,11 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
     /// <summary>Inserts a new row asynchronously through the attached <see cref="DatabasePartition"/> when available.</summary>
     public async ValueTask<TRow> AddAsync(TRow row, CancellationToken cancellationToken = default)
     {
-        if (_partition is not null)
+        cancellationToken.ThrowIfCancellationRequested();
+        _ = this.EnsureDataSource();
+        if (this.CurrentPartition is { } partition)
         {
-            (_, TRow inserted) = await _partition.ExecuteAsync(
+            (_, TRow inserted) = await partition.ExecuteAsync(
                 row,
                 static (tx, r) => tx.Table<TKey, TRow>().Insert(r),
                 cancellationToken).ConfigureAwait(false);
@@ -129,9 +142,11 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
     /// <summary>Updates an existing row asynchronously through the attached <see cref="DatabasePartition"/> when available.</summary>
     public async ValueTask<bool> UpdateAsync(TRow row, CancellationToken cancellationToken = default)
     {
-        if (_partition is not null)
+        cancellationToken.ThrowIfCancellationRequested();
+        _ = this.EnsureDataSource();
+        if (this.CurrentPartition is { } partition)
         {
-            (_, bool updated) = await _partition.ExecuteAsync(
+            (_, bool updated) = await partition.ExecuteAsync(
                 row,
                 static (tx, r) => tx.Table<TKey, TRow>().Update(in r),
                 cancellationToken).ConfigureAwait(false);
@@ -143,16 +158,22 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
 
     /// <summary>Inserts or updates a row asynchronously through the attached <see cref="DatabasePartition"/> when available.</summary>
     public ValueTask<LogSequenceNumber> UpsertAsync(TRow row, CancellationToken cancellationToken = default)
-        => _partition is not null
-            ? _partition.ExecuteAsync(row, static (tx, r) => tx.Table<TKey, TRow>().Upsert(in r), cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        _ = this.EnsureDataSource();
+        return this.CurrentPartition is { } partition
+            ? partition.ExecuteAsync(row, static (tx, r) => tx.Table<TKey, TRow>().Upsert(in r), cancellationToken)
             : ValueTask.FromResult(this.Upsert(in row));
+    }
 
-    /// <summary>Deletes a row asynchronously through the attached <see cref="DatabasePartition"/> when available.</summary>
+    /// <summary>Deletes a row by its primary key asynchronously through the attached <see cref="DatabasePartition"/> when available.</summary>
     public async ValueTask<bool> RemoveAsync(TKey key, CancellationToken cancellationToken = default)
     {
-        if (_partition is not null)
+        cancellationToken.ThrowIfCancellationRequested();
+        _ = this.EnsureDataSource();
+        if (this.CurrentPartition is { } partition)
         {
-            (_, bool deleted) = await _partition.ExecuteAsync(
+            (_, bool deleted) = await partition.ExecuteAsync(
                 key,
                 static (tx, k) => tx.Table<TKey, TRow>().Delete(k),
                 cancellationToken).ConfigureAwait(false);
@@ -164,7 +185,9 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
 
     /// <inheritdoc/>
     public bool Equals(DatabaseTable<TKey, TRow> other)
-        => ReferenceEquals(_dataSource, other._dataSource) && ReferenceEquals(_partition, other._partition);
+        => ReferenceEquals(_context, other._context)
+        && ReferenceEquals(_dataSource, other._dataSource)
+        && ReferenceEquals(_partition, other._partition);
 
     /// <inheritdoc/>
     public override bool Equals(object? obj)
@@ -172,7 +195,7 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
 
     /// <inheritdoc/>
     public override int GetHashCode()
-        => HashCode.Combine(_dataSource, _partition);
+        => HashCode.Combine(_context, _dataSource, _partition);
 
     /// <summary>Determines whether two <see cref="DatabaseTable{TKey, TRow}"/> handles are equal.</summary>
     public static bool operator ==(DatabaseTable<TKey, TRow> left, DatabaseTable<TKey, TRow> right)
@@ -182,6 +205,12 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
     public static bool operator !=(DatabaseTable<TKey, TRow> left, DatabaseTable<TKey, TRow> right)
         => !left.Equals(right);
 
+    private DatabasePartition? CurrentPartition
+        => _context is not null ? _context.Partition : _partition;
+
     private DatabaseDataSource EnsureDataSource()
-        => _dataSource ?? throw new InvalidOperationException("DatabaseTable is not initialized.");
+    {
+        _context?.ThrowIfDisposed();
+        return _dataSource ?? throw new InvalidOperationException("DatabaseTable is not initialized.");
+    }
 }

@@ -11,7 +11,9 @@ internal interface ITableSubscriptionHub
 
     void StageRecord(LogSequenceNumber lsn, ChangeAction action, RowAddress address, int savedRowIndex);
 
+    void CommitStaged();
+
     void DiscardStaged();
 
-    void FlushStaged();
+    void FlushCommitted();
 }

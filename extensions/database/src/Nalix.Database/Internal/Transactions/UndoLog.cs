@@ -51,14 +51,19 @@ internal sealed class UndoLog
     public void RecordAutoIncrementWatermark(ITableStorage table, ulong previousValue)
         => this.Add(new UndoEntry(UndoKind.AutoIncrementWatermark, table, RowAddress.Null, -1, previousValue));
 
-    public void RollbackAll()
-        => this.RollbackTo(0);
+    public void RollbackAll(bool skipEphemeral = false)
+        => this.RollbackTo(0, skipEphemeral);
 
-    public void RollbackTo(int savepoint)
+    public void RollbackTo(int savepoint, bool skipEphemeral = false)
     {
         for (int i = _count - 1; i >= savepoint; i--)
         {
             UndoEntry entry = _entries[i];
+            if (skipEphemeral && entry.Table.Schema.IsEphemeral)
+            {
+                continue;
+            }
+
             switch (entry.Kind)
             {
                 case UndoKind.Insert:

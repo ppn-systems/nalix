@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Nalix.Database.Internal.Storage;
+using Nalix.Database.Internal.Tables;
 
 namespace Nalix.Database;
 
@@ -13,15 +14,19 @@ public ref struct TableRowCursor<TRow>
     where TRow : struct
 {
     private readonly List<DataPage<TRow>>? _pages;
+    private readonly ITableStorage? _storage;
+    private readonly uint _expectedVersion;
     private int _pageIndex;
     private int _wordIndex;
     private ulong _currentWord;
     private bool _pageInitialized;
     private TRow _current;
 
-    internal TableRowCursor(List<DataPage<TRow>> pages)
+    internal TableRowCursor(List<DataPage<TRow>> pages, ITableStorage storage)
     {
         _pages = pages;
+        _storage = storage;
+        _expectedVersion = storage.MutationVersion;
         _pageIndex = 0;
         _wordIndex = 0;
         _currentWord = 0UL;
@@ -46,9 +51,14 @@ public ref struct TableRowCursor<TRow>
     /// <returns><see langword="true"/> if a live row was read; otherwise, <see langword="false"/>.</returns>
     public bool MoveNext()
     {
-        if (_pages is null)
+        if (_pages is null || _storage is null)
         {
             return false;
+        }
+
+        if (_expectedVersion != _storage.MutationVersion)
+        {
+            throw new InvalidOperationException("Collection was modified during cursor enumeration.");
         }
 
         while (_pageIndex < _pages.Count)

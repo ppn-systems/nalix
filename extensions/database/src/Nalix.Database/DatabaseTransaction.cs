@@ -21,17 +21,23 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
     private readonly UndoLog? _undoLog;
     private readonly ChangeLog? _changeLog;
     private readonly TimeProvider? _timeProvider;
+    private readonly DatabaseDataSource? _owner;
+    private readonly ulong _txToken;
 
     internal DatabaseTransaction(
         TableDirectory tables,
         UndoLog undoLog,
         ChangeLog changeLog,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        DatabaseDataSource? owner = null,
+        ulong txToken = 0UL)
     {
         _tables = tables;
         _undoLog = undoLog;
         _changeLog = changeLog;
         _timeProvider = timeProvider;
+        _owner = owner;
+        _txToken = txToken;
     }
 
     /// <summary>
@@ -45,6 +51,7 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
     {
+        this.ValidateScope();
         TableDirectory tables = _tables ?? throw new InvalidOperationException("DatabaseTransaction is not initialized.");
         TableId tableId = TRow.Schema.Id;
         if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
@@ -53,7 +60,7 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
             throw new InvalidOperationException($"Table '{TRow.TableName}' is not registered on this DatabaseDataSource.");
         }
 
-        return new TableSet<TKey, TRow>(typed, _undoLog!, _changeLog!);
+        return new TableSet<TKey, TRow>(typed, _undoLog!, _changeLog!, _owner, _txToken);
     }
 
     /// <summary>
@@ -198,6 +205,7 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
     private IRowTableStorage<TRow> GetRowTyped<TRow>()
         where TRow : struct, ITableRow<TRow>
     {
+        this.ValidateScope();
         TableDirectory tables = _tables ?? throw new InvalidOperationException("DatabaseTransaction is not initialized.");
         TableId tableId = TRow.Schema.Id;
         if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
@@ -207,6 +215,15 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
         }
 
         return typed;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ValidateScope()
+    {
+        if (_owner is not null && (!_owner.IsWriteLockHeld || _owner.ActiveTxToken != _txToken))
+        {
+            throw new InvalidOperationException("DatabaseTransaction cannot be accessed outside its active transaction callback.");
+        }
     }
 
     /// <inheritdoc/>

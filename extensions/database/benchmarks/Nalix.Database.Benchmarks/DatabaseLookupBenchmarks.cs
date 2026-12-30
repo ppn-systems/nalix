@@ -6,7 +6,7 @@ using BenchmarkDotNet.Attributes;
 namespace Nalix.Database.Benchmarks;
 
 [Config(typeof(DatabaseBenchmarkConfig))]
-public class DatabaseLookupBenchmarks : IDisposable
+public sealed class DatabaseLookupBenchmarks : IDisposable
 {
     private DatabaseDataSource _db = null!;
     private BenchAccount[] _top10Buffer = null!;
@@ -40,18 +40,7 @@ public class DatabaseLookupBenchmarks : IDisposable
     public void Cleanup() => this.Dispose();
 
     public void Dispose()
-    {
-        this.Dispose(true);
-        GC.SuppressFinalize(this);
-    }
-
-    protected virtual void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            _db?.Dispose();
-        }
-    }
+        => _db?.Dispose();
 
     [Benchmark(Baseline = true)]
     public long Read_TryFindByKey()
@@ -74,7 +63,7 @@ public class DatabaseLookupBenchmarks : IDisposable
         => _db.Read(static snap =>
         {
             long sum = 0L;
-            foreach (BenchAccount row in snap.QueryRange<ulong, BenchAccount, long>(BenchAccount.IndexByBalance, 500_000L, 505_000L))
+            foreach (BenchAccount row in snap.QueryRange<ulong, BenchAccount, long>(BenchAccount.IndexByBalance, 500_000L, 504_900L))
             {
                 sum += row.Balance;
             }

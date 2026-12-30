@@ -14,9 +14,13 @@ namespace Nalix.Database;
 public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
 {
     private readonly TableDirectory? _tables;
+    private readonly DatabaseDataSource? _owner;
 
-    internal ReadOnlySnapshot(TableDirectory tables)
-        => _tables = tables;
+    internal ReadOnlySnapshot(TableDirectory tables, DatabaseDataSource? owner = null)
+    {
+        _tables = tables;
+        _owner = owner;
+    }
 
     /// <summary>
     /// Gets a strongly typed <see cref="ReadTableSet{TKey, TRow}"/> handle for fluent read-only queries.
@@ -27,7 +31,7 @@ public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
     public ReadTableSet<TKey, TRow> Table<TKey, TRow>()
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
-        => new(this.GetTyped<TKey, TRow>());
+        => new(this.GetTyped<TKey, TRow>(), _owner);
 
     /// <summary>
     /// Gets the live row count of the specified table without repeating its primary key type parameter.
@@ -339,6 +343,7 @@ public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
     {
+        this.ValidateScope();
         TableDirectory tables = _tables ?? throw new InvalidOperationException("ReadOnlySnapshot is not initialized.");
         TableId tableId = TRow.Schema.Id;
         if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
@@ -354,6 +359,7 @@ public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
     private IRowTableStorage<TRow> GetRowTyped<TRow>()
         where TRow : struct, ITableRow<TRow>
     {
+        this.ValidateScope();
         TableDirectory tables = _tables ?? throw new InvalidOperationException("ReadOnlySnapshot is not initialized.");
         TableId tableId = TRow.Schema.Id;
         if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
@@ -363,5 +369,14 @@ public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
         }
 
         return typed;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ValidateScope()
+    {
+        if (_owner is not null && !_owner.IsAnyStateLockHeld)
+        {
+            throw new InvalidOperationException("ReadOnlySnapshot cannot be accessed outside its Read callback.");
+        }
     }
 }

@@ -43,10 +43,22 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     private Action<LogSequenceNumber, ReadOnlySpan<byte>>? _commitObserver;
     private LogSequenceNumber _currentLsn;
     private ulong _currentLsnValue;
+    private ulong _nextTxToken;
+    private ulong _activeTxToken;
     private long _committedTransactionCount;
     private long _rolledBackTransactionCount;
     private bool _initialized;
     private int _disposed;
+
+    internal Lock IoGate => _ioGate;
+
+    internal bool IsReadLockHeld => _stateLock.IsReadLockHeld;
+
+    internal bool IsWriteLockHeld => _stateLock.IsWriteLockHeld;
+
+    internal bool IsAnyStateLockHeld => _stateLock.IsReadLockHeld || _stateLock.IsWriteLockHeld;
+
+    internal ulong ActiveTxToken => Volatile.Read(ref _activeTxToken);
 
     /// <summary>
     /// Gets the validated configuration options for this data source.
@@ -173,15 +185,26 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
     internal void Initialize()
     {
-        if (_initialized)
+        lock (_ioGate)
         {
-            return;
-        }
+            _stateLock.EnterWriteLock();
+            try
+            {
+                if (_initialized)
+                {
+                    return;
+                }
 
-        _initialized = true;
-        _tieredManager.PurgeSwapFiles();
-        this.Files.CleanTempSpools();
-        this.RecoverState();
+                _initialized = true;
+                _tieredManager.PurgeSwapFiles();
+                this.Files.CleanTempSpools();
+                this.RecoverState();
+            }
+            finally
+            {
+                _stateLock.ExitWriteLock();
+            }
+        }
 
         if (this.Options.AutoMigrateOnStartup && _migrations.Count > 0)
         {
@@ -198,12 +221,14 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public int EvictColdPages(long targetResidentBytes = 0L)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
 
         lock (_ioGate)
         {
             _stateLock.EnterWriteLock();
             try
             {
+                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
                 return _tieredManager.EvictToTarget(targetResidentBytes, this.Options.MinResidentPagesPerTieredTable);
             }
             finally
@@ -352,6 +377,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     {
         ArgumentNullException.ThrowIfNull(command);
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
 
         TResult result;
         lock (_ioGate)
@@ -367,7 +393,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             }
         }
 
-        this.Subscriptions.FlushStagedDeltas(_orderedTables);
+        this.Subscriptions.FlushCommittedDeltas(_orderedTables);
         return result;
     }
 
@@ -384,7 +410,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-            reader(new ReadOnlySnapshot(_tables));
+            reader(new ReadOnlySnapshot(_tables, this));
         }
         finally
         {
@@ -407,7 +433,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-            return reader(new ReadOnlySnapshot(_tables));
+            return reader(new ReadOnlySnapshot(_tables, this));
         }
         finally
         {
@@ -432,7 +458,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-            return reader(new ReadOnlySnapshot(_tables), state);
+            return reader(new ReadOnlySnapshot(_tables, this), state);
         }
         finally
         {
@@ -445,6 +471,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// </summary>
     public void FlushWal()
     {
+        this.ThrowIfStateLockHeld();
         if (this.IsDisposed || this.Options.SyncMode == WalSyncMode.Disabled)
         {
             return;
@@ -470,6 +497,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public LogSequenceNumber CreateSnapshot(bool pruneWalSegments = true)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
 
         lock (_ioGate)
         {
@@ -500,6 +528,15 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             }
 
             return snapLsn;
+        }
+    }
+
+    private void ThrowIfStateLockHeld()
+    {
+        if (_stateLock.IsReadLockHeld || _stateLock.IsWriteLockHeld)
+        {
+            throw new InvalidOperationException(
+                "Cannot invoke write or I/O operations from inside an active ReadOnlySnapshot or DatabaseTransaction callback.");
         }
     }
 }

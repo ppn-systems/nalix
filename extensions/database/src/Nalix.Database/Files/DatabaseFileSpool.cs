@@ -66,12 +66,20 @@ public sealed class DatabaseFileSpool : IDisposable
             ? BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(ChunkSize))
             : [];
 
-        _file = _device.OpenFile(_tempFileName, writable: true, truncate: true);
-        Span<byte> placeholder = stackalloc byte[HeaderSize];
-        placeholder.Clear();
-        _file.WriteAt(0L, placeholder);
-        _fileOffset = HeaderSize;
-        _chainHash = 2166136261U;
+        try
+        {
+            _file = _device.OpenFile(_tempFileName, writable: true, truncate: true);
+            Span<byte> placeholder = stackalloc byte[HeaderSize];
+            placeholder.Clear();
+            _file.WriteAt(0L, placeholder);
+            _fileOffset = HeaderSize;
+            _chainHash = 2166136261U;
+        }
+        catch
+        {
+            this.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -151,9 +159,9 @@ public sealed class DatabaseFileSpool : IDisposable
         long storedBytes = _file.Length;
         _file.Dispose();
         _file = null;
-        _committed = true;
 
         _store.CompleteSpool(_tempFileName, blobId, _totalBytes, storedBytes, _compress, _name);
+        _committed = true;
         return blobId;
     }
 

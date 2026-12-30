@@ -94,7 +94,7 @@ public ref struct StatefulTableQuery<TRow, TState>
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
         StatefulTableQuery<TRow, TState> copy = this;
-        copy._skip += count;
+        copy._skip = int.MaxValue - copy._skip < count ? int.MaxValue : copy._skip + count;
         return copy;
     }
 

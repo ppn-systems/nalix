@@ -45,20 +45,28 @@ internal sealed class SnapshotStore
         tempName = string.Format(CultureInfo.InvariantCulture, "snap_{0:D20}.tmp", lsn.Value);
         finalName = string.Format(CultureInfo.InvariantCulture, "snap_{0:D20}.dat", lsn.Value);
 
-        using IStorageFile file = _device.OpenFile(tempName, writable: true, truncate: true);
-        using SnapshotChunkWriter writer = new(file, lsn, persistentCount, compress);
-
-        foreach (ITableStorage table in tables)
+        try
         {
-            if (table.Schema.IsEphemeral)
+            using IStorageFile file = _device.OpenFile(tempName, writable: true, truncate: true);
+            using SnapshotChunkWriter writer = new(file, lsn, persistentCount, compress);
+
+            foreach (ITableStorage table in tables)
             {
-                continue;
+                if (table.Schema.IsEphemeral)
+                {
+                    continue;
+                }
+
+                table.WriteSnapshotStream(writer);
             }
 
-            table.WriteSnapshotStream(writer);
+            writer.Finish();
         }
-
-        writer.Finish();
+        catch
+        {
+            _device.DeleteFile(tempName);
+            throw;
+        }
     }
 
     public void CommitTempSnapshot(string tempName, string finalName, int retainedSnapshotCount)
@@ -115,9 +123,9 @@ internal sealed class SnapshotStore
                 snapshotLsn = this.LoadSingleSnapshot(fileName, tables, allowAutomaticSchemaUpgrade);
                 return true;
             }
-            catch (DatabaseCorruptionException ex) when (i == 0 && candidates.Count > 1)
+            catch (DatabaseCorruptionException ex) when (i < candidates.Count - 1)
             {
-                primaryFailure = ex;
+                primaryFailure ??= ex;
             }
         }
 
@@ -129,64 +137,81 @@ internal sealed class SnapshotStore
         Dictionary<TableId, ITableStorage> tables,
         bool allowAutomaticSchemaUpgrade)
     {
-        using IStorageFile file = _device.OpenFile(fileName, writable: false);
-        using SnapshotChunkReader reader = new(file, fileName);
-
-        for (int t = 0; t < reader.PersistentTableCount; t++)
+        foreach (ITableStorage table in tables.Values)
         {
-            TableId tableId = new(reader.ReadUInt32());
-            uint schemaHash = reader.ReadUInt32();
-            ulong nextAutoInc = reader.ReadUInt64();
-            int rowCount = reader.ReadInt32();
-            int columnCount = reader.ReadInt32();
+            table.ClearAll();
+        }
 
-            if (rowCount < 0 || columnCount < 0)
-            {
-                throw new DatabaseCorruptionException($"Snapshot '{fileName}' contains negative table metadata counts.");
-            }
+        try
+        {
+            using IStorageFile file = _device.OpenFile(fileName, writable: false);
+            using SnapshotChunkReader reader = new(file, fileName);
 
-            ColumnSchema[] savedColumns = new ColumnSchema[columnCount];
-            for (int c = 0; c < columnCount; c++)
+            for (int t = 0; t < reader.PersistentTableCount; t++)
             {
-                ushort colOrdinal = reader.ReadUInt16();
-                ColumnDataType colType = (ColumnDataType)reader.ReadByte();
-                bool isKey = reader.ReadByte() != 0;
-                byte flags = reader.ReadByte();
-                bool isAutoInc = (flags & 1) != 0;
-                bool isNullable = (flags & 2) != 0;
-                string colName = reader.ReadString();
-                savedColumns[c] = new ColumnSchema(colOrdinal, colName, colType, isKey, isAutoInc, isNullable);
-            }
+                TableId tableId = new(reader.ReadUInt32());
+                uint schemaHash = reader.ReadUInt32();
+                ulong nextAutoInc = reader.ReadUInt64();
+                int rowCount = reader.ReadInt32();
+                int columnCount = reader.ReadInt32();
 
-            if (tables.TryGetValue(tableId, out ITableStorage? container))
-            {
-                if (container.Schema.SchemaHash == schemaHash)
+                if (rowCount < 0 || columnCount < 0)
                 {
-                    container.ReadSnapshotStream(reader, rowCount, nextAutoInc);
+                    throw new DatabaseCorruptionException($"Snapshot '{fileName}' contains negative table metadata counts.");
                 }
-                else if (allowAutomaticSchemaUpgrade)
+
+                ColumnSchema[] savedColumns = new ColumnSchema[columnCount];
+                for (int c = 0; c < columnCount; c++)
                 {
-                    container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns);
+                    ushort colOrdinal = reader.ReadUInt16();
+                    ColumnDataType colType = (ColumnDataType)reader.ReadByte();
+                    bool isKey = reader.ReadByte() != 0;
+                    byte flags = reader.ReadByte();
+                    bool isAutoInc = (flags & 1) != 0;
+                    bool isNullable = (flags & 2) != 0;
+                    string colName = reader.ReadString();
+                    savedColumns[c] = new ColumnSchema(colOrdinal, colName, colType, isKey, isAutoInc, isNullable);
+                }
+
+                if (tables.TryGetValue(tableId, out ITableStorage? container))
+                {
+                    if (container.Schema.SchemaHash == schemaHash)
+                    {
+                        container.ReadSnapshotStream(reader, rowCount, nextAutoInc);
+                    }
+                    else if (allowAutomaticSchemaUpgrade)
+                    {
+                        container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns);
+                    }
+                    else
+                    {
+                        throw new DatabaseSchemaMismatchException(
+                            $"Snapshot '{fileName}' schema mismatch for table '{container.Schema.Name}' " +
+                            $"(expected 0x{container.Schema.SchemaHash:X8}, found 0x{schemaHash:X8}).");
+                    }
                 }
                 else
                 {
-                    throw new DatabaseSchemaMismatchException(
-                        $"Snapshot '{fileName}' schema mismatch for table '{container.Schema.Name}' " +
-                        $"(expected 0x{container.Schema.SchemaHash:X8}, found 0x{schemaHash:X8}).");
+                    for (int r = 0; r < rowCount; r++)
+                    {
+                        int rowLen = reader.ReadInt32();
+                        reader.SkipBytes(rowLen);
+                    }
                 }
             }
-            else
-            {
-                for (int r = 0; r < rowCount; r++)
-                {
-                    int rowLen = reader.ReadInt32();
-                    reader.SkipBytes(rowLen);
-                }
-            }
-        }
 
-        reader.VerifyEof();
-        return reader.Lsn;
+            reader.VerifyEof();
+            return reader.Lsn;
+        }
+        catch
+        {
+            foreach (ITableStorage table in tables.Values)
+            {
+                table.ClearAll();
+            }
+
+            throw;
+        }
     }
 
     private List<(ulong Lsn, string FileName)> DiscoverSnapshots(bool deleteTemps)

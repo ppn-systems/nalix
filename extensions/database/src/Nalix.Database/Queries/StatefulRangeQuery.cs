@@ -77,7 +77,7 @@ public ref struct StatefulRangeQuery<TRow, TColumn, TState>
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
         StatefulRangeQuery<TRow, TColumn, TState> copy = this;
-        copy._skip += count;
+        copy._skip = int.MaxValue - copy._skip < count ? int.MaxValue : copy._skip + count;
         return copy;
     }
 

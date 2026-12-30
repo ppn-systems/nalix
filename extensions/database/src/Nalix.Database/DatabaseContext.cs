@@ -25,7 +25,7 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
     public DatabaseDataSource DataSource { get; }
 
     /// <summary>Gets the optional <see cref="DatabasePartition"/> used for asynchronous writes.</summary>
-    public DatabasePartition? Partition { get; }
+    public DatabasePartition? Partition { get; private set; }
 
     /// <summary>Gets the content-addressed external file store (<see cref="DatabaseFileStore"/>).</summary>
     public DatabaseFileStore Files => this.DataSource.Files;
@@ -132,9 +132,10 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
 
         try
         {
-            partition = partitionFactory(dataSource);
-            context = TContext.CreateInstance(dataSource, partition, ownsDataSource: false);
+            context = TContext.CreateInstance(dataSource, partition: null, ownsDataSource: false);
             context.ConfigureAndInitializeDataSource(!builder.HasExplicitSchemaUpgrade);
+            partition = partitionFactory(dataSource);
+            context.AttachPartition(partition);
 
             (TContext, DatabaseDataSource, DatabasePartition) result = (context, dataSource, partition);
             context = null;
@@ -149,6 +150,18 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
             dataSource?.Dispose();
         }
     }
+
+    internal void AttachPartition(DatabasePartition partition)
+    {
+        ArgumentNullException.ThrowIfNull(partition);
+        this.Partition = partition;
+    }
+
+    /// <summary>
+    /// Throws <see cref="ObjectDisposedException"/> if this context has been disposed.
+    /// </summary>
+    protected internal void ThrowIfDisposed()
+        => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
     internal void ConfigureAndInitializeDataSource(bool allowImplicitSchemaUpgrade)
     {
@@ -184,7 +197,7 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
     protected DatabaseTable<TKey, TRow> Set<TKey, TRow>()
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
-        => new(this.DataSource, this.Partition);
+        => new(this);
 
     /// <summary>
     /// Override to configure seed data and migrations via <paramref name="modelBuilder"/>.

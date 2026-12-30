@@ -3,7 +3,9 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Nalix.Database.Generators.Internal;
 
@@ -307,25 +309,227 @@ internal static class SchemaModelHelpers
             }
 
             object? val = attrs[i].ConstructorArguments[0].Value;
-            return val switch
-            {
-                bool b => b ? "true" : "false",
-                byte u8 when kind == DatabaseSchemaGenerator.ColumnKind.Byte => $"(byte){u8}",
-                sbyte i8 when kind == DatabaseSchemaGenerator.ColumnKind.SByte => $"(sbyte){i8}",
-                short i16 when kind == DatabaseSchemaGenerator.ColumnKind.Int16 => $"(short){i16}",
-                ushort u16 when kind == DatabaseSchemaGenerator.ColumnKind.UInt16 => $"(ushort){u16}",
-                int i32 => i32.ToString(CultureInfo.InvariantCulture),
-                uint u32 => $"{u32.ToString(CultureInfo.InvariantCulture)}U",
-                long i64 => $"{i64.ToString(CultureInfo.InvariantCulture)}L",
-                ulong u64 => $"{u64.ToString(CultureInfo.InvariantCulture)}UL",
-                float f32 => $"{f32.ToString("R", CultureInfo.InvariantCulture)}F",
-                double f64 => $"{f64.ToString("R", CultureInfo.InvariantCulture)}D",
-                string s => $"\"{Escape(s)}\"",
-                _ => string.Empty
-            };
+            return FormatDefaultLiteral(val, kind);
         }
 
         return string.Empty;
+    }
+
+    private static string FormatDefaultLiteral(object? val, DatabaseSchemaGenerator.ColumnKind kind)
+    {
+        if (val is null)
+        {
+            return string.Empty;
+        }
+
+        switch (kind)
+        {
+            case DatabaseSchemaGenerator.ColumnKind.Boolean:
+                return val is bool b ? (b ? "true" : "false") : string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.Byte:
+                return TryConvertSignedIntegral(val, out long u8) && u8 >= byte.MinValue && u8 <= byte.MaxValue
+                    ? $"(byte){u8.ToString(CultureInfo.InvariantCulture)}"
+                    : string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.SByte:
+                return TryConvertSignedIntegral(val, out long i8) && i8 >= sbyte.MinValue && i8 <= sbyte.MaxValue
+                    ? $"(sbyte){i8.ToString(CultureInfo.InvariantCulture)}"
+                    : string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.Int16:
+                return TryConvertSignedIntegral(val, out long i16) && i16 >= short.MinValue && i16 <= short.MaxValue
+                    ? $"(short){i16.ToString(CultureInfo.InvariantCulture)}"
+                    : string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.UInt16:
+                return TryConvertSignedIntegral(val, out long u16) && u16 >= ushort.MinValue && u16 <= ushort.MaxValue
+                    ? $"(ushort){u16.ToString(CultureInfo.InvariantCulture)}"
+                    : string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.Int32:
+                return TryConvertSignedIntegral(val, out long i32) && i32 >= int.MinValue && i32 <= int.MaxValue
+                    ? ((int)i32).ToString(CultureInfo.InvariantCulture)
+                    : string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.UInt32:
+                return TryConvertSignedIntegral(val, out long u32) && u32 >= uint.MinValue && u32 <= uint.MaxValue
+                    ? $"{((uint)u32).ToString(CultureInfo.InvariantCulture)}U"
+                    : string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.Int64:
+                return TryConvertSignedIntegral(val, out long i64)
+                    ? $"{i64.ToString(CultureInfo.InvariantCulture)}L"
+                    : string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.UInt64:
+                if (val is ulong u64)
+                {
+                    return $"{u64.ToString(CultureInfo.InvariantCulture)}UL";
+                }
+
+                return TryConvertSignedIntegral(val, out long nonNeg) && nonNeg >= 0
+                    ? $"{((ulong)nonNeg).ToString(CultureInfo.InvariantCulture)}UL"
+                    : string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.Single:
+                if (TryConvertDouble(val, out double fVal))
+                {
+                    float f32 = (float)fVal;
+                    if (float.IsNaN(f32))
+                    {
+                        return "float.NaN";
+                    }
+
+                    if (float.IsPositiveInfinity(f32))
+                    {
+                        return "float.PositiveInfinity";
+                    }
+
+                    if (float.IsNegativeInfinity(f32))
+                    {
+                        return "float.NegativeInfinity";
+                    }
+
+                    return $"{f32.ToString("R", CultureInfo.InvariantCulture)}F";
+                }
+
+                return string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.Double:
+                if (TryConvertDouble(val, out double f64))
+                {
+                    if (double.IsNaN(f64))
+                    {
+                        return "double.NaN";
+                    }
+
+                    if (double.IsPositiveInfinity(f64))
+                    {
+                        return "double.PositiveInfinity";
+                    }
+
+                    if (double.IsNegativeInfinity(f64))
+                    {
+                        return "double.NegativeInfinity";
+                    }
+
+                    return $"{f64.ToString("R", CultureInfo.InvariantCulture)}D";
+                }
+
+                return string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.Decimal:
+                if (val is decimal dec)
+                {
+                    return $"{dec.ToString(CultureInfo.InvariantCulture)}M";
+                }
+
+                if (val is ulong u64Dec)
+                {
+                    return $"{((decimal)u64Dec).ToString(CultureInfo.InvariantCulture)}M";
+                }
+
+                if (TryConvertSignedIntegral(val, out long i64Dec))
+                {
+                    return $"{((decimal)i64Dec).ToString(CultureInfo.InvariantCulture)}M";
+                }
+
+                return string.Empty;
+
+            case DatabaseSchemaGenerator.ColumnKind.String:
+                return val is string s ? SymbolDisplay.FormatLiteral(s, quote: true) : string.Empty;
+
+            default:
+                return string.Empty;
+        }
+    }
+
+    private static bool TryConvertSignedIntegral(object val, out long result)
+    {
+        switch (val)
+        {
+            case byte u8:
+                result = u8;
+                return true;
+            case sbyte i8:
+                result = i8;
+                return true;
+            case short i16:
+                result = i16;
+                return true;
+            case ushort u16:
+                result = u16;
+                return true;
+            case int i32:
+                result = i32;
+                return true;
+            case uint u32:
+                result = u32;
+                return true;
+            case long i64:
+                result = i64;
+                return true;
+            case ulong u64 when u64 <= long.MaxValue:
+                result = (long)u64;
+                return true;
+            default:
+                result = 0;
+                return false;
+        }
+    }
+
+    private static bool TryConvertDouble(object val, out double result)
+    {
+        switch (val)
+        {
+            case float f32:
+                result = f32;
+                return true;
+            case double f64:
+                result = f64;
+                return true;
+            case ulong u64:
+                result = u64;
+                return true;
+            default:
+                if (TryConvertSignedIntegral(val, out long i64))
+                {
+                    result = i64;
+                    return true;
+                }
+
+                result = 0;
+                return false;
+        }
+    }
+
+    public static string EscapeIdentifier(string id)
+        => SyntaxFacts.GetKeywordKind(id) != SyntaxKind.None ||
+           SyntaxFacts.GetContextualKeywordKind(id) != SyntaxKind.None
+            ? "@" + id
+            : id;
+
+    public static string EscapeNamespace(string ns)
+    {
+        if (string.IsNullOrEmpty(ns))
+        {
+            return string.Empty;
+        }
+
+        string[] parts = ns.Split('.');
+        StringBuilder sb = new(ns.Length + parts.Length);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (i > 0)
+            {
+                _ = sb.Append('.');
+            }
+
+            _ = sb.Append(EscapeIdentifier(parts[i]));
+        }
+
+        return sb.ToString();
     }
 
     public static bool HasAttribute(ISymbol symbol, INamedTypeSymbol attributeSymbol)

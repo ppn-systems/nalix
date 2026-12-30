@@ -65,12 +65,16 @@ public sealed partial class DatabaseDataSource
     public int Migrate()
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
 
+        int appliedCount = 0;
         lock (_ioGate)
         {
             _stateLock.EnterWriteLock();
             try
             {
+                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
                 if (_migrations.Count == 0)
                 {
                     return 0;
@@ -81,7 +85,6 @@ public sealed partial class DatabaseDataSource
                     throw new InvalidOperationException("MigrationHistoryRow must be registered to execute migrations.");
                 }
 
-                int appliedCount = 0;
                 for (int i = 0; i < _migrations.Count; i++)
                 {
                     IDatabaseMigration migration = _migrations[i];
@@ -108,14 +111,19 @@ public sealed partial class DatabaseDataSource
                         appliedCount++;
                     }
                 }
-
-                return appliedCount;
             }
             finally
             {
                 _stateLock.ExitWriteLock();
             }
         }
+
+        if (appliedCount > 0)
+        {
+            this.Subscriptions.FlushCommittedDeltas(_orderedTables);
+        }
+
+        return appliedCount;
     }
 
     /// <summary>
@@ -136,7 +144,12 @@ public sealed partial class DatabaseDataSource
                     rows.Add(row);
                 }
 
-                rows.Sort(static (a, b) => a.AppliedAtUnixMs.CompareTo(b.AppliedAtUnixMs));
+                rows.Sort(static (a, b) =>
+                {
+                    int cmp = a.AppliedAtUnixMs.CompareTo(b.AppliedAtUnixMs);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.MigrationId, b.MigrationId);
+                });
+
                 string[] ids = new string[rows.Count];
                 for (int i = 0; i < rows.Count; i++)
                 {
@@ -160,40 +173,39 @@ public sealed partial class DatabaseDataSource
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
 
-        lock (_ioGate)
+        _stateLock.EnterReadLock();
+        try
         {
-            _stateLock.EnterReadLock();
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+            if (_migrations.Count == 0)
+            {
+                return [];
+            }
+
+            ReadOnlySnapshot snap = new(_tables, this);
+            List<string> pending = ListPool<string>.Instance.Rent(_migrations.Count);
             try
             {
-                if (_migrations.Count == 0)
+                for (int i = 0; i < _migrations.Count; i++)
                 {
-                    return [];
-                }
-
-                ReadOnlySnapshot snap = new(_tables);
-                List<string> pending = ListPool<string>.Instance.Rent(_migrations.Count);
-                try
-                {
-                    for (int i = 0; i < _migrations.Count; i++)
+                    string id = _migrations[i].MigrationId;
+                    if (!snap.TryFindByKey<string, MigrationHistoryRow>(id, out _))
                     {
-                        string id = _migrations[i].MigrationId;
-                        if (!snap.TryFindByKey<string, MigrationHistoryRow>(id, out _))
-                        {
-                            pending.Add(id);
-                        }
+                        pending.Add(id);
                     }
+                }
 
-                    return [.. pending];
-                }
-                finally
-                {
-                    ListPool<string>.Instance.Return(pending);
-                }
+                return [.. pending];
             }
             finally
             {
-                _stateLock.ExitReadLock();
+                ListPool<string>.Instance.Return(pending);
             }
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
         }
     }
 
@@ -246,6 +258,30 @@ public sealed partial class DatabaseDataSource
                 if (_tables.TryGetValue(tableId, out ITableStorage? storage) && !storage.Schema.IsEphemeral)
                 {
                     storage.ApplyWalOperation(
+                        action,
+                        rowBytes,
+                        writerSchemaHash,
+                        writerColumns,
+                        this.Options.AllowAutomaticSchemaUpgrade);
+                }
+            },
+            onPrepareBatchOperation: (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
+            {
+                if (_tables.TryGetValue(tableId, out ITableStorage? storage) && !storage.Schema.IsEphemeral)
+                {
+                    storage.PrepareWalBatchOperation(
+                        action,
+                        rowBytes,
+                        writerSchemaHash,
+                        writerColumns,
+                        this.Options.AllowAutomaticSchemaUpgrade);
+                }
+            },
+            onCommitBatchOperation: (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
+            {
+                if (_tables.TryGetValue(tableId, out ITableStorage? storage) && !storage.Schema.IsEphemeral)
+                {
+                    storage.CommitWalBatchOperation(
                         action,
                         rowBytes,
                         writerSchemaHash,
@@ -323,12 +359,18 @@ public sealed partial class DatabaseDataSource
     internal int ReclaimOrphanedFilesCore(TimeSpan gracePeriod)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
+
+        int reclaimed = 0;
+        bool deletedRows = false;
 
         lock (_ioGate)
         {
             _stateLock.EnterWriteLock();
             try
             {
+                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
                 HashSet<BlobId> liveBlobs = [];
                 for (int i = 0; i < _orderedTables.Length; i++)
                 {
@@ -344,7 +386,7 @@ public sealed partial class DatabaseDataSource
                 List<BlobId> toDelete = ListPool<BlobId>.Instance.Rent();
                 try
                 {
-                    ReadOnlySnapshot snap = new(_tables);
+                    ReadOnlySnapshot snap = new(_tables, this);
                     foreach (StoredFileRow row in snap.Scan<BlobId, StoredFileRow>())
                     {
                         if (!liveBlobs.Contains(row.Id) && row.LastReferencedAtUnixMs <= cutoffMs)
@@ -353,7 +395,6 @@ public sealed partial class DatabaseDataSource
                         }
                     }
 
-                    int reclaimed = 0;
                     if (toDelete.Count > 0)
                     {
                         _ = this.ExecuteTransactionCore(toDelete, static (tx, ids) =>
@@ -366,6 +407,8 @@ public sealed partial class DatabaseDataSource
 
                             return 0;
                         }, deferDiskFlush: false, out _);
+
+                        deletedRows = true;
 
                         for (int i = 0; i < toDelete.Count; i++)
                         {
@@ -393,9 +436,21 @@ public sealed partial class DatabaseDataSource
                             _storageDevice.DeleteFile(fileName);
                             reclaimed++;
                         }
+                        else if (gracePeriod <= TimeSpan.Zero &&
+                            fileName.StartsWith("spool_", StringComparison.Ordinal) &&
+                            fileName.EndsWith(".tmp", StringComparison.Ordinal))
+                        {
+                            try
+                            {
+                                _storageDevice.DeleteFile(fileName);
+                                reclaimed++;
+                            }
+                            catch (IOException)
+                            {
+                                // Active upload may hold an exclusive handle on the temp spool.
+                            }
+                        }
                     }
-
-                    return reclaimed;
                 }
                 finally
                 {
@@ -407,6 +462,13 @@ public sealed partial class DatabaseDataSource
                 _stateLock.ExitWriteLock();
             }
         }
+
+        if (deletedRows)
+        {
+            this.Subscriptions.FlushCommittedDeltas(_orderedTables);
+        }
+
+        return reclaimed;
     }
 
     /// <summary>
@@ -421,6 +483,8 @@ public sealed partial class DatabaseDataSource
         _stateLock.EnterReadLock();
         try
         {
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
             IMvccTableSnapshot[] tables = new IMvccTableSnapshot[_orderedTables.Length];
             for (int i = 0; i < _orderedTables.Length; i++)
             {
@@ -444,6 +508,7 @@ public sealed partial class DatabaseDataSource
     public int ReplayCommitsFrom(LogSequenceNumber afterLsn, WalCommitReplayCallback callback)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
         ArgumentNullException.ThrowIfNull(callback);
 
         lock (_ioGate)

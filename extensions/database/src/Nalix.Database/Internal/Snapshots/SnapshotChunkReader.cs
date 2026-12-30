@@ -40,27 +40,33 @@ internal sealed class SnapshotChunkReader : IDisposable
         _buffer = BufferLease.ByteArrayPool.Rent(SnapshotChunkWriter.ChunkSize);
         _compressedBuffer = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(SnapshotChunkWriter.ChunkSize));
 
-        Span<byte> hdr = stackalloc byte[SnapshotChunkWriter.HeaderSize];
-        int read = _file.ReadAt(0L, hdr);
-        if (read != SnapshotChunkWriter.HeaderSize ||
-            !hdr[..6].SequenceEqual(SnapshotChunkWriter.SnapshotMagic) ||
-            hdr[6] != SnapshotChunkWriter.SnapshotVersion ||
-            hdr[7] != SnapshotChunkWriter.ChecksumAlgXxHash32)
+        try
+        {
+            Span<byte> hdr = stackalloc byte[SnapshotChunkWriter.HeaderSize];
+            int read = _file.ReadAt(0L, hdr);
+            if (read != SnapshotChunkWriter.HeaderSize ||
+                !hdr[..6].SequenceEqual(SnapshotChunkWriter.SnapshotMagic) ||
+                hdr[6] != SnapshotChunkWriter.SnapshotVersion ||
+                hdr[7] != SnapshotChunkWriter.ChecksumAlgXxHash32)
+            {
+                throw new DatabaseCorruptionException($"Snapshot '{fileName}' has an invalid or unsupported header.");
+            }
+
+            _chainHash = XxHash32.Compute(hdr);
+            this.Lsn = new LogSequenceNumber(BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(8, 8)));
+            this.PersistentTableCount = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(16, 4));
+            if (this.PersistentTableCount < 0)
+            {
+                throw new DatabaseCorruptionException($"Snapshot '{fileName}' has a negative table count.");
+            }
+
+            _fileOffset = SnapshotChunkWriter.HeaderSize;
+        }
+        catch
         {
             this.ReturnBuffers();
-            throw new DatabaseCorruptionException($"Snapshot '{fileName}' has an invalid or unsupported header.");
+            throw;
         }
-
-        _chainHash = XxHash32.Compute(hdr);
-        this.Lsn = new LogSequenceNumber(BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(8, 8)));
-        this.PersistentTableCount = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(16, 4));
-        if (this.PersistentTableCount < 0)
-        {
-            this.ReturnBuffers();
-            throw new DatabaseCorruptionException($"Snapshot '{fileName}' has a negative table count.");
-        }
-
-        _fileOffset = SnapshotChunkWriter.HeaderSize;
     }
 
     public byte ReadByte()

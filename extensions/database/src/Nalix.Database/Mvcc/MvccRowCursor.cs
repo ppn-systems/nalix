@@ -4,6 +4,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Nalix.Database.Internal.Storage;
+using Nalix.Database.Internal.Tables;
 
 namespace Nalix.Database.Mvcc;
 
@@ -14,16 +15,16 @@ namespace Nalix.Database.Mvcc;
 public ref struct MvccRowCursor<TRow>
     where TRow : struct
 {
-    private readonly ReadOnlySpan<MvccPagePin<TRow>> _pins;
+    private readonly MvccTableSnapshot<TRow>? _snapshot;
     private int _pinIndex;
     private int _wordIndex;
     private ulong _currentWord;
     private MvccPagePin<TRow> _activePin;
     private TRow _current;
 
-    internal MvccRowCursor(ReadOnlySpan<MvccPagePin<TRow>> pins)
+    internal MvccRowCursor(MvccTableSnapshot<TRow> snapshot)
     {
-        _pins = pins;
+        _snapshot = snapshot;
         _pinIndex = -1;
         _wordIndex = 0;
         _currentWord = 0UL;
@@ -49,30 +50,56 @@ public ref struct MvccRowCursor<TRow>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool MoveNext()
     {
-        while (true)
+        if (_snapshot is null)
         {
-            if (_pinIndex >= 0 && this.TryAdvanceInActivePin())
-            {
-                return true;
-            }
+            return false;
+        }
 
-            _pinIndex++;
-            if (_pinIndex >= _pins.Length)
-            {
-                _current = default;
-                return false;
-            }
+        if (!_snapshot.TryAcquireLease())
+        {
+            throw new ObjectDisposedException(nameof(MvccSnapshot));
+        }
 
-            _activePin = _pins[_pinIndex];
-            _wordIndex = 0;
-            _currentWord = _activePin.WordCount > 0 ? _activePin.OccupiedBits[0] : 0UL;
+        try
+        {
+            MvccPagePin<TRow>[] pins = _snapshot.Pins;
+            while (true)
+            {
+                if (_pinIndex >= 0 && this.TryAdvanceInActivePin())
+                {
+                    return true;
+                }
+
+                _pinIndex++;
+                if (_pinIndex >= pins.Length)
+                {
+                    _current = default;
+                    return false;
+                }
+
+                _activePin = pins[_pinIndex];
+                _wordIndex = 0;
+                _currentWord = _activePin.WordCount > 0 && _activePin.OccupiedBits is not null
+                    ? _activePin.OccupiedBits[0]
+                    : 0UL;
+            }
+        }
+        finally
+        {
+            _snapshot.ReleaseLease();
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryAdvanceInActivePin()
     {
-        ulong[] bits = _activePin.OccupiedBits;
+        ulong[]? bits = _activePin.OccupiedBits;
+        CowPageSlab<TRow>? slab = _activePin.Slab;
+        if (bits is null || slab is null)
+        {
+            return false;
+        }
+
         int wordCount = _activePin.WordCount;
         while (_currentWord == 0UL)
         {
@@ -90,7 +117,7 @@ public ref struct MvccRowCursor<TRow>
         int slot = (_wordIndex << 6) + bit;
         if (slot < _activePin.CapacitySlots)
         {
-            _current = _activePin.Slab.Slots[slot];
+            _current = slab.Slots[slot];
             return true;
         }
 

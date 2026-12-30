@@ -86,7 +86,7 @@ public sealed partial class DatabaseSchemaGenerator
             unchecked
             {
                 int hash = this.Ordinal.GetHashCode();
-                hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.Name);
+                hash = (hash * 397) ^ (this.Name is null ? 0 : StringComparer.Ordinal.GetHashCode(this.Name));
                 hash = (hash * 397) ^ (int)this.Kind;
                 hash = (hash * 397) ^ (this.IsKey ? 1 : 0);
                 hash = (hash * 397) ^ (this.IsComparable ? 1 : 0);
@@ -132,7 +132,17 @@ public sealed partial class DatabaseSchemaGenerator
                 this.IsUnique != other.IsUnique ||
                 this.IsOrdered != other.IsOrdered ||
                 this.HandlePropertyName != other.HandlePropertyName ||
-                this.ColumnOrdinals.Length != other.ColumnOrdinals.Length)
+                this.ColumnOrdinals.IsDefault != other.ColumnOrdinals.IsDefault)
+            {
+                return false;
+            }
+
+            if (this.ColumnOrdinals.IsDefault)
+            {
+                return true;
+            }
+
+            if (this.ColumnOrdinals.Length != other.ColumnOrdinals.Length)
             {
                 return false;
             }
@@ -156,7 +166,7 @@ public sealed partial class DatabaseSchemaGenerator
             {
                 int hash = this.IndexOrdinal;
                 hash = (hash * 397) ^ (int)this.Id;
-                hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.Name);
+                hash = (hash * 397) ^ (this.Name is null ? 0 : StringComparer.Ordinal.GetHashCode(this.Name));
                 hash = (hash * 397) ^ (this.IsUnique ? 1 : 0);
                 hash = (hash * 397) ^ (this.IsOrdered ? 1 : 0);
                 return hash;
@@ -278,34 +288,58 @@ public sealed partial class DatabaseSchemaGenerator
                 this.IsEphemeral != other.IsEphemeral ||
                 this.EvictionPolicyByte != other.EvictionPolicyByte ||
                 this.KeyColumnOrdinal != other.KeyColumnOrdinal ||
-                this.Columns.Length != other.Columns.Length ||
-                this.Indexes.Length != other.Indexes.Length ||
-                this.ForeignKeys.Length != other.ForeignKeys.Length)
+                this.Columns.IsDefault != other.Columns.IsDefault ||
+                this.Indexes.IsDefault != other.Indexes.IsDefault ||
+                this.ForeignKeys.IsDefault != other.ForeignKeys.IsDefault)
             {
                 return false;
             }
 
-            for (int i = 0; i < this.Columns.Length; i++)
+            if (!this.Columns.IsDefault)
             {
-                if (!this.Columns[i].Equals(other.Columns[i]))
+                if (this.Columns.Length != other.Columns.Length)
                 {
                     return false;
                 }
-            }
 
-            for (int i = 0; i < this.Indexes.Length; i++)
-            {
-                if (!this.Indexes[i].Equals(other.Indexes[i]))
+                for (int i = 0; i < this.Columns.Length; i++)
                 {
-                    return false;
+                    if (!this.Columns[i].Equals(other.Columns[i]))
+                    {
+                        return false;
+                    }
                 }
             }
 
-            for (int i = 0; i < this.ForeignKeys.Length; i++)
+            if (!this.Indexes.IsDefault)
             {
-                if (!this.ForeignKeys[i].Equals(other.ForeignKeys[i]))
+                if (this.Indexes.Length != other.Indexes.Length)
                 {
                     return false;
+                }
+
+                for (int i = 0; i < this.Indexes.Length; i++)
+                {
+                    if (!this.Indexes[i].Equals(other.Indexes[i]))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            if (!this.ForeignKeys.IsDefault)
+            {
+                if (this.ForeignKeys.Length != other.ForeignKeys.Length)
+                {
+                    return false;
+                }
+
+                for (int i = 0; i < this.ForeignKeys.Length; i++)
+                {
+                    if (!this.ForeignKeys[i].Equals(other.ForeignKeys[i]))
+                    {
+                        return false;
+                    }
                 }
             }
 
@@ -318,8 +352,8 @@ public sealed partial class DatabaseSchemaGenerator
         {
             unchecked
             {
-                int hash = StringComparer.Ordinal.GetHashCode(this.NamespaceName);
-                hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.TypeName);
+                int hash = this.NamespaceName is null ? 0 : StringComparer.Ordinal.GetHashCode(this.NamespaceName);
+                hash = (hash * 397) ^ (this.TypeName is null ? 0 : StringComparer.Ordinal.GetHashCode(this.TypeName));
                 hash = (hash * 397) ^ (int)this.TableId;
                 return hash;
             }

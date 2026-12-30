@@ -78,7 +78,9 @@ public sealed class FileSystemStorageDevice : IStorageDevice
             ? (truncate ? FileMode.Create : FileMode.OpenOrCreate)
             : FileMode.Open;
         FileAccess access = writable ? FileAccess.ReadWrite : FileAccess.Read;
-        FileShare share = writable ? FileShare.Read : FileShare.ReadWrite;
+        FileShare share = writable
+            ? (FileShare.Read | FileShare.Delete)
+            : (FileShare.ReadWrite | FileShare.Delete);
 
         SafeFileHandle handle = File.OpenHandle(path, mode, access, share, FileOptions.RandomAccess);
         return new FileSystemStorageFile(handle);
@@ -98,8 +100,11 @@ public sealed class FileSystemStorageDevice : IStorageDevice
             ? _rootFullPath
             : _rootFullPath + Path.DirectorySeparatorChar;
 
-        if (!combined.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(combined, _rootFullPath, StringComparison.OrdinalIgnoreCase))
+        StringComparison comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        if (!combined.StartsWith(prefix, comparison) || combined.Length <= prefix.Length)
         {
             throw new UnauthorizedAccessException("Storage path escapes the configured root directory.");
         }

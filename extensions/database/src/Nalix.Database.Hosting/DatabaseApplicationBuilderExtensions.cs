@@ -27,13 +27,22 @@ public static class DatabaseApplicationBuilderExtensions
         IDisposable? context = null,
         Action? unregisterContext = null) : IDisposable
     {
-        public DatabaseDataSource DataSource { get; } = dataSource;
-        public DatabasePartition Partition { get; } = partition;
         private readonly IDisposable? _context = context;
         private readonly Action? _unregisterContext = unregisterContext;
+        private int _disposed;
+
+        public DatabaseDataSource DataSource { get; } = dataSource;
+        public DatabasePartition Partition { get; } = partition;
+
+        public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
             _ = ReportRegistry.Instance.Unregister<DatabasePartition>(DatabaseReportKey.Partition);
             _ = ReportRegistry.Instance.Unregister<DatabaseDataSource>(DatabaseReportKey.DataSource);
 
@@ -72,7 +81,132 @@ public static class DatabaseApplicationBuilderExtensions
         }
     }
 
-    private static readonly ConditionalWeakTable<INetworkApplicationBuilder, Lazy<HostedDatabaseRuntime>> s_registrations = new();
+    private sealed class DatabaseHostRegistration
+    {
+        private readonly Lock _gate = new();
+        private readonly List<Action<DatabaseOptions>> _optionsConfigurators = [];
+        private Func<DatabaseHostRegistration, HostedDatabaseRuntime>? _runtimeFactory;
+        private HostedDatabaseRuntime? _runtime;
+        private bool _listenerAdded;
+
+        public void AddOptionsConfigurator(Action<DatabaseOptions> configure)
+        {
+            lock (_gate)
+            {
+                _optionsConfigurators.Add(configure);
+            }
+        }
+
+        public bool TrySetRuntimeFactory(Func<DatabaseHostRegistration, HostedDatabaseRuntime> factory)
+        {
+            lock (_gate)
+            {
+                if (_runtimeFactory is not null)
+                {
+                    return false;
+                }
+
+                _runtimeFactory = factory;
+                return true;
+            }
+        }
+
+        public void EnsureListener(INetworkApplicationBuilder builder)
+        {
+            lock (_gate)
+            {
+                if (_listenerAdded)
+                {
+                    return;
+                }
+
+                _listenerAdded = true;
+            }
+
+            _ = builder.AddListener(() => new DatabaseLifecycleListener(this));
+        }
+
+        public void ApplyOptionsConfigurators(DatabaseHostBuilder hostBuilder)
+        {
+            lock (_gate)
+            {
+                for (int i = 0; i < _optionsConfigurators.Count; i++)
+                {
+                    _ = hostBuilder.DataSourceBuilder.Configure(_optionsConfigurators[i]);
+                }
+            }
+        }
+
+        public HostedDatabaseRuntime GetOrCreateRuntime()
+        {
+            lock (_gate)
+            {
+                if (_runtime is { IsDisposed: false } existing)
+                {
+                    return existing;
+                }
+
+                Func<DatabaseHostRegistration, HostedDatabaseRuntime> factory = _runtimeFactory ?? CreateDefaultRuntime;
+                _runtime = factory(this);
+                return _runtime;
+            }
+        }
+
+        public HostedDatabaseRuntime? CurrentRuntime
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _runtime is { IsDisposed: false } rt ? rt : null;
+                }
+            }
+        }
+
+        public void DisposeRuntime()
+        {
+            HostedDatabaseRuntime? rt;
+            lock (_gate)
+            {
+                rt = _runtime;
+                _runtime = null;
+            }
+
+            rt?.Dispose();
+        }
+
+        [System.Diagnostics.CodeAnalysis.SuppressMessage(
+            "Reliability",
+            "CA2000:Dispose objects before losing scope",
+            Justification = "Ownership transfers to HostedDatabaseRuntime; disposed in finally on exception.")]
+        private static HostedDatabaseRuntime CreateDefaultRuntime(DatabaseHostRegistration registration)
+        {
+            DatabaseHostBuilder hostBuilder = new();
+            ApplyIniFallbackDefaults(hostBuilder);
+            registration.ApplyOptionsConfigurators(hostBuilder);
+            DatabaseDataSource? dataSource = null;
+            DatabasePartition? partition = null;
+
+            try
+            {
+                dataSource = hostBuilder.DataSourceBuilder.Build();
+                TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
+                partition = new(dataSource, taskManager);
+                RegisterCoreServices(dataSource, partition);
+                HostedDatabaseRuntime runtime = new(dataSource, partition);
+                partition = null;
+                dataSource = null;
+                return runtime;
+            }
+            finally
+            {
+                partition?.Dispose();
+                dataSource?.Dispose();
+            }
+        }
+    }
+
+    private static readonly ConditionalWeakTable<INetworkApplicationBuilder, DatabaseHostRegistration> s_registrations = new();
 
     /// <summary>
     /// Registers the database engine and <see cref="DatabasePartition"/> lifecycle listener using <see cref="DatabaseOptions"/>
@@ -82,7 +216,12 @@ public static class DatabaseApplicationBuilderExtensions
     /// <param name="builder">The application builder.</param>
     /// <returns>The builder instance for chaining.</returns>
     public static INetworkApplicationBuilder UseDatabase(this INetworkApplicationBuilder builder)
-        => builder.UseDatabase(static _ => { });
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        DatabaseHostRegistration registration = s_registrations.GetOrCreateValue(builder);
+        registration.EnsureListener(builder);
+        return builder;
+    }
 
     /// <summary>
     /// Registers the database engine with an inline <see cref="DatabaseOptions"/> configuration callback.
@@ -97,7 +236,11 @@ public static class DatabaseApplicationBuilderExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(configure);
 
-        return builder.Configure(configure).UseDatabase();
+        _ = builder.Configure(configure);
+        DatabaseHostRegistration registration = s_registrations.GetOrCreateValue(builder);
+        registration.AddOptionsConfigurator(configure);
+        registration.EnsureListener(builder);
+        return builder;
     }
 
     /// <summary>
@@ -115,18 +258,15 @@ public static class DatabaseApplicationBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
 
-        if (s_registrations.TryGetValue(builder, out _))
+        DatabaseHostRegistration registration = s_registrations.GetOrCreateValue(builder);
+        bool added = registration.TrySetRuntimeFactory(reg =>
         {
-            return builder;
-        }
-
-        DatabaseHostBuilder hostBuilder = new();
-        TContext.ConfigureTables(hostBuilder.DataSourceBuilder);
-        configureHost?.Invoke(hostBuilder);
-
-        return RegisterRuntime(builder, () =>
-        {
+            DatabaseHostBuilder hostBuilder = new();
+            TContext.ConfigureTables(hostBuilder.DataSourceBuilder);
             ApplyIniFallbackDefaults(hostBuilder);
+            reg.ApplyOptionsConfigurators(hostBuilder);
+            configureHost?.Invoke(hostBuilder);
+
             TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
             (TContext context, DatabaseDataSource dataSource, DatabasePartition partition) =
                 DatabaseContext.CreateHosted<TContext>(hostBuilder.DataSourceBuilder, ds => new DatabasePartition(ds, taskManager));
@@ -157,6 +297,13 @@ public static class DatabaseApplicationBuilderExtensions
                 throw;
             }
         });
+
+        if (added)
+        {
+            registration.EnsureListener(builder);
+        }
+
+        return builder;
     }
 
     private static void ApplyIniFallbackDefaults(DatabaseHostBuilder hostBuilder)
@@ -164,12 +311,6 @@ public static class DatabaseApplicationBuilderExtensions
         DatabaseOptions iniOptions = ConfigurationManager.Instance.Get<DatabaseOptions>();
         iniOptions.Validate();
         _ = hostBuilder.DataSourceBuilder.ApplyFallbackDefaults(iniOptions);
-    }
-
-    private static DatabaseDataSource BuildConfiguredDataSource(DatabaseHostBuilder hostBuilder)
-    {
-        ApplyIniFallbackDefaults(hostBuilder);
-        return hostBuilder.DataSourceBuilder.Build();
     }
 
     private static void RegisterCoreServices(DatabaseDataSource dataSource, DatabasePartition partition)
@@ -180,16 +321,6 @@ public static class DatabaseApplicationBuilderExtensions
 
         ReportRegistry.Instance.Register(DatabaseReportKey.DataSource, dataSource);
         ReportRegistry.Instance.Register(DatabaseReportKey.Partition, partition);
-    }
-
-    private static INetworkApplicationBuilder RegisterRuntime(
-        INetworkApplicationBuilder builder,
-        Func<HostedDatabaseRuntime> factory)
-    {
-        Lazy<HostedDatabaseRuntime> lazyRuntime = new(factory, LazyThreadSafetyMode.ExecutionAndPublication);
-        s_registrations.Add(builder, lazyRuntime);
-        _ = builder.AddListener(() => new DatabaseLifecycleListener(lazyRuntime));
-        return builder;
     }
 
     /// <summary>
@@ -207,50 +338,55 @@ public static class DatabaseApplicationBuilderExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(configureHost);
 
-        if (s_registrations.TryGetValue(builder, out _))
+        DatabaseHostRegistration registration = s_registrations.GetOrCreateValue(builder);
+        bool added = registration.TrySetRuntimeFactory(reg =>
         {
-            return builder;
-        }
+            DatabaseHostBuilder hostBuilder = new();
+            ApplyIniFallbackDefaults(hostBuilder);
+            reg.ApplyOptionsConfigurators(hostBuilder);
+            configureHost(hostBuilder);
 
-        DatabaseHostBuilder hostBuilder = new();
-        configureHost(hostBuilder);
-
-        return RegisterRuntime(builder, () =>
-        {
-            DatabaseDataSource dataSource = BuildConfiguredDataSource(hostBuilder);
-            TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
-            DatabasePartition partition = new(dataSource, taskManager);
+            DatabaseDataSource? dataSource = null;
+            DatabasePartition? partition = null;
 
             try
             {
+                dataSource = hostBuilder.DataSourceBuilder.Build();
+                TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
+                partition = new(dataSource, taskManager);
                 RegisterCoreServices(dataSource, partition);
-                return new HostedDatabaseRuntime(dataSource, partition);
+                HostedDatabaseRuntime runtime = new(dataSource, partition);
+                partition = null;
+                dataSource = null;
+                return runtime;
             }
-            catch
+            finally
             {
-                partition.Dispose();
-                dataSource.Dispose();
-                throw;
+                partition?.Dispose();
+                dataSource?.Dispose();
             }
         });
+
+        if (added)
+        {
+            registration.EnsureListener(builder);
+        }
+
+        return builder;
     }
 
-    private sealed class DatabaseLifecycleListener(Lazy<HostedDatabaseRuntime> lazyRuntime) : IListener
+    private sealed class DatabaseLifecycleListener(DatabaseHostRegistration registration) : IListener
     {
         public void Activate(CancellationToken cancellationToken = default)
-            => _ = lazyRuntime.Value;
+            => _ = registration.GetOrCreateRuntime();
 
         public void Deactivate(CancellationToken cancellationToken = default)
-        {
-            if (lazyRuntime.IsValueCreated)
-            {
-                lazyRuntime.Value.Dispose();
-            }
-        }
+            => registration.DisposeRuntime();
 
         public string GenerateReport()
         {
-            if (!lazyRuntime.IsValueCreated)
+            HostedDatabaseRuntime? runtime = registration.CurrentRuntime;
+            if (runtime is null)
             {
                 return "Database: uninitialized";
             }
@@ -258,8 +394,8 @@ public static class DatabaseApplicationBuilderExtensions
             return string.Format(
                 CultureInfo.InvariantCulture,
                 "{0} | {1}",
-                lazyRuntime.Value.DataSource.GenerateReport(),
-                lazyRuntime.Value.Partition.GenerateReport());
+                runtime.DataSource.GenerateReport(),
+                runtime.Partition.GenerateReport());
         }
 
         public void WriteReportData(Utf8JsonWriter writer)
@@ -267,7 +403,8 @@ public static class DatabaseApplicationBuilderExtensions
             ArgumentNullException.ThrowIfNull(writer);
 
             writer.WriteStartObject();
-            if (!lazyRuntime.IsValueCreated)
+            HostedDatabaseRuntime? runtime = registration.CurrentRuntime;
+            if (runtime is null)
             {
                 writer.WriteBoolean("initialized", false);
                 writer.WriteEndObject();
@@ -276,18 +413,13 @@ public static class DatabaseApplicationBuilderExtensions
 
             writer.WriteBoolean("initialized", true);
             writer.WritePropertyName("dataSource");
-            lazyRuntime.Value.DataSource.WriteReportData(writer);
+            runtime.DataSource.WriteReportData(writer);
             writer.WritePropertyName("partition");
-            lazyRuntime.Value.Partition.WriteReportData(writer);
+            runtime.Partition.WriteReportData(writer);
             writer.WriteEndObject();
         }
 
         public void Dispose()
-        {
-            if (lazyRuntime.IsValueCreated)
-            {
-                lazyRuntime.Value.Dispose();
-            }
-        }
+            => registration.DisposeRuntime();
     }
 }

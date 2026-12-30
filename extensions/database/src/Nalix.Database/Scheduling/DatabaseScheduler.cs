@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Nalix.Codec.Serialization;
 using Nalix.Database.Concurrency;
 using Nalix.Database.Internal.Collections;
@@ -36,6 +37,7 @@ public sealed class DatabaseScheduler
     /// </summary>
     /// <param name="jobType">The logical job type name.</param>
     /// <param name="handler">The handler callback.</param>
+    [OverloadResolutionPriority(1)]
     public void RegisterHandler(string jobType, ScheduledJobHandler handler)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(jobType);
@@ -58,8 +60,20 @@ public sealed class DatabaseScheduler
 
         _handlers[jobType] = (tx, job) =>
         {
-            TPayload payload = LiteSerializer.Deserialize<TPayload>(job.Payload, out _)!;
-            handler(tx, payload);
+            if (typeof(TPayload) == typeof(ScheduledJobRow))
+            {
+                handler(tx, Unsafe.As<ScheduledJobRow, TPayload>(ref job));
+                return;
+            }
+
+            TPayload? payload = LiteSerializer.Deserialize<TPayload>(job.Payload, out _);
+            if (!typeof(TPayload).IsValueType && payload is null)
+            {
+                throw new InvalidOperationException(
+                    $"Failed to deserialize scheduled job payload of type '{typeof(TPayload).FullName}' for job '{job.JobType}' (Id={job.Id}).");
+            }
+
+            handler(tx, payload!);
         };
     }
 
@@ -82,16 +96,14 @@ public sealed class DatabaseScheduler
     /// <returns><see langword="true"/> if found; otherwise, <see langword="false"/>.</returns>
     public bool TryGetJob(ulong jobId, out ScheduledJobRow job)
     {
-        job = default;
-        return _dataSource.Read(jobId, static (snap, id) =>
+        (bool found, ScheduledJobRow row) = _dataSource.Read(jobId, static (snap, id) =>
         {
-            bool found = snap.TryFindByKey<ulong, ScheduledJobRow>(id, out ScheduledJobRow row);
-            return (found, row);
-        }).found && TryAssign(out job, _dataSource.Read(jobId, static (snap, id) =>
-        {
-            _ = snap.TryFindByKey<ulong, ScheduledJobRow>(id, out ScheduledJobRow row);
-            return row;
-        }));
+            bool ok = snap.TryFindByKey<ulong, ScheduledJobRow>(id, out ScheduledJobRow r);
+            return (ok, r);
+        });
+
+        job = row;
+        return found;
     }
 
     /// <summary>
@@ -372,12 +384,19 @@ public sealed class DatabaseScheduler
                 static (tx, s) => RunDueJobTransaction(tx, s.jobId, s.handler, s.nowMs),
                 ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            _ = await partition.ExecuteAsync(
-                (jobId, nowMs),
-                static (tx, s) => RecordJobFailure(tx, s.jobId, s.nowMs),
-                CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                _ = await partition.ExecuteAsync(
+                    (jobId, nowMs),
+                    static (tx, s) => RecordJobFailure(tx, s.jobId, s.nowMs),
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception failureEx) when (failureEx is ObjectDisposedException or OperationCanceledException)
+            {
+                // Partition or data source is shutting down.
+            }
         }
     }
 
@@ -393,22 +412,29 @@ public sealed class DatabaseScheduler
             return;
         }
 
+        long previousNextRunAt = current.NextRunAtUnixMs;
         handler(tx, current);
 
-        if (!table.TryFindByKey(jobId, out current))
+        if (!table.TryFindByKey(jobId, out ScheduledJobRow updated))
         {
             return;
         }
 
-        if (current.IntervalMs <= 0L)
+        if (updated.NextRunAtUnixMs != previousNextRunAt)
+        {
+            updated.RetryCount = 0;
+            _ = table.Update(in updated);
+        }
+        else if (updated.IntervalMs <= 0L)
         {
             _ = table.Delete(jobId);
         }
         else
         {
-            current.NextRunAtUnixMs = Math.Max(nowMs + current.IntervalMs, current.NextRunAtUnixMs + current.IntervalMs);
-            current.RetryCount = 0;
-            _ = table.Update(in current);
+            long baseNext = Math.Max(nowMs, updated.NextRunAtUnixMs);
+            updated.NextRunAtUnixMs = SaturatingAdd(baseNext, updated.IntervalMs);
+            updated.RetryCount = 0;
+            _ = table.Update(in updated);
         }
     }
 
@@ -420,17 +446,22 @@ public sealed class DatabaseScheduler
             return;
         }
 
-        current.RetryCount++;
+        if (current.RetryCount < int.MaxValue)
+        {
+            current.RetryCount++;
+        }
+
         if (current.RetryCount <= current.MaxRetries)
         {
-            long backoffMs = Math.Min(60_000L, 250L << Math.Min(current.RetryCount - 1, 8));
-            current.NextRunAtUnixMs = nowMs + backoffMs;
+            int shift = Math.Clamp(current.RetryCount - 1, 0, 8);
+            long backoffMs = Math.Min(60_000L, 250L << shift);
+            current.NextRunAtUnixMs = SaturatingAdd(nowMs, backoffMs);
             _ = table.Update(in current);
         }
         else if (current.IntervalMs > 0L)
         {
             current.RetryCount = 0;
-            current.NextRunAtUnixMs = nowMs + current.IntervalMs;
+            current.NextRunAtUnixMs = SaturatingAdd(nowMs, current.IntervalMs);
             _ = table.Update(in current);
         }
         else
@@ -439,9 +470,18 @@ public sealed class DatabaseScheduler
         }
     }
 
-    private static bool TryAssign(out ScheduledJobRow dest, ScheduledJobRow src)
+    private static long SaturatingAdd(long a, long b)
     {
-        dest = src;
-        return true;
+        if (b > 0L && a > long.MaxValue - b)
+        {
+            return long.MaxValue;
+        }
+
+        if (b < 0L && a < long.MinValue - b)
+        {
+            return long.MinValue;
+        }
+
+        return a + b;
     }
 }

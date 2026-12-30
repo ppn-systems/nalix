@@ -5,25 +5,33 @@ using System.Buffers;
 
 namespace Nalix.Database.Internal.Storage;
 
-internal readonly struct MvccPagePin<TRow>(
+internal struct MvccPagePin<TRow>(
     CowPageSlab<TRow> slab,
     ulong[] occupiedBits,
     int wordCount,
-    int capacitySlots) : IDisposable
+    int capacitySlots)
     where TRow : struct
 {
-    public readonly CowPageSlab<TRow> Slab = slab;
-    public readonly ulong[] OccupiedBits = occupiedBits;
-    public readonly int WordCount = wordCount;
-    public readonly int CapacitySlots = capacitySlots;
+    private CowPageSlab<TRow>? _slab = slab;
+    private ulong[]? _occupiedBits = occupiedBits;
 
-    public void Dispose()
+    public readonly CowPageSlab<TRow>? Slab => _slab;
+
+    public readonly ulong[]? OccupiedBits => _occupiedBits;
+
+    public readonly int WordCount { get; } = wordCount;
+
+    public readonly int CapacitySlots { get; } = capacitySlots;
+
+    public void Release()
     {
-        if (OccupiedBits is { Length: > 0 } bits)
+        ulong[]? bits = Interlocked.Exchange(ref _occupiedBits, null);
+        if (bits is { Length: > 0 })
         {
             ArrayPool<ulong>.Shared.Return(bits);
         }
 
-        Slab?.Release();
+        CowPageSlab<TRow>? slab = Interlocked.Exchange(ref _slab, null);
+        slab?.Release();
     }
 }

@@ -21,15 +21,21 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     private readonly TableStorage<TKey, TRow>? _storage;
     private readonly UndoLog? _undoLog;
     private readonly ChangeLog? _changeLog;
+    private readonly DatabaseDataSource? _owner;
+    private readonly ulong _txToken;
 
     internal TableSet(
         TableStorage<TKey, TRow> storage,
         UndoLog undoLog,
-        ChangeLog changeLog)
+        ChangeLog changeLog,
+        DatabaseDataSource? owner = null,
+        ulong txToken = 0UL)
     {
         _storage = storage;
         _undoLog = undoLog;
         _changeLog = changeLog;
+        _owner = owner;
+        _txToken = txToken;
     }
 
     /// <summary>
@@ -251,6 +257,41 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     }
 
     /// <summary>
+    /// Deletes all rows within the specified ordered index key range within the current transaction.
+    /// </summary>
+    /// <typeparam name="TColumn">The ordered column or composite tuple type.</typeparam>
+    /// <param name="index">The source-generated ordered index handle.</param>
+    /// <param name="min">The lower bound key.</param>
+    /// <param name="max">The upper bound key.</param>
+    /// <param name="includeMin">Whether <paramref name="min"/> is inclusive.</param>
+    /// <param name="includeMax">Whether <paramref name="max"/> is inclusive.</param>
+    /// <returns>The number of rows deleted.</returns>
+    public int ExecuteDeleteByRange<TColumn>(
+        TableIndexHandle<TRow, TColumn> index,
+        TColumn min,
+        TColumn max,
+        bool includeMin = true,
+        bool includeMax = true)
+    {
+        TableStorage<TKey, TRow> storage = this.EnsureStorage();
+        PooledValueBuffer<TKey> keys = new(0);
+        try
+        {
+            foreach (TRow row in storage.QueryRange(index, min, max, includeMin, includeMax))
+            {
+                TKey key = TRow.GetKey(in row);
+                keys.Add(in key);
+            }
+
+            return this.DeletePooledKeys(storage, keys.Span);
+        }
+        finally
+        {
+            keys.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Updates all rows matching <paramref name="predicate"/> in-place within the current transaction.
     /// </summary>
     /// <param name="predicate">The row filter predicate.</param>
@@ -441,7 +482,14 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         => !left.Equals(right);
 
     private TableStorage<TKey, TRow> EnsureStorage()
-        => _storage ?? throw new InvalidOperationException("TableSet is not initialized.");
+    {
+        if (_owner is not null && (!_owner.IsWriteLockHeld || _owner.ActiveTxToken != _txToken))
+        {
+            throw new InvalidOperationException("TableSet cannot be accessed outside its active DatabaseTransaction callback.");
+        }
+
+        return _storage ?? throw new InvalidOperationException("TableSet is not initialized.");
+    }
 
     private int DeletePooledKeys(TableStorage<TKey, TRow> storage, ReadOnlySpan<TKey> keys)
     {

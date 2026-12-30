@@ -3,7 +3,6 @@
 
 using System.Buffers.Binary;
 using System.Globalization;
-using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
@@ -20,7 +19,7 @@ namespace Nalix.Database.Internal.Wal;
 /// <see cref="ChangeBatchFormat"/>, <see cref="DataWriter"/>, <see cref="DataReader"/>, and <see cref="XxHash32"/>,
 /// with embedded table schema directories for crash-safe WAL schema evolution.
 /// </summary>
-internal sealed class WriteAheadLog : IDisposable
+internal sealed partial class WriteAheadLog : IDisposable
 {
     private const int SegmentHeaderSize = 16;
     private const int SchemaFrameHeaderSize = 12;
@@ -50,7 +49,7 @@ internal sealed class WriteAheadLog : IDisposable
         public WalSegmentIndex Index = new(baseLsn);
     }
 
-    public int BufferedBytes => _bufferedCount;
+    public int BufferedBytes => Volatile.Read(ref _bufferedCount);
 
     public LogSequenceNumber EarliestSegmentBaseLsn
         => _segments.Count > 0 ? _segments[0].BaseLsn : LogSequenceNumber.Zero;
@@ -77,321 +76,62 @@ internal sealed class WriteAheadLog : IDisposable
     }
 
     public WalSavepoint CaptureSavepoint()
-        => new(
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (Volatile.Read(ref _bufferedCount) > 0)
+        {
+            this.FlushBufferInternal(flushToDisk: false);
+        }
+
+        return new WalSavepoint(
             _segments.Count,
             _activeWriteOffset,
-            _bufferedCount,
+            0,
             _activeMaxLsn,
             _segments.Count > 0 ? _segments[^1].Index.Count : 0);
+    }
 
     public void RollbackToSavepoint(WalSavepoint savepoint)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        while (_segments.Count > savepoint.SegmentCount)
+        try
         {
-            int lastIdx = _segments.Count - 1;
-            SegmentRecord seg = _segments[lastIdx];
-            _activeFile?.Dispose();
-            _activeFile = null;
-            _device.DeleteFile(seg.FileName);
-            _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
-            _segments.RemoveAt(lastIdx);
-        }
-
-        if (_segments.Count > 0)
-        {
-            SegmentRecord last = _segments[^1];
-            _activeFile ??= _device.OpenFile(last.FileName, writable: true);
-            if (_activeFile.Length != savepoint.ActiveWriteOffset)
+            while (_segments.Count > savepoint.SegmentCount)
             {
-                _activeFile.SetLength(savepoint.ActiveWriteOffset);
-            }
-
-            last.MaxLsn = savepoint.ActiveMaxLsn;
-            last.Index.TruncateToCount(savepoint.ActiveIndexEntryCount, _device, last.FileName);
-        }
-        else
-        {
-            _activeFile?.Dispose();
-            _activeFile = null;
-        }
-
-        _activeWriteOffset = savepoint.ActiveWriteOffset;
-        _bufferedCount = savepoint.BufferedCount;
-        _activeMaxLsn = savepoint.ActiveMaxLsn;
-    }
-
-    public void ReplayFrom(LogSequenceNumber afterLsn, Action<LogSequenceNumber> onCommitLsn, WalOperationCallback onOperation)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ArgumentNullException.ThrowIfNull(onCommitLsn);
-        ArgumentNullException.ThrowIfNull(onOperation);
-
-        _segments.Clear();
-        _activeFile?.Dispose();
-        _activeFile = null;
-        _activeWriteOffset = 0L;
-        _activeMaxLsn = afterLsn;
-        _bufferedCount = 0;
-
-        List<SegmentRecord> discovered = this.DiscoverSegments();
-        if (discovered.Count == 0)
-        {
-            return;
-        }
-
-        Span<byte> segHeader = stackalloc byte[SegmentHeaderSize];
-        Span<byte> schemaFrameHdr = stackalloc byte[SchemaFrameHeaderSize];
-        Span<byte> frameHdr = stackalloc byte[CommitHeaderSize];
-
-        for (int s = 0; s < discovered.Count; s++)
-        {
-            bool isLastSegment = s == discovered.Count - 1;
-            SegmentRecord seg = discovered[s];
-            Dictionary<TableId, WalTableSchemaEntry>? segmentSchemas = null;
-            long fileLength;
-            bool deleteEmptyTornSegment = false;
-
-            using (IStorageFile file = _device.OpenFile(seg.FileName, writable: isLastSegment))
-            {
-                fileLength = file.Length;
-                long cursor = SegmentHeaderSize;
-                if (fileLength < SegmentHeaderSize)
-                {
-                    if (!isLastSegment)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a truncated header.");
-                    }
-
-                    deleteEmptyTornSegment = true;
-                }
-                else
-                {
-                    int headerRead = file.ReadAt(0L, segHeader);
-                    if (headerRead != SegmentHeaderSize ||
-                        !segHeader[..6].SequenceEqual(SegmentMagic) ||
-                        segHeader[6] != LogVersion ||
-                        segHeader[7] != ChecksumAlgXxHash32)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has an invalid segment header.");
-                    }
-
-                    if (fileLength < SegmentHeaderSize + SchemaFrameHeaderSize)
-                    {
-                        if (isLastSegment)
-                        {
-                            deleteEmptyTornSegment = true;
-                        }
-                        else
-                        {
-                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a truncated schema directory header.");
-                        }
-                    }
-                    else
-                    {
-                        int hdrRead = file.ReadAt(cursor, schemaFrameHdr);
-                        if (hdrRead != SchemaFrameHeaderSize)
-                        {
-                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading schema directory header.");
-                        }
-
-                        int schemaPayloadLen = BinaryPrimitives.ReadInt32LittleEndian(schemaFrameHdr[..4]);
-                        uint invLen = BinaryPrimitives.ReadUInt32LittleEndian(schemaFrameHdr.Slice(4, 4));
-                        uint expectedSchemaHash = BinaryPrimitives.ReadUInt32LittleEndian(schemaFrameHdr.Slice(8, 4));
-
-                        if (schemaPayloadLen < 0 || unchecked((uint)schemaPayloadLen) != ~invLen)
-                        {
-                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a corrupted schema directory header.");
-                        }
-
-                        if (fileLength < SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayloadLen)
-                        {
-                            if (isLastSegment)
-                            {
-                                deleteEmptyTornSegment = true;
-                            }
-                            else
-                            {
-                                throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a truncated schema directory payload.");
-                            }
-                        }
-                        else
-                        {
-                            byte[] schemaBuf = BufferLease.ByteArrayPool.Rent(schemaPayloadLen);
-                            try
-                            {
-                                int payloadRead = file.ReadAt(cursor + SchemaFrameHeaderSize, schemaBuf.AsSpan(0, schemaPayloadLen));
-                                if (payloadRead != schemaPayloadLen)
-                                {
-                                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading schema directory payload.");
-                                }
-
-                                uint actualSchemaHash = XxHash32.Compute(schemaBuf.AsSpan(0, schemaPayloadLen));
-                                if (actualSchemaHash != expectedSchemaHash)
-                                {
-                                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' schema directory checksum mismatch.");
-                                }
-
-                                segmentSchemas = WalSchemaDirectoryCodec.Parse(schemaBuf.AsSpan(0, schemaPayloadLen), seg.FileName);
-                            }
-                            finally
-                            {
-                                BufferLease.ByteArrayPool.Return(schemaBuf);
-                            }
-
-                            cursor += SchemaFrameHeaderSize + schemaPayloadLen;
-                        }
-                    }
-
-                }
-
-                if (!deleteEmptyTornSegment)
-                {
-                    if (WalSegmentIndex.TryLoad(_device, seg.FileName, seg.BaseLsn, fileLength, out WalSegmentIndex? loadedIdx) &&
-                        loadedIdx is not null &&
-                        this.IsIndexCompleteForSegment(file, loadedIdx, cursor, fileLength, frameHdr))
-                    {
-                        seg.Index = loadedIdx;
-                        seg.MaxLsn = loadedIdx.MaxLsn;
-                        int startEntry = loadedIdx.FindFirstEntryAfter(afterLsn);
-                        cursor = startEntry >= 0 ? loadedIdx[startEntry].ByteOffset : fileLength;
-                    }
-                    else
-                    {
-                        seg.Index = new WalSegmentIndex(seg.BaseLsn);
-                    }
-
-                    while (cursor < fileLength)
-                    {
-                        long remaining = fileLength - cursor;
-                        if (remaining < CommitHeaderSize)
-                        {
-                            if (isLastSegment)
-                            {
-                                file.SetLength(cursor);
-                                file.Flush(flushToDisk: true);
-                                fileLength = cursor;
-                                break;
-                            }
-
-                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' contains a truncated commit header.");
-                        }
-
-                        int readHdr = file.ReadAt(cursor, frameHdr);
-                        if (readHdr != CommitHeaderSize)
-                        {
-                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading commit header.");
-                        }
-
-                        ulong lsnVal = BinaryPrimitives.ReadUInt64LittleEndian(frameHdr[..8]);
-                        uint opCount = BinaryPrimitives.ReadUInt32LittleEndian(frameHdr.Slice(16, 4));
-                        int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(frameHdr.Slice(20, 4));
-                        uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(frameHdr.Slice(24, 4));
-
-                        if (payloadLen < 0 || cursor + CommitHeaderSize + payloadLen > fileLength)
-                        {
-                            if (isLastSegment)
-                            {
-                                file.SetLength(cursor);
-                                file.Flush(flushToDisk: true);
-                                fileLength = cursor;
-                                break;
-                            }
-
-                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' contains a truncated commit payload.");
-                        }
-
-                        int totalFrameBytes = CommitHeaderSize + payloadLen;
-                        byte[] frameBuf = BufferLease.ByteArrayPool.Rent(totalFrameBytes);
-                        try
-                        {
-                            int readTotal = file.ReadAt(cursor, frameBuf.AsSpan(0, totalFrameBytes));
-                            if (readTotal != totalFrameBytes)
-                            {
-                                throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading commit frame.");
-                            }
-
-                            frameBuf.AsSpan(24, 4).Clear();
-                            uint actualHash = XxHash32.Compute(frameBuf.AsSpan(0, totalFrameBytes));
-                            if (actualHash != expectedHash)
-                            {
-                                throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' checksum mismatch at LSN {lsnVal}.");
-                            }
-
-                            LogSequenceNumber commitLsn = new(lsnVal);
-                            if (commitLsn > seg.MaxLsn)
-                            {
-                                seg.MaxLsn = commitLsn;
-                            }
-
-                            if (seg.Index.Count == 0 || seg.Index[^1].Lsn < lsnVal)
-                            {
-                                seg.Index.Append(lsnVal, cursor);
-                            }
-
-                            if (commitLsn > afterLsn)
-                            {
-                                ReadOnlySpan<byte> payloadSpan = frameBuf.AsSpan(CommitHeaderSize, payloadLen);
-                                DataReader payloadReader = new(payloadSpan);
-                                uint decoded = 0U;
-                                while (ChangeBatchFormat.TryReadEntrySpan(
-                                    ref payloadReader,
-                                    payloadSpan,
-                                    out TableId tableId,
-                                    out ChangeAction action,
-                                    out ReadOnlySpan<byte> rowBytes))
-                                {
-                                    if (segmentSchemas is null ||
-                                        !segmentSchemas.TryGetValue(tableId, out WalTableSchemaEntry entry))
-                                    {
-                                        throw new DatabaseCorruptionException(
-                                            $"WAL segment '{seg.FileName}' references unknown table {tableId.Value} at LSN {lsnVal}.");
-                                    }
-
-                                    onOperation(tableId, action, rowBytes, entry.SchemaHash, entry.Columns);
-                                    decoded++;
-                                }
-
-                                if (decoded != opCount)
-                                {
-                                    throw new DatabaseCorruptionException($"WAL commit LSN {lsnVal} operation count mismatch.");
-                                }
-
-                                onCommitLsn(commitLsn);
-                            }
-
-                            cursor += totalFrameBytes;
-                        }
-                        finally
-                        {
-                            BufferLease.ByteArrayPool.Return(frameBuf);
-                        }
-                    }
-                }
-            }
-
-            if (deleteEmptyTornSegment)
-            {
+                int lastIdx = _segments.Count - 1;
+                SegmentRecord seg = _segments[lastIdx];
+                _activeFile?.Dispose();
+                _activeFile = null;
                 _device.DeleteFile(seg.FileName);
                 _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
-                continue;
+                _segments.RemoveAt(lastIdx);
             }
 
-            if (seg.Index.Count > 0)
+            if (_segments.Count > 0)
             {
-                seg.Index.FlushToDevice(_device, seg.FileName, flushToDisk: false);
+                SegmentRecord last = _segments[^1];
+                _activeFile ??= _device.OpenFile(last.FileName, writable: true);
+                if (_activeFile.Length != savepoint.ActiveWriteOffset)
+                {
+                    _activeFile.SetLength(savepoint.ActiveWriteOffset);
+                }
+
+                last.MaxLsn = savepoint.ActiveMaxLsn;
+                last.Index.TruncateToCount(savepoint.ActiveIndexEntryCount, _device, last.FileName);
             }
-
-            _segments.Add(seg);
+            else
+            {
+                _activeFile?.Dispose();
+                _activeFile = null;
+            }
         }
-
-        if (_segments.Count > 0)
+        finally
         {
-            SegmentRecord last = _segments[^1];
-            _activeFile = _device.OpenFile(last.FileName, writable: true);
-            _activeWriteOffset = _activeFile.Length;
-            _activeMaxLsn = last.MaxLsn > afterLsn ? last.MaxLsn : afterLsn;
+            _activeWriteOffset = savepoint.ActiveWriteOffset;
+            Volatile.Write(ref _bufferedCount, savepoint.BufferedCount);
+            _activeMaxLsn = savepoint.ActiveMaxLsn;
         }
     }
 
@@ -415,7 +155,8 @@ internal sealed class WriteAheadLog : IDisposable
 
         if (useBuffer)
         {
-            if (_bufferedCount > 0 && _bufferedCount + totalFrameBytes > _writeBuffer.Length)
+            int buffered = Volatile.Read(ref _bufferedCount);
+            if (buffered > 0 && buffered + totalFrameBytes > _writeBuffer.Length)
             {
                 this.FlushBufferInternal(flushToDisk: false);
             }
@@ -424,10 +165,11 @@ internal sealed class WriteAheadLog : IDisposable
 
             if (totalFrameBytes <= _writeBuffer.Length)
             {
-                long frameOffset = _activeWriteOffset + _bufferedCount;
-                Span<byte> target = _writeBuffer.AsSpan(_bufferedCount, totalFrameBytes);
+                buffered = Volatile.Read(ref _bufferedCount);
+                long frameOffset = _activeWriteOffset + buffered;
+                Span<byte> target = _writeBuffer.AsSpan(buffered, totalFrameBytes);
                 WriteFrame(target, lsn, timestampUnixMs, records, walOpCount, payloadLen);
-                _bufferedCount += totalFrameBytes;
+                Volatile.Write(ref _bufferedCount, buffered + totalFrameBytes);
                 _activeMaxLsn = lsn;
                 _segments[^1].MaxLsn = lsn;
                 _segments[^1].Index.Append(lsn.Value, frameOffset);
@@ -525,11 +267,12 @@ internal sealed class WriteAheadLog : IDisposable
 
     private void FlushBufferInternal(bool flushToDisk)
     {
-        if (_bufferedCount > 0 && _activeFile is not null)
+        int buffered = Volatile.Read(ref _bufferedCount);
+        if (buffered > 0 && _activeFile is not null)
         {
-            _activeFile.WriteAt(_activeWriteOffset, _writeBuffer.AsSpan(0, _bufferedCount));
-            _activeWriteOffset += _bufferedCount;
-            _bufferedCount = 0;
+            _activeFile.WriteAt(_activeWriteOffset, _writeBuffer.AsSpan(0, buffered));
+            _activeWriteOffset += buffered;
+            Volatile.Write(ref _bufferedCount, 0);
         }
 
         if (flushToDisk && _activeFile is not null)
@@ -543,110 +286,12 @@ internal sealed class WriteAheadLog : IDisposable
         }
     }
 
-    public int StreamCommitsFrom(LogSequenceNumber afterLsn, WalCommitReplayCallback callback)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ArgumentNullException.ThrowIfNull(callback);
-
-        if (_syncMode == WalSyncMode.Disabled || _segments.Count == 0)
-        {
-            return 0;
-        }
-
-        this.FlushBufferInternal(flushToDisk: false);
-
-        int replayed = 0;
-        Span<byte> hdr = stackalloc byte[CommitHeaderSize];
-        for (int s = 0; s < _segments.Count; s++)
-        {
-            SegmentRecord seg = _segments[s];
-            if (seg.MaxLsn <= afterLsn || seg.Index.Count == 0)
-            {
-                continue;
-            }
-
-            int startIdx = seg.Index.FindFirstEntryAfter(afterLsn);
-            if (startIdx < 0)
-            {
-                continue;
-            }
-
-            using IStorageFile file = _device.OpenFile(seg.FileName, writable: false);
-            for (int e = startIdx; e < seg.Index.Count; e++)
-            {
-                WalIndexEntry entry = seg.Index[e];
-                if (file.ReadAt(entry.ByteOffset, hdr) != CommitHeaderSize)
-                {
-                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading indexed commit header.");
-                }
-
-                ulong lsnVal = BinaryPrimitives.ReadUInt64LittleEndian(hdr[..8]);
-                long tsUnixMs = BinaryPrimitives.ReadInt64LittleEndian(hdr.Slice(8, 8));
-                int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(20, 4));
-                uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(24, 4));
-                int totalBytes = CommitHeaderSize + payloadLen;
-
-                byte[] frameBuf = BufferLease.ByteArrayPool.Rent(totalBytes);
-                try
-                {
-                    if (file.ReadAt(entry.ByteOffset, frameBuf.AsSpan(0, totalBytes)) != totalBytes)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading indexed commit payload.");
-                    }
-
-                    frameBuf.AsSpan(24, 4).Clear();
-                    if (XxHash32.Compute(frameBuf.AsSpan(0, totalBytes)) != expectedHash)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' checksum mismatch at LSN {lsnVal}.");
-                    }
-
-                    callback(new LogSequenceNumber(lsnVal), tsUnixMs, frameBuf.AsSpan(CommitHeaderSize, payloadLen));
-                    replayed++;
-                }
-                finally
-                {
-                    BufferLease.ByteArrayPool.Return(frameBuf);
-                }
-            }
-        }
-
-        return replayed;
-    }
-
-    private bool IsIndexCompleteForSegment(
-        IStorageFile file,
-        WalSegmentIndex index,
-        long preambleEnd,
-        long fileLength,
-        Span<byte> frameHdr)
-    {
-        if (index.Count == 0)
-        {
-            return preambleEnd == fileLength;
-        }
-
-        WalIndexEntry last = index[^1];
-        if (last.ByteOffset < preambleEnd || last.ByteOffset + CommitHeaderSize > fileLength)
-        {
-            return false;
-        }
-
-        if (file.ReadAt(last.ByteOffset, frameHdr) != CommitHeaderSize)
-        {
-            return false;
-        }
-
-        ulong lsnVal = BinaryPrimitives.ReadUInt64LittleEndian(frameHdr[..8]);
-        int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(frameHdr.Slice(20, 4));
-        return lsnVal == last.Lsn &&
-               payloadLen >= 0 &&
-               last.ByteOffset + CommitHeaderSize + payloadLen == fileLength;
-    }
-
     private void EnsureActiveSegment(LogSequenceNumber lsn, int nextFrameBytes)
     {
+        int buffered = Volatile.Read(ref _bufferedCount);
         if (_activeFile is not null &&
-            _activeWriteOffset + _bufferedCount + nextFrameBytes <= _maxSegmentBytes)
+            ((_segments.Count > 0 && _segments[^1].Index.Count == 0 && buffered == 0) ||
+             _activeWriteOffset + buffered + nextFrameBytes <= _maxSegmentBytes))
         {
             return;
         }
@@ -743,26 +388,5 @@ internal sealed class WriteAheadLog : IDisposable
 
         uint hash = XxHash32.Compute(frame);
         BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(24, 4), hash);
-    }
-
-    private List<SegmentRecord> DiscoverSegments()
-    {
-        IReadOnlyList<string> files = _device.ListFiles();
-        List<SegmentRecord> result = [];
-
-        for (int i = 0; i < files.Count; i++)
-        {
-            string name = files[i];
-            if (name.StartsWith("wal_", StringComparison.Ordinal) &&
-                name.EndsWith(".seg", StringComparison.Ordinal) &&
-                name.Length == 28 &&
-                ulong.TryParse(name.AsSpan(4, 20), NumberStyles.None, CultureInfo.InvariantCulture, out ulong baseLsn))
-            {
-                result.Add(new SegmentRecord(name, new LogSequenceNumber(baseLsn), new LogSequenceNumber(baseLsn)));
-            }
-        }
-
-        result.Sort(static (a, b) => a.BaseLsn.CompareTo(b.BaseLsn));
-        return result;
     }
 }

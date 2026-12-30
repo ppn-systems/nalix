@@ -1,12 +1,15 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Immutable;
 using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Nalix.Abstractions.Primitives;
+using Nalix.Codec.Extensions;
 using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Generators;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Analyzers.Tests.Generators;
 
@@ -35,8 +38,8 @@ public sealed class DatabaseSchemaGeneratorTests
         string text = generated.ToString();
         Assert.Contains("CreateIndexes()", text, StringComparison.Ordinal);
         Assert.Contains("GetSerializedSize(", text, StringComparison.Ordinal);
-        Assert.Contains("Write(ref DataWriter writer", text, StringComparison.Ordinal);
-        Assert.Contains("Read(ref DataReader reader)", text, StringComparison.Ordinal);
+        Assert.Contains("Write(ref global::Nalix.Environment.Memory.DataWriter writer", text, StringComparison.Ordinal);
+        Assert.Contains("Read(ref global::Nalix.Environment.Memory.DataReader reader)", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -255,5 +258,257 @@ public sealed class DatabaseSchemaGeneratorTests
         DatabaseSchemaGenerator generator = new();
         GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
         return driver.RunGenerators(compilation).GetRunResult();
+    }
+
+    [Fact]
+    public void Execute_WithKeywordIdentifiers_CompilesWithoutErrors()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace @event.@lock;
+
+            [Table("events")]
+            public partial struct @event
+            {
+                [Key]
+                public ulong Id;
+
+                [Index]
+                public int @lock;
+
+                public string @class;
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation(Source);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseSchemaGenerator());
+        _ = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+
+        Assert.Empty(generatorDiagnostics);
+        Assert.DoesNotContain(
+            outputCompilation.GetDiagnostics(),
+            static d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void Execute_WithMultilineAndNanDefaults_CompilesWithoutErrors()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("defaults")]
+            public partial struct DefaultRow
+            {
+                [Key]
+                public ulong Id;
+
+                [ColumnDefault("a\nb")]
+                public string Notes;
+
+                [ColumnDefault(double.NaN)]
+                public double Ratio;
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation(Source);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseSchemaGenerator());
+        _ = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+
+        Assert.Empty(generatorDiagnostics);
+        Assert.DoesNotContain(
+            outputCompilation.GetDiagnostics(),
+            static d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void Execute_WithCompositeByteArrayUniqueIndex_EmitsComparerAndCompiles()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("composite_blobs")]
+            [Index(nameof(GroupId), nameof(Payload), IsUnique = true)]
+            public partial struct CompositeBlobRow
+            {
+                [Key]
+                public ulong Id;
+
+                public uint GroupId;
+
+                public byte[] Payload;
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation(Source);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseSchemaGenerator());
+        GeneratorDriver runDriver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+
+        Assert.Empty(generatorDiagnostics);
+        SyntaxTree generated = Assert.Single(runDriver.GetRunResult().GeneratedTrees);
+        Assert.Contains("IndexComparer_", generated.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            outputCompilation.GetDiagnostics(),
+            static d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void Execute_WhenIncompleteTableEditedTwice_DoesNotThrowCs8785()
+    {
+        const string SourceV1 = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct IncompleteTable
+            {
+                public int First;
+            }
+            """;
+
+        const string SourceV2 = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct IncompleteTable
+            {
+                public int First;
+                public int Second;
+            }
+            """;
+
+        SyntaxTree tree1 = CSharpSyntaxTree.ParseText(SourceV1);
+        SyntaxTree tree2 = CSharpSyntaxTree.ParseText(SourceV2);
+        CSharpCompilation comp1 = CreateCompilation([tree1]);
+        CSharpCompilation comp2 = comp1.ReplaceSyntaxTree(tree1, tree2);
+
+        GeneratorDriverOptions options = new(
+            disabledOutputs: IncrementalGeneratorOutputKind.None,
+            trackIncrementalGeneratorSteps: true);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new DatabaseSchemaGenerator().AsSourceGenerator()],
+            driverOptions: options);
+
+        driver = driver.RunGeneratorsAndUpdateCompilation(
+            comp1,
+            out _,
+            out ImmutableArray<Diagnostic> diags1);
+        driver = driver.RunGeneratorsAndUpdateCompilation(
+            comp2,
+            out _,
+            out ImmutableArray<Diagnostic> diags2);
+
+        GeneratorDriverRunResult result2 = driver.GetRunResult();
+        Assert.Empty(diags1);
+        Assert.Empty(diags2);
+        Assert.Empty(result2.Diagnostics);
+        Assert.Null(result2.Results[0].Exception);
+    }
+
+    [Fact]
+    public void Execute_WithUnrelatedSyntaxEdit_HitsCachedOrUnchanged()
+    {
+        const string SourceV1 = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("players")]
+            public partial struct Player
+            {
+                [Key]
+                public ulong Id;
+            }
+            """;
+
+        const string SourceV2 = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("players")]
+            public partial struct Player
+            {
+                [Key]
+                public ulong Id;
+            }
+
+            public sealed class UnrelatedHelper
+            {
+            }
+            """;
+
+        SyntaxTree tree1 = CSharpSyntaxTree.ParseText(SourceV1);
+        SyntaxTree tree2 = CSharpSyntaxTree.ParseText(SourceV2);
+        CSharpCompilation comp1 = CreateCompilation([tree1]);
+        CSharpCompilation comp2 = comp1.ReplaceSyntaxTree(tree1, tree2);
+
+        GeneratorDriverOptions options = new(
+            disabledOutputs: IncrementalGeneratorOutputKind.None,
+            trackIncrementalGeneratorSteps: true);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new DatabaseSchemaGenerator().AsSourceGenerator()],
+            driverOptions: options);
+
+        driver = driver.RunGeneratorsAndUpdateCompilation(comp1, out _, out _);
+        driver = driver.RunGeneratorsAndUpdateCompilation(comp2, out _, out _);
+
+        GeneratorRunResult genResult2 = driver.GetRunResult().Results[0];
+        bool hasCachedOrUnchanged = false;
+        foreach (ImmutableArray<IncrementalGeneratorRunStep> steps in genResult2.TrackedOutputSteps.Values)
+        {
+            foreach (IncrementalGeneratorRunStep step in steps)
+            {
+                foreach ((object Value, IncrementalStepRunReason Reason) output in step.Outputs)
+                {
+                    if (output.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged)
+                    {
+                        hasCachedOrUnchanged = true;
+                    }
+                }
+            }
+        }
+
+        Assert.True(hasCachedOrUnchanged);
+    }
+
+    private static CSharpCompilation CreateCompilation(string source)
+        => CreateCompilation([CSharpSyntaxTree.ParseText(source)]);
+
+    private static CSharpCompilation CreateCompilation(SyntaxTree[] syntaxTrees)
+    {
+        MetadataReference[] references =
+        [
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
+            MetadataReference.CreateFromFile(Assembly.Load("System.Collections").Location),
+            MetadataReference.CreateFromFile(Assembly.Load("System.Memory").Location),
+            MetadataReference.CreateFromFile(typeof(Bytes32).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(DataWriter).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(DataWriterExtensions).Assembly.Location)
+        ];
+
+        return CSharpCompilation.Create(
+            assemblyName: "SchemaGeneratorCompileCheck",
+            syntaxTrees: syntaxTrees,
+            references: references,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
     }
 }

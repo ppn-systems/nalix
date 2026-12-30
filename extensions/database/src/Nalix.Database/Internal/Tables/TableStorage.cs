@@ -37,19 +37,25 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     private Func<uint, TRow[]>? _tieredFaultLoader;
     private TieredPageEvictor<TRow>? _tieredEvictor;
     private Action<long>? _tieredBytesDelta;
+    private Action<uint>? _tieredSwapDeleter;
+    private Action<int>? _tieredEvictedDelta;
     private readonly bool _isAutoIncrement;
     private TRow[] _savedRows = new TRow[32];
     private int _savedRowCount;
     private ulong _nextAutoIncrementValue;
+    private uint _mutationVersion;
+    private HashSet<RowAddress>? _walDetachedAddresses;
     private TableSubscriptionHub<TRow>? _subscriptionHub;
 
-    public ITableSubscriptionHub? SubscriptionHub => _subscriptionHub;
+    public ITableSubscriptionHub? SubscriptionHub => Volatile.Read(ref _subscriptionHub);
 
     public ushort Ordinal { get; }
 
     public TableSchema Schema { get; }
 
     public int Count => _primaryIndex.Count;
+
+    public uint MutationVersion => _mutationVersion;
 
     public ulong NextAutoIncrementValue => _nextAutoIncrementValue;
 
@@ -127,7 +133,16 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     }
 
     public TableSubscriptionHub<TRow> GetOrCreateSubscriptionHub()
-        => _subscriptionHub ??= new TableSubscriptionHub<TRow>(this);
+    {
+        TableSubscriptionHub<TRow>? existing = Volatile.Read(ref _subscriptionHub);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        TableSubscriptionHub<TRow> created = new(this);
+        return Interlocked.CompareExchange(ref _subscriptionHub, created, null) ?? created;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryFindByKey(TKey key, out TRow row)
@@ -195,12 +210,12 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         return this.CopyRowsForIndex(typedIndex, value, destination);
     }
 
-    public TableRowCursor<TRow> Scan() => new(_pages);
+    public TableRowCursor<TRow> Scan() => new(_pages, this);
 
     public IndexRowCursor<TRow> QueryIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
     {
         ITypedTableIndex<TRow, TColumn> typedIndex = this.GetTypedIndexByHandle(index);
-        return new IndexRowCursor<TRow>(_pages, typedIndex.Seek(value));
+        return new IndexRowCursor<TRow>(_pages, this, typedIndex.Seek(value));
     }
 
     public RangeRowCursor<TRow, TColumn> QueryRange<TColumn>(
@@ -211,7 +226,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         bool includeMax = true)
     {
         OrderedTableIndex<TRow, TColumn> ordered = this.GetOrderedIndexByHandle(index);
-        return new RangeRowCursor<TRow, TColumn>(_pages, ordered.SeekRange(minValue, maxValue, includeMin, includeMax));
+        return new RangeRowCursor<TRow, TColumn>(_pages, this, ordered.SeekRange(minValue, maxValue, includeMin, includeMax));
     }
 
     public int QueryTop<TColumn>(
@@ -257,6 +272,8 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     public TRow Insert(TRow row, UndoLog undoLog, ChangeLog changeLog)
     {
         TKey key = TRow.GetKey(in row);
+        ArgumentNullException.ThrowIfNull(key);
+
         bool assignAutoInc = false;
         ulong previousAutoInc = _nextAutoIncrementValue;
         ulong nextAutoInc = previousAutoInc;
@@ -300,16 +317,43 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         RowAddress address = this.AllocateSlot(out DataPage<TRow> page);
-        page.SetRowUnchecked(address.SlotIndex, in row);
-
-        _ = _primaryIndex.TryAdd(key, address);
-        for (int i = 0; i < _secondaryIndexes.Length; i++)
+        bool addedToPrimary = false;
+        int insertedIdx = 0;
+        try
         {
-            _secondaryIndexes[i].Insert(address, in row);
+            page.SetRowUnchecked(address.SlotIndex, in row);
+
+            if (!_primaryIndex.TryAdd(key, address))
+            {
+                throw new DuplicateKeyException($"Duplicate primary key '{key}' in table '{this.Schema.Name}'.");
+            }
+
+            addedToPrimary = true;
+            for (; insertedIdx < _secondaryIndexes.Length; insertedIdx++)
+            {
+                _secondaryIndexes[insertedIdx].Insert(address, in row);
+            }
+        }
+        catch
+        {
+            for (int j = insertedIdx - 1; j >= 0; j--)
+            {
+                _secondaryIndexes[j].Remove(address, in row);
+            }
+
+            if (addedToPrimary)
+            {
+                _ = _primaryIndex.Remove(key);
+            }
+
+            page.FreeSlot(address.SlotIndex, address.Generation);
+            this.MarkPageHasFreeSlot(address.PageId);
+            throw;
         }
 
         undoLog.RecordInsert(this, address);
         changeLog.RecordInsert(this, address);
+        _ = unchecked(_mutationVersion++);
         return row;
     }
 
@@ -343,6 +387,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         slotRef = row;
         undoLog.RecordUpdate(this, address, savedIdx);
         changeLog.RecordUpdate(this, address, savedIdx);
+        _ = unchecked(_mutationVersion++);
         return true;
     }
 
@@ -360,7 +405,20 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     }
 
     public bool Delete(TKey key, UndoLog undoLog, ChangeLog changeLog)
-        => this.DeleteInternal(key, undoLog, changeLog, depth: 0);
+    {
+        int undoSavepoint = undoLog.Count;
+        ChangeLog.ChangeLogSavepoint changeSavepoint = changeLog.CaptureSavepoint();
+        try
+        {
+            return this.DeleteInternal(key, undoLog, changeLog, depth: 0);
+        }
+        catch
+        {
+            undoLog.RollbackTo(undoSavepoint);
+            changeLog.RollbackTo(changeSavepoint);
+            throw;
+        }
+    }
 
     public TRow InsertRow(TRow row, UndoLog undoLog, ChangeLog changeLog)
         => this.Insert(row, undoLog, changeLog);
@@ -435,6 +493,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
             undoLog.RecordDelete(this, address, savedIdx);
             changeLog.RecordDelete(this, address, savedIdx);
+            _ = unchecked(_mutationVersion++);
             return true;
         }
         finally
@@ -518,8 +577,10 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         _freePages.Clear();
         Array.Clear(_inFreePagesBits);
         _deletingKeys?.Clear();
+        _walDetachedAddresses?.Clear();
         this.ResetTransactionScratch();
         _nextAutoIncrementValue = 0UL;
+        _ = unchecked(_mutationVersion++);
     }
 
     public void Dispose() => this.ClearAll();
@@ -619,7 +680,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
         uint newPageId = (uint)_pages.Count;
         DataPage<TRow> newPage = _tieredManager is not null
-            ? new(newPageId, _pageSlotCapacity, _tieredFaultLoader, _tieredEvictor, _tieredBytesDelta)
+            ? new(newPageId, _pageSlotCapacity, _tieredFaultLoader, _tieredEvictor, _tieredBytesDelta, _tieredSwapDeleter, _tieredEvictedDelta)
             : new(newPageId, _pageSlotCapacity);
         _pages.Add(newPage);
         _ = newPage.TryAllocateSlot(out ushort newSlot, out ushort newGen);

@@ -8,13 +8,14 @@
 		<IsPackable>false</IsPackable>
 		<IsRoslynComponent>true</IsRoslynComponent>
 		<EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-		<EnableNETAnalyzers>false</EnableNETAnalyzers>
+		<EnableNETAnalyzers>true</EnableNETAnalyzers>
+		<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
 		<PublishAot>false</PublishAot>
 		<PublishTrimmed>false</PublishTrimmed>
 		<IsTrimmable>false</IsTrimmable>
 		<IsAotCompatible>false</IsAotCompatible>
 		<Deterministic>true</Deterministic>
-		<NoWarn>$(NoWarn);RS2008;CS1591</NoWarn>
+		<NoWarn>$(NoWarn);RS2008;CS1591;CA1720;CA2231;IDE0072;IDE0010;IDE0066</NoWarn>
 		<BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\..\build\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
 		<OutputPath>$(MSBuildThisFileDirectory)..\..\..\build\bin\$(Configuration)\$(MSBuildProjectName)\</OutputPath>
 	</PropertyGroup>

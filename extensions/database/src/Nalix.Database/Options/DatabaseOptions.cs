@@ -127,6 +127,14 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     /// </summary>
     public void Validate()
     {
+        if (!Enum.IsDefined(this.SyncMode))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.SyncMode),
+                this.SyncMode,
+                "SyncMode must be a defined WalSyncMode value.");
+        }
+
         if (this.PageSlotCapacity < 64 || this.PageSlotCapacity > ushort.MaxValue)
         {
             throw new ArgumentOutOfRangeException(

@@ -282,7 +282,7 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
     /// <returns>The number of row addresses copied.</returns>
     public int CopyTop(Span<RowAddress> destination, bool descending = true)
     {
-        if (destination.IsEmpty || _leaves.Count == 0)
+        if (destination.IsEmpty)
         {
             return 0;
         }
@@ -298,9 +298,16 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
                     copied += leaf.Buckets[e].CopyTo(destination[copied..]);
                 }
             }
+
+            if (copied < destination.Length)
+            {
+                copied += this.CopyNullEntries(destination[copied..]);
+            }
         }
         else
         {
+            copied += this.CopyNullEntries(destination);
+
             for (int l = 0; l < _leaves.Count && copied < destination.Length; l++)
             {
                 OrderedLeafBlock<TColumn> leaf = _leaves[l];
@@ -312,6 +319,27 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         }
 
         return copied;
+    }
+
+    private int CopyNullEntries(Span<RowAddress> destination)
+    {
+        if (destination.IsEmpty)
+        {
+            return 0;
+        }
+
+        if (_isUnique)
+        {
+            if (_hasNullUnique)
+            {
+                destination[0] = _nullUniqueAddress;
+                return 1;
+            }
+
+            return 0;
+        }
+
+        return _nullBucket.IsEmpty ? 0 : _nullBucket.CopyTo(destination);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -465,8 +493,11 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         {
             if (_isUnique)
             {
-                _hasNullUnique = false;
-                _nullUniqueAddress = default;
+                if (_hasNullUnique && _nullUniqueAddress == address)
+                {
+                    _hasNullUnique = false;
+                    _nullUniqueAddress = default;
+                }
             }
             else
             {
@@ -482,7 +513,14 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         }
 
         OrderedLeafBlock<TColumn> leaf = _leaves[leafIdx];
-        if (!_isUnique)
+        if (_isUnique)
+        {
+            if (leaf.Buckets[entryIdx].GetInline(0) != address)
+            {
+                return;
+            }
+        }
+        else
         {
             _ = leaf.Buckets[entryIdx].Remove(address);
             if (!leaf.Buckets[entryIdx].IsEmpty)

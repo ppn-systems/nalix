@@ -95,4 +95,23 @@ internal static class DatabaseDiagnosticDescriptors
         isEnabledByDefault: true,
         description: "Getter-only DatabaseTable<TKey, TRow> auto-properties are auto-initialized only when the " +
             "[DatabaseContext] does not declare a custom constructor.");
+
+    internal static readonly DiagnosticDescriptor InvalidColumnDeclarationOrDefault = new(
+        id: "NLXDB011",
+        title: "Invalid [Table] column declaration or [ColumnDefault] value",
+        messageFormat: "Member '{0}' on table '{1}' is not a valid mutable public column or has an incompatible [ColumnDefault] value",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Table columns must be public, non-static, mutable fields or properties, and [ColumnDefault] values " +
+            "must match the column type and numeric range.");
+
+    internal static readonly DiagnosticDescriptor InvalidIndexDeclaration = new(
+        id: "NLXDB012",
+        title: "Invalid [Index] declaration",
+        messageFormat: "Invalid [Index] declaration on table '{0}': {1}",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "[Index] attributes must have valid targets, no duplicate columns in composite indexes, and unique index names per table.");
 }

@@ -23,6 +23,8 @@ internal interface ITableStorage : IDisposable
 
     int Count { get; }
 
+    uint MutationVersion { get; }
+
     ulong NextAutoIncrementValue { get; }
 
     void SetNextAutoIncrementValue(ulong value);
@@ -50,6 +52,20 @@ internal interface ITableStorage : IDisposable
     void ApplyWalOperation(
         ChangeAction action,
         ReadOnlySpan<byte> rowBytes,
+        uint writerSchemaHash,
+        ColumnSchema[] writerColumns,
+        bool allowAutomaticSchemaUpgrade);
+
+    void PrepareWalBatchOperation(
+        ChangeAction action,
+        ReadOnlySpan<byte> rowPayload,
+        uint writerSchemaHash,
+        ColumnSchema[] writerColumns,
+        bool allowAutomaticSchemaUpgrade);
+
+    void CommitWalBatchOperation(
+        ChangeAction action,
+        ReadOnlySpan<byte> rowPayload,
         uint writerSchemaHash,
         ColumnSchema[] writerColumns,
         bool allowAutomaticSchemaUpgrade);

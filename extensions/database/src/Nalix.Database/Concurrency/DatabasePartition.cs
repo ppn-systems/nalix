@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -34,6 +35,7 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
     private readonly IRecurringHandle? _checkpointHandle;
     private readonly IRecurringHandle? _schedulerHandle;
     private readonly TaskCompletionSource _workerExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _workerState;
     private int _disposed;
 
     /// <summary>
@@ -277,6 +279,7 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
         _checkpointHandle?.Dispose();
         _schedulerHandle?.Dispose();
         _ = _channel.Writer.TryComplete();
+        this.FailQueuedIfNotStarted();
         _workerExited.Task.GetAwaiter().GetResult();
         _workerHandle.Dispose();
     }
@@ -293,8 +296,23 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
         _checkpointHandle?.Dispose();
         _schedulerHandle?.Dispose();
         _ = _channel.Writer.TryComplete();
+        this.FailQueuedIfNotStarted();
         await _workerExited.Task.ConfigureAwait(false);
         _workerHandle.Dispose();
+    }
+
+    private void FailQueuedIfNotStarted()
+    {
+        if (Interlocked.CompareExchange(ref _workerState, 2, 0) == 0)
+        {
+            ObjectDisposedException disposedEx = new(nameof(DatabasePartition));
+            while (_channel.Reader.TryRead(out IPartitionWorkNode? remaining))
+            {
+                remaining.PublishFlushFailure(disposedEx);
+            }
+
+            _ = _workerExited.TrySetResult();
+        }
     }
 
     private static async ValueTask<TOut> AwaitEnqueueAndResultAsync<TOut>(
@@ -321,8 +339,17 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
         return await completion.ConfigureAwait(false);
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Batch execution failures must be forwarded to all queued work nodes.")]
     private async ValueTask RunLoopAsync(IWorkerContext workerContext, CancellationToken cancellationToken)
     {
+        if (Interlocked.CompareExchange(ref _workerState, 1, 0) != 0)
+        {
+            return;
+        }
+
         int maxBatch = Math.Max(1, _dataSource.Options.MaxGroupCommitBatchSize);
         IPartitionWorkNode[] batch = new IPartitionWorkNode[maxBatch];
 
@@ -345,8 +372,22 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
                 }
                 else if (count > 1)
                 {
-                    _dataSource.ExecutePartitionBatch(batch.AsSpan(0, count));
-                    Array.Clear(batch, 0, count);
+                    try
+                    {
+                        _dataSource.ExecutePartitionBatch(batch.AsSpan(0, count));
+                    }
+                    catch (Exception ex)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            batch[i].PublishFlushFailure(ex);
+                        }
+                    }
+                    finally
+                    {
+                        Array.Clear(batch, 0, count);
+                    }
+
                     workerContext.Advance(count);
                     workerContext.Beat();
                 }

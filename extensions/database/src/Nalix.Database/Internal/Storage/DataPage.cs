@@ -21,6 +21,8 @@ internal sealed class DataPage<TRow> : IDisposable
     private readonly Func<uint, TRow[]>? _faultLoader;
     private readonly TieredPageEvictor<TRow>? _evictor;
     private readonly Action<long>? _residentBytesDelta;
+    private readonly Action<uint>? _swapDeleter;
+    private readonly Action<int>? _evictedPageDelta;
     private readonly long _residentBytes;
     private TRow[]? _slots;
     private CowPageSlab<TRow>? _cowSlab;
@@ -45,6 +47,8 @@ internal sealed class DataPage<TRow> : IDisposable
 
     public bool IsResident => Volatile.Read(ref _slots) is not null;
 
+    public bool HasSwapFile => _hasSwapFile;
+
     public long LastAccessSequence => Volatile.Read(ref _lastAccessSequence);
 
     public long ResidentBytes => _residentBytes;
@@ -54,7 +58,9 @@ internal sealed class DataPage<TRow> : IDisposable
         int capacitySlots,
         Func<uint, TRow[]>? faultLoader = null,
         TieredPageEvictor<TRow>? evictor = null,
-        Action<long>? residentBytesDelta = null)
+        Action<long>? residentBytesDelta = null,
+        Action<uint>? swapDeleter = null,
+        Action<int>? evictedPageDelta = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacitySlots, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(capacitySlots, ushort.MaxValue);
@@ -74,6 +80,8 @@ internal sealed class DataPage<TRow> : IDisposable
             _faultLoader = faultLoader;
             _evictor = evictor;
             _residentBytesDelta = residentBytesDelta;
+            _swapDeleter = swapDeleter;
+            _evictedPageDelta = evictedPageDelta;
             _residentBytes = (long)capacitySlots * Math.Max(16, Unsafe.SizeOf<TRow>());
             _dirtySwap = true;
             _lastAccessSequence = Interlocked.Increment(ref s_accessClock);
@@ -252,9 +260,24 @@ internal sealed class DataPage<TRow> : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (_pageGate is null || _slots is null || _liveRowCount == 0)
+        if (_pageGate is null || _slots is null)
         {
             return false;
+        }
+
+        if (_liveRowCount == 0)
+        {
+            if (_hasSwapFile)
+            {
+                _hasSwapFile = false;
+                this.DeleteSwapFileBestEffort();
+            }
+
+            Volatile.Write(ref _slots, null);
+            _cowSlab?.Release();
+            _cowSlab = null;
+            _residentBytesDelta?.Invoke(-_residentBytes);
+            return true;
         }
 
         if (_dirtySwap || !_hasSwapFile)
@@ -361,6 +384,22 @@ internal sealed class DataPage<TRow> : IDisposable
                 return _slots;
             }
 
+            if (!_hasSwapFile)
+            {
+                TRow[] empty = ArrayPool<TRow>.Shared.Rent(this.CapacitySlots);
+                if (RuntimeHelpers.IsReferenceOrContainsReferences<TRow>())
+                {
+                    Array.Clear(empty, 0, this.CapacitySlots);
+                }
+
+                _dirtySwap = true;
+                _cowSlab = new CowPageSlab<TRow>(empty);
+                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+                Volatile.Write(ref _slots, empty);
+                _residentBytesDelta?.Invoke(_residentBytes);
+                return empty;
+            }
+
             TRow[] hydrated = _faultLoader!(this.PageId);
             _dirtySwap = false;
             _cowSlab = new CowPageSlab<TRow>(hydrated);
@@ -421,6 +460,33 @@ internal sealed class DataPage<TRow> : IDisposable
 
             _cowSlab?.Release();
             _cowSlab = null;
+            if (_hasSwapFile)
+            {
+                _hasSwapFile = false;
+                this.DeleteSwapFileBestEffort();
+            }
+        }
+        else if (_hasSwapFile)
+        {
+            _hasSwapFile = false;
+            this.DeleteSwapFileBestEffort();
+            _evictedPageDelta?.Invoke(-1);
+        }
+    }
+
+    private void DeleteSwapFileBestEffort()
+    {
+        if (_swapDeleter is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _swapDeleter(this.PageId);
+        }
+        catch (IOException)
+        {
         }
     }
 

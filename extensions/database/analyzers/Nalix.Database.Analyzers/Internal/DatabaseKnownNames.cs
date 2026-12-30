@@ -20,5 +20,6 @@ internal static class DatabaseKnownNames
     internal const string Bytes32MetadataName = "Nalix.Abstractions.Primitives.Bytes32";
     internal const string BlobIdMetadataName = "Nalix.Database.Abstractions.Primitives.BlobId";
 
+    internal const string ArgName = "Name";
     internal const string ArgIsOrdered = "IsOrdered";
 }

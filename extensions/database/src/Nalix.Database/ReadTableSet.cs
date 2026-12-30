@@ -17,8 +17,13 @@ public readonly struct ReadTableSet<TKey, TRow> : IEquatable<ReadTableSet<TKey, 
     where TRow : struct, IKeyedTableRow<TRow, TKey>
 {
     private readonly TableStorage<TKey, TRow>? _storage;
+    private readonly DatabaseDataSource? _owner;
 
-    internal ReadTableSet(TableStorage<TKey, TRow> storage) => _storage = storage;
+    internal ReadTableSet(TableStorage<TKey, TRow> storage, DatabaseDataSource? owner = null)
+    {
+        _storage = storage;
+        _owner = owner;
+    }
 
     /// <summary>Gets the live row count currently in the table.</summary>
     public int Count => this.EnsureStorage().Count;
@@ -85,5 +90,12 @@ public readonly struct ReadTableSet<TKey, TRow> : IEquatable<ReadTableSet<TKey, 
     public static bool operator !=(ReadTableSet<TKey, TRow> left, ReadTableSet<TKey, TRow> right) => !left.Equals(right);
 
     private TableStorage<TKey, TRow> EnsureStorage()
-        => _storage ?? throw new InvalidOperationException("ReadTableSet is not initialized.");
+    {
+        if (_owner is not null && !_owner.IsAnyStateLockHeld)
+        {
+            throw new InvalidOperationException("ReadTableSet cannot be accessed outside its ReadOnlySnapshot callback.");
+        }
+
+        return _storage ?? throw new InvalidOperationException("ReadTableSet is not initialized.");
+    }
 }

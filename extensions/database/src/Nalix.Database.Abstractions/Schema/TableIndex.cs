@@ -36,7 +36,11 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
     /// </summary>
     /// <param name="schema">The index schema metadata.</param>
     /// <param name="selector">The zero-allocation column value selector.</param>
-    public TableIndex(IndexSchema schema, ColumnValueSelector<TRow, TColumn> selector)
+    /// <param name="customComparer">Optional custom equality comparer for <typeparamref name="TColumn"/>.</param>
+    public TableIndex(
+        IndexSchema schema,
+        ColumnValueSelector<TRow, TColumn> selector,
+        IEqualityComparer<TColumn>? customComparer = null)
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(selector);
@@ -44,7 +48,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
         this.Schema = schema;
         _selector = selector;
         _isUnique = schema.IsUnique;
-        _comparer = CreateComparer();
+        _comparer = customComparer ?? CreateComparer();
 
         if (_isUnique)
         {
@@ -267,12 +271,20 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
         {
             if (value is null)
             {
-                _hasNullUnique = false;
-                _nullUniqueAddress = default;
+                if (_hasNullUnique && _nullUniqueAddress == address)
+                {
+                    _hasNullUnique = false;
+                    _nullUniqueAddress = default;
+                }
+
                 return;
             }
 
-            _ = _uniqueMap!.Remove(value);
+            if (_uniqueMap!.TryGetValue(value, out RowAddress existing) && existing == address)
+            {
+                _ = _uniqueMap.Remove(value);
+            }
+
             return;
         }
 

@@ -47,7 +47,7 @@ public sealed class MvccSnapshot : IDisposable
     /// <returns>An <see cref="MvccRowCursor{TRow}"/> iterating pinned CoW slabs.</returns>
     public MvccRowCursor<TRow> Scan<TRow>()
         where TRow : struct, ITableRow<TRow>
-        => new(this.GetTableSnapshot<TRow>().Pins);
+        => new(this.GetTableSnapshot<TRow>());
 
     /// <summary>
     /// Opens a zero-allocation fluent query over <typeparamref name="TRow"/> at <see cref="Lsn"/>.
@@ -70,8 +70,6 @@ public sealed class MvccSnapshot : IDisposable
         {
             table.Dispose();
         }
-
-        _tables.Clear();
     }
 
     private MvccTableSnapshot<TRow> GetTableSnapshot<TRow>()

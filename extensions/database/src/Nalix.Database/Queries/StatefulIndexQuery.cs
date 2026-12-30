@@ -76,7 +76,7 @@ public ref struct StatefulIndexQuery<TRow, TState>
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
         StatefulIndexQuery<TRow, TState> copy = this;
-        copy._skip += count;
+        copy._skip = int.MaxValue - copy._skip < count ? int.MaxValue : copy._skip + count;
         return copy;
     }
 

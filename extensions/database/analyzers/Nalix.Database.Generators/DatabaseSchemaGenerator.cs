@@ -225,8 +225,8 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
 
                     IndexModel? indexModel = BuildIndexModel(
                         tableName,
-                        ImmutableArray.Create(member.Name),
-                        ImmutableArray.Create(ordinal),
+                        [member.Name],
+                        [ordinal],
                         isComparable && !isNullable,
                         (ushort)indexesBuilder.Count,
                         usedMemberNames,
@@ -375,11 +375,12 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
             return null;
         }
 
-        string handleName = $"IndexBy{string.Join("And", columnNames)}";
-        if (!usedMemberNames.Add(handleName))
+        string baseHandleName = $"IndexBy{string.Join("And", columnNames)}";
+        string handleName = baseHandleName;
+        int suffix = indexOrdinal;
+        while (!usedMemberNames.Add(handleName))
         {
-            handleName = $"{handleName}_{indexOrdinal}";
-            _ = usedMemberNames.Add(handleName);
+            handleName = $"{baseHandleName}_{suffix++}";
         }
 
         return new IndexModel(

@@ -75,4 +75,64 @@ public sealed class DirectKeyMapTests
         Assert.True(map.Remove(long.MaxValue));
         Assert.Equal(2, map.Count);
     }
+
+    [Fact]
+    public void TryGetValue_AfterSlidingWindowShiftWithSparseFallback_PreservesLookupAndRemove()
+    {
+        DirectKeyMap<int> map = new();
+        RowAddress addr0 = new(1U, 0, 1);
+        RowAddress addr1024 = new(2U, 1, 1);
+        RowAddress addr1 = new(3U, 2, 1);
+        RowAddress addr2 = new(4U, 3, 1);
+
+        Assert.True(map.TryAdd(0, addr0));
+        Assert.True(map.TryAdd(1024, addr1024));
+        Assert.True(map.TryAdd(67_108_864, addr1));
+        Assert.True(map.Remove(0));
+        Assert.True(map.TryAdd(67_108_865, addr2));
+
+        Assert.True(map.TryGetValue(67_108_864, out RowAddress found1));
+        Assert.Equal(addr1, found1);
+        Assert.True(map.TryGetValue(67_108_865, out RowAddress found2));
+        Assert.Equal(addr2, found2);
+
+        Assert.True(map.Remove(67_108_864));
+        Assert.False(map.TryGetValue(67_108_864, out _));
+        Assert.True(map.TryGetValue(67_108_865, out RowAddress remaining));
+        Assert.Equal(addr2, remaining);
+    }
+
+    [Fact]
+    public void TryAdd_WithNullKeyOrNullAddress_ThrowsExpectedException()
+    {
+        DirectKeyMap<int> intMap = new();
+        _ = Assert.Throws<ArgumentException>(() => intMap.TryAdd(1, RowAddress.Null));
+
+        DirectKeyMap<string> stringMap = new();
+        _ = Assert.Throws<ArgumentNullException>(() => stringMap.TryAdd(null!, new RowAddress(1U, 1, 1)));
+    }
+
+    [Fact]
+    public void TryAdd_WithCustomComparer_BypassesDirectWindowAndUsesComparer()
+    {
+        DirectKeyMap<int> map = new(new ParityIntComparer());
+        RowAddress addr = new(1U, 1, 1);
+
+        Assert.True(map.TryAdd(2, addr));
+        Assert.Equal(0, map.AllocatedDirectPageCount);
+        Assert.False(map.TryAdd(4, new RowAddress(2U, 2, 1)));
+        Assert.True(map.TryGetValue(6, out RowAddress found));
+        Assert.Equal(addr, found);
+        Assert.True(map.Remove(8));
+        Assert.Equal(0, map.Count);
+    }
+
+    private sealed class ParityIntComparer : IEqualityComparer<int>
+    {
+        public bool Equals(int x, int y)
+            => (x & 1) == (y & 1);
+
+        public int GetHashCode(int obj)
+            => obj & 1;
+    }
 }

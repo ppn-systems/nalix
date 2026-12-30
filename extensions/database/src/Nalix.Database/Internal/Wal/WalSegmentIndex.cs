@@ -4,14 +4,15 @@
 using System.Buffers.Binary;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Environment.Hashing;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Internal.Wal;
 
 internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
 {
-    private const int HeaderSize = 16;
-    private const int EntrySize = 16;
+    private const int HeaderSize = 20;
+    private const int EntrySize = 20;
     private const byte IndexVersion = 1;
 
     private static ReadOnlySpan<byte> IndexMagic => "NLXIDX"u8;
@@ -20,6 +21,7 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
     private WalIndexEntry[] _entries = [];
     private int _count;
     private int _flushedCount;
+    private bool _isDiskSynced;
 
     public int Count => _count;
 
@@ -40,6 +42,7 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
         }
 
         _entries[_count++] = new WalIndexEntry(lsn, byteOffset);
+        _isDiskSynced = false;
     }
 
     public int FindFirstEntryAfter(LogSequenceNumber afterLsn)
@@ -70,18 +73,30 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
     {
         if (_flushedCount >= _count && _count > 0)
         {
+            if (!flushToDisk || _isDiskSynced)
+            {
+                return;
+            }
+
+            string syncedIdxName = GetIndexFileName(segmentFileName);
+            using IStorageFile syncedFile = device.OpenFile(syncedIdxName, writable: true);
+            syncedFile.Flush(flushToDisk: true);
+            _isDiskSynced = true;
             return;
         }
 
         string idxFileName = GetIndexFileName(segmentFileName);
-        using IStorageFile file = device.OpenFile(idxFileName, writable: true);
-        if (file.Length < HeaderSize)
+        bool truncate = _flushedCount == 0;
+        using IStorageFile file = device.OpenFile(idxFileName, writable: true, truncate: truncate);
+        if (truncate || file.Length < HeaderSize)
         {
             Span<byte> hdr = stackalloc byte[HeaderSize];
             IndexMagic.CopyTo(hdr[..6]);
             hdr[6] = IndexVersion;
             hdr[7] = 0;
             BinaryPrimitives.WriteUInt64LittleEndian(hdr.Slice(8, 8), _baseLsn.Value);
+            uint hdrHash = XxHash32.Compute(hdr[..16]);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(16, 4), hdrHash);
             file.WriteAt(0L, hdr);
             _flushedCount = 0;
         }
@@ -93,12 +108,19 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
             byte[] buf = BufferLease.ByteArrayPool.Rent(byteCount);
             try
             {
+                Span<byte> hashInput = stackalloc byte[20];
                 for (int i = 0; i < pending; i++)
                 {
-                    WalIndexEntry entry = _entries[_flushedCount + i];
+                    int entryIndex = _flushedCount + i;
+                    WalIndexEntry entry = _entries[entryIndex];
                     Span<byte> dst = buf.AsSpan(i * EntrySize, EntrySize);
                     BinaryPrimitives.WriteUInt64LittleEndian(dst[..8], entry.Lsn);
                     BinaryPrimitives.WriteInt64LittleEndian(dst.Slice(8, 8), entry.ByteOffset);
+
+                    BinaryPrimitives.WriteInt32LittleEndian(hashInput[..4], entryIndex);
+                    dst[..16].CopyTo(hashInput.Slice(4, 16));
+                    uint entryHash = XxHash32.Compute(hashInput);
+                    BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(16, 4), entryHash);
                 }
 
                 long writeOffset = HeaderSize + ((long)_flushedCount * EntrySize);
@@ -111,7 +133,13 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
             }
         }
 
+        if (truncate)
+        {
+            file.SetLength(HeaderSize + ((long)_count * EntrySize));
+        }
+
         file.Flush(flushToDisk);
+        _isDiskSynced = flushToDisk;
     }
 
     public void TruncateToCount(int count, IStorageDevice device, string segmentFileName)
@@ -122,6 +150,7 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
         }
 
         _count = count;
+        _isDiskSynced = false;
         if (_flushedCount > count)
         {
             _flushedCount = count;
@@ -138,6 +167,7 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
         IStorageDevice device,
         string segmentFileName,
         LogSequenceNumber expectedBaseLsn,
+        long preambleEnd,
         long segmentFileLength,
         out WalSegmentIndex? loaded)
     {
@@ -163,6 +193,12 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
             return false;
         }
 
+        uint expectedHdrHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4));
+        if (XxHash32.Compute(hdr[..16]) != expectedHdrHash)
+        {
+            return false;
+        }
+
         ulong baseLsnVal = BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(8, 8));
         if (baseLsnVal != expectedBaseLsn.Value)
         {
@@ -184,22 +220,36 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
 
                 index._entries = new WalIndexEntry[entryCount];
                 ulong prevLsn = 0UL;
+                long prevOffset = 0L;
+                Span<byte> hashInput = stackalloc byte[20];
                 for (int i = 0; i < entryCount; i++)
                 {
                     ReadOnlySpan<byte> src = buf.AsSpan(i * EntrySize, EntrySize);
                     ulong lsn = BinaryPrimitives.ReadUInt64LittleEndian(src[..8]);
                     long byteOffset = BinaryPrimitives.ReadInt64LittleEndian(src.Slice(8, 8));
-                    if (lsn <= prevLsn || byteOffset < 16L || byteOffset >= segmentFileLength)
+                    uint expectedEntryHash = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(16, 4));
+
+                    BinaryPrimitives.WriteInt32LittleEndian(hashInput[..4], i);
+                    src[..16].CopyTo(hashInput.Slice(4, 16));
+                    if (XxHash32.Compute(hashInput) != expectedEntryHash)
+                    {
+                        return false;
+                    }
+
+                    bool validOffset = i == 0 ? byteOffset == preambleEnd : byteOffset > prevOffset;
+                    if (lsn <= prevLsn || !validOffset || byteOffset >= segmentFileLength)
                     {
                         return false;
                     }
 
                     index._entries[i] = new WalIndexEntry(lsn, byteOffset);
                     prevLsn = lsn;
+                    prevOffset = byteOffset;
                 }
 
                 index._count = entryCount;
                 index._flushedCount = entryCount;
+                index._isDiskSynced = true;
             }
             finally
             {

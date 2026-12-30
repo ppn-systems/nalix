@@ -29,6 +29,16 @@ public sealed class DatabaseDataSourceBuilder
             => static (ordinal, slotCapacity) => new TableStorage<TKey, TRow>(ordinal, slotCapacity);
     }
 
+    private enum StorageMode
+    {
+        Default = 0,
+        DefaultDirectory = 1,
+        Directory = 2,
+        InMemory = 3,
+        VolatileMemory = 4,
+        CustomDevice = 5
+    }
+
     private readonly DatabaseOptions _options = new();
     private readonly List<Action<DatabaseOptions>> _configureCallbacks = [];
     private readonly List<Func<ushort, int, ITableStorage>> _tableFactories = [];
@@ -37,8 +47,7 @@ public sealed class DatabaseDataSourceBuilder
     private DatabaseOptions? _fallbackDefaults;
     private IStorageDevice? _storageDevice;
     private string? _directoryPath;
-    private bool _useDefaultDirectory;
-    private bool _useVolatileMemory;
+    private StorageMode _storageMode;
     private bool _hasExplicitSchemaUpgrade;
     private TimeProvider _timeProvider = Clock.TimeProvider;
 
@@ -54,7 +63,6 @@ public sealed class DatabaseDataSourceBuilder
     {
         ArgumentNullException.ThrowIfNull(configure);
         _configureCallbacks.Add(configure);
-        configure(_options);
         return this;
     }
 
@@ -77,7 +85,7 @@ public sealed class DatabaseDataSourceBuilder
     /// <returns>This builder instance.</returns>
     public DatabaseDataSourceBuilder UseDefaultDirectory()
     {
-        _useDefaultDirectory = true;
+        _storageMode = StorageMode.DefaultDirectory;
         _directoryPath = null;
         _storageDevice = null;
         return this;
@@ -91,7 +99,7 @@ public sealed class DatabaseDataSourceBuilder
     public DatabaseDataSourceBuilder UseDirectory(string directoryPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
-        _useDefaultDirectory = false;
+        _storageMode = StorageMode.Directory;
         _directoryPath = directoryPath;
         _storageDevice = null;
         return this;
@@ -103,7 +111,7 @@ public sealed class DatabaseDataSourceBuilder
     /// <returns>This builder instance.</returns>
     public DatabaseDataSourceBuilder UseInMemoryStorage()
     {
-        _useDefaultDirectory = false;
+        _storageMode = StorageMode.InMemory;
         _directoryPath = null;
         _storageDevice = null;
         return this;
@@ -116,10 +124,9 @@ public sealed class DatabaseDataSourceBuilder
     /// <returns>This builder instance.</returns>
     public DatabaseDataSourceBuilder UseVolatileMemory()
     {
-        _useDefaultDirectory = false;
+        _storageMode = StorageMode.VolatileMemory;
         _directoryPath = null;
         _storageDevice = null;
-        _useVolatileMemory = true;
         return this;
     }
 
@@ -131,7 +138,7 @@ public sealed class DatabaseDataSourceBuilder
     public DatabaseDataSourceBuilder UseStorageDevice(IStorageDevice storageDevice)
     {
         ArgumentNullException.ThrowIfNull(storageDevice);
-        _useDefaultDirectory = false;
+        _storageMode = StorageMode.CustomDevice;
         _directoryPath = null;
         _storageDevice = storageDevice;
         return this;
@@ -270,7 +277,7 @@ public sealed class DatabaseDataSourceBuilder
             resolved.AllowAutomaticSchemaUpgrade = _options.AllowAutomaticSchemaUpgrade;
         }
 
-        if (_useVolatileMemory)
+        if (_storageMode == StorageMode.VolatileMemory)
         {
             resolved.SyncMode = WalSyncMode.Disabled;
         }
@@ -279,28 +286,47 @@ public sealed class DatabaseDataSourceBuilder
 
         IStorageDevice device;
         bool ownsDevice;
-        if (_storageDevice is not null)
+        switch (_storageMode)
         {
-            device = _storageDevice;
-            ownsDevice = false;
-        }
-        else if (_useDefaultDirectory || !string.IsNullOrWhiteSpace(_directoryPath))
-        {
-            string targetDir = !string.IsNullOrWhiteSpace(_directoryPath)
-                ? _directoryPath
-                : (!string.IsNullOrWhiteSpace(resolved.DirectoryPath) ? resolved.DirectoryPath : Directories.DatabaseDirectory);
-            device = new FileSystemStorageDevice(targetDir);
-            ownsDevice = true;
-        }
-        else if (!string.IsNullOrWhiteSpace(resolved.DirectoryPath))
-        {
-            device = new FileSystemStorageDevice(resolved.DirectoryPath);
-            ownsDevice = true;
-        }
-        else
-        {
-            device = new InMemoryStorageDevice();
-            ownsDevice = true;
+            case StorageMode.CustomDevice:
+                device = _storageDevice!;
+                ownsDevice = false;
+                break;
+
+            case StorageMode.InMemory:
+            case StorageMode.VolatileMemory:
+                device = new InMemoryStorageDevice();
+                ownsDevice = true;
+                break;
+
+            case StorageMode.DefaultDirectory:
+                string defaultDir = !string.IsNullOrWhiteSpace(resolved.DirectoryPath)
+                    ? resolved.DirectoryPath
+                    : Directories.DatabaseDirectory;
+                device = new FileSystemStorageDevice(defaultDir);
+                ownsDevice = true;
+                break;
+
+            case StorageMode.Directory:
+                device = new FileSystemStorageDevice(_directoryPath!);
+                ownsDevice = true;
+                break;
+
+            case StorageMode.Default:
+                if (!string.IsNullOrWhiteSpace(resolved.DirectoryPath))
+                {
+                    device = new FileSystemStorageDevice(resolved.DirectoryPath);
+                    ownsDevice = true;
+                }
+                else
+                {
+                    device = new InMemoryStorageDevice();
+                    ownsDevice = true;
+                }
+                break;
+
+            default:
+                throw new InvalidOperationException($"Unsupported storage mode '{_storageMode}'.");
         }
 
         return new DatabaseDataSource(resolved, device, ownsDevice, _timeProvider, _tableFactories, _migrations, deferInitialization);

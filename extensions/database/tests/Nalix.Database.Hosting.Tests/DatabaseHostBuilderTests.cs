@@ -40,20 +40,25 @@ public sealed class DatabaseHostBuilderTests
 
                 Assert.NotNull(capturedFactory);
                 using IListener listener = capturedFactory!();
-                listener.Activate();
-
-                HostedTestDbContext ctx = InstanceManager.Instance.GetExistingInstance<HostedTestDbContext>()!;
-                if (run == 0)
+                try
                 {
-                    _ = ctx.Items.Add(new HostedItem { Id = 77UL, Quantity = 9 });
-                }
-                else
-                {
-                    Assert.True(ctx.Items.TryFind(77UL, out HostedItem loaded));
-                    Assert.Equal(9, loaded.Quantity);
-                }
+                    listener.Activate();
 
-                listener.Deactivate();
+                    HostedTestDbContext ctx = InstanceManager.Instance.GetExistingInstance<HostedTestDbContext>()!;
+                    if (run == 0)
+                    {
+                        _ = ctx.Items.Add(new HostedItem { Id = 77UL, Quantity = 9 });
+                    }
+                    else
+                    {
+                        Assert.True(ctx.Items.TryFind(77UL, out HostedItem loaded));
+                        Assert.Equal(9, loaded.Quantity);
+                    }
+                }
+                finally
+                {
+                    listener.Deactivate();
+                }
             }
         }
         finally
