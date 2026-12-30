@@ -6,6 +6,9 @@ using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Concurrency;
 using Nalix.Database.Files;
+using Nalix.Database.Mvcc;
+using Nalix.Database.Scheduling;
+using Nalix.Database.Subscriptions;
 
 namespace Nalix.Database;
 
@@ -26,6 +29,12 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
 
     /// <summary>Gets the content-addressed external file store (<see cref="DatabaseFileStore"/>).</summary>
     public DatabaseFileStore Files => this.DataSource.Files;
+
+    /// <summary>Gets the durable database-backed job scheduler (<see cref="DatabaseScheduler"/>).</summary>
+    public DatabaseScheduler Scheduler => this.DataSource.Scheduler;
+
+    /// <summary>Gets the incremental table subscription manager (<see cref="DatabaseSubscriptionManager"/>).</summary>
+    public DatabaseSubscriptionManager Subscriptions => this.DataSource.Subscriptions;
 
     /// <summary>Gets the approximate RAM in bytes currently held by resident tiered data pages.</summary>
     public long TieredResidentBytes => this.DataSource.TieredResidentBytes;
@@ -149,6 +158,22 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
         this.DataSource.Initialize();
         modelBuilder.ApplySeeds(this.DataSource);
     }
+
+    /// <summary>
+    /// Captures a lock-free Copy-on-Write <see cref="MvccSnapshot"/> at the current committed LSN.
+    /// </summary>
+    /// <returns>An owned <see cref="MvccSnapshot"/> that must be disposed when finished.</returns>
+    public MvccSnapshot CaptureMvccSnapshot()
+        => this.DataSource.CaptureMvccSnapshot();
+
+    /// <summary>
+    /// Seeks directly via WAL <c>.idx</c> offset indexes and streams committed WAL frames strictly after <paramref name="afterLsn"/>.
+    /// </summary>
+    /// <param name="afterLsn">The exclusive lower-bound log sequence number.</param>
+    /// <param name="callback">Callback invoked for each committed WAL frame.</param>
+    /// <returns>The number of committed WAL frames replayed.</returns>
+    public int ReplayCommitsFrom(LogSequenceNumber afterLsn, WalCommitReplayCallback callback)
+        => this.DataSource.ReplayCommitsFrom(afterLsn, callback);
 
     /// <summary>
     /// Returns a zero-allocation <see cref="DatabaseTable{TKey, TRow}"/> handle bound to this context.

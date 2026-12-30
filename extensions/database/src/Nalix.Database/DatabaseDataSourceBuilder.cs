@@ -236,6 +236,7 @@ public sealed class DatabaseDataSourceBuilder
     {
         _ = this.RegisterTable<string, MigrationHistoryRow>();
         _ = this.RegisterTable<Abstractions.Primitives.BlobId, StoredFileRow>();
+        _ = this.RegisterTable<ulong, Scheduling.ScheduledJobRow>();
 
         DatabaseOptions resolved = new();
         if (_fallbackDefaults is { } fb)
@@ -256,6 +257,7 @@ public sealed class DatabaseDataSourceBuilder
             resolved.CheckpointOnDispose = fb.CheckpointOnDispose;
             resolved.TieredMemoryBudgetBytes = fb.TieredMemoryBudgetBytes;
             resolved.MinResidentPagesPerTieredTable = fb.MinResidentPagesPerTieredTable;
+            resolved.SchedulerTickIntervalMs = fb.SchedulerTickIntervalMs;
         }
 
         for (int i = 0; i < _configureCallbacks.Count; i++)

@@ -7,6 +7,7 @@ using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Collections;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
+using Nalix.Database.Internal.Subscriptions;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Internal.Tables;
@@ -70,4 +71,8 @@ internal interface ITableStorage : IDisposable
     bool TryEvictPage(uint pageId);
 
     void CollectReferencedBlobs(HashSet<BlobId> liveBlobs);
+
+    IMvccTableSnapshot CaptureMvccSnapshot();
+
+    ITableSubscriptionHub? SubscriptionHub { get; }
 }

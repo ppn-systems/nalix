@@ -22,7 +22,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
     private readonly ColumnValueSelector<TRow, TColumn> _selector;
     private readonly IEqualityComparer<TColumn>? _comparer;
     private readonly bool _isUnique;
-    private readonly Dictionary<TColumn, RowAddress>? _uniqueMap;
+    private readonly DirectKeyMap<TColumn>? _uniqueMap;
     private readonly Dictionary<TColumn, AddressBucket>? _multiMap;
     private bool _hasNullUnique;
     private RowAddress _nullUniqueAddress;
@@ -48,9 +48,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
 
         if (_isUnique)
         {
-            _uniqueMap = _comparer is null
-                ? new Dictionary<TColumn, RowAddress>()
-                : new Dictionary<TColumn, RowAddress>(_comparer);
+            _uniqueMap = new DirectKeyMap<TColumn>(_comparer);
         }
         else
         {

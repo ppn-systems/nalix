@@ -504,4 +504,26 @@ internal sealed partial class TableStorage<TKey, TRow>
             }
         }
     }
+
+    public IMvccTableSnapshot CaptureMvccSnapshot()
+    {
+        if (this.Count == 0 || _pages.Count == 0)
+        {
+            return new MvccTableSnapshot<TRow>(this.Schema.Id, [], 0);
+        }
+
+        List<MvccPagePin<TRow>> pins = new(_pages.Count);
+        int totalRows = 0;
+        for (int p = 0; p < _pages.Count; p++)
+        {
+            DataPage<TRow> page = _pages[p];
+            if (page.TryCaptureMvccPin(out MvccPagePin<TRow> pin))
+            {
+                pins.Add(pin);
+                totalRows += page.LiveRowCount;
+            }
+        }
+
+        return new MvccTableSnapshot<TRow>(this.Schema.Id, [.. pins], totalRows);
+    }
 }

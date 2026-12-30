@@ -7,6 +7,7 @@ using System.Threading.Channels;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Concurrency;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Mvcc;
 using Nalix.Database.Options;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Memory.Pools;
@@ -31,6 +32,7 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
     private readonly IWorkerHandle _workerHandle;
     private readonly IRecurringHandle? _walFlushHandle;
     private readonly IRecurringHandle? _checkpointHandle;
+    private readonly IRecurringHandle? _schedulerHandle;
     private readonly TaskCompletionSource _workerExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposed;
 
@@ -103,6 +105,21 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
                 {
                     NonReentrant = true,
                     Tag = TaskNaming.Tags.Cleanup
+                });
+        }
+
+        if (dataSource.Options.SchedulerTickIntervalMs > 0)
+        {
+            _schedulerHandle = _taskManager.ScheduleRecurring(
+                name: string.Format(CultureInfo.InvariantCulture, "db.scheduler.{0:X8}", _instanceId),
+                interval: TimeSpan.FromMilliseconds(dataSource.Options.SchedulerTickIntervalMs),
+                work: async ct => _ = await _dataSource.Scheduler
+                    .DispatchDueJobsAsync(this, maxJobs: 32, cancellationToken: ct)
+                    .ConfigureAwait(false),
+                options: new RecurringOptions
+                {
+                    NonReentrant = true,
+                    Tag = TaskNaming.Tags.Worker
                 });
         }
     }
@@ -209,6 +226,22 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
         return _dataSource.Read(state, reader);
     }
 
+    /// <summary>
+    /// Captures a lock-free Copy-on-Write <see cref="MvccSnapshot"/> at the current committed LSN.
+    /// </summary>
+    /// <returns>An owned <see cref="MvccSnapshot"/> that must be disposed when finished.</returns>
+    public MvccSnapshot CaptureMvccSnapshot()
+        => _dataSource.CaptureMvccSnapshot();
+
+    /// <summary>
+    /// Seeks directly via WAL <c>.idx</c> offset indexes and streams committed WAL frames strictly after <paramref name="afterLsn"/>.
+    /// </summary>
+    /// <param name="afterLsn">The exclusive lower-bound log sequence number.</param>
+    /// <param name="callback">Callback invoked for each committed WAL frame.</param>
+    /// <returns>The number of committed WAL frames replayed.</returns>
+    public int ReplayCommitsFrom(LogSequenceNumber afterLsn, WalCommitReplayCallback callback)
+        => _dataSource.ReplayCommitsFrom(afterLsn, callback);
+
     /// <inheritdoc/>
     public string GenerateReport()
         => string.Format(
@@ -242,6 +275,7 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
 
         _walFlushHandle?.Dispose();
         _checkpointHandle?.Dispose();
+        _schedulerHandle?.Dispose();
         _ = _channel.Writer.TryComplete();
         _workerExited.Task.GetAwaiter().GetResult();
         _workerHandle.Dispose();
@@ -257,6 +291,7 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
 
         _walFlushHandle?.Dispose();
         _checkpointHandle?.Dispose();
+        _schedulerHandle?.Dispose();
         _ = _channel.Writer.TryComplete();
         await _workerExited.Task.ConfigureAwait(false);
         _workerHandle.Dispose();

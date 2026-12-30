@@ -1,7 +1,9 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Internal.Subscriptions;
 using Nalix.Database.Internal.Transactions;
 
 namespace Nalix.Database.Internal.Tables;
@@ -44,4 +46,10 @@ internal interface IRowTableStorage<TRow> : ITableStorage
     bool DeleteRow(in TRow row, UndoLog undoLog, ChangeLog changeLog);
 
     void SeedIfAbsent(in TRow row, UndoLog undoLog, ChangeLog changeLog);
+
+    bool TryGetSavedRow(int savedRowIndex, out TRow row);
+
+    bool TryGetRowAtAddress(RowAddress address, out TRow row);
+
+    TableSubscriptionHub<TRow> GetOrCreateSubscriptionHub();
 }

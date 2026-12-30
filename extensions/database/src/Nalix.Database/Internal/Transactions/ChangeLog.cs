@@ -32,12 +32,12 @@ internal sealed class ChangeLog
         ITableStorage table,
         RowAddress address,
         ChangeAction action,
-        int deletedSavedRowIndex)
+        int savedRowIndex)
     {
         public readonly ITableStorage Table = table;
         public readonly RowAddress Address = address;
         public readonly ChangeAction Action = action;
-        public readonly int DeletedSavedRowIndex = deletedSavedRowIndex;
+        public readonly int SavedRowIndex = savedRowIndex;
     }
 
     private readonly struct OverwriteHistoryEntry(int index, ChangeRecord previousRecord)
@@ -110,7 +110,7 @@ internal sealed class ChangeLog
         _effectiveCount++;
     }
 
-    public void RecordUpdate(ITableStorage table, RowAddress address)
+    public void RecordUpdate(ITableStorage table, RowAddress address, int savedRowIndex)
     {
         MutationKey key = new(table.Ordinal, address);
         if (this.TryFindExistingIndex(key, out int idx))
@@ -121,17 +121,22 @@ internal sealed class ChangeLog
                 return;
             }
 
+            if (existing.Action == ChangeAction.Update)
+            {
+                return;
+            }
+
             this.PushHistory(idx, in existing);
             if (existing.Action == ChangeAction.None)
             {
                 _effectiveCount++;
             }
 
-            _records[idx] = new ChangeRecord(table, address, ChangeAction.Update, -1);
+            _records[idx] = new ChangeRecord(table, address, ChangeAction.Update, savedRowIndex);
             return;
         }
 
-        this.AppendNew(key, new ChangeRecord(table, address, ChangeAction.Update, -1));
+        this.AppendNew(key, new ChangeRecord(table, address, ChangeAction.Update, savedRowIndex));
         _effectiveCount++;
     }
 
@@ -150,12 +155,16 @@ internal sealed class ChangeLog
                 return;
             }
 
+            int preservedSavedIdx = existing.Action == ChangeAction.Update && existing.SavedRowIndex >= 0
+                ? existing.SavedRowIndex
+                : savedRowIndex;
+
             if (existing.Action == ChangeAction.None)
             {
                 _effectiveCount++;
             }
 
-            _records[idx] = new ChangeRecord(table, address, ChangeAction.Delete, savedRowIndex);
+            _records[idx] = new ChangeRecord(table, address, ChangeAction.Delete, preservedSavedIdx);
             return;
         }
 

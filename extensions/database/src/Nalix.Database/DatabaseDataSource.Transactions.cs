@@ -82,6 +82,7 @@ public sealed partial class DatabaseDataSource
                     {
                         _undoLog.RollbackAll();
                         _wal.RollbackToSavepoint(walSavepoint);
+                        this.DiscardStagedSubscriptionDeltas();
                         this.ClearEphemeralTables();
                         _changeLog.Clear();
                         this.ResetTableScratch();
@@ -144,6 +145,11 @@ public sealed partial class DatabaseDataSource
                 batch[i].PublishCompletion();
             }
         }
+
+        if (flushFailure is null)
+        {
+            this.Subscriptions.FlushStagedDeltas(_orderedTables);
+        }
     }
 
     internal TResult ExecuteTransactionDeferred<TState, TResult>(
@@ -159,7 +165,7 @@ public sealed partial class DatabaseDataSource
         int undoSavepoint = _undoLog.Count;
         _changeLog.Clear();
 
-        DatabaseTransaction tx = new(_tables, _undoLog, _changeLog);
+        DatabaseTransaction tx = new(_tables, _undoLog, _changeLog, _timeProvider);
         TResult result;
 
         try
@@ -225,6 +231,11 @@ public sealed partial class DatabaseDataSource
             }
         }
 
+        if (this.Subscriptions.HasActiveSubscriptions)
+        {
+            this.StageSubscriptionDeltas(nextLsn, records);
+        }
+
         workingLsn = nextLsn;
         committedLsn = nextLsn;
         ioFailure = null;
@@ -244,7 +255,7 @@ public sealed partial class DatabaseDataSource
         _undoLog.Clear();
         _changeLog.Clear();
 
-        DatabaseTransaction tx = new(_tables, _undoLog, _changeLog);
+        DatabaseTransaction tx = new(_tables, _undoLog, _changeLog, _timeProvider);
         TResult result;
 
         try
@@ -322,6 +333,11 @@ public sealed partial class DatabaseDataSource
             }
         }
 
+        if (this.Subscriptions.HasActiveSubscriptions)
+        {
+            this.StageSubscriptionDeltas(nextLsn, records);
+        }
+
         bool shouldResetScratch = _undoLog.Count > 0;
         _undoLog.Clear();
         _changeLog.Clear();
@@ -362,7 +378,9 @@ public sealed partial class DatabaseDataSource
             }
 
             int entryBytes = ChangeBatchFormat.EntryHeaderSize +
-                             rec.Table.GetCommittedRowSize(rec.Address, rec.DeletedSavedRowIndex);
+                             rec.Table.GetCommittedRowSize(
+                                 rec.Address,
+                                 rec.Action == ChangeAction.Delete ? rec.SavedRowIndex : -1);
 
             if (writeWal && !rec.Table.Schema.IsEphemeral)
             {
@@ -392,7 +410,10 @@ public sealed partial class DatabaseDataSource
             obsWriter.Expand(ChangeBatchFormat.EntryHeaderSize);
             obsWriter.Advance(ChangeBatchFormat.EntryHeaderSize);
             int rowStart = obsWriter.WrittenCount;
-            rec.Table.WriteCommittedRow(ref obsWriter, rec.Address, rec.DeletedSavedRowIndex);
+            rec.Table.WriteCommittedRow(
+                ref obsWriter,
+                rec.Address,
+                rec.Action == ChangeAction.Delete ? rec.SavedRowIndex : -1);
             int rowBytes = obsWriter.WrittenCount - rowStart;
             ChangeBatchFormat.WriteEntryHeaderAt(
                 destination.Slice(headerOffset, ChangeBatchFormat.EntryHeaderSize),
@@ -420,6 +441,28 @@ public sealed partial class DatabaseDataSource
         for (int i = 0; i < _orderedTables.Length; i++)
         {
             _orderedTables[i].ResetTransactionScratch();
+        }
+    }
+
+    private void StageSubscriptionDeltas(LogSequenceNumber lsn, ReadOnlySpan<ChangeLog.ChangeRecord> records)
+    {
+        for (int i = 0; i < records.Length; i++)
+        {
+            ChangeLog.ChangeRecord rec = records[i];
+            if (rec.Action == ChangeAction.None)
+            {
+                continue;
+            }
+
+            rec.Table.SubscriptionHub?.StageRecord(lsn, rec.Action, rec.Address, rec.SavedRowIndex);
+        }
+    }
+
+    private void DiscardStagedSubscriptionDeltas()
+    {
+        for (int i = 0; i < _orderedTables.Length; i++)
+        {
+            _orderedTables[i].SubscriptionHub?.DiscardStaged();
         }
     }
 }

@@ -14,6 +14,8 @@ using Nalix.Database.Internal.Transactions;
 using Nalix.Database.Internal.Wal;
 using Nalix.Database.Migrations;
 using Nalix.Database.Options;
+using Nalix.Database.Scheduling;
+using Nalix.Database.Subscriptions;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database;
@@ -70,6 +72,16 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// Gets the content-addressed external file store (<see cref="DatabaseFileStore"/>) bound to this data source.
     /// </summary>
     public DatabaseFileStore Files { get; }
+
+    /// <summary>
+    /// Gets the durable database-backed job scheduler (<see cref="DatabaseScheduler"/>) bound to this data source.
+    /// </summary>
+    public DatabaseScheduler Scheduler { get; }
+
+    /// <summary>
+    /// Gets the incremental table subscription manager (<see cref="DatabaseSubscriptionManager"/>) bound to this data source.
+    /// </summary>
+    public DatabaseSubscriptionManager Subscriptions { get; }
 
     /// <summary>
     /// Gets the approximate RAM in bytes currently held by resident <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages.
@@ -145,6 +157,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         _wal = new WriteAheadLog(_storageDevice, options.MaxWalSegmentBytes, options.WalBufferBytes, options.SyncMode, _orderedTables);
         _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables);
         this.Files = new DatabaseFileStore(this, _storageDevice, _timeProvider);
+        this.Scheduler = new DatabaseScheduler(this, _timeProvider);
+        this.Subscriptions = new DatabaseSubscriptionManager(this);
 
         for (int i = 0; i < _orderedTables.Length; i++)
         {
@@ -339,18 +353,22 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         ArgumentNullException.ThrowIfNull(command);
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
 
+        TResult result;
         lock (_ioGate)
         {
             _stateLock.EnterWriteLock();
             try
             {
-                return this.ExecuteTransactionCore(state, command, deferDiskFlush: false, out committedLsn);
+                result = this.ExecuteTransactionCore(state, command, deferDiskFlush: false, out committedLsn);
             }
             finally
             {
                 _stateLock.ExitWriteLock();
             }
         }
+
+        this.Subscriptions.FlushStagedDeltas(_orderedTables);
+        return result;
     }
 
     /// <summary>

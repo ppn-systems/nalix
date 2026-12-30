@@ -92,7 +92,7 @@ public sealed class WriteAheadLogTests
         }
 
         IReadOnlyList<string> files = device.ListFiles();
-        string walFile = Assert.Single(files);
+        string walFile = Assert.Single(files, static f => f.EndsWith(".seg", StringComparison.Ordinal));
         device.CorruptFileByte(walFile, offset: 24L);
 
         _ = Assert.Throws<DatabaseCorruptionException>(() =>
@@ -148,6 +148,31 @@ public sealed class WriteAheadLogTests
                 Assert.Equal(1, snap.Count<ulong, DstAccount>());
                 Assert.True(snap.TryFindByKey<ulong, DstAccount>(1UL, out DstAccount row));
                 Assert.Equal("initial_ok", row.Handle);
+            });
+
+            _ = recovered.ExecuteTransaction(static tx =>
+            {
+                _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount
+                {
+                    Handle = "post_recovery_ok",
+                    Balance = 300L
+                });
+            });
+        }
+
+        using (DatabaseDataSource reopened = new DatabaseDataSourceBuilder()
+            .UseStorageDevice(device)
+            .RegisterTable<ulong, DstAccount>()
+            .Build())
+        {
+            Assert.Equal(2UL, reopened.CurrentLsn.Value);
+            reopened.Read(static snap =>
+            {
+                Assert.Equal(2, snap.Count<ulong, DstAccount>());
+                Assert.True(snap.TryFindByKey<ulong, DstAccount>(1UL, out DstAccount first));
+                Assert.Equal("initial_ok", first.Handle);
+                Assert.True(snap.TryFindByKey<ulong, DstAccount>(2UL, out DstAccount second));
+                Assert.Equal("post_recovery_ok", second.Handle);
             });
         }
     }

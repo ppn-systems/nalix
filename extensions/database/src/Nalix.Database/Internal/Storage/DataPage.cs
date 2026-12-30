@@ -23,6 +23,7 @@ internal sealed class DataPage<TRow> : IDisposable
     private readonly Action<long>? _residentBytesDelta;
     private readonly long _residentBytes;
     private TRow[]? _slots;
+    private CowPageSlab<TRow>? _cowSlab;
     private readonly ulong[] _occupiedBits;
     private readonly ushort[] _generations;
     private readonly ushort[] _freeStack;
@@ -61,6 +62,7 @@ internal sealed class DataPage<TRow> : IDisposable
         this.PageId = pageId;
         this.CapacitySlots = capacitySlots;
         _slots = ArrayPool<TRow>.Shared.Rent(capacitySlots);
+        _cowSlab = new CowPageSlab<TRow>(_slots);
         _occupiedBits = new ulong[(capacitySlots + 63) >> 6];
         _generations = new ushort[capacitySlots];
         _freeStack = new ushort[capacitySlots];
@@ -111,7 +113,7 @@ internal sealed class DataPage<TRow> : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetRowUnchecked(ushort slotIndex, in TRow row)
     {
-        TRow[] slots = this.EnsureSlots();
+        TRow[] slots = this.EnsureWritableSlots();
         slots[slotIndex] = row;
         if (_pageGate is not null)
         {
@@ -172,7 +174,7 @@ internal sealed class DataPage<TRow> : IDisposable
             throw new InvalidOperationException("Attempted to access an invalid or stale row slot.");
         }
 
-        TRow[] slots = this.EnsureSlots();
+        TRow[] slots = this.EnsureWritableSlots();
         if (_pageGate is not null)
         {
             _dirtySwap = true;
@@ -195,6 +197,7 @@ internal sealed class DataPage<TRow> : IDisposable
         TRow[]? slots = Volatile.Read(ref _slots);
         if (slots is not null && RuntimeHelpers.IsReferenceOrContainsReferences<TRow>())
         {
+            slots = this.EnsureWritableSlots();
             slots[slotIndex] = default;
         }
 
@@ -224,7 +227,7 @@ internal sealed class DataPage<TRow> : IDisposable
             throw new InvalidOperationException($"Slot {slotIndex} is already occupied.");
         }
 
-        TRow[] slots = this.EnsureSlots();
+        TRow[] slots = this.EnsureWritableSlots();
 
         int pos = _freePos[slotIndex];
         int lastIdx = --_freeTop;
@@ -261,9 +264,9 @@ internal sealed class DataPage<TRow> : IDisposable
             _dirtySwap = false;
         }
 
-        TRow[] evicted = _slots;
         Volatile.Write(ref _slots, null);
-        ArrayPool<TRow>.Shared.Return(evicted, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+        _cowSlab?.Release();
+        _cowSlab = null;
         _residentBytesDelta?.Invoke(-_residentBytes);
         return true;
     }
@@ -282,12 +285,50 @@ internal sealed class DataPage<TRow> : IDisposable
                 return false;
             }
 
-            TRow[] evicted = _slots;
             Volatile.Write(ref _slots, null);
-            ArrayPool<TRow>.Shared.Return(evicted, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+            _cowSlab?.Release();
+            _cowSlab = null;
             _residentBytesDelta?.Invoke(-_residentBytes);
             return true;
         }
+    }
+
+    public bool TryCaptureMvccPin(out MvccPagePin<TRow> pin)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (_liveRowCount == 0)
+        {
+            pin = default;
+            return false;
+        }
+
+        _ = this.EnsureSlots();
+        CowPageSlab<TRow> slab = _cowSlab!;
+        slab.AddRef();
+
+        int wordCount = _occupiedBits.Length;
+        ulong[] bitsCopy = ArrayPool<ulong>.Shared.Rent(wordCount);
+        Array.Copy(_occupiedBits, bitsCopy, wordCount);
+        pin = new MvccPagePin<TRow>(slab, bitsCopy, wordCount, this.CapacitySlots);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private TRow[] EnsureWritableSlots()
+    {
+        TRow[] current = this.EnsureSlots();
+        if (_cowSlab is { IsShared: true } shared)
+        {
+            TRow[] copy = ArrayPool<TRow>.Shared.Rent(this.CapacitySlots);
+            Array.Copy(current, copy, this.CapacitySlots);
+            _cowSlab = new CowPageSlab<TRow>(copy);
+            Volatile.Write(ref _slots, copy);
+            shared.Release();
+            return copy;
+        }
+
+        return current;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -322,6 +363,7 @@ internal sealed class DataPage<TRow> : IDisposable
 
             TRow[] hydrated = _faultLoader!(this.PageId);
             _dirtySwap = false;
+            _cowSlab = new CowPageSlab<TRow>(hydrated);
             Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
             Volatile.Write(ref _slots, hydrated);
             _residentBytesDelta?.Invoke(_residentBytes);
@@ -377,7 +419,8 @@ internal sealed class DataPage<TRow> : IDisposable
                 _residentBytesDelta?.Invoke(-_residentBytes);
             }
 
-            ArrayPool<TRow>.Shared.Return(slots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+            _cowSlab?.Release();
+            _cowSlab = null;
         }
     }
 

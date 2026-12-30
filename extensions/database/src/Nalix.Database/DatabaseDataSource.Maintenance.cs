@@ -6,6 +6,7 @@ using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Files;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Migrations;
+using Nalix.Database.Mvcc;
 using Nalix.Database.Options;
 using Nalix.Framework.Memory.Pools;
 
@@ -297,7 +298,7 @@ public sealed partial class DatabaseDataSource
 
         if (_stateLock.IsWriteLockHeld)
         {
-            DatabaseTransaction tx = new(_tables, _undoLog, _changeLog);
+            DatabaseTransaction tx = new(_tables, _undoLog, _changeLog, _timeProvider);
             UpsertStoredFileCore(tx, (id, sizeBytes, storedSizeBytes, isCompressed, nowUnixMs, name));
             return;
         }
@@ -313,7 +314,7 @@ public sealed partial class DatabaseDataSource
 
         if (_stateLock.IsWriteLockHeld)
         {
-            return new DatabaseTransaction(_tables, _undoLog, _changeLog).Table<BlobId, StoredFileRow>().Delete(id);
+            return new DatabaseTransaction(_tables, _undoLog, _changeLog, _timeProvider).Table<BlobId, StoredFileRow>().Delete(id);
         }
 
         return this.ExecuteTransaction(id, static (tx, key) => tx.Table<BlobId, StoredFileRow>().Delete(key), out _);
@@ -407,6 +408,76 @@ public sealed partial class DatabaseDataSource
             }
         }
     }
+
+    /// <summary>
+    /// Captures a lock-free Copy-on-Write <see cref="MvccSnapshot"/> at the current committed LSN,
+    /// allowing long-running analytics queries to execute without blocking concurrent writers.
+    /// </summary>
+    /// <returns>An owned <see cref="MvccSnapshot"/> that must be disposed when finished.</returns>
+    public MvccSnapshot CaptureMvccSnapshot()
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        _stateLock.EnterReadLock();
+        try
+        {
+            IMvccTableSnapshot[] tables = new IMvccTableSnapshot[_orderedTables.Length];
+            for (int i = 0; i < _orderedTables.Length; i++)
+            {
+                tables[i] = _orderedTables[i].CaptureMvccSnapshot();
+            }
+
+            return new MvccSnapshot(_currentLsn, tables);
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Seeks directly via WAL <c>.idx</c> offset indexes and streams committed WAL frames strictly after <paramref name="afterLsn"/>.
+    /// </summary>
+    /// <param name="afterLsn">The exclusive lower-bound log sequence number.</param>
+    /// <param name="callback">Callback invoked for each committed WAL frame.</param>
+    /// <returns>The number of committed WAL frames replayed.</returns>
+    public int ReplayCommitsFrom(LogSequenceNumber afterLsn, WalCommitReplayCallback callback)
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        ArgumentNullException.ThrowIfNull(callback);
+
+        lock (_ioGate)
+        {
+            return _wal.StreamCommitsFrom(afterLsn, callback);
+        }
+    }
+
+    internal void EnterSubscriptionRegistration<TRow>(out IRowTableStorage<TRow> table, out LogSequenceNumber currentLsn)
+        where TRow : struct, Abstractions.Schema.ITableRow<TRow>
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        _stateLock.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            if (!_tables.TryGetValue(TRow.Schema.Id, out ITableStorage? storage) ||
+                storage is not IRowTableStorage<TRow> typed)
+            {
+                throw new InvalidOperationException($"Table '{TRow.TableName}' is not registered on this DatabaseDataSource.");
+            }
+
+            table = typed;
+            currentLsn = _currentLsn;
+        }
+        catch
+        {
+            _stateLock.ExitReadLock();
+            throw;
+        }
+    }
+
+    internal void ExitSubscriptionRegistration()
+        => _stateLock.ExitReadLock();
 
     private static void UpsertStoredFileCore(
         DatabaseTransaction tx,

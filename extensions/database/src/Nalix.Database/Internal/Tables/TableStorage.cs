@@ -8,6 +8,7 @@ using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Storage;
+using Nalix.Database.Internal.Subscriptions;
 using Nalix.Database.Internal.Transactions;
 
 namespace Nalix.Database.Internal.Tables;
@@ -24,7 +25,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     private readonly List<DataPage<TRow>> _pages = [];
     private readonly Stack<uint> _freePages = new();
     private ulong[] _inFreePagesBits = new ulong[4];
-    private readonly PrimaryKeyMap<TKey> _primaryIndex = new();
+    private readonly DirectKeyMap<TKey> _primaryIndex = new();
     private readonly ITableIndex<TRow>[] _secondaryIndexes;
     private readonly Dictionary<string, ITableIndex<TRow>>? _indexByName;
     private IOutboundForeignKey<TRow>[] _outboundForeignKeys = [];
@@ -40,6 +41,9 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     private TRow[] _savedRows = new TRow[32];
     private int _savedRowCount;
     private ulong _nextAutoIncrementValue;
+    private TableSubscriptionHub<TRow>? _subscriptionHub;
+
+    public ITableSubscriptionHub? SubscriptionHub => _subscriptionHub;
 
     public ushort Ordinal { get; }
 
@@ -106,8 +110,24 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool TryGetRowAtAddress(RowAddress address, out TRow row)
+    public bool TryGetRowAtAddress(RowAddress address, out TRow row)
         => _pages[(int)address.PageId].TryGetRow(address.SlotIndex, address.Generation, out row);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetSavedRow(int savedRowIndex, out TRow row)
+    {
+        if ((uint)savedRowIndex < (uint)_savedRowCount)
+        {
+            row = _savedRows[savedRowIndex];
+            return true;
+        }
+
+        row = default;
+        return false;
+    }
+
+    public TableSubscriptionHub<TRow> GetOrCreateSubscriptionHub()
+        => _subscriptionHub ??= new TableSubscriptionHub<TRow>(this);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryFindByKey(TKey key, out TRow row)
@@ -322,7 +342,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
         slotRef = row;
         undoLog.RecordUpdate(this, address, savedIdx);
-        changeLog.RecordUpdate(this, address);
+        changeLog.RecordUpdate(this, address, savedIdx);
         return true;
     }
 

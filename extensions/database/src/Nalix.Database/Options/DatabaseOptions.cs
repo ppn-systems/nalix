@@ -116,6 +116,13 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public int MinResidentPagesPerTieredTable { get; set; } = 2;
 
     /// <summary>
+    /// Gets or sets the recurring dispatch interval in milliseconds for durable <see cref="Scheduling.DatabaseScheduler"/>
+    /// jobs when hosted by <see cref="Concurrency.DatabasePartition"/> (<c>0</c> disables automatic background dispatch).
+    /// </summary>
+    [IniComment("Recurring scheduler dispatch interval in ms for DatabasePartition (0 = manual DispatchDueJobs only)")]
+    public int SchedulerTickIntervalMs { get; set; }
+
+    /// <summary>
     /// Validates the configuration options.
     /// </summary>
     public void Validate()
@@ -158,6 +165,14 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
                 nameof(this.AutoCheckpointIntervalSeconds),
                 this.AutoCheckpointIntervalSeconds,
                 "AutoCheckpointIntervalSeconds cannot be negative.");
+        }
+
+        if (this.SchedulerTickIntervalMs < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.SchedulerTickIntervalMs),
+                this.SchedulerTickIntervalMs,
+                "SchedulerTickIntervalMs cannot be negative.");
         }
 
         if (this.PartitionQueueCapacity < 1)

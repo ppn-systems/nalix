@@ -1,11 +1,14 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using Nalix.Codec.Serialization;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Internal.Transactions;
+using Nalix.Database.Scheduling;
 
 namespace Nalix.Database;
 
@@ -17,15 +20,18 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
     private readonly TableDirectory? _tables;
     private readonly UndoLog? _undoLog;
     private readonly ChangeLog? _changeLog;
+    private readonly TimeProvider? _timeProvider;
 
     internal DatabaseTransaction(
         TableDirectory tables,
         UndoLog undoLog,
-        ChangeLog changeLog)
+        ChangeLog changeLog,
+        TimeProvider timeProvider)
     {
         _tables = tables;
         _undoLog = undoLog;
         _changeLog = changeLog;
+        _timeProvider = timeProvider;
     }
 
     /// <summary>
@@ -88,6 +94,101 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
     public bool Delete<TRow>(in TRow row)
         where TRow : struct, ITableRow<TRow>
         => this.GetRowTyped<TRow>().DeleteRow(in row, _undoLog!, _changeLog!);
+
+    /// <summary>
+    /// Enqueues a durable one-shot scheduled job inside this atomic transaction.
+    /// </summary>
+    /// <param name="jobType">The registered job handler name.</param>
+    /// <param name="runAt">The scheduled UTC execution timestamp.</param>
+    /// <param name="payload">Optional binary payload bytes.</param>
+    /// <param name="maxRetries">Maximum consecutive retry attempts on failure.</param>
+    /// <returns>The assigned job identifier.</returns>
+    public ulong ScheduleOnce(
+        string jobType,
+        DateTimeOffset runAt,
+        ReadOnlySpan<byte> payload = default,
+        int maxRetries = 3)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobType);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
+
+        ScheduledJobRow inserted = this.Table<ulong, ScheduledJobRow>().Insert(new ScheduledJobRow
+        {
+            NextRunAtUnixMs = runAt.ToUnixTimeMilliseconds(),
+            IntervalMs = 0L,
+            JobType = jobType,
+            Payload = payload.IsEmpty ? [] : payload.ToArray(),
+            MaxRetries = maxRetries,
+            RetryCount = 0
+        });
+        return inserted.Id;
+    }
+
+    /// <summary>
+    /// Enqueues a durable one-shot scheduled job with a typed <see cref="LiteSerializer"/> payload inside this transaction.
+    /// </summary>
+    /// <typeparam name="TPayload">The payload type.</typeparam>
+    /// <param name="jobType">The registered job handler name.</param>
+    /// <param name="delay">Delay from current transaction time before execution.</param>
+    /// <param name="payload">The typed payload.</param>
+    /// <param name="maxRetries">Maximum consecutive retry attempts on failure.</param>
+    /// <returns>The assigned job identifier.</returns>
+    public ulong ScheduleOnce<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TPayload>(
+        string jobType,
+        TimeSpan delay,
+        in TPayload payload,
+        int maxRetries = 3)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.Zero);
+        DateTimeOffset runAt = (_timeProvider ?? TimeProvider.System).GetUtcNow().Add(delay);
+        byte[] bytes = LiteSerializer.Serialize(in payload);
+        return this.ScheduleOnce(jobType, runAt, bytes, maxRetries);
+    }
+
+    /// <summary>
+    /// Enqueues a durable recurring scheduled job inside this atomic transaction.
+    /// </summary>
+    /// <param name="jobType">The registered job handler name.</param>
+    /// <param name="interval">The recurrence interval.</param>
+    /// <param name="payload">Optional binary payload bytes.</param>
+    /// <param name="initialDelay">Optional delay before first run (defaults to <paramref name="interval"/>).</param>
+    /// <param name="maxRetries">Maximum consecutive retry attempts per occurrence.</param>
+    /// <returns>The assigned job identifier.</returns>
+    public ulong ScheduleRecurring(
+        string jobType,
+        TimeSpan interval,
+        ReadOnlySpan<byte> payload = default,
+        TimeSpan? initialDelay = null,
+        int maxRetries = 3)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobType);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
+        if (initialDelay.HasValue)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(initialDelay.Value, TimeSpan.Zero);
+        }
+
+        DateTimeOffset firstRun = (_timeProvider ?? TimeProvider.System).GetUtcNow().Add(initialDelay ?? interval);
+        ScheduledJobRow inserted = this.Table<ulong, ScheduledJobRow>().Insert(new ScheduledJobRow
+        {
+            NextRunAtUnixMs = firstRun.ToUnixTimeMilliseconds(),
+            IntervalMs = Math.Max(1L, (long)interval.TotalMilliseconds),
+            JobType = jobType,
+            Payload = payload.IsEmpty ? [] : payload.ToArray(),
+            MaxRetries = maxRetries,
+            RetryCount = 0
+        });
+        return inserted.Id;
+    }
+
+    /// <summary>
+    /// Cancels and deletes a persisted scheduled job inside this transaction.
+    /// </summary>
+    /// <param name="jobId">The job identifier.</param>
+    /// <returns><see langword="true"/> if found and deleted; otherwise, <see langword="false"/>.</returns>
+    public bool CancelScheduledJob(ulong jobId)
+        => this.Table<ulong, ScheduledJobRow>().Delete(jobId);
 
     internal void SeedIfAbsent<TRow>(in TRow row)
         where TRow : struct, ITableRow<TRow>

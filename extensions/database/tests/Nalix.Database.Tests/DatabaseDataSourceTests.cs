@@ -88,7 +88,7 @@ public sealed class DatabaseDataSourceTests
 
             string json = Encoding.UTF8.GetString(stream.ToArray());
             using JsonDocument doc = JsonDocument.Parse(json);
-            Assert.Equal(3, doc.RootElement.GetProperty("tableCount").GetInt32());
+            Assert.Equal(4, doc.RootElement.GetProperty("tableCount").GetInt32());
             Assert.Equal(0L, doc.RootElement.GetProperty("totalRows").GetInt64());
         }
 
