@@ -205,6 +205,48 @@ public sealed class BroadcastOutboxTests
     }
 
     [Fact]
+    public async Task EnqueueAsync_WhenTheQueueFillsLongAfterItWasLastEmpty_StillGrantsTheGracePeriod()
+    {
+        using FakeConnection connection = new();
+        TaskCompletionSource gate = BlockWrites(connection);
+        ManualClock clock = new();
+        BroadcastOutbox outbox = new(connection, new BroadcastOptions { MaxPendingPackets = 2, SlowConsumerGraceMs = 60_000 }) { Clock = clock };
+        await SendAsync(outbox, 1);
+        await SendAsync(outbox, 2);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await SendAsync(outbox, 3);
+
+        Task waiting = SendAsync(outbox, 4).AsTask();
+
+        Assert.False(waiting.IsCompleted);
+        Assert.False(connection.Disconnected);
+        gate.SetResult();
+        await waiting.WaitAsync(s_timeout);
+        await WaitForSentAsync(connection, 4);
+        Assert.Equal([1, 2, 3, 4], SentMarkers(connection));
+        Assert.False(connection.Disconnected);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_WhenTheQueueWasFullForTheGracePeriod_DisconnectsTheConnection()
+    {
+        using FakeConnection connection = new();
+        TaskCompletionSource gate = BlockWrites(connection);
+        ManualClock clock = new();
+        BroadcastOutbox outbox = new(connection, new BroadcastOptions { MaxPendingPackets = 2, SlowConsumerGraceMs = 60_000 }) { Clock = clock };
+        for (byte marker = 1; marker <= 3; marker++)
+        {
+            await SendAsync(outbox, marker);
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await SendAsync(outbox, 4).AsTask().WaitAsync(s_timeout);
+
+        Assert.True(connection.Disconnected);
+        gate.SetResult();
+    }
+
+    [Fact]
     public async Task EnqueueAsync_WhenAFullQueueDrainsInTime_QueuesTheFrame()
     {
         using FakeConnection connection = new();
@@ -348,4 +390,16 @@ public sealed class BroadcastOutboxTests
     }
 
     private static List<byte> SentMarkers(FakeConnection connection) => [.. connection.FakeTcp.SentMessages.Select(static message => message[^1])];
+
+    private sealed class ManualClock : TimeProvider
+    {
+        // Not zero, as no real clock starts there either.
+        private long _timestamp = TimeSpan.TicksPerDay;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _timestamp;
+
+        public void Advance(TimeSpan time) => _timestamp += time.Ticks;
+    }
 }
