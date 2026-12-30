@@ -119,4 +119,86 @@ public sealed class DatabaseFileStoreTests
         using BufferLease lease = db.Files.ReadLease(id);
         Assert.True(lease.Span.SequenceEqual(payload));
     }
+
+    [Fact]
+    public void Dispose_WhenSpoolIsNotCommitted_DeletesTemporarySpoolFile()
+    {
+        using InMemoryStorageDevice device = new();
+        using TieredAndFilesDbContext db = TieredAndFilesDbContext.Create(b => _ = b.UseStorageDevice(device));
+
+        using (DatabaseFileSpool spool = db.Files.BeginUpload("aborted.bin", compress: true))
+        {
+            spool.Write("partial-bytes"u8);
+        }
+
+        IReadOnlyList<string> files = device.ListFiles();
+        for (int i = 0; i < files.Count; i++)
+        {
+            Assert.False(files[i].StartsWith("spool_", StringComparison.Ordinal));
+        }
+
+        Assert.Equal(0, db.Files.Count);
+    }
+
+    [Fact]
+    public void Put_WithEmptyBlobMixedCompressionDeleteAndEdgeReads_MaintainsConsistentMetadata()
+    {
+        using InMemoryStorageDevice device = new();
+        using TieredAndFilesDbContext db = TieredAndFilesDbContext.Create(b => _ = b.UseStorageDevice(device));
+
+        BlobId emptyId = db.Files.Put(ReadOnlySpan<byte>.Empty, "empty.bin", compress: true);
+        Assert.True(db.Files.TryGetInfo(emptyId, out StoredFileRow emptyInfo));
+        Assert.Equal(0L, emptyInfo.SizeBytes);
+
+        using (BufferLease emptyLease = db.Files.ReadLease(emptyId))
+        {
+            Assert.Equal(0, emptyLease.Length);
+        }
+
+        byte[] data = new byte[256];
+        Array.Fill(data, (byte)0x7E);
+        BlobId id = db.Files.Put(data, "raw.bin", compress: false);
+        BlobId dupId = db.Files.Put(data, "dup_with_compress_flag.bin", compress: true);
+        Assert.Equal(id, dupId);
+        Assert.True(db.Files.TryGetInfo(id, out StoredFileRow info));
+        Assert.False(info.IsCompressed);
+
+        byte[] tooSmall = new byte[10];
+        _ = Assert.Throws<ArgumentException>(() => _ = db.Files.Read(id, tooSmall));
+        _ = Assert.Throws<FileNotFoundException>(() => _ = db.Files.ReadLease(BlobId.Empty));
+        _ = Assert.Throws<FileNotFoundException>(() => _ = db.Files.ReadRange(BlobId.Empty, 0L, tooSmall));
+
+        Assert.True(db.Files.Delete(id));
+        Assert.False(db.Files.Exists(id));
+        Assert.False(db.Files.Delete(BlobId.Empty));
+    }
+
+    [Fact]
+    public void Put_AcrossWalAndSnapshotRestart_RecoversStoredFileCatalogAndPayloads()
+    {
+        using InMemoryStorageDevice device = new();
+        BlobId blobId;
+        byte[] payload = "persistent-blob-across-restart"u8.ToArray();
+
+        using (TieredAndFilesDbContext db = TieredAndFilesDbContext.Create(b => _ = b.UseStorageDevice(device)))
+        {
+            blobId = db.Files.Put(payload, "restart.bin", compress: false);
+            _ = db.Replays.Add(new PlayerReplayRow
+            {
+                MatchId = 1UL,
+                ReplayBlob = blobId,
+                Title = "Saved"
+            });
+            _ = db.CreateSnapshot(pruneWalSegments: true);
+        }
+
+        using (TieredAndFilesDbContext reopened = TieredAndFilesDbContext.Create(b => _ = b.UseStorageDevice(device)))
+        {
+            Assert.True(reopened.Files.Exists(blobId));
+            byte[] readBack = new byte[payload.Length];
+            int copied = reopened.Files.Read(blobId, readBack);
+            Assert.Equal(payload.Length, copied);
+            Assert.Equal(payload, readBack);
+        }
+    }
 }

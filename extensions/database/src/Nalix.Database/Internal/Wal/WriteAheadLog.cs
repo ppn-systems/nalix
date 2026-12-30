@@ -148,6 +148,7 @@ internal sealed class WriteAheadLog : IDisposable
             using (IStorageFile file = _device.OpenFile(seg.FileName, writable: isLastSegment))
             {
                 fileLength = file.Length;
+                long cursor = SegmentHeaderSize;
                 if (fileLength < SegmentHeaderSize)
                 {
                     if (isLastSegment && fileLength == 0L)
@@ -156,48 +157,25 @@ internal sealed class WriteAheadLog : IDisposable
                         continue;
                     }
 
-                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a truncated header.");
-                }
-
-                int headerRead = file.ReadAt(0L, segHeader);
-                if (headerRead != SegmentHeaderSize ||
-                    !segHeader[..6].SequenceEqual(SegmentMagic) ||
-                    segHeader[6] != LogVersion ||
-                    segHeader[7] != ChecksumAlgXxHash32)
-                {
-                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has an invalid segment header.");
-                }
-
-                long cursor = SegmentHeaderSize;
-                if (fileLength < SegmentHeaderSize + SchemaFrameHeaderSize)
-                {
-                    if (isLastSegment)
+                    if (!isLastSegment)
                     {
-                        deleteEmptyTornSegment = true;
+                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a truncated header.");
                     }
-                    else
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a truncated schema directory header.");
-                    }
+
+                    deleteEmptyTornSegment = true;
                 }
                 else
                 {
-                    int hdrRead = file.ReadAt(cursor, schemaFrameHdr);
-                    if (hdrRead != SchemaFrameHeaderSize)
+                    int headerRead = file.ReadAt(0L, segHeader);
+                    if (headerRead != SegmentHeaderSize ||
+                        !segHeader[..6].SequenceEqual(SegmentMagic) ||
+                        segHeader[6] != LogVersion ||
+                        segHeader[7] != ChecksumAlgXxHash32)
                     {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading schema directory header.");
+                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has an invalid segment header.");
                     }
 
-                    int schemaPayloadLen = BinaryPrimitives.ReadInt32LittleEndian(schemaFrameHdr[..4]);
-                    uint invLen = BinaryPrimitives.ReadUInt32LittleEndian(schemaFrameHdr.Slice(4, 4));
-                    uint expectedSchemaHash = BinaryPrimitives.ReadUInt32LittleEndian(schemaFrameHdr.Slice(8, 4));
-
-                    if (schemaPayloadLen < 0 || unchecked((uint)schemaPayloadLen) != ~invLen)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a corrupted schema directory header.");
-                    }
-
-                    if (fileLength < SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayloadLen)
+                    if (fileLength < SegmentHeaderSize + SchemaFrameHeaderSize)
                     {
                         if (isLastSegment)
                         {
@@ -205,35 +183,65 @@ internal sealed class WriteAheadLog : IDisposable
                         }
                         else
                         {
-                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a truncated schema directory payload.");
+                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a truncated schema directory header.");
                         }
                     }
                     else
                     {
-                        byte[] schemaBuf = BufferLease.ByteArrayPool.Rent(schemaPayloadLen);
-                        try
+                        int hdrRead = file.ReadAt(cursor, schemaFrameHdr);
+                        if (hdrRead != SchemaFrameHeaderSize)
                         {
-                            int payloadRead = file.ReadAt(cursor + SchemaFrameHeaderSize, schemaBuf.AsSpan(0, schemaPayloadLen));
-                            if (payloadRead != schemaPayloadLen)
-                            {
-                                throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading schema directory payload.");
-                            }
-
-                            uint actualSchemaHash = XxHash32.Compute(schemaBuf.AsSpan(0, schemaPayloadLen));
-                            if (actualSchemaHash != expectedSchemaHash)
-                            {
-                                throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' schema directory checksum mismatch.");
-                            }
-
-                            segmentSchemas = WalSchemaDirectoryCodec.Parse(schemaBuf.AsSpan(0, schemaPayloadLen), seg.FileName);
-                        }
-                        finally
-                        {
-                            BufferLease.ByteArrayPool.Return(schemaBuf);
+                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading schema directory header.");
                         }
 
-                        cursor += SchemaFrameHeaderSize + schemaPayloadLen;
+                        int schemaPayloadLen = BinaryPrimitives.ReadInt32LittleEndian(schemaFrameHdr[..4]);
+                        uint invLen = BinaryPrimitives.ReadUInt32LittleEndian(schemaFrameHdr.Slice(4, 4));
+                        uint expectedSchemaHash = BinaryPrimitives.ReadUInt32LittleEndian(schemaFrameHdr.Slice(8, 4));
+
+                        if (schemaPayloadLen < 0 || unchecked((uint)schemaPayloadLen) != ~invLen)
+                        {
+                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a corrupted schema directory header.");
+                        }
+
+                        if (fileLength < SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayloadLen)
+                        {
+                            if (isLastSegment)
+                            {
+                                deleteEmptyTornSegment = true;
+                            }
+                            else
+                            {
+                                throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has a truncated schema directory payload.");
+                            }
+                        }
+                        else
+                        {
+                            byte[] schemaBuf = BufferLease.ByteArrayPool.Rent(schemaPayloadLen);
+                            try
+                            {
+                                int payloadRead = file.ReadAt(cursor + SchemaFrameHeaderSize, schemaBuf.AsSpan(0, schemaPayloadLen));
+                                if (payloadRead != schemaPayloadLen)
+                                {
+                                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading schema directory payload.");
+                                }
+
+                                uint actualSchemaHash = XxHash32.Compute(schemaBuf.AsSpan(0, schemaPayloadLen));
+                                if (actualSchemaHash != expectedSchemaHash)
+                                {
+                                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' schema directory checksum mismatch.");
+                                }
+
+                                segmentSchemas = WalSchemaDirectoryCodec.Parse(schemaBuf.AsSpan(0, schemaPayloadLen), seg.FileName);
+                            }
+                            finally
+                            {
+                                BufferLease.ByteArrayPool.Return(schemaBuf);
+                            }
+
+                            cursor += SchemaFrameHeaderSize + schemaPayloadLen;
+                        }
                     }
+
                 }
 
                 if (!deleteEmptyTornSegment)

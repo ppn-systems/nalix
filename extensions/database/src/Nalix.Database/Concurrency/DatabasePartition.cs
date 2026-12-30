@@ -119,6 +119,7 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
     {
         ArgumentNullException.ThrowIfNull(command);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
 
         ActionWorkNode node = _workPool.Get<ActionWorkNode>();
         node.Initialize(command, _workPool);
@@ -144,6 +145,7 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
     {
         ArgumentNullException.ThrowIfNull(command);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
 
         StateWorkNode<TState> node = _workPool.Get<StateWorkNode<TState>>();
         node.Initialize(state, command, _workPool);
@@ -170,6 +172,7 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
     {
         ArgumentNullException.ThrowIfNull(command);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
 
         ResultWorkNode<TState, TResult> node = _workPool.Get<ResultWorkNode<TState, TResult>>();
         node.Initialize(state, command, _workPool);
@@ -265,7 +268,21 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
         ValueTask<TOut> completion,
         CancellationToken ct)
     {
-        await writer.WriteAsync(node, ct).ConfigureAwait(false);
+        try
+        {
+            await writer.WriteAsync(node, ct).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException ex)
+        {
+            node.ReturnAborted();
+            throw new ObjectDisposedException(nameof(DatabasePartition), ex);
+        }
+        catch
+        {
+            node.ReturnAborted();
+            throw;
+        }
+
         return await completion.ConfigureAwait(false);
     }
 

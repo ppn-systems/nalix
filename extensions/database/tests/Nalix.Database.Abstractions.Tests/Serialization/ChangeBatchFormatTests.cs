@@ -1,7 +1,10 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Tests.TestSupport;
 using Nalix.Environment.Memory;
@@ -38,5 +41,109 @@ public sealed class ChangeBatchFormatTests
         Assert.Equal(row.Username, decoded.Username);
 
         Assert.False(ChangeBatchFormat.TryReadEntrySpan(ref reader, buffer, out _, out _, out _));
+    }
+
+    [Fact]
+    public void ReadCompatible_AcrossAllNumericWideningsAndNullables_PreservesExactValues()
+    {
+        byte[] buffer = new byte[256];
+        DataWriter writer = new(buffer);
+        writer.Write((byte)42);
+        writer.Write((sbyte)-17);
+        writer.Write((short)-1234);
+        writer.Write((ushort)50000);
+        writer.Write(-1_000_000);
+        writer.Write(3_000_000_000U);
+        writer.Write(12.5F);
+        writer.Write((byte)0);
+        writer.Write((byte)1);
+        writer.Write((short)321);
+
+        DataReader reader = new(buffer.AsSpan(0, writer.WrittenCount));
+        Assert.Equal((short)42, ChangeBatchFormat.ReadInt16Compatible(ref reader, ColumnDataType.Byte, false));
+        Assert.Equal(-17, ChangeBatchFormat.ReadInt32Compatible(ref reader, ColumnDataType.SByte, false));
+        Assert.Equal(-1234L, ChangeBatchFormat.ReadInt64Compatible(ref reader, ColumnDataType.Int16, false));
+        Assert.Equal(50000UL, ChangeBatchFormat.ReadUInt64Compatible(ref reader, ColumnDataType.UInt16, false));
+        Assert.Equal(-1_000_000L, ChangeBatchFormat.ReadInt64Compatible(ref reader, ColumnDataType.Int32, false));
+        Assert.Equal(3_000_000_000UL, ChangeBatchFormat.ReadUInt64Compatible(ref reader, ColumnDataType.UInt32, false));
+        Assert.Equal(12.5D, ChangeBatchFormat.ReadDoubleCompatible(ref reader, ColumnDataType.Single, false));
+        Assert.Null(ChangeBatchFormat.ReadNullableInt64Compatible(ref reader, ColumnDataType.Int16, true));
+        Assert.Equal(321L, ChangeBatchFormat.ReadNullableInt64Compatible(ref reader, ColumnDataType.Int16, true));
+        Assert.Equal(0, reader.BytesRemaining);
+    }
+
+    [Fact]
+    public void ReadCompatible_WhenSourceTypeCannotWidenToTarget_ThrowsDatabaseSchemaMismatchException()
+    {
+        byte[] buffer = new byte[16];
+        DataWriter writer = new(buffer);
+        writer.Write(123L);
+        int writtenCount = writer.WrittenCount;
+
+        _ = Assert.Throws<DatabaseSchemaMismatchException>(() =>
+        {
+            DataReader reader = new(buffer.AsSpan(0, writtenCount));
+            _ = ChangeBatchFormat.ReadInt32Compatible(ref reader, ColumnDataType.Int64, sourceIsNullable: false);
+        });
+    }
+
+    [Fact]
+    public void SkipColumnValue_AcrossAllColumnDataTypesAndNullables_AdvancesReaderCleanly()
+    {
+        byte[] buffer = new byte[512];
+        DataWriter writer = new(buffer);
+        writer.Write(true);
+        writer.Write((byte)1);
+        writer.Write((sbyte)-2);
+        writer.Write((short)-3);
+        writer.Write((ushort)4);
+        writer.Write(-5);
+        writer.Write(6U);
+        writer.Write(-7L);
+        writer.Write(8UL);
+        writer.Write(1.5F);
+        writer.Write(2.5D);
+        writer.Write(0);
+        writer.Write(0);
+        writer.Write(0);
+        writer.Write(0);
+        writer.Expand(16);
+        writer.Advance(16);
+        writer.Write(3);
+        writer.Write("abc"u8);
+        writer.Write(2);
+        writer.Write([0xAA, 0xBB]);
+        writer.Expand(32);
+        writer.Advance(32);
+        writer.Expand(32);
+        writer.Advance(32);
+        writer.Write((byte)0);
+        writer.Write((byte)1);
+        writer.Expand(32);
+        writer.Advance(32);
+
+        DataReader reader = new(buffer.AsSpan(0, writer.WrittenCount));
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Boolean, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Byte, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.SByte, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Int16, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.UInt16, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Int32, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.UInt32, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Int64, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.UInt64, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Single, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Double, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Decimal, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Guid, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.String, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Binary, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.BlobId, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Bytes32, false);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Int64, true);
+        ChangeBatchFormat.SkipColumnValue(ref reader, ColumnDataType.Bytes32, true);
+
+        Assert.False(reader.IsFailed);
+        Assert.Equal(0, reader.BytesRemaining);
     }
 }

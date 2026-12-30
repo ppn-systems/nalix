@@ -454,6 +454,138 @@ public sealed class TableDeclarationAnalyzerTests
         Assert.Contains(diagnostics, static d => d.Id == "NLXDB006");
     }
 
+    [Fact]
+    public async Task Analyze_WhenTableDeclaresMultipleKeys_ReportsNlxdb002()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct MultiKeyTable
+            {
+                [Key]
+                public int A;
+
+                [Key]
+                public int B;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Assert.Contains(diagnostics, static d => d.Id == "NLXDB002");
+    }
+
+    [Fact]
+    public async Task Analyze_WhenKeyColumnIsNullable_ReportsNlxdb003()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct NullableKeyTable
+            {
+                [Key]
+                public int? Id;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Assert.Contains(diagnostics, static d => d.Id == "NLXDB003");
+    }
+
+    [Fact]
+    public async Task Analyze_WhenAutoIncrementTargetsNonKeyColumn_ReportsNlxdb004()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct BadAutoIncColumnTable
+            {
+                [Key]
+                public int Id;
+
+                [AutoIncrement]
+                public int Counter;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Assert.Contains(diagnostics, static d => d.Id == "NLXDB004");
+    }
+
+    [Fact]
+    public async Task Analyze_WhenDatabaseContextDoesNotInheritBaseClass_ReportsNlxdb008()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [DatabaseContext]
+            public sealed partial class NotInheritingContext
+            {
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Assert.Contains(diagnostics, static d => d.Id == "NLXDB008");
+    }
+
+    [Fact]
+    public async Task Analyze_WhenCustomCtorInitializesGetterOnlyDatabaseTable_ReportsNoDiagnostics()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Nalix.Database
+            {
+                public sealed class DatabaseDataSource { }
+                public abstract class DatabaseContext
+                {
+                    protected DatabaseContext(DatabaseDataSource ds, object? p = null, bool owns = false) { }
+                    protected DatabaseTable<TKey, TRow> Set<TKey, TRow>() => default;
+                }
+                public readonly struct DatabaseTable<TKey, TRow> { }
+            }
+
+            namespace Sample
+            {
+                [Table]
+                public partial struct Item
+                {
+                    [Key]
+                    public int Id;
+                }
+
+                [DatabaseContext]
+                public sealed partial class InitializedCtorContext : Nalix.Database.DatabaseContext
+                {
+                    public InitializedCtorContext(Nalix.Database.DatabaseDataSource ds) : base(ds)
+                    {
+                        this.Items = this.Set<int, Item>();
+                    }
+
+                    public Nalix.Database.DatabaseTable<int, Item> Items { get; }
+                }
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Assert.Empty(diagnostics);
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(string source)
     {
         SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(source);

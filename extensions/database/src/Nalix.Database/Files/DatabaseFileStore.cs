@@ -91,6 +91,10 @@ public sealed class DatabaseFileStore
     public BufferLease ReadLease(BlobId id)
     {
         ObjectDisposedException.ThrowIf(_dataSource.IsDisposed, _dataSource);
+        if (id.IsEmpty)
+        {
+            throw new FileNotFoundException("Blob identifier cannot be empty.");
+        }
 
         string fileName = GetBlobFileName(id);
         if (!_device.FileExists(fileName))
@@ -217,6 +221,10 @@ public sealed class DatabaseFileStore
     {
         ObjectDisposedException.ThrowIf(_dataSource.IsDisposed, _dataSource);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        if (id.IsEmpty)
+        {
+            throw new FileNotFoundException("Blob identifier cannot be empty.");
+        }
 
         if (destination.IsEmpty)
         {
@@ -240,7 +248,13 @@ public sealed class DatabaseFileStore
         int toRead = (int)Math.Min(destination.Length, rawLength - offset);
         if (!isCompressed)
         {
-            return file.ReadAt(DatabaseFileSpool.HeaderSize + offset, destination[..toRead]);
+            int actual = file.ReadAt(DatabaseFileSpool.HeaderSize + offset, destination[..toRead]);
+            if (actual != toRead)
+            {
+                throw new DatabaseCorruptionException($"Blob '{fileName}' has truncated raw payload.");
+            }
+
+            return actual;
         }
 
         long cursor = DatabaseFileSpool.HeaderSize;
@@ -353,9 +367,11 @@ public sealed class DatabaseFileStore
         string name)
     {
         string finalName = GetBlobFileName(blobId);
-        if (_device.FileExists(finalName) && _dataSource.TryGetStoredFileRow(blobId, out _))
+        if (_device.FileExists(finalName) && _dataSource.TryGetStoredFileRow(blobId, out StoredFileRow existing))
         {
             _device.DeleteFile(tempFileName);
+            storedBytes = existing.StoredSizeBytes;
+            isCompressed = existing.IsCompressed;
         }
         else
         {

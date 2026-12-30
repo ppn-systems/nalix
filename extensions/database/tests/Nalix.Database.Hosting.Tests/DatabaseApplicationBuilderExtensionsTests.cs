@@ -1,9 +1,12 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Text;
+using System.Text.Json;
 using Nalix.Abstractions.Networking;
 using Nalix.Database.Concurrency;
 using Nalix.Database.Hosting.Tests.TestSupport;
+using Nalix.Database.Options;
 using Nalix.Framework;
 using Nalix.Framework.Injection;
 using Nalix.Hosting;
@@ -38,6 +41,7 @@ public sealed class DatabaseApplicationBuilderExtensionsTests
     {
         Func<IListener>? capturedFactory = null;
         INetworkApplicationBuilder builder = Substitute.For<INetworkApplicationBuilder>();
+        _ = builder.Configure(Arg.Any<Action<DatabaseOptions>>()).Returns(builder);
         _ = builder.AddListener(Arg.Do<Func<IListener>>(f => capturedFactory = f));
 
         _ = builder.UseDatabase(static host =>
@@ -75,6 +79,7 @@ public sealed class DatabaseApplicationBuilderExtensionsTests
     {
         Func<IListener>? capturedFactory = null;
         INetworkApplicationBuilder builder = Substitute.For<INetworkApplicationBuilder>();
+        _ = builder.Configure(Arg.Any<Action<DatabaseOptions>>()).Returns(builder);
         _ = builder.AddListener(Arg.Do<Func<IListener>>(f => capturedFactory = f));
 
         _ = builder.UseDatabase<HostedTestDbContext>(static host => _ = host.UseVolatileMemory());
@@ -91,5 +96,52 @@ public sealed class DatabaseApplicationBuilderExtensionsTests
 
         listener.Deactivate();
         Assert.Null(InstanceManager.Instance.GetExistingInstance<HostedTestDbContext>());
+    }
+
+    [Fact]
+    public void UseDatabase_WithOptionsAction_AppliesOptionsAndWritesValidJsonReports()
+    {
+        Func<IListener>? capturedFactory = null;
+        INetworkApplicationBuilder builder = Substitute.For<INetworkApplicationBuilder>();
+        _ = builder.Configure(Arg.Any<Action<DatabaseOptions>>()).Returns(builder);
+        _ = builder.AddListener(Arg.Do<Func<IListener>>(f => capturedFactory = f));
+
+        _ = builder.UseDatabase(static (DatabaseOptions opts) =>
+        {
+            opts.SyncMode = WalSyncMode.Disabled;
+            opts.PageSlotCapacity = 128;
+        });
+
+        Assert.NotNull(capturedFactory);
+        using IListener listener = capturedFactory!();
+
+        Assert.Equal("Database: uninitialized", listener.GenerateReport());
+        using (MemoryStream uninitStream = new())
+        {
+            using (Utf8JsonWriter w = new(uninitStream))
+            {
+                listener.WriteReportData(w);
+            }
+
+            using JsonDocument doc = JsonDocument.Parse(Encoding.UTF8.GetString(uninitStream.ToArray()));
+            Assert.False(doc.RootElement.GetProperty("initialized").GetBoolean());
+        }
+
+        listener.Activate();
+        using (MemoryStream initStream = new())
+        {
+            using (Utf8JsonWriter w = new(initStream))
+            {
+                listener.WriteReportData(w);
+            }
+
+            using JsonDocument doc = JsonDocument.Parse(Encoding.UTF8.GetString(initStream.ToArray()));
+            Assert.True(doc.RootElement.GetProperty("initialized").GetBoolean());
+            Assert.True(doc.RootElement.TryGetProperty("dataSource", out _));
+            Assert.True(doc.RootElement.TryGetProperty("partition", out _));
+        }
+
+        listener.Deactivate();
+        listener.Deactivate();
     }
 }

@@ -25,6 +25,8 @@ public sealed partial class DatabasePartition
         void PublishCompletion();
 
         void PublishFlushFailure(Exception exception);
+
+        void ReturnAborted();
     }
 
     private sealed class ActionWorkNode : IPartitionWorkNode, IValueTaskSource<LogSequenceNumber>, IPoolable
@@ -118,6 +120,14 @@ public sealed partial class DatabasePartition
 
         public void PublishFlushFailure(Exception exception)
             => _core.SetException(_pendingException ?? exception);
+
+        public void ReturnAborted()
+        {
+            if (Interlocked.Exchange(ref _returned, 1) == 0 && _ownerPool is { } pool)
+            {
+                pool.Return(this);
+            }
+        }
 
         public void ResetForPool()
         {
@@ -243,6 +253,14 @@ public sealed partial class DatabasePartition
 
         public void PublishFlushFailure(Exception exception)
             => _core.SetException(_pendingException ?? exception);
+
+        public void ReturnAborted()
+        {
+            if (Interlocked.Exchange(ref _returned, 1) == 0 && _ownerPool is { } pool)
+            {
+                pool.Return(this);
+            }
+        }
 
         public void ResetForPool()
         {
@@ -372,6 +390,14 @@ public sealed partial class DatabasePartition
 
         public void PublishFlushFailure(Exception exception)
             => _core.SetException(_pendingException ?? exception);
+
+        public void ReturnAborted()
+        {
+            if (Interlocked.Exchange(ref _returned, 1) == 0 && _ownerPool is { } pool)
+            {
+                pool.Return(this);
+            }
+        }
 
         public void ResetForPool()
         {

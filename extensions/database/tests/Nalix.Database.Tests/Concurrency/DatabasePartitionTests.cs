@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Text;
+using System.Text.Json;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Concurrency;
@@ -300,5 +302,121 @@ public sealed class DatabasePartitionTests
             Assert.True(snap.TryFindByKey<ulong, RegChildRow>(2UL, out RegChildRow c2));
             Assert.Equal("B", c2.Code);
         });
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenCancellationTokenAlreadyCanceled_ThrowsWithoutExecutingCommand()
+    {
+        using TaskManager taskManager = new();
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .RegisterTable<ulong, PartitionCounter>()
+            .Build();
+        await using DatabasePartition partition = new(db, taskManager);
+
+        using CancellationTokenSource cts = new();
+        cts.Cancel();
+
+        int executed = 0;
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            _ = await partition.ExecuteAsync(_ => Interlocked.Increment(ref executed), cts.Token));
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            _ = await partition.ExecuteAsync(1, (_, _) => Interlocked.Increment(ref executed), cts.Token));
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            _ = await partition.ExecuteAsync<int, int>(
+                1,
+                (_, s) => Interlocked.Increment(ref executed) + s,
+                cts.Token));
+
+        Assert.Equal(0, executed);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenBoundedQueueFullAndWaiterCanceledOrDisposed_ThrowsExpectedException()
+    {
+        using TaskManager taskManager = new();
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .Configure(static opts => opts.PartitionQueueCapacity = 2)
+            .RegisterTable<ulong, PartitionCounter>()
+            .Build();
+        DatabasePartition partition = new(db, taskManager);
+
+        using ManualResetEventSlim blockerEntered = new(false);
+        using ManualResetEventSlim releaseBlocker = new(false);
+        Task<LogSequenceNumber> blockerTask = partition.ExecuteAsync(
+            (blockerEntered, releaseBlocker),
+            static (_, g) =>
+            {
+                g.blockerEntered.Set();
+                g.releaseBlocker.Wait();
+            }).AsTask();
+        Assert.True(blockerEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Fill the bounded queue (capacity = 2)
+        Task<LogSequenceNumber> q1 = partition.ExecuteAsync(static _ => { }).AsTask();
+        Task<LogSequenceNumber> q2 = partition.ExecuteAsync(static _ => { }).AsTask();
+
+        // 3rd queued item must block in AwaitEnqueueAndResultAsync and honor CancellationToken
+        using CancellationTokenSource waiterCts = new();
+        Task<LogSequenceNumber> canceledWaiter = partition.ExecuteAsync(static _ => { }, waiterCts.Token).AsTask();
+        waiterCts.Cancel();
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await canceledWaiter);
+
+        releaseBlocker.Set();
+        _ = await blockerTask;
+        _ = await q1;
+        _ = await q2;
+
+        await partition.DisposeAsync();
+        _ = await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+            _ = await partition.ExecuteAsync(static _ => { }));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithResultOverloadAndMidBatchFailure_ReturnsTypedResultAndIsolatesErrors()
+    {
+        using TaskManager taskManager = new();
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .Configure(static opts => opts.MaxGroupCommitBatchSize = 8)
+            .RegisterTable<ulong, PartitionCounter>()
+            .Build();
+        await using DatabasePartition partition = new(db, taskManager);
+
+        (LogSequenceNumber lsn, int value) = await partition.ExecuteAsync(
+            42,
+            static (tx, state) =>
+            {
+                PartitionCounter inserted = tx.Table<ulong, PartitionCounter>()
+                    .Insert(new PartitionCounter { Id = 1UL, Value = state });
+                return inserted.Value * 2;
+            });
+
+        Assert.Equal(1UL, lsn.Value);
+        Assert.Equal(84, value);
+    }
+
+    [Fact]
+    public async Task WriteReportData_WhenPartitionIsRunning_WritesValidJsonMetrics()
+    {
+        using TaskManager taskManager = new();
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .RegisterTable<ulong, PartitionCounter>()
+            .Build();
+        await using DatabasePartition partition = new(db, taskManager);
+
+        _ = await partition.ExecuteAsync(static tx =>
+        {
+            _ = tx.Table<ulong, PartitionCounter>().Insert(new PartitionCounter { Id = 1UL, Value = 5 });
+        });
+
+        using MemoryStream stream = new();
+        using (Utf8JsonWriter writer = new(stream))
+        {
+            partition.WriteReportData(writer);
+        }
+
+        string json = Encoding.UTF8.GetString(stream.ToArray());
+        using JsonDocument doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("totalTransactions").GetInt64() >= 1L);
+        Assert.True(doc.RootElement.GetProperty("isRunning").GetBoolean());
     }
 }

@@ -155,6 +155,86 @@ public sealed class DatabaseSchemaGeneratorTests
         Assert.DoesNotContain("liveBlobs.Add(row.Digest)", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Execute_WithAllSupportedColumnTypesAndContext_EmitsSchemaAndContextWithoutDiagnostics()
+    {
+        const string Source = """
+            using System;
+            using Nalix.Abstractions.Primitives;
+            using Nalix.Database.Abstractions.Attributes;
+            using Nalix.Database.Abstractions.Primitives;
+
+            namespace Nalix.Database
+            {
+                public abstract class DatabaseContext
+                {
+                    protected DatabaseContext(object ds, object? p = null, bool owns = false) { }
+                    protected DatabaseTable<TKey, TRow> Set<TKey, TRow>() => default;
+                }
+                public readonly struct DatabaseTable<TKey, TRow> { }
+            }
+
+            namespace Sample
+            {
+                [Table("full_rows")]
+                public partial struct FullRow
+                {
+                    [Key]
+                    public ulong Id;
+                    public bool? Flag;
+                    public byte? U8;
+                    public sbyte? I8;
+                    public short? I16;
+                    public ushort? U16;
+                    public int? I32;
+                    public uint? U32;
+                    public long? I64;
+                    public ulong? U64;
+                    public float? F32;
+                    public double? F64;
+                    public decimal? Dec;
+                    public Guid? Token;
+                    public string Name;
+                    public byte[] Raw;
+                    public ReadOnlyMemory<byte> Slice;
+                    public BlobId? Blob;
+                    public Bytes32? Hash;
+                }
+
+                [DatabaseContext]
+                public sealed partial class FullDbContext : Nalix.Database.DatabaseContext
+                {
+                    public Nalix.Database.DatabaseTable<ulong, FullRow> Rows { get; }
+                }
+            }
+            """;
+
+        SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(Source);
+        MetadataReference[] references =
+        [
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
+            MetadataReference.CreateFromFile(typeof(Bytes32).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location)
+        ];
+
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            assemblyName: "FullGeneratorCompileCheck",
+            syntaxTrees: [syntaxTree],
+            references: references,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            new DatabaseSchemaGenerator(),
+            new DatabaseContextGenerator());
+        GeneratorDriverRunResult result = driver.RunGenerators(compilation).GetRunResult();
+
+        Assert.Empty(result.Diagnostics);
+        Assert.Equal(2, result.GeneratedTrees.Length);
+        Assert.Contains(result.GeneratedTrees, static t => t.FilePath.EndsWith("FullRow.TableRow.g.cs", StringComparison.Ordinal));
+        Assert.Contains(result.GeneratedTrees, static t => t.FilePath.EndsWith("FullDbContext.DatabaseContext.g.cs", StringComparison.Ordinal));
+    }
+
     private static GeneratorDriverRunResult RunGenerator(string source)
     {
         SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(source);

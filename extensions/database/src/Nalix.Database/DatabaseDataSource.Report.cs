@@ -12,6 +12,8 @@ public sealed partial class DatabaseDataSource
     /// <inheritdoc/>
     public string GenerateReport()
     {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
         _stateLock.EnterReadLock();
         try
         {
@@ -42,6 +44,7 @@ public sealed partial class DatabaseDataSource
     public void WriteReportData(Utf8JsonWriter writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
 
         _stateLock.EnterReadLock();
         try
@@ -86,12 +89,23 @@ public sealed partial class DatabaseDataSource
                 try
                 {
                     _wal.Flush(flushToDisk: true);
-                    _snapshots.WriteSnapshotToTempFile(
-                        _currentLsn,
-                        _orderedTables,
-                        this.Options.CompressSnapshots,
-                        out string tempName,
-                        out string finalName);
+                    string tempName;
+                    string finalName;
+                    _stateLock.EnterReadLock();
+                    try
+                    {
+                        _snapshots.WriteSnapshotToTempFile(
+                            _currentLsn,
+                            _orderedTables,
+                            this.Options.CompressSnapshots,
+                            out tempName,
+                            out finalName);
+                    }
+                    finally
+                    {
+                        _stateLock.ExitReadLock();
+                    }
+
                     _snapshots.CommitTempSnapshot(tempName, finalName, this.Options.RetainedSnapshotCount);
                     _ = _wal.PruneSegmentsBefore(_currentLsn);
                 }

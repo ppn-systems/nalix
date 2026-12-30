@@ -103,4 +103,52 @@ public sealed class WriteAheadLogTests
                 .Build();
         });
     }
+
+    [Fact]
+    public void Recovery_WhenTailSegmentTornDuringHeaderWrite_DeletesIncompleteTailAndRecovers()
+    {
+        using InMemoryStorageDevice device = new();
+
+        using (DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .UseStorageDevice(device)
+            .RegisterTable<ulong, DstAccount>()
+            .Build())
+        {
+            _ = db.ExecuteTransaction(static tx =>
+            {
+                _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount
+                {
+                    Handle = "initial_ok",
+                    Balance = 100L
+                });
+            });
+
+            _ = db.CreateSnapshot(pruneWalSegments: true);
+
+            device.ArmTornWrite(persistByteCount: 10);
+            _ = Assert.Throws<IOException>(() =>
+                db.ExecuteTransaction(static tx =>
+                {
+                    _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount
+                    {
+                        Handle = "torn_header_tx",
+                        Balance = 200L
+                    });
+                }));
+        }
+
+        using (DatabaseDataSource recovered = new DatabaseDataSourceBuilder()
+            .UseStorageDevice(device)
+            .RegisterTable<ulong, DstAccount>()
+            .Build())
+        {
+            Assert.Equal(1UL, recovered.CurrentLsn.Value);
+            recovered.Read(static snap =>
+            {
+                Assert.Equal(1, snap.Count<ulong, DstAccount>());
+                Assert.True(snap.TryFindByKey<ulong, DstAccount>(1UL, out DstAccount row));
+                Assert.Equal("initial_ok", row.Handle);
+            });
+        }
+    }
 }

@@ -68,4 +68,32 @@ public sealed class BlobIdTests
         Assert.Equal(Bytes32.Size, consumed);
         Assert.Equal(original, decoded);
     }
+
+    [Fact]
+    public void FromBytes_WhenLengthIsNot32_ThrowsArgumentException()
+    {
+        byte[] shortBuf = new byte[16];
+        _ = Assert.Throws<ArgumentException>(() => _ = BlobId.FromBytes(shortBuf));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not-hex")]
+    [InlineData("001122")]
+    public void TryParse_WithInvalidHexStrings_ReturnsFalse(string invalid)
+    {
+        Assert.False(BlobId.TryParse(invalid, out BlobId parsed));
+        Assert.True(parsed.IsEmpty);
+    }
+
+    [Fact]
+    public void TryWriteBytes_WhenDestinationIsTooShort_ReturnsFalse()
+    {
+        byte[] raw = new byte[Bytes32.Size];
+        raw[0] = 0x5A;
+        BlobId id = BlobId.FromBytes(raw);
+        byte[] shortDest = new byte[31];
+
+        Assert.False(id.TryWriteBytes(shortDest));
+    }
 }
