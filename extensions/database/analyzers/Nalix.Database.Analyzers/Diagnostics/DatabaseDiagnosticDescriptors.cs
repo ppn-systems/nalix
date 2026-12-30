@@ -80,4 +80,13 @@ internal static class DatabaseDiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: "Database contexts annotated with [DatabaseContext] must be non-generic partial classes deriving from Nalix.Database.DatabaseContext.");
+
+    internal static readonly DiagnosticDescriptor UninitializedDatabaseTableProperty = new(
+        id: "NLXDB009",
+        title: "Uninitialized DatabaseTable property on [DatabaseContext]",
+        messageFormat: "Property '{0}' on [DatabaseContext] '{1}' is a getter-only auto-property but '{1}' declares a custom constructor that does not initialize it; use '=> this.Set<...>()' or assign 'this.{0} = this.Set<...>()' in the constructor",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Getter-only DatabaseTable<TKey, TRow> auto-properties are auto-initialized only when the [DatabaseContext] does not declare a custom constructor.");
 }

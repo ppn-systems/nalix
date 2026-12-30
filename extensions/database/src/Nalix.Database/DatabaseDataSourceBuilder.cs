@@ -17,15 +17,30 @@ namespace Nalix.Database;
 /// </summary>
 public sealed class DatabaseDataSourceBuilder
 {
+    private sealed class TableRegistrationBinder : ITableRowBinder<Func<ushort, int, ITableStorage>>
+    {
+        public static readonly TableRegistrationBinder Instance = new();
+
+        public Func<ushort, int, ITableStorage> Bind<TKey, TRow>()
+            where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
+            where TRow : struct, IKeyedTableRow<TRow, TKey>
+            => static (ordinal, slotCapacity) => new TableStorage<TKey, TRow>(ordinal, slotCapacity);
+    }
+
     private readonly DatabaseOptions _options = new();
+    private readonly List<Action<DatabaseOptions>> _configureCallbacks = [];
     private readonly List<Func<ushort, int, ITableStorage>> _tableFactories = [];
     private readonly HashSet<Type> _registeredRowTypes = [];
     private readonly List<IDatabaseMigration> _migrations = [];
+    private DatabaseOptions? _fallbackDefaults;
     private IStorageDevice? _storageDevice;
     private string? _directoryPath;
     private bool _useDefaultDirectory;
     private bool _useVolatileMemory;
+    private bool _hasExplicitSchemaUpgrade;
     private TimeProvider _timeProvider = Clock.TimeProvider;
+
+    internal bool HasExplicitSchemaUpgrade => _hasExplicitSchemaUpgrade;
 
     /// <summary>
     /// Configures engine options such as <see cref="DatabaseOptions.PageSlotCapacity"/>,
@@ -36,9 +51,13 @@ public sealed class DatabaseDataSourceBuilder
     public DatabaseDataSourceBuilder Configure(Action<DatabaseOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
+        _configureCallbacks.Add(configure);
         configure(_options);
         return this;
     }
+
+    internal void ApplyFallbackDefaults(DatabaseOptions defaults)
+        => _fallbackDefaults = defaults;
 
     /// <summary>
     /// Configures WAL segments and snapshots to persist inside Nalix's standard <see cref="Directories.DatabaseDirectory"/>.
@@ -125,6 +144,7 @@ public sealed class DatabaseDataSourceBuilder
     /// <returns>This builder instance.</returns>
     public DatabaseDataSourceBuilder EnableAutomaticSchemaUpgrade(bool enabled = true)
     {
+        _hasExplicitSchemaUpgrade = true;
         _options.AllowAutomaticSchemaUpgrade = enabled;
         return this;
     }
@@ -147,8 +167,26 @@ public sealed class DatabaseDataSourceBuilder
     {
         ArgumentNullException.ThrowIfNull(migration);
         _ = this.RegisterTable<string, MigrationHistoryRow>();
+        _hasExplicitSchemaUpgrade = true;
         _options.AllowAutomaticSchemaUpgrade = true;
         _migrations.Add(migration);
+        return this;
+    }
+
+    /// <summary>
+    /// Registers a source-generated table row type without repeating its primary key type parameter.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated <c>partial struct</c> row type.</typeparam>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder RegisterTable<TRow>()
+        where TRow : struct, ITableRow<TRow>
+    {
+        if (!_registeredRowTypes.Add(typeof(TRow)))
+        {
+            return this;
+        }
+
+        _tableFactories.Add(TRow.AcceptRowBinder(TableRegistrationBinder.Instance));
         return this;
     }
 
@@ -176,13 +214,50 @@ public sealed class DatabaseDataSourceBuilder
     /// </summary>
     /// <returns>An initialized <see cref="DatabaseDataSource"/>.</returns>
     public DatabaseDataSource Build()
+        => this.BuildCore(deferInitialization: false);
+
+    internal DatabaseDataSource BuildDeferred()
+        => this.BuildCore(deferInitialization: true);
+
+    private DatabaseDataSource BuildCore(bool deferInitialization)
     {
-        if (_useVolatileMemory)
+        _ = this.RegisterTable<string, MigrationHistoryRow>();
+
+        DatabaseOptions resolved = new();
+        if (_fallbackDefaults is { } fb)
         {
-            _options.SyncMode = WalSyncMode.Disabled;
+            resolved.DirectoryPath = fb.DirectoryPath;
+            resolved.PageSlotCapacity = fb.PageSlotCapacity;
+            resolved.MaxWalSegmentBytes = fb.MaxWalSegmentBytes;
+            resolved.WalBufferBytes = fb.WalBufferBytes;
+            resolved.SyncMode = fb.SyncMode;
+            resolved.WalFlushIntervalMs = fb.WalFlushIntervalMs;
+            resolved.AutoCheckpointIntervalSeconds = fb.AutoCheckpointIntervalSeconds;
+            resolved.PartitionQueueCapacity = fb.PartitionQueueCapacity;
+            resolved.MaxGroupCommitBatchSize = fb.MaxGroupCommitBatchSize;
+            resolved.RetainedSnapshotCount = fb.RetainedSnapshotCount;
+            resolved.CompressSnapshots = fb.CompressSnapshots;
+            resolved.AllowAutomaticSchemaUpgrade = fb.AllowAutomaticSchemaUpgrade;
+            resolved.AutoMigrateOnStartup = fb.AutoMigrateOnStartup;
+            resolved.CheckpointOnDispose = fb.CheckpointOnDispose;
         }
 
-        _options.Validate();
+        for (int i = 0; i < _configureCallbacks.Count; i++)
+        {
+            _configureCallbacks[i](resolved);
+        }
+
+        if (_hasExplicitSchemaUpgrade)
+        {
+            resolved.AllowAutomaticSchemaUpgrade = _options.AllowAutomaticSchemaUpgrade;
+        }
+
+        if (_useVolatileMemory)
+        {
+            resolved.SyncMode = WalSyncMode.Disabled;
+        }
+
+        resolved.Validate();
 
         IStorageDevice device;
         bool ownsDevice;
@@ -195,13 +270,13 @@ public sealed class DatabaseDataSourceBuilder
         {
             string targetDir = !string.IsNullOrWhiteSpace(_directoryPath)
                 ? _directoryPath
-                : (!string.IsNullOrWhiteSpace(_options.DirectoryPath) ? _options.DirectoryPath : Directories.DatabaseDirectory);
+                : (!string.IsNullOrWhiteSpace(resolved.DirectoryPath) ? resolved.DirectoryPath : Directories.DatabaseDirectory);
             device = new FileSystemStorageDevice(targetDir);
             ownsDevice = true;
         }
-        else if (!string.IsNullOrWhiteSpace(_options.DirectoryPath))
+        else if (!string.IsNullOrWhiteSpace(resolved.DirectoryPath))
         {
-            device = new FileSystemStorageDevice(_options.DirectoryPath);
+            device = new FileSystemStorageDevice(resolved.DirectoryPath);
             ownsDevice = true;
         }
         else
@@ -210,6 +285,6 @@ public sealed class DatabaseDataSourceBuilder
             ownsDevice = true;
         }
 
-        return new DatabaseDataSource(_options, device, ownsDevice, _timeProvider, _tableFactories, _migrations);
+        return new DatabaseDataSource(resolved, device, ownsDevice, _timeProvider, _tableFactories, _migrations, deferInitialization);
     }
 }

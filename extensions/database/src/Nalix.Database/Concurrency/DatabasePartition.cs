@@ -306,6 +306,21 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
         }
         finally
         {
+            _ = _channel.Writer.TryComplete();
+            while (_channel.Reader.TryRead(out IPartitionWorkNode? remaining))
+            {
+                if (!cancellationToken.IsCancellationRequested && !_dataSource.IsDisposed)
+                {
+                    remaining.ExecuteAndComplete(_dataSource);
+                }
+                else
+                {
+                    remaining.PublishFlushFailure(cancellationToken.IsCancellationRequested
+                        ? new OperationCanceledException(cancellationToken)
+                        : new ObjectDisposedException(nameof(DatabasePartition)));
+                }
+            }
+
             _ = _workerExited.TrySetResult();
         }
     }

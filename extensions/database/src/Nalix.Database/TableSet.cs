@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Internal.Transactions;
@@ -145,6 +147,10 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     public TableQuery<TRow> Where(RowPredicate<TRow> predicate)
         => new TableQuery<TRow>(this.EnsureStorage().Scan()).Where(predicate);
 
+    /// <summary>Opens a zero-allocation stateful fluent query filtered by <paramref name="predicate"/> without closure allocation.</summary>
+    public StatefulTableQuery<TRow, TState> Where<TState>(TState state, StatefulRowPredicate<TRow, TState> predicate)
+        => new(this.EnsureStorage().Scan(), state, predicate);
+
     /// <summary>Opens a zero-allocation fluent query over rows matching <paramref name="value"/> in <paramref name="index"/>.</summary>
     public IndexQuery<TRow> WhereIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
         => new(this.EnsureStorage().QueryIndex(index, value));
@@ -167,32 +173,91 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     {
         ArgumentNullException.ThrowIfNull(predicate);
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        List<TKey>? keys = null;
+        TKey[]? keys = null;
+        int count = 0;
 
-        foreach (TRow row in storage.Scan())
+        try
         {
-            if (predicate(in row))
+            foreach (TRow row in storage.Scan())
             {
-                keys ??= [];
-                keys.Add(TRow.GetKey(in row));
+                if (predicate(in row))
+                {
+                    AppendPooled(ref keys, ref count, TRow.GetKey(in row));
+                }
+            }
+
+            if (keys is null || count == 0)
+            {
+                return 0;
+            }
+
+            int deleted = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (storage.Delete(keys[i], _undoLog!, _changeLog!))
+                {
+                    deleted++;
+                }
+            }
+
+            return deleted;
+        }
+        finally
+        {
+            if (keys is not null)
+            {
+                ArrayPool<TKey>.Shared.Return(keys, RuntimeHelpers.IsReferenceOrContainsReferences<TKey>());
             }
         }
+    }
 
-        if (keys is null)
-        {
-            return 0;
-        }
+    /// <summary>
+    /// Deletes all rows matching <paramref name="predicate"/> using caller-supplied state without closure allocation.
+    /// </summary>
+    /// <typeparam name="TState">The caller state type.</typeparam>
+    /// <param name="state">The caller state forwarded to <paramref name="predicate"/>.</param>
+    /// <param name="predicate">The stateful row filter predicate.</param>
+    /// <returns>The number of rows deleted.</returns>
+    public int ExecuteDelete<TState>(TState state, StatefulRowPredicate<TRow, TState> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        TableStorage<TKey, TRow> storage = this.EnsureStorage();
+        TKey[]? keys = null;
+        int count = 0;
 
-        int deleted = 0;
-        for (int i = 0; i < keys.Count; i++)
+        try
         {
-            if (storage.Delete(keys[i], _undoLog!, _changeLog!))
+            foreach (TRow row in storage.Scan())
             {
-                deleted++;
+                if (predicate(in row, state))
+                {
+                    AppendPooled(ref keys, ref count, TRow.GetKey(in row));
+                }
+            }
+
+            if (keys is null || count == 0)
+            {
+                return 0;
+            }
+
+            int deleted = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (storage.Delete(keys[i], _undoLog!, _changeLog!))
+                {
+                    deleted++;
+                }
+            }
+
+            return deleted;
+        }
+        finally
+        {
+            if (keys is not null)
+            {
+                ArrayPool<TKey>.Shared.Return(keys, RuntimeHelpers.IsReferenceOrContainsReferences<TKey>());
             }
         }
-
-        return deleted;
     }
 
     /// <summary>
@@ -205,29 +270,39 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     public int ExecuteDeleteByIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
     {
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        List<TKey>? keys = null;
+        TKey[]? keys = null;
+        int count = 0;
 
-        foreach (TRow row in storage.QueryIndex(index, value))
+        try
         {
-            keys ??= [];
-            keys.Add(TRow.GetKey(in row));
-        }
-
-        if (keys is null)
-        {
-            return 0;
-        }
-
-        int deleted = 0;
-        for (int i = 0; i < keys.Count; i++)
-        {
-            if (storage.Delete(keys[i], _undoLog!, _changeLog!))
+            foreach (TRow row in storage.QueryIndex(index, value))
             {
-                deleted++;
+                AppendPooled(ref keys, ref count, TRow.GetKey(in row));
+            }
+
+            if (keys is null || count == 0)
+            {
+                return 0;
+            }
+
+            int deleted = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (storage.Delete(keys[i], _undoLog!, _changeLog!))
+                {
+                    deleted++;
+                }
+            }
+
+            return deleted;
+        }
+        finally
+        {
+            if (keys is not null)
+            {
+                ArrayPool<TKey>.Shared.Return(keys, RuntimeHelpers.IsReferenceOrContainsReferences<TKey>());
             }
         }
-
-        return deleted;
     }
 
     /// <summary>
@@ -242,34 +317,46 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         ArgumentNullException.ThrowIfNull(mutator);
 
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        List<TRow>? matches = null;
+        TRow[]? matches = null;
+        int count = 0;
 
-        foreach (TRow row in storage.Scan())
+        try
         {
-            if (predicate(in row))
+            foreach (TRow row in storage.Scan())
             {
-                matches ??= [];
-                matches.Add(row);
+                if (predicate(in row))
+                {
+                    AppendPooled(ref matches, ref count, row);
+                }
+            }
+
+            if (matches is null || count == 0)
+            {
+                return 0;
+            }
+
+            int updated = 0;
+            for (int i = 0; i < count; i++)
+            {
+                TRow row = matches[i];
+                TKey originalKey = TRow.GetKey(in row);
+                mutator(ref row);
+                EnsurePrimaryKeyUnchanged(originalKey, TRow.GetKey(in row));
+                if (storage.Update(in row, _undoLog!, _changeLog!))
+                {
+                    updated++;
+                }
+            }
+
+            return updated;
+        }
+        finally
+        {
+            if (matches is not null)
+            {
+                ArrayPool<TRow>.Shared.Return(matches, RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
             }
         }
-
-        if (matches is null)
-        {
-            return 0;
-        }
-
-        int updated = 0;
-        for (int i = 0; i < matches.Count; i++)
-        {
-            TRow row = matches[i];
-            mutator(ref row);
-            if (storage.Update(in row, _undoLog!, _changeLog!))
-            {
-                updated++;
-            }
-        }
-
-        return updated;
     }
 
     /// <summary>
@@ -289,34 +376,105 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         ArgumentNullException.ThrowIfNull(mutator);
 
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        List<TRow>? matches = null;
+        TRow[]? matches = null;
+        int count = 0;
 
-        foreach (TRow row in storage.Scan())
+        try
         {
-            if (predicate(in row))
+            foreach (TRow row in storage.Scan())
             {
-                matches ??= [];
-                matches.Add(row);
+                if (predicate(in row))
+                {
+                    AppendPooled(ref matches, ref count, row);
+                }
+            }
+
+            if (matches is null || count == 0)
+            {
+                return 0;
+            }
+
+            int updated = 0;
+            for (int i = 0; i < count; i++)
+            {
+                TRow row = matches[i];
+                TKey originalKey = TRow.GetKey(in row);
+                mutator(ref row, state);
+                EnsurePrimaryKeyUnchanged(originalKey, TRow.GetKey(in row));
+                if (storage.Update(in row, _undoLog!, _changeLog!))
+                {
+                    updated++;
+                }
+            }
+
+            return updated;
+        }
+        finally
+        {
+            if (matches is not null)
+            {
+                ArrayPool<TRow>.Shared.Return(matches, RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
             }
         }
+    }
 
-        if (matches is null)
-        {
-            return 0;
-        }
+    /// <summary>
+    /// Updates all rows matching a stateful <paramref name="predicate"/> using caller-supplied <paramref name="state"/> without closure allocation.
+    /// </summary>
+    /// <typeparam name="TState">The caller state type.</typeparam>
+    /// <param name="state">The caller state forwarded to both <paramref name="predicate"/> and <paramref name="mutator"/>.</param>
+    /// <param name="predicate">The stateful row filter predicate.</param>
+    /// <param name="mutator">The mutation callback applied to each matching row.</param>
+    /// <returns>The number of rows updated.</returns>
+    public int ExecuteUpdate<TState>(
+        TState state,
+        StatefulRowPredicate<TRow, TState> predicate,
+        StatefulRowMutator<TRow, TState> mutator)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentNullException.ThrowIfNull(mutator);
 
-        int updated = 0;
-        for (int i = 0; i < matches.Count; i++)
+        TableStorage<TKey, TRow> storage = this.EnsureStorage();
+        TRow[]? matches = null;
+        int count = 0;
+
+        try
         {
-            TRow row = matches[i];
-            mutator(ref row, state);
-            if (storage.Update(in row, _undoLog!, _changeLog!))
+            foreach (TRow row in storage.Scan())
             {
-                updated++;
+                if (predicate(in row, state))
+                {
+                    AppendPooled(ref matches, ref count, row);
+                }
+            }
+
+            if (matches is null || count == 0)
+            {
+                return 0;
+            }
+
+            int updated = 0;
+            for (int i = 0; i < count; i++)
+            {
+                TRow row = matches[i];
+                TKey originalKey = TRow.GetKey(in row);
+                mutator(ref row, state);
+                EnsurePrimaryKeyUnchanged(originalKey, TRow.GetKey(in row));
+                if (storage.Update(in row, _undoLog!, _changeLog!))
+                {
+                    updated++;
+                }
+            }
+
+            return updated;
+        }
+        finally
+        {
+            if (matches is not null)
+            {
+                ArrayPool<TRow>.Shared.Return(matches, RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
             }
         }
-
-        return updated;
     }
 
     /// <summary>
@@ -408,4 +566,29 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
 
     private TableStorage<TKey, TRow> EnsureStorage()
         => _storage ?? throw new InvalidOperationException("TableSet is not initialized.");
+
+    private static void AppendPooled<TItem>(ref TItem[]? buffer, ref int count, in TItem item)
+    {
+        if (buffer is null)
+        {
+            buffer = ArrayPool<TItem>.Shared.Rent(16);
+        }
+        else if (count == buffer.Length)
+        {
+            TItem[] grown = ArrayPool<TItem>.Shared.Rent(buffer.Length * 2);
+            Array.Copy(buffer, grown, count);
+            ArrayPool<TItem>.Shared.Return(buffer, RuntimeHelpers.IsReferenceOrContainsReferences<TItem>());
+            buffer = grown;
+        }
+
+        buffer[count++] = item;
+    }
+
+    private static void EnsurePrimaryKeyUnchanged(TKey originalKey, TKey updatedKey)
+    {
+        if (!EqualityComparer<TKey>.Default.Equals(originalKey, updatedKey))
+        {
+            throw new InvalidOperationException($"ExecuteUpdate cannot modify the primary key of table '{TRow.TableName}'.");
+        }
+    }
 }

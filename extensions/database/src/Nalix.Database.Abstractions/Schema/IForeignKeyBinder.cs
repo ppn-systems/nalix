@@ -57,4 +57,22 @@ public interface IForeignKeyBinder<TRow, out TResult>
         int dependentIndexOrdinal)
         where TPrincipalKey : notnull, IEquatable<TPrincipalKey>, IComparable<TPrincipalKey>
         where TPrincipalRow : struct, IKeyedTableRow<TPrincipalRow, TPrincipalKey>;
+
+    /// <summary>
+    /// Creates a typed foreign key constraint evaluator for a nullable value-type foreign key column referencing <typeparamref name="TPrincipalRow"/>.
+    /// </summary>
+    /// <typeparam name="TPrincipalKey">The principal table primary key value type.</typeparam>
+    /// <typeparam name="TPrincipalRow">The principal table row struct type.</typeparam>
+    /// <param name="schema">The foreign key schema descriptor.</param>
+    /// <param name="selector">Extracts the nullable foreign key value from <typeparamref name="TRow"/>.</param>
+    /// <param name="resetter">Resets the foreign key column on <typeparamref name="TRow"/> to <c>null</c>.</param>
+    /// <param name="dependentIndexOrdinal">The secondary index ordinal on the dependent column, or <c>-1</c>.</param>
+    /// <returns>The bound constraint evaluator.</returns>
+    TResult BindNullable<TPrincipalKey, TPrincipalRow>(
+        ForeignKeySchema schema,
+        ColumnValueSelector<TRow, TPrincipalKey?> selector,
+        ColumnValueResetter<TRow> resetter,
+        int dependentIndexOrdinal)
+        where TPrincipalKey : struct, IEquatable<TPrincipalKey>, IComparable<TPrincipalKey>
+        where TPrincipalRow : struct, IKeyedTableRow<TPrincipalRow, TPrincipalKey>;
 }

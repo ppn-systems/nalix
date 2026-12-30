@@ -29,6 +29,108 @@ public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
         => new(this.GetTyped<TKey, TRow>());
 
     /// <summary>
+    /// Gets the live row count of the specified table without repeating its primary key type parameter.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <returns>The number of live rows in the table.</returns>
+    public int Count<TRow>()
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().Count;
+
+    /// <summary>
+    /// Attempts to find a row in <c>O(1)</c> using a source-generated typed index handle without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <typeparam name="TColumn">The indexed column or composite tuple type.</typeparam>
+    /// <param name="index">The source-generated index handle.</param>
+    /// <param name="value">The indexed value to match.</param>
+    /// <param name="row">When this method returns <see langword="true"/>, contains the matching row.</param>
+    /// <returns><see langword="true"/> if found; otherwise, <see langword="false"/>.</returns>
+    public bool TryFindByUniqueIndex<TRow, TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value, out TRow row)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().TryFindByUniqueIndex(index, value, out row);
+
+    /// <summary>
+    /// Copies up to <paramref name="destination"/> length rows matching a source-generated typed index handle without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <typeparam name="TColumn">The indexed column or composite tuple type.</typeparam>
+    /// <param name="index">The source-generated index handle.</param>
+    /// <param name="value">The indexed value to match.</param>
+    /// <param name="destination">The destination span.</param>
+    /// <returns>The number of matching rows copied.</returns>
+    public int QueryByIndex<TRow, TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value, Span<TRow> destination)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().QueryByIndex(index, value, destination);
+
+    /// <summary>
+    /// Opens a zero-allocation cursor scanning all live rows in the specified table without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <returns>A stack-only <see cref="TableRowCursor{TRow}"/> enumerator.</returns>
+    public TableRowCursor<TRow> Scan<TRow>()
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().Scan();
+
+    /// <summary>
+    /// Opens a zero-allocation cursor yielding all rows matching <paramref name="value"/> in <paramref name="index"/> without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <typeparam name="TColumn">The indexed column or composite tuple type.</typeparam>
+    /// <param name="index">The source-generated index handle.</param>
+    /// <param name="value">The indexed value to match.</param>
+    /// <returns>A stack-only <see cref="IndexRowCursor{TRow}"/> enumerator.</returns>
+    public IndexRowCursor<TRow> QueryIndex<TRow, TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().QueryIndex(index, value);
+
+    /// <summary>
+    /// Opens a zero-allocation cursor yielding rows across an ordered key range without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <typeparam name="TColumn">The ordered column or composite tuple type.</typeparam>
+    /// <param name="index">The source-generated ordered index handle.</param>
+    /// <param name="minValue">The lower bound key.</param>
+    /// <param name="maxValue">The upper bound key.</param>
+    /// <param name="includeMin">Whether <paramref name="minValue"/> is inclusive.</param>
+    /// <param name="includeMax">Whether <paramref name="maxValue"/> is inclusive.</param>
+    /// <returns>A stack-only <see cref="RangeRowCursor{TRow, TColumn}"/> enumerator.</returns>
+    public RangeRowCursor<TRow, TColumn> QueryRange<TRow, TColumn>(
+        TableIndexHandle<TRow, TColumn> index,
+        TColumn minValue,
+        TColumn maxValue,
+        bool includeMin = true,
+        bool includeMax = true)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().QueryRange(index, minValue, maxValue, includeMin, includeMax);
+
+    /// <summary>
+    /// Copies up to <paramref name="destination"/> length rows ordered by <paramref name="index"/> without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <typeparam name="TColumn">The ordered column or composite tuple type.</typeparam>
+    /// <param name="index">The source-generated ordered index handle.</param>
+    /// <param name="destination">The destination span.</param>
+    /// <param name="descending">Whether to return highest keys first.</param>
+    /// <returns>The number of rows copied.</returns>
+    public int QueryTop<TRow, TColumn>(
+        TableIndexHandle<TRow, TColumn> index,
+        Span<TRow> destination,
+        bool descending = true)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().QueryTop(index, destination, descending);
+
+    /// <summary>
+    /// Copies up to <paramref name="destination"/> length live rows into <paramref name="destination"/> without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <param name="destination">The destination span.</param>
+    /// <returns>The number of rows copied.</returns>
+    public int CopyAllTo<TRow>(Span<TRow> destination)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().CopyAllTo(destination);
+
+    /// <summary>
     /// Gets the live row count of the specified table.
     /// </summary>
     /// <typeparam name="TKey">The primary key type.</typeparam>
@@ -239,6 +341,20 @@ public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
         TableId tableId = TRow.Schema.Id;
         if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
             storage is not TableStorage<TKey, TRow> typed)
+        {
+            throw new InvalidOperationException($"Table '{TRow.TableName}' is not registered on this DatabaseDataSource.");
+        }
+
+        return typed;
+    }
+
+    private IRowTableStorage<TRow> GetRowTyped<TRow>()
+        where TRow : struct, ITableRow<TRow>
+    {
+        Dictionary<TableId, ITableStorage> tables = _tables ?? throw new InvalidOperationException("ReadOnlySnapshot is not initialized.");
+        TableId tableId = TRow.Schema.Id;
+        if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
+            storage is not IRowTableStorage<TRow> typed)
         {
             throw new InvalidOperationException($"Table '{TRow.TableName}' is not registered on this DatabaseDataSource.");
         }

@@ -34,6 +34,11 @@ public sealed class ColumnSchema
     public bool IsAutoIncrement { get; }
 
     /// <summary>
+    /// Gets a value indicating whether this column uses a nullable value type (<see cref="Nullable{T}"/>).
+    /// </summary>
+    public bool IsNullable { get; }
+
+    /// <summary>
     /// Gets a value indicating whether this column holds variable-length data (<see cref="string"/> or <c>byte[]</c>).
     /// </summary>
     public bool IsVariableLength => this.DataType is ColumnDataType.String or ColumnDataType.Binary;
@@ -46,12 +51,14 @@ public sealed class ColumnSchema
     /// <param name="dataType">The column data type.</param>
     /// <param name="isKey">Whether this column is the primary key.</param>
     /// <param name="isAutoIncrement">Whether this column auto-increments on insert.</param>
+    /// <param name="isNullable">Whether this column uses a nullable value type.</param>
     public ColumnSchema(
         ushort ordinal,
         string name,
         ColumnDataType dataType,
         bool isKey = false,
-        bool isAutoIncrement = false)
+        bool isAutoIncrement = false,
+        bool isNullable = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
@@ -60,5 +67,6 @@ public sealed class ColumnSchema
         this.DataType = dataType;
         this.IsKey = isKey;
         this.IsAutoIncrement = isAutoIncrement;
+        this.IsNullable = isNullable;
     }
 }

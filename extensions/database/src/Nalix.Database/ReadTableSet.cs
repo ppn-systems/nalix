@@ -48,6 +48,10 @@ public readonly struct ReadTableSet<TKey, TRow> : IEquatable<ReadTableSet<TKey, 
     public TableQuery<TRow> Where(RowPredicate<TRow> predicate)
         => new TableQuery<TRow>(this.EnsureStorage().Scan()).Where(predicate);
 
+    /// <summary>Opens a zero-allocation stateful fluent query filtered by <paramref name="predicate"/> without closure allocation.</summary>
+    public StatefulTableQuery<TRow, TState> Where<TState>(TState state, StatefulRowPredicate<TRow, TState> predicate)
+        => new(this.EnsureStorage().Scan(), state, predicate);
+
     /// <summary>Opens a zero-allocation fluent query over rows matching <paramref name="value"/> in <paramref name="index"/>.</summary>
     public IndexQuery<TRow> WhereIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
         => new(this.EnsureStorage().QueryIndex(index, value));

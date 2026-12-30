@@ -11,7 +11,8 @@ public ref struct TableQuery<TRow>
     where TRow : struct
 {
     private TableRowCursor<TRow> _cursor;
-    private RowPredicate<TRow>? _predicate;
+    private RowPredicate<TRow>? _predicate0;
+    private RowPredicate<TRow>? _predicate1;
     private int _skip;
     private int _take;
     private int _yielded;
@@ -20,7 +21,8 @@ public ref struct TableQuery<TRow>
     internal TableQuery(TableRowCursor<TRow> cursor)
     {
         _cursor = cursor;
-        _predicate = null;
+        _predicate0 = null;
+        _predicate1 = null;
         _skip = 0;
         _take = int.MaxValue;
         _yielded = 0;
@@ -47,17 +49,32 @@ public ref struct TableQuery<TRow>
     {
         ArgumentNullException.ThrowIfNull(predicate);
         TableQuery<TRow> copy = this;
-        if (copy._predicate is { } existing)
+        if (copy._predicate0 is null)
         {
-            copy._predicate = (in r) => existing(in r) && predicate(in r);
+            copy._predicate0 = predicate;
+        }
+        else if (copy._predicate1 is null)
+        {
+            copy._predicate1 = predicate;
         }
         else
         {
-            copy._predicate = predicate;
+            RowPredicate<TRow> existing = copy._predicate1;
+            copy._predicate1 = (in r) => existing(in r) && predicate(in r);
         }
 
         return copy;
     }
+
+    /// <summary>
+    /// Transitions to a stateful query pipeline using caller-supplied <paramref name="state"/> without closure allocation.
+    /// </summary>
+    /// <typeparam name="TState">The caller state type.</typeparam>
+    /// <param name="state">The caller state forwarded to <paramref name="predicate"/>.</param>
+    /// <param name="predicate">The stateful filter predicate.</param>
+    /// <returns>A <see cref="StatefulTableQuery{TRow, TState}"/> pipeline.</returns>
+    public readonly StatefulTableQuery<TRow, TState> Where<TState>(TState state, StatefulRowPredicate<TRow, TState> predicate)
+        => new(_cursor, state, predicate, _predicate0, _predicate1, _skip, _take, _yielded);
 
     /// <summary>
     /// Skips the first <paramref name="count"/> matching rows.
@@ -99,7 +116,8 @@ public ref struct TableQuery<TRow>
         while (_cursor.MoveNext())
         {
             TRow candidate = _cursor.Current;
-            if (_predicate is not null && !_predicate(in candidate))
+            if ((_predicate0 is not null && !_predicate0(in candidate)) ||
+                (_predicate1 is not null && !_predicate1(in candidate)))
             {
                 continue;
             }

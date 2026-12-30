@@ -80,6 +80,8 @@ public sealed class DatabaseApplicationBuilderExtensionsTests
         listener.Deactivate();
         Assert.Null(ReportRegistry.Instance.Get<DatabaseDataSource>(DatabaseReportKey.DataSource));
         Assert.Null(ReportRegistry.Instance.Get<DatabasePartition>(DatabaseReportKey.Partition));
+        Assert.Null(InstanceManager.Instance.GetExistingInstance<DatabaseDataSource>());
+        Assert.Null(InstanceManager.Instance.GetExistingInstance<DatabasePartition>());
     }
 
     [Fact]
@@ -102,5 +104,6 @@ public sealed class DatabaseApplicationBuilderExtensionsTests
         Assert.Equal(1, ctx.Items.Count);
 
         listener.Deactivate();
+        Assert.Null(InstanceManager.Instance.GetExistingInstance<HostedTestDbContext>());
     }
 }

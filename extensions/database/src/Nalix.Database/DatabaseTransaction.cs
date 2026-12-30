@@ -48,6 +48,63 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
         return new TableSet<TKey, TRow>(typed, _undoLog!, _changeLog!);
     }
 
+    /// <summary>
+    /// Inserts <paramref name="row"/> into its table without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <param name="row">The row to insert.</param>
+    /// <returns>The inserted row (including any assigned auto-increment key).</returns>
+    public TRow Insert<TRow>(TRow row)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().InsertRow(row, _undoLog!, _changeLog!);
+
+    /// <summary>
+    /// Updates <paramref name="row"/> in its table without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <param name="row">The updated row value.</param>
+    /// <returns><see langword="true"/> if the row existed and was updated; otherwise, <see langword="false"/>.</returns>
+    public bool Update<TRow>(in TRow row)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().UpdateRow(in row, _undoLog!, _changeLog!);
+
+    /// <summary>
+    /// Inserts or updates <paramref name="row"/> in its table without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <param name="row">The row value to upsert.</param>
+    public void Upsert<TRow>(in TRow row)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().UpsertRow(in row, _undoLog!, _changeLog!);
+
+    /// <summary>
+    /// Deletes the row matching <paramref name="row"/>'s primary key without repeating <c>TKey</c>.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <param name="row">A row carrying the primary key to delete.</param>
+    /// <returns><see langword="true"/> if the row existed and was deleted; otherwise, <see langword="false"/>.</returns>
+    public bool Delete<TRow>(in TRow row)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().DeleteRow(in row, _undoLog!, _changeLog!);
+
+    internal void SeedIfAbsent<TRow>(in TRow row)
+        where TRow : struct, ITableRow<TRow>
+        => this.GetRowTyped<TRow>().SeedIfAbsent(in row, _undoLog!, _changeLog!);
+
+    private IRowTableStorage<TRow> GetRowTyped<TRow>()
+        where TRow : struct, ITableRow<TRow>
+    {
+        Dictionary<TableId, ITableStorage> tables = _tables ?? throw new InvalidOperationException("DatabaseTransaction is not initialized.");
+        TableId tableId = TRow.Schema.Id;
+        if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
+            storage is not IRowTableStorage<TRow> typed)
+        {
+            throw new InvalidOperationException($"Table '{TRow.TableName}' is not registered on this DatabaseDataSource.");
+        }
+
+        return typed;
+    }
+
     /// <inheritdoc/>
     public bool Equals(DatabaseTransaction other)
         => ReferenceEquals(_tables, other._tables)

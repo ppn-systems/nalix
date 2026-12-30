@@ -138,6 +138,10 @@ public sealed class TableSchema
             hash = HashByte(hash, (byte)col.DataType);
             hash = HashByte(hash, col.IsKey ? (byte)1 : (byte)0);
             hash = HashByte(hash, col.IsAutoIncrement ? (byte)1 : (byte)0);
+            if (col.IsNullable)
+            {
+                hash = HashByte(hash, 1);
+            }
         }
 
         return hash;

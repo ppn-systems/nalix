@@ -151,9 +151,11 @@ internal sealed class SnapshotStore
                 ushort colOrdinal = reader.ReadUInt16();
                 ColumnDataType colType = (ColumnDataType)reader.ReadByte();
                 bool isKey = reader.ReadByte() != 0;
-                bool isAutoInc = reader.ReadByte() != 0;
+                byte flags = reader.ReadByte();
+                bool isAutoInc = (flags & 1) != 0;
+                bool isNullable = (flags & 2) != 0;
                 string colName = reader.ReadString();
-                savedColumns[c] = new ColumnSchema(colOrdinal, colName, colType, isKey, isAutoInc);
+                savedColumns[c] = new ColumnSchema(colOrdinal, colName, colType, isKey, isAutoInc, isNullable);
             }
 
             if (tables.TryGetValue(tableId, out ITableStorage? container))

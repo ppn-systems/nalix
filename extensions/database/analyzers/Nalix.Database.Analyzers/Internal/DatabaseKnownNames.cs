@@ -13,4 +13,5 @@ internal static class DatabaseKnownNames
     internal const string ColumnDefaultAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.ColumnDefaultAttribute";
     internal const string DatabaseContextAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.DatabaseContextAttribute";
     internal const string DatabaseContextMetadataName = "Nalix.Database.DatabaseContext";
+    internal const string DatabaseTableMetadataName = "Nalix.Database.DatabaseTable`2";
 }

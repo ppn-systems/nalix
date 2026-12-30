@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -25,7 +26,8 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             DatabaseDiagnosticDescriptors.IndexTargetMemberNotFound,
             DatabaseDiagnosticDescriptors.OrderedIndexRequiresComparableColumn,
             DatabaseDiagnosticDescriptors.InvalidForeignKeyTarget,
-            DatabaseDiagnosticDescriptors.InvalidDatabaseContextDeclaration);
+            DatabaseDiagnosticDescriptors.InvalidDatabaseContextDeclaration,
+            DatabaseDiagnosticDescriptors.UninitializedDatabaseTableProperty);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -52,6 +54,8 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                 DatabaseKnownNames.DatabaseContextAttributeMetadataName);
             INamedTypeSymbol? dbContextBase = startContext.Compilation.GetTypeByMetadataName(
                 DatabaseKnownNames.DatabaseContextMetadataName);
+            INamedTypeSymbol? dbTableOpen = startContext.Compilation.GetTypeByMetadataName(
+                DatabaseKnownNames.DatabaseTableMetadataName);
 
             startContext.RegisterSymbolAction(
                 symbolContext => AnalyzeNamedType(
@@ -62,7 +66,8 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                     indexAttribute,
                     foreignKeyAttribute,
                     dbContextAttribute,
-                    dbContextBase),
+                    dbContextBase,
+                    dbTableOpen),
                 SymbolKind.NamedType);
         });
     }
@@ -75,7 +80,8 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol? indexAttribute,
         INamedTypeSymbol? foreignKeyAttribute,
         INamedTypeSymbol? dbContextAttribute,
-        INamedTypeSymbol? dbContextBase)
+        INamedTypeSymbol? dbContextBase,
+        INamedTypeSymbol? dbTableOpen)
     {
         if (context.Symbol is not INamedTypeSymbol namedType)
         {
@@ -94,6 +100,10 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                     DatabaseDiagnosticDescriptors.InvalidDatabaseContextDeclaration,
                     ctxLocation,
                     namedType.Name));
+            }
+            else if (dbTableOpen is not null)
+            {
+                AnalyzeContextTableProperties(context, namedType, dbTableOpen);
             }
         }
 
@@ -134,10 +144,10 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                 keyCount++;
             }
 
-            bool supportedType = IsSupportedColumnType(memberType, out bool isComparable, out bool isAutoIncType);
-            columnByName[member.Name] = (memberType, isComparable);
+            bool supportedType = IsSupportedColumnType(memberType, out bool isComparable, out bool isAutoIncType, out bool isNullable);
+            columnByName[member.Name] = (memberType, isComparable && !isNullable);
 
-            if (!supportedType || (isKey && !isComparable))
+            if (!supportedType || (isKey && (!isComparable || isNullable)))
             {
                 Location memberLocation = member.Locations.Length > 0 ? member.Locations[0] : typeLocation;
                 context.ReportDiagnostic(Diagnostic.Create(
@@ -157,7 +167,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                     member.Name));
             }
 
-            if (indexAttribute is not null && !isComparable)
+            if (indexAttribute is not null && (!isComparable || isNullable))
             {
                 ImmutableArray<AttributeData> memberAttrs = member.GetAttributes();
                 for (int j = 0; j < memberAttrs.Length; j++)
@@ -179,6 +189,10 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
 
             if (foreignKeyAttribute is not null && keyAttribute is not null)
             {
+                ITypeSymbol fkTargetCompareType = isNullable && memberType is INamedTypeSymbol nullableMember
+                    ? nullableMember.TypeArguments[0]
+                    : memberType;
+
                 ImmutableArray<AttributeData> memberAttrs = member.GetAttributes();
                 for (int j = 0; j < memberAttrs.Length; j++)
                 {
@@ -194,7 +208,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                         principalType.TypeKind == TypeKind.Struct &&
                         HasAttribute(principalType, tableAttribute) &&
                         TryGetSingleKeyType(principalType, keyAttribute, out ITypeSymbol? principalKeyType) &&
-                        SymbolEqualityComparer.Default.Equals(principalKeyType, memberType))
+                        SymbolEqualityComparer.Default.Equals(principalKeyType, fkTargetCompareType))
                     {
                         validTarget = true;
                     }
@@ -299,8 +313,17 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool IsSupportedColumnType(ITypeSymbol type, out bool isComparable, out bool isAutoIncType)
+    private static bool IsSupportedColumnType(ITypeSymbol type, out bool isComparable, out bool isAutoIncType, out bool isNullable)
     {
+        isNullable = false;
+        if (type is INamedTypeSymbol nullableType &&
+            nullableType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
+            nullableType.TypeArguments.Length == 1)
+        {
+            isNullable = true;
+            type = nullableType.TypeArguments[0];
+        }
+
         switch (type.SpecialType)
         {
             case SpecialType.System_Boolean:
@@ -311,21 +334,26 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             case SpecialType.System_Single:
             case SpecialType.System_Double:
             case SpecialType.System_Decimal:
-            case SpecialType.System_String:
                 isComparable = true;
                 isAutoIncType = false;
                 return true;
+
+            case SpecialType.System_String:
+                isComparable = !isNullable;
+                isAutoIncType = false;
+                return !isNullable;
 
             case SpecialType.System_Int32:
             case SpecialType.System_UInt32:
             case SpecialType.System_Int64:
             case SpecialType.System_UInt64:
                 isComparable = true;
-                isAutoIncType = true;
+                isAutoIncType = !isNullable;
                 return true;
         }
 
-        if (type is IArrayTypeSymbol arrayType &&
+        if (!isNullable &&
+            type is IArrayTypeSymbol arrayType &&
             arrayType.Rank == 1 &&
             arrayType.ElementType.SpecialType == SpecialType.System_Byte)
         {
@@ -334,7 +362,8 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
-        if (type is INamedTypeSymbol romType &&
+        if (!isNullable &&
+            type is INamedTypeSymbol romType &&
             romType.IsGenericType &&
             romType.TypeArguments.Length == 1 &&
             romType.TypeArguments[0].SpecialType == SpecialType.System_Byte &&
@@ -355,6 +384,114 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         isComparable = false;
         isAutoIncType = false;
         return false;
+    }
+
+    private static void AnalyzeContextTableProperties(
+        SymbolAnalysisContext context,
+        INamedTypeSymbol namedType,
+        INamedTypeSymbol dbTableOpen)
+    {
+        List<IMethodSymbol> customCtors = new();
+        ImmutableArray<IMethodSymbol> ctors = namedType.InstanceConstructors;
+        for (int i = 0; i < ctors.Length; i++)
+        {
+            IMethodSymbol ctor = ctors[i];
+            if (!ctor.IsImplicitlyDeclared && ctor.Parameters.Length >= 1)
+            {
+                customCtors.Add(ctor);
+            }
+        }
+
+        if (customCtors.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<string> assignedMembers = new(System.StringComparer.Ordinal);
+        for (int i = 0; i < customCtors.Count; i++)
+        {
+            ImmutableArray<SyntaxReference> ctorRefs = customCtors[i].DeclaringSyntaxReferences;
+            for (int r = 0; r < ctorRefs.Length; r++)
+            {
+                if (ctorRefs[r].GetSyntax(context.CancellationToken) is not ConstructorDeclarationSyntax ctorSyntax)
+                {
+                    continue;
+                }
+
+                SyntaxNode? bodyRoot = (SyntaxNode?)ctorSyntax.Body ?? ctorSyntax.ExpressionBody;
+                if (bodyRoot is null)
+                {
+                    continue;
+                }
+
+                foreach (AssignmentExpressionSyntax assignment in bodyRoot.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+                {
+                    if (assignment.Left is IdentifierNameSyntax id)
+                    {
+                        _ = assignedMembers.Add(id.Identifier.ValueText);
+                    }
+                    else if (assignment.Left is MemberAccessExpressionSyntax ma &&
+                             ma.Expression is ThisExpressionSyntax)
+                    {
+                        _ = assignedMembers.Add(ma.Name.Identifier.ValueText);
+                    }
+                }
+            }
+        }
+
+        ImmutableArray<ISymbol> members = namedType.GetMembers();
+        for (int i = 0; i < members.Length; i++)
+        {
+            if (members[i] is not IPropertySymbol prop ||
+                prop.DeclaredAccessibility != Accessibility.Public ||
+                prop.IsStatic ||
+                prop.IsIndexer ||
+                prop.SetMethod is not null)
+            {
+                continue;
+            }
+
+            if (prop.Type is not INamedTypeSymbol propType ||
+                !propType.IsGenericType ||
+                propType.TypeArguments.Length != 2 ||
+                !SymbolEqualityComparer.Default.Equals(propType.OriginalDefinition, dbTableOpen))
+            {
+                continue;
+            }
+
+            bool isGetterOnlyAuto = false;
+            ImmutableArray<SyntaxReference> propRefs = prop.DeclaringSyntaxReferences;
+            for (int r = 0; r < propRefs.Length; r++)
+            {
+                if (propRefs[r].GetSyntax(context.CancellationToken) is PropertyDeclarationSyntax propSyntax &&
+                    propSyntax.ExpressionBody is null &&
+                    propSyntax.Initializer is null &&
+                    propSyntax.AccessorList is { } accessors)
+                {
+                    for (int a = 0; a < accessors.Accessors.Count; a++)
+                    {
+                        AccessorDeclarationSyntax acc = accessors.Accessors[a];
+                        if (acc.IsKind(SyntaxKind.GetAccessorDeclaration) &&
+                            acc.Body is null &&
+                            acc.ExpressionBody is null)
+                        {
+                            isGetterOnlyAuto = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (isGetterOnlyAuto && !assignedMembers.Contains(prop.Name))
+            {
+                Location propLocation = prop.Locations.Length > 0 ? prop.Locations[0] : Location.None;
+                context.ReportDiagnostic(Diagnostic.Create(
+                    DatabaseDiagnosticDescriptors.UninitializedDatabaseTableProperty,
+                    propLocation,
+                    prop.Name,
+                    namedType.Name));
+            }
+        }
     }
 
     private static bool HasOrderedNamedArgument(AttributeData attr)

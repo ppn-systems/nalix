@@ -1,14 +1,12 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using Nalix.Abstractions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
-using Nalix.Database.Concurrency;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Internal.Transactions;
@@ -23,7 +21,7 @@ namespace Nalix.Database;
 /// Represents a configured, thread-safe, Native-AOT in-memory database engine instance managing typed slabs,
 /// zero-boxing secondary/ordered indexes, concurrent readers, group-committed WAL durability, and streaming snapshots.
 /// </summary>
-public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposable
+public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposable
 {
     private readonly Lock _ioGate = new();
     private readonly ReaderWriterLockSlim _stateLock = new(LockRecursionPolicy.NoRecursion);
@@ -42,6 +40,7 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
     private ulong _currentLsnValue;
     private long _committedTransactionCount;
     private long _rolledBackTransactionCount;
+    private bool _initialized;
     private int _disposed;
 
     /// <summary>
@@ -75,7 +74,8 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
         bool ownsStorageDevice,
         TimeProvider timeProvider,
         IReadOnlyList<Func<ushort, int, ITableStorage>> tableFactories,
-        IReadOnlyList<IDatabaseMigration>? migrations = null)
+        IReadOnlyList<IDatabaseMigration>? migrations = null,
+        bool deferInitialization = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(storageDevice);
@@ -103,11 +103,39 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
         }
 
         _snapshots = new SnapshotStore(_storageDevice);
-        _wal = new WriteAheadLog(_storageDevice, options.MaxWalSegmentBytes, options.WalBufferBytes, options.SyncMode);
+        _wal = new WriteAheadLog(_storageDevice, options.MaxWalSegmentBytes, options.WalBufferBytes, options.SyncMode, _orderedTables);
 
+        if (!deferInitialization)
+        {
+            this.Initialize();
+        }
+    }
+
+    internal void ConfigurePreRecoveryMigrations(IReadOnlyList<IDatabaseMigration> migrations, bool enableAutomaticSchemaUpgrade)
+    {
+        if (migrations.Count == 0)
+        {
+            return;
+        }
+
+        this.RegisterAdditionalMigrations(migrations);
+        if (enableAutomaticSchemaUpgrade)
+        {
+            this.Options.AllowAutomaticSchemaUpgrade = true;
+        }
+    }
+
+    internal void Initialize()
+    {
+        if (_initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
         this.RecoverState();
 
-        if (options.AutoMigrateOnStartup && _migrations.Count > 0)
+        if (this.Options.AutoMigrateOnStartup && _migrations.Count > 0)
         {
             _ = this.Migrate();
         }
@@ -415,39 +443,52 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
         }
     }
 
-    [SuppressMessage(
-        "Design",
-        "CA1031:Do not catch general exception types",
-        Justification = "Group-commit batch forwards any disk flush exception to every queued transaction node.")]
-    internal void ExecutePartitionBatch(ReadOnlySpan<DatabasePartition.IPartitionWorkNode> batch)
+    /// <inheritdoc/>
+    public void Dispose()
     {
-        if (batch.IsEmpty)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        Exception? flushFailure = null;
-
         lock (_ioGate)
         {
+            if (_initialized &&
+                this.Options.CheckpointOnDispose &&
+                this.Options.SyncMode != WalSyncMode.Disabled &&
+                _currentLsn.Value > 0UL)
+            {
+                try
+                {
+                    _wal.Flush(flushToDisk: true);
+                    _snapshots.WriteSnapshotToTempFile(
+                        _currentLsn,
+                        _orderedTables,
+                        this.Options.CompressSnapshots,
+                        out string tempName,
+                        out string finalName);
+                    _snapshots.CommitTempSnapshot(tempName, finalName, this.Options.RetainedSnapshotCount);
+                    _ = _wal.PruneSegmentsBefore(_currentLsn);
+                }
+                catch (IOException)
+                {
+                    // Best-effort checkpoint on Dispose.
+                }
+            }
+
             _stateLock.EnterWriteLock();
             try
             {
-                for (int i = 0; i < batch.Length; i++)
+                for (int i = 0; i < _orderedTables.Length; i++)
                 {
-                    batch[i].ExecuteDeferred(this);
+                    _orderedTables[i].Dispose();
                 }
 
-                if (this.Options.SyncMode == WalSyncMode.FlushPerCommit)
+                _tables.Clear();
+                _wal.Dispose();
+                if (_ownsStorageDevice)
                 {
-                    try
-                    {
-                        _wal.Flush(flushToDisk: true);
-                    }
-                    catch (Exception ex)
-                    {
-                        flushFailure = ex;
-                    }
+                    _storageDevice.Dispose();
                 }
             }
             finally
@@ -456,24 +497,8 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
             }
         }
 
-        for (int i = 0; i < batch.Length; i++)
-        {
-            if (flushFailure is not null)
-            {
-                batch[i].PublishFlushFailure(flushFailure);
-            }
-            else
-            {
-                batch[i].PublishCompletion();
-            }
-        }
+        _stateLock.Dispose();
     }
-
-    internal TResult ExecuteTransactionDeferred<TState, TResult>(
-        TState state,
-        Func<DatabaseTransaction, TState, TResult> command,
-        out LogSequenceNumber committedLsn)
-        => this.ExecuteTransactionCore(state, command, deferDiskFlush: true, out committedLsn);
 
     /// <summary>
     /// Executes a concurrent read-only point-in-time query against the current committed state.
@@ -667,40 +692,6 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
     }
 
     /// <inheritdoc/>
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-        {
-            return;
-        }
-
-        lock (_ioGate)
-        {
-            _stateLock.EnterWriteLock();
-            try
-            {
-                for (int i = 0; i < _orderedTables.Length; i++)
-                {
-                    _orderedTables[i].Dispose();
-                }
-
-                _tables.Clear();
-                _wal.Dispose();
-                if (_ownsStorageDevice)
-                {
-                    _storageDevice.Dispose();
-                }
-            }
-            finally
-            {
-                _stateLock.ExitWriteLock();
-            }
-        }
-
-        _stateLock.Dispose();
-    }
-
-    /// <inheritdoc/>
     public ValueTask DisposeAsync()
     {
         this.Dispose();
@@ -839,66 +830,5 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
         }
 
         return result;
-    }
-
-    private void ResetTableScratch()
-    {
-        for (int i = 0; i < _orderedTables.Length; i++)
-        {
-            _orderedTables[i].ResetTransactionScratch();
-        }
-    }
-
-    private void RecoverState()
-    {
-        if (this.Options.SyncMode == WalSyncMode.Disabled)
-        {
-            return;
-        }
-
-        LogSequenceNumber earliestWalLsn = LogSequenceNumber.Zero;
-        IReadOnlyList<string> files = _storageDevice.ListFiles();
-        for (int i = 0; i < files.Count; i++)
-        {
-            string name = files[i];
-            if (name.StartsWith("wal_", StringComparison.Ordinal) &&
-                name.EndsWith(".seg", StringComparison.Ordinal) &&
-                name.Length == 28 &&
-                ulong.TryParse(name.AsSpan(4, 20), NumberStyles.None, CultureInfo.InvariantCulture, out ulong segLsn))
-            {
-                LogSequenceNumber candidate = new(segLsn);
-                if (earliestWalLsn == LogSequenceNumber.Zero || candidate < earliestWalLsn)
-                {
-                    earliestWalLsn = candidate;
-                }
-            }
-        }
-
-        LogSequenceNumber afterLsn = LogSequenceNumber.Zero;
-        if (_snapshots.TryLoadLatestValidSnapshot(
-            _tables,
-            earliestWalLsn,
-            this.Options.AllowAutomaticSchemaUpgrade,
-            out LogSequenceNumber snapshotLsn))
-        {
-            afterLsn = snapshotLsn;
-            _currentLsn = snapshotLsn;
-            Volatile.Write(ref _currentLsnValue, snapshotLsn.Value);
-        }
-
-        _wal.ReplayFrom(
-            afterLsn,
-            commitLsn =>
-            {
-                _currentLsn = commitLsn;
-                Volatile.Write(ref _currentLsnValue, commitLsn.Value);
-            },
-            (tableId, action, rowBytes) =>
-            {
-                if (_tables.TryGetValue(tableId, out ITableStorage? storage) && !storage.Schema.IsEphemeral)
-                {
-                    storage.ApplyWalOperation(action, rowBytes);
-                }
-            });
     }
 }

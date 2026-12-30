@@ -8,7 +8,7 @@ using Nalix.Database.Concurrency;
 namespace Nalix.Database;
 
 /// <summary>
-/// Zero-allocation Entity Framework-style table handle exposed on a <see cref="DatabaseContext"/> subclass
+/// Entity Framework-style table property facade exposed on a <see cref="DatabaseContext"/> subclass
 /// for direct single-table reads and atomic writes.
 /// </summary>
 /// <typeparam name="TKey">The primary key type.</typeparam>
@@ -31,6 +31,9 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
         _dataSource = dataSource;
         _partition = partition;
     }
+
+    /// <summary>Gets a value indicating whether this table handle is bound to a <see cref="DatabaseDataSource"/>.</summary>
+    public bool IsInitialized => _dataSource is not null;
 
     /// <summary>Gets the number of live rows currently in this table.</summary>
     public int Count => this.EnsureDataSource().Read(static snap => snap.Count<TKey, TRow>());
@@ -62,14 +65,14 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
     /// <summary>Attempts to find a row in <c>O(1)</c> using a source-generated typed unique index handle.</summary>
     public bool TryFindByIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value, out TRow row)
     {
-        (bool found, TRow foundRow) = this.EnsureDataSource().Read((index, value), static (snap, state) =>
+        (bool found, TRow value) result = this.EnsureDataSource().Read((index, value), static (snap, state) =>
         {
             bool ok = snap.TryFindByUniqueIndex<TKey, TRow, TColumn>(state.index, state.value, out TRow r);
             return (ok, r);
         });
 
-        row = foundRow;
-        return found;
+        row = result.value;
+        return result.found;
     }
 
     /// <summary>Inserts a new row in an atomic transaction.</summary>
@@ -152,10 +155,12 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
         => HashCode.Combine(_dataSource, _partition);
 
     /// <summary>Determines whether two <see cref="DatabaseTable{TKey, TRow}"/> handles are equal.</summary>
-    public static bool operator ==(DatabaseTable<TKey, TRow> left, DatabaseTable<TKey, TRow> right) => left.Equals(right);
+    public static bool operator ==(DatabaseTable<TKey, TRow> left, DatabaseTable<TKey, TRow> right)
+        => left.Equals(right);
 
     /// <summary>Determines whether two <see cref="DatabaseTable{TKey, TRow}"/> handles are not equal.</summary>
-    public static bool operator !=(DatabaseTable<TKey, TRow> left, DatabaseTable<TKey, TRow> right) => !left.Equals(right);
+    public static bool operator !=(DatabaseTable<TKey, TRow> left, DatabaseTable<TKey, TRow> right)
+        => !left.Equals(right);
 
     private DatabaseDataSource EnsureDataSource()
         => _dataSource ?? throw new InvalidOperationException("DatabaseTable is not initialized.");

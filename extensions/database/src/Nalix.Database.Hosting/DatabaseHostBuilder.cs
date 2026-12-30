@@ -124,6 +124,18 @@ public sealed class DatabaseHostBuilder
     }
 
     /// <summary>
+    /// Registers a source-generated table row schema without repeating its primary key type parameter.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated row struct type.</typeparam>
+    /// <returns>This builder instance.</returns>
+    public DatabaseHostBuilder RegisterTable<TRow>()
+        where TRow : struct, ITableRow<TRow>
+    {
+        _ = this.DataSourceBuilder.RegisterTable<TRow>();
+        return this;
+    }
+
+    /// <summary>
     /// Registers a source-generated table row schema with the hosted database.
     /// </summary>
     /// <typeparam name="TKey">The primary key type.</typeparam>

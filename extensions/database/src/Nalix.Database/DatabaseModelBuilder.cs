@@ -14,6 +14,22 @@ public sealed class DatabaseModelBuilder
     private readonly List<Action<DatabaseTransaction>> _seedActions = [];
     private readonly List<IDatabaseMigration> _migrations = [];
 
+    internal IReadOnlyList<IDatabaseMigration> Migrations => _migrations;
+
+    /// <summary>
+    /// Registers an idempotent seed row inserted on startup when its primary key does not already exist.
+    /// </summary>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <param name="seedRow">The seed row to insert if absent.</param>
+    /// <returns>This model builder instance.</returns>
+    public DatabaseModelBuilder Seed<TRow>(in TRow seedRow)
+        where TRow : struct, ITableRow<TRow>
+    {
+        TRow captured = seedRow;
+        _seedActions.Add(tx => tx.SeedIfAbsent(in captured));
+        return this;
+    }
+
     /// <summary>
     /// Registers an idempotent seed row inserted on startup when its primary key does not already exist.
     /// </summary>
@@ -64,13 +80,18 @@ public sealed class DatabaseModelBuilder
     {
         if (_migrations.Count > 0)
         {
-            dataSource.RegisterAdditionalMigrations(_migrations);
+            dataSource.ConfigurePreRecoveryMigrations(_migrations, enableAutomaticSchemaUpgrade: false);
             if (dataSource.Options.AutoMigrateOnStartup)
             {
                 _ = dataSource.Migrate();
             }
         }
 
+        this.ApplySeeds(dataSource);
+    }
+
+    internal void ApplySeeds(DatabaseDataSource dataSource)
+    {
         if (_seedActions.Count > 0)
         {
             _ = dataSource.ExecuteTransaction(_seedActions, static (tx, actions) =>

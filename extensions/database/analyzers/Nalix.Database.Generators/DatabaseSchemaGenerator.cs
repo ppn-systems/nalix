@@ -45,6 +45,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         public int FixedSize { get; }
         public bool IsKey { get; }
         public bool IsAutoIncrement { get; }
+        public bool IsNullable { get; }
         public string DefaultLiteralExpr { get; }
 
         public ColumnModel(
@@ -55,6 +56,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             int fixedSize,
             bool isKey,
             bool isAutoIncrement,
+            bool isNullable,
             string defaultLiteralExpr)
         {
             this.Ordinal = ordinal;
@@ -64,6 +66,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             this.FixedSize = fixedSize;
             this.IsKey = isKey;
             this.IsAutoIncrement = isAutoIncrement;
+            this.IsNullable = isNullable;
             this.DefaultLiteralExpr = defaultLiteralExpr;
         }
 
@@ -75,6 +78,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                this.FixedSize == other.FixedSize &&
                this.IsKey == other.IsKey &&
                this.IsAutoIncrement == other.IsAutoIncrement &&
+               this.IsNullable == other.IsNullable &&
                this.DefaultLiteralExpr == other.DefaultLiteralExpr;
 
         public override bool Equals(object? obj) => obj is ColumnModel other && this.Equals(other);
@@ -87,6 +91,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.Name);
                 hash = (hash * 397) ^ (int)this.Kind;
                 hash = (hash * 397) ^ (this.IsKey ? 1 : 0);
+                hash = (hash * 397) ^ (this.IsNullable ? 1 : 0);
                 return hash;
             }
         }
@@ -170,6 +175,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         public string PrincipalKeyTypeDisplay { get; }
         public byte OnDeleteByte { get; }
         public bool IsOptional { get; }
+        public bool IsNullableColumn { get; }
         public int DependentIndexOrdinal { get; }
 
         public ForeignKeyModel(
@@ -181,6 +187,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             string principalKeyTypeDisplay,
             byte onDeleteByte,
             bool isOptional,
+            bool isNullableColumn,
             int dependentIndexOrdinal)
         {
             this.ColumnOrdinal = columnOrdinal;
@@ -191,6 +198,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             this.PrincipalKeyTypeDisplay = principalKeyTypeDisplay;
             this.OnDeleteByte = onDeleteByte;
             this.IsOptional = isOptional;
+            this.IsNullableColumn = isNullableColumn;
             this.DependentIndexOrdinal = dependentIndexOrdinal;
         }
 
@@ -203,6 +211,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                this.PrincipalKeyTypeDisplay == other.PrincipalKeyTypeDisplay &&
                this.OnDeleteByte == other.OnDeleteByte &&
                this.IsOptional == other.IsOptional &&
+               this.IsNullableColumn == other.IsNullableColumn &&
                this.DependentIndexOrdinal == other.DependentIndexOrdinal;
 
         public override bool Equals(object? obj) => obj is ForeignKeyModel other && this.Equals(other);
@@ -417,7 +426,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 continue;
             }
 
-            if (!TryMapColumnKind(memberType, out ColumnKind kind, out int fixedSize, out string typeDisplay, out bool isComparable))
+            if (!TryMapColumnKind(memberType, out ColumnKind kind, out int fixedSize, out string typeDisplay, out bool isComparable, out bool isNullable))
             {
                 return default;
             }
@@ -425,7 +434,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             bool isKey = HasAttribute(member, keyAttr);
             if (isKey)
             {
-                if (!isComparable)
+                if (!isComparable || isNullable)
                 {
                     return default;
                 }
@@ -435,6 +444,11 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             }
 
             bool isAutoInc = autoIncAttr is not null && HasAttribute(member, autoIncAttr);
+            if (isAutoInc && isNullable)
+            {
+                return default;
+            }
+
             string defaultLiteral = colDefaultAttr is not null
                 ? ExtractDefaultLiteral(member, colDefaultAttr, kind)
                 : string.Empty;
@@ -447,6 +461,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 fixedSize,
                 isKey,
                 isAutoInc,
+                isNullable,
                 defaultLiteral));
             columnOrdinalByName[member.Name] = ordinal;
 
@@ -465,6 +480,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                         ordinal,
                         member.Name,
                         memberType,
+                        isNullable,
                         fkAttr,
                         tableAttrSym,
                         keyAttr,
@@ -490,7 +506,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                         tableName,
                         ImmutableArray.Create(member.Name),
                         ImmutableArray.Create(ordinal),
-                        isComparable,
+                        isComparable && !isNullable,
                         (ushort)indexesBuilder.Count,
                         usedMemberNames,
                         idxAttr);
@@ -540,7 +556,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
 
                     colNames.Add(targetMember);
                     colOrdinals.Add(colOrdinal);
-                    if (currentCols[colOrdinal].Kind is ColumnKind.Binary or ColumnKind.ReadOnlyBinary)
+                    if (currentCols[colOrdinal].IsNullable ||
+                        currentCols[colOrdinal].Kind is ColumnKind.Binary or ColumnKind.ReadOnlyBinary)
                     {
                         allComparable = false;
                     }
@@ -587,6 +604,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 fk.PrincipalKeyTypeDisplay,
                 fk.OnDeleteByte,
                 fk.IsOptional,
+                fk.IsNullableColumn,
                 depIdx);
         }
 
@@ -711,7 +729,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 .Append("\"").Append(Escape(col.Name)).Append("\", ")
                 .Append("ColumnDataType.").Append(schemaDataType).Append(", ")
                 .Append(col.IsKey ? "true" : "false").Append(", ")
-                .Append(col.IsAutoIncrement ? "true" : "false")
+                .Append(col.IsAutoIncrement ? "true" : "false").Append(", ")
+                .Append(col.IsNullable ? "true" : "false")
                 .Append(')')
                 .AppendLine(i + 1 < model.Columns.Length ? "," : string.Empty);
         }
@@ -764,6 +783,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         _ = sb.Append("    public static string TableName => \"").Append(Escape(model.TableName)).AppendLine("\";");
         _ = sb.Append("    public static ").Append(keyCol.TypeDisplayName).Append(" GetKey(in ").Append(model.TypeName).Append(" row) => row.").Append(keyCol.Name).AppendLine(";");
         _ = sb.Append("    public static void SetKey(ref ").Append(model.TypeName).Append(" row, ").Append(keyCol.TypeDisplayName).Append(" key) => row.").Append(keyCol.Name).AppendLine(" = key;");
+        _ = sb.Append("    public static TResult AcceptRowBinder<TResult>(ITableRowBinder<TResult> binder) => binder.Bind<")
+            .Append(keyCol.TypeDisplayName).Append(", ").Append(model.TypeName).AppendLine(">();");
 
         for (int i = 0; i < model.Indexes.Length; i++)
         {
@@ -837,10 +858,12 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             _ = sb.AppendLine("    {");
             _ = sb.AppendLine("        public ForeignKeySchema Schema => schema;");
             _ = sb.Append("        public TResult Accept<TResult>(IForeignKeyBinder<").Append(model.TypeName).AppendLine(", TResult> binder)");
-            _ = sb.Append("            => binder.Bind<").Append(fk.PrincipalKeyTypeDisplay).Append(", ").Append(fk.PrincipalTypeFullName).AppendLine(">(");
+            string bindMethod = fk.IsNullableColumn ? "BindNullable" : "Bind";
+            string resetExpr = fk.IsNullableColumn ? "null" : "default!";
+            _ = sb.Append("            => binder.").Append(bindMethod).Append('<').Append(fk.PrincipalKeyTypeDisplay).Append(", ").Append(fk.PrincipalTypeFullName).AppendLine(">(");
             _ = sb.AppendLine("                schema,");
             _ = sb.Append("                static (in ").Append(model.TypeName).Append(" r) => r.").Append(fk.ColumnName).AppendLine(",");
-            _ = sb.Append("                static (ref ").Append(model.TypeName).Append(" r) => r.").Append(fk.ColumnName).AppendLine(" = default!,");
+            _ = sb.Append("                static (ref ").Append(model.TypeName).Append(" r) => r.").Append(fk.ColumnName).Append(" = ").Append(resetExpr).AppendLine(",");
             _ = sb.Append("                ").Append(fk.DependentIndexOrdinal).AppendLine(");");
             _ = sb.AppendLine("    }");
             _ = sb.AppendLine();
@@ -853,7 +876,11 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         for (int i = 0; i < model.Columns.Length; i++)
         {
             ColumnModel col = model.Columns[i];
-            if (col.Kind is not ColumnKind.String and not ColumnKind.Binary and not ColumnKind.ReadOnlyBinary)
+            if (col.IsNullable)
+            {
+                fixedSum += 1;
+            }
+            else if (col.Kind is not ColumnKind.String and not ColumnKind.Binary and not ColumnKind.ReadOnlyBinary)
             {
                 fixedSum += col.FixedSize;
             }
@@ -862,7 +889,11 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         for (int i = 0; i < model.Columns.Length; i++)
         {
             ColumnModel col = model.Columns[i];
-            if (col.Kind == ColumnKind.String)
+            if (col.IsNullable)
+            {
+                _ = sb.Append("        if (row.").Append(col.Name).Append(".HasValue) { total += ").Append(col.FixedSize).AppendLine("; }");
+            }
+            else if (col.Kind == ColumnKind.String)
             {
                 _ = sb.Append("        total += 4 + (row.").Append(col.Name).Append(" is null ? 0 : Encoding.UTF8.GetByteCount(row.").Append(col.Name).AppendLine("));");
             }
@@ -925,13 +956,20 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         for (int i = 0; i < model.Columns.Length; i++)
         {
             ColumnModel col = model.Columns[i];
-            string compatMethod = GetCompatibleReaderMethod(col.Kind);
+            string compatMethod = GetCompatibleReaderMethod(col.Kind, col.IsNullable);
             _ = sb.Append("                case \"").Append(Escape(col.Name)).AppendLine("\":");
-            _ = sb.Append("                    row.").Append(col.Name).Append(" = ChangeBatchFormat.").Append(compatMethod).AppendLine("(ref reader, srcCol.DataType);");
+            if (col.Kind is ColumnKind.String or ColumnKind.Binary or ColumnKind.ReadOnlyBinary)
+            {
+                _ = sb.Append("                    row.").Append(col.Name).Append(" = ChangeBatchFormat.").Append(compatMethod).AppendLine("(ref reader, srcCol.DataType);");
+            }
+            else
+            {
+                _ = sb.Append("                    row.").Append(col.Name).Append(" = ChangeBatchFormat.").Append(compatMethod).AppendLine("(ref reader, srcCol.DataType, srcCol.IsNullable);");
+            }
             _ = sb.AppendLine("                    break;");
         }
         _ = sb.AppendLine("                default:");
-        _ = sb.AppendLine("                    ChangeBatchFormat.SkipColumnValue(ref reader, srcCol.DataType);");
+        _ = sb.AppendLine("                    ChangeBatchFormat.SkipColumnValue(ref reader, srcCol.DataType, srcCol.IsNullable);");
         _ = sb.AppendLine("                    break;");
         _ = sb.AppendLine("            }");
         _ = sb.AppendLine("        }");
@@ -951,188 +989,204 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
 
     private static void EmitWrite(StringBuilder sb, ColumnModel col)
     {
+        if (col.IsNullable)
+        {
+            _ = sb.Append("        if (!row.").Append(col.Name).AppendLine(".HasValue)");
+            _ = sb.AppendLine("        {");
+            _ = sb.AppendLine("            writer.Write((byte)0);");
+            _ = sb.AppendLine("        }");
+            _ = sb.AppendLine("        else");
+            _ = sb.AppendLine("        {");
+            _ = sb.AppendLine("            writer.Write((byte)1);");
+            EmitWriteValue(sb, col, $"row.{col.Name}.Value", "            ");
+            _ = sb.AppendLine("        }");
+            return;
+        }
+
+        EmitWriteValue(sb, col, $"row.{col.Name}", "        ");
+    }
+
+    private static void EmitWriteValue(StringBuilder sb, ColumnModel col, string valueExpr, string indent)
+    {
         switch (col.Kind)
         {
             case ColumnKind.Boolean:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.Byte:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.SByte:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.Int16:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.UInt16:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.Int32:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.UInt32:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.Int64:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.UInt64:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.Single:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
-                break;
             case ColumnKind.Double:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(");");
+                _ = sb.Append(indent).Append("writer.Write(").Append(valueExpr).AppendLine(");");
                 break;
             case ColumnKind.Decimal:
-                _ = sb.Append("        Span<int> decBits_").Append(col.Ordinal).AppendLine(" = stackalloc int[4];");
-                _ = sb.Append("        _ = decimal.GetBits(row.").Append(col.Name).Append(", decBits_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.Append("        writer.Write(decBits_").Append(col.Ordinal).AppendLine("[0]);");
-                _ = sb.Append("        writer.Write(decBits_").Append(col.Ordinal).AppendLine("[1]);");
-                _ = sb.Append("        writer.Write(decBits_").Append(col.Ordinal).AppendLine("[2]);");
-                _ = sb.Append("        writer.Write(decBits_").Append(col.Ordinal).AppendLine("[3]);");
+                _ = sb.Append(indent).Append("Span<int> decBits_").Append(col.Ordinal).AppendLine(" = stackalloc int[4];");
+                _ = sb.Append(indent).Append("_ = decimal.GetBits(").Append(valueExpr).Append(", decBits_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).Append("writer.Write(decBits_").Append(col.Ordinal).AppendLine("[0]);");
+                _ = sb.Append(indent).Append("writer.Write(decBits_").Append(col.Ordinal).AppendLine("[1]);");
+                _ = sb.Append(indent).Append("writer.Write(decBits_").Append(col.Ordinal).AppendLine("[2]);");
+                _ = sb.Append(indent).Append("writer.Write(decBits_").Append(col.Ordinal).AppendLine("[3]);");
                 break;
             case ColumnKind.Guid:
-                _ = sb.AppendLine("        writer.Expand(16);");
-                _ = sb.Append("        _ = row.").Append(col.Name).AppendLine(".TryWriteBytes(writer.FreeBuffer.Slice(0, 16));");
-                _ = sb.AppendLine("        writer.Advance(16);");
+                _ = sb.Append(indent).AppendLine("writer.Expand(16);");
+                _ = sb.Append(indent).Append("_ = ").Append(valueExpr).AppendLine(".TryWriteBytes(writer.FreeBuffer.Slice(0, 16));");
+                _ = sb.Append(indent).AppendLine("writer.Advance(16);");
                 break;
             case ColumnKind.String:
-                _ = sb.Append("        if (row.").Append(col.Name).AppendLine(" is null)");
-                _ = sb.AppendLine("        {");
-                _ = sb.AppendLine("            writer.Write(-1);");
-                _ = sb.AppendLine("        }");
-                _ = sb.Append("        else if (row.").Append(col.Name).AppendLine(".Length == 0)");
-                _ = sb.AppendLine("        {");
-                _ = sb.AppendLine("            writer.Write(0);");
-                _ = sb.AppendLine("        }");
-                _ = sb.AppendLine("        else");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            int strBytes_").Append(col.Ordinal).Append(" = Encoding.UTF8.GetByteCount(row.").Append(col.Name).AppendLine(");");
-                _ = sb.Append("            writer.Write(strBytes_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.Append("            writer.Expand(strBytes_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.Append("            _ = Encoding.UTF8.GetBytes(row.").Append(col.Name).Append(".AsSpan(), writer.FreeBuffer.Slice(0, strBytes_").Append(col.Ordinal).AppendLine("));");
-                _ = sb.Append("            writer.Advance(strBytes_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.AppendLine("        }");
+                _ = sb.Append(indent).Append("if (").Append(valueExpr).AppendLine(" is null)");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).AppendLine("    writer.Write(-1);");
+                _ = sb.Append(indent).AppendLine("}");
+                _ = sb.Append(indent).Append("else if (").Append(valueExpr).AppendLine(".Length == 0)");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).AppendLine("    writer.Write(0);");
+                _ = sb.Append(indent).AppendLine("}");
+                _ = sb.Append(indent).AppendLine("else");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    int strBytes_").Append(col.Ordinal).Append(" = Encoding.UTF8.GetByteCount(").Append(valueExpr).AppendLine(");");
+                _ = sb.Append(indent).Append("    writer.Write(strBytes_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).Append("    writer.Expand(strBytes_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).Append("    _ = Encoding.UTF8.GetBytes(").Append(valueExpr).Append(".AsSpan(), writer.FreeBuffer.Slice(0, strBytes_").Append(col.Ordinal).AppendLine("));");
+                _ = sb.Append(indent).Append("    writer.Advance(strBytes_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).AppendLine("}");
                 break;
             case ColumnKind.Binary:
-                _ = sb.Append("        if (row.").Append(col.Name).AppendLine(" is null)");
-                _ = sb.AppendLine("        {");
-                _ = sb.AppendLine("            writer.Write(-1);");
-                _ = sb.AppendLine("        }");
-                _ = sb.AppendLine("        else");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            writer.Write(row.").Append(col.Name).AppendLine(".Length);");
-                _ = sb.Append("            writer.Write((ReadOnlySpan<byte>)row.").Append(col.Name).AppendLine(".AsSpan());");
-                _ = sb.AppendLine("        }");
+                _ = sb.Append(indent).Append("if (").Append(valueExpr).AppendLine(" is null)");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).AppendLine("    writer.Write(-1);");
+                _ = sb.Append(indent).AppendLine("}");
+                _ = sb.Append(indent).AppendLine("else");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    writer.Write(").Append(valueExpr).AppendLine(".Length);");
+                _ = sb.Append(indent).Append("    writer.Write((ReadOnlySpan<byte>)").Append(valueExpr).AppendLine(".AsSpan());");
+                _ = sb.Append(indent).AppendLine("}");
                 break;
             case ColumnKind.ReadOnlyBinary:
-                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(".Length);");
-                _ = sb.Append("        if (!row.").Append(col.Name).AppendLine(".IsEmpty)");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            writer.Write(row.").Append(col.Name).AppendLine(".Span);");
-                _ = sb.AppendLine("        }");
+                _ = sb.Append(indent).Append("writer.Write(").Append(valueExpr).AppendLine(".Length);");
+                _ = sb.Append(indent).Append("if (!").Append(valueExpr).AppendLine(".IsEmpty)");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    writer.Write(").Append(valueExpr).AppendLine(".Span);");
+                _ = sb.Append(indent).AppendLine("}");
                 break;
         }
     }
 
     private static void EmitRead(StringBuilder sb, ColumnModel col)
     {
+        if (col.IsNullable)
+        {
+            _ = sb.AppendLine("        if (reader.ReadByte() == 0)");
+            _ = sb.AppendLine("        {");
+            _ = sb.Append("            row.").Append(col.Name).AppendLine(" = null;");
+            _ = sb.AppendLine("        }");
+            _ = sb.AppendLine("        else");
+            _ = sb.AppendLine("        {");
+            EmitReadValue(sb, col, "            ");
+            _ = sb.AppendLine("        }");
+            return;
+        }
+
+        EmitReadValue(sb, col, "        ");
+    }
+
+    private static void EmitReadValue(StringBuilder sb, ColumnModel col, string indent)
+    {
         switch (col.Kind)
         {
             case ColumnKind.Boolean:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadBoolean();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadBoolean();");
                 break;
             case ColumnKind.Byte:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadByte();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadByte();");
                 break;
             case ColumnKind.SByte:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadSByte();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadSByte();");
                 break;
             case ColumnKind.Int16:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadInt16();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadInt16();");
                 break;
             case ColumnKind.UInt16:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadUInt16();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadUInt16();");
                 break;
             case ColumnKind.Int32:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadInt32();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadInt32();");
                 break;
             case ColumnKind.UInt32:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadUInt32();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadUInt32();");
                 break;
             case ColumnKind.Int64:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadInt64();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadInt64();");
                 break;
             case ColumnKind.UInt64:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadUInt64();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadUInt64();");
                 break;
             case ColumnKind.Single:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadSingle();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadSingle();");
                 break;
             case ColumnKind.Double:
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = reader.ReadDouble();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = reader.ReadDouble();");
                 break;
             case ColumnKind.Decimal:
-                _ = sb.Append("        Span<int> decRead_").Append(col.Ordinal).AppendLine(" = stackalloc int[4];");
-                _ = sb.Append("        decRead_").Append(col.Ordinal).AppendLine("[0] = reader.ReadInt32();");
-                _ = sb.Append("        decRead_").Append(col.Ordinal).AppendLine("[1] = reader.ReadInt32();");
-                _ = sb.Append("        decRead_").Append(col.Ordinal).AppendLine("[2] = reader.ReadInt32();");
-                _ = sb.Append("        decRead_").Append(col.Ordinal).AppendLine("[3] = reader.ReadInt32();");
-                _ = sb.Append("        row.").Append(col.Name).Append(" = new decimal(decRead_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).Append("Span<int> decRead_").Append(col.Ordinal).AppendLine(" = stackalloc int[4];");
+                _ = sb.Append(indent).Append("decRead_").Append(col.Ordinal).AppendLine("[0] = reader.ReadInt32();");
+                _ = sb.Append(indent).Append("decRead_").Append(col.Ordinal).AppendLine("[1] = reader.ReadInt32();");
+                _ = sb.Append(indent).Append("decRead_").Append(col.Ordinal).AppendLine("[2] = reader.ReadInt32();");
+                _ = sb.Append(indent).Append("decRead_").Append(col.Ordinal).AppendLine("[3] = reader.ReadInt32();");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).Append(" = new decimal(decRead_").Append(col.Ordinal).AppendLine(");");
                 break;
             case ColumnKind.Guid:
-                _ = sb.Append("        if (reader.BytesRemaining < 16) { throw new DatabaseCorruptionException(\"Truncated Guid column.\"); }");
-                _ = sb.AppendLine();
-                _ = sb.Append("        row.").Append(col.Name).AppendLine(" = new Guid(System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(16), 16));");
-                _ = sb.AppendLine("        reader.Advance(16);");
+                _ = sb.Append(indent).AppendLine("if (reader.BytesRemaining < 16) { throw new DatabaseCorruptionException(\"Truncated Guid column.\"); }");
+                _ = sb.Append(indent).Append("row.").Append(col.Name).AppendLine(" = new Guid(System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(16), 16));");
+                _ = sb.Append(indent).AppendLine("reader.Advance(16);");
                 break;
             case ColumnKind.String:
-                _ = sb.Append("        int strLen_").Append(col.Ordinal).AppendLine(" = reader.ReadInt32();");
-                _ = sb.Append("        if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated string length.\"); }").AppendLine();
-                _ = sb.Append("        if (strLen_").Append(col.Ordinal).AppendLine(" < 0)");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            row.").Append(col.Name).AppendLine(" = null!;");
-                _ = sb.AppendLine("        }");
-                _ = sb.Append("        else if (strLen_").Append(col.Ordinal).AppendLine(" == 0)");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            row.").Append(col.Name).AppendLine(" = string.Empty;");
-                _ = sb.AppendLine("        }");
-                _ = sb.AppendLine("        else");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            if (reader.BytesRemaining < strLen_").Append(col.Ordinal).AppendLine(") { throw new DatabaseCorruptionException(\"Truncated string payload.\"); }");
-                _ = sb.Append("            row.").Append(col.Name).Append(" = Encoding.UTF8.GetString(System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(strLen_").Append(col.Ordinal).Append("), strLen_").Append(col.Ordinal).AppendLine("));");
-                _ = sb.Append("            reader.Advance(strLen_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.AppendLine("        }");
+                _ = sb.Append(indent).Append("int strLen_").Append(col.Ordinal).AppendLine(" = reader.ReadInt32();");
+                _ = sb.Append(indent).Append("if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated string length.\"); }").AppendLine();
+                _ = sb.Append(indent).Append("if (strLen_").Append(col.Ordinal).AppendLine(" < 0)");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    row.").Append(col.Name).AppendLine(" = null!;");
+                _ = sb.Append(indent).AppendLine("}");
+                _ = sb.Append(indent).Append("else if (strLen_").Append(col.Ordinal).AppendLine(" == 0)");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    row.").Append(col.Name).AppendLine(" = string.Empty;");
+                _ = sb.Append(indent).AppendLine("}");
+                _ = sb.Append(indent).AppendLine("else");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    if (reader.BytesRemaining < strLen_").Append(col.Ordinal).AppendLine(") { throw new DatabaseCorruptionException(\"Truncated string payload.\"); }");
+                _ = sb.Append(indent).Append("    row.").Append(col.Name).Append(" = Encoding.UTF8.GetString(System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(strLen_").Append(col.Ordinal).Append("), strLen_").Append(col.Ordinal).AppendLine("));");
+                _ = sb.Append(indent).Append("    reader.Advance(strLen_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).AppendLine("}");
                 break;
             case ColumnKind.Binary:
-                _ = sb.Append("        int binLen_").Append(col.Ordinal).AppendLine(" = reader.ReadInt32();");
-                _ = sb.Append("        if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary length.\"); }").AppendLine();
-                _ = sb.Append("        if (binLen_").Append(col.Ordinal).AppendLine(" < 0)");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            row.").Append(col.Name).AppendLine(" = null!;");
-                _ = sb.AppendLine("        }");
-                _ = sb.AppendLine("        else");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            row.").Append(col.Name).Append(" = reader.ReadBytes(binLen_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.Append("            if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary payload.\"); }").AppendLine();
-                _ = sb.AppendLine("        }");
+                _ = sb.Append(indent).Append("int binLen_").Append(col.Ordinal).AppendLine(" = reader.ReadInt32();");
+                _ = sb.Append(indent).Append("if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary length.\"); }").AppendLine();
+                _ = sb.Append(indent).Append("if (binLen_").Append(col.Ordinal).AppendLine(" < 0)");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    row.").Append(col.Name).AppendLine(" = null!;");
+                _ = sb.Append(indent).AppendLine("}");
+                _ = sb.Append(indent).AppendLine("else");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    row.").Append(col.Name).Append(" = reader.ReadBytes(binLen_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).Append("    if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary payload.\"); }").AppendLine();
+                _ = sb.Append(indent).AppendLine("}");
                 break;
             case ColumnKind.ReadOnlyBinary:
-                _ = sb.Append("        int romLen_").Append(col.Ordinal).AppendLine(" = reader.ReadInt32();");
-                _ = sb.Append("        if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary length.\"); }").AppendLine();
-                _ = sb.Append("        if (romLen_").Append(col.Ordinal).AppendLine(" < 0) { throw new DatabaseCorruptionException(\"Invalid negative ReadOnlyMemory length.\"); }");
-                _ = sb.Append("        if (romLen_").Append(col.Ordinal).AppendLine(" == 0)");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            row.").Append(col.Name).AppendLine(" = global::System.ReadOnlyMemory<byte>.Empty;");
-                _ = sb.AppendLine("        }");
-                _ = sb.AppendLine("        else");
-                _ = sb.AppendLine("        {");
-                _ = sb.Append("            row.").Append(col.Name).Append(" = new global::System.ReadOnlyMemory<byte>(reader.ReadBytes(romLen_").Append(col.Ordinal).AppendLine("));");
-                _ = sb.Append("            if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary payload.\"); }").AppendLine();
-                _ = sb.AppendLine("        }");
+                _ = sb.Append(indent).Append("int romLen_").Append(col.Ordinal).AppendLine(" = reader.ReadInt32();");
+                _ = sb.Append(indent).Append("if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary length.\"); }").AppendLine();
+                _ = sb.Append(indent).Append("if (romLen_").Append(col.Ordinal).AppendLine(" < 0) { throw new DatabaseCorruptionException(\"Invalid negative ReadOnlyMemory length.\"); }");
+                _ = sb.Append(indent).Append("if (romLen_").Append(col.Ordinal).AppendLine(" == 0)");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    row.").Append(col.Name).AppendLine(" = global::System.ReadOnlyMemory<byte>.Empty;");
+                _ = sb.Append(indent).AppendLine("}");
+                _ = sb.Append(indent).AppendLine("else");
+                _ = sb.Append(indent).AppendLine("{");
+                _ = sb.Append(indent).Append("    row.").Append(col.Name).Append(" = new global::System.ReadOnlyMemory<byte>(reader.ReadBytes(romLen_").Append(col.Ordinal).AppendLine("));");
+                _ = sb.Append(indent).Append("    if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary payload.\"); }").AppendLine();
+                _ = sb.Append(indent).AppendLine("}");
                 break;
         }
     }
@@ -1178,83 +1232,98 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         out ColumnKind kind,
         out int fixedSize,
         out string typeDisplay,
-        out bool isComparable)
+        out bool isComparable,
+        out bool isNullable)
     {
+        isNullable = false;
+        if (type is INamedTypeSymbol nullableType &&
+            nullableType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
+            nullableType.TypeArguments.Length == 1)
+        {
+            isNullable = true;
+            type = nullableType.TypeArguments[0];
+        }
+
         switch (type.SpecialType)
         {
             case SpecialType.System_Boolean:
                 kind = ColumnKind.Boolean;
                 fixedSize = 1;
-                typeDisplay = "bool";
+                typeDisplay = isNullable ? "bool?" : "bool";
                 isComparable = true;
                 return true;
             case SpecialType.System_Byte:
                 kind = ColumnKind.Byte;
                 fixedSize = 1;
-                typeDisplay = "byte";
+                typeDisplay = isNullable ? "byte?" : "byte";
                 isComparable = true;
                 return true;
             case SpecialType.System_SByte:
                 kind = ColumnKind.SByte;
                 fixedSize = 1;
-                typeDisplay = "sbyte";
+                typeDisplay = isNullable ? "sbyte?" : "sbyte";
                 isComparable = true;
                 return true;
             case SpecialType.System_Int16:
                 kind = ColumnKind.Int16;
                 fixedSize = 2;
-                typeDisplay = "short";
+                typeDisplay = isNullable ? "short?" : "short";
                 isComparable = true;
                 return true;
             case SpecialType.System_UInt16:
                 kind = ColumnKind.UInt16;
                 fixedSize = 2;
-                typeDisplay = "ushort";
+                typeDisplay = isNullable ? "ushort?" : "ushort";
                 isComparable = true;
                 return true;
             case SpecialType.System_Int32:
                 kind = ColumnKind.Int32;
                 fixedSize = 4;
-                typeDisplay = "int";
+                typeDisplay = isNullable ? "int?" : "int";
                 isComparable = true;
                 return true;
             case SpecialType.System_UInt32:
                 kind = ColumnKind.UInt32;
                 fixedSize = 4;
-                typeDisplay = "uint";
+                typeDisplay = isNullable ? "uint?" : "uint";
                 isComparable = true;
                 return true;
             case SpecialType.System_Int64:
                 kind = ColumnKind.Int64;
                 fixedSize = 8;
-                typeDisplay = "long";
+                typeDisplay = isNullable ? "long?" : "long";
                 isComparable = true;
                 return true;
             case SpecialType.System_UInt64:
                 kind = ColumnKind.UInt64;
                 fixedSize = 8;
-                typeDisplay = "ulong";
+                typeDisplay = isNullable ? "ulong?" : "ulong";
                 isComparable = true;
                 return true;
             case SpecialType.System_Single:
                 kind = ColumnKind.Single;
                 fixedSize = 4;
-                typeDisplay = "float";
+                typeDisplay = isNullable ? "float?" : "float";
                 isComparable = true;
                 return true;
             case SpecialType.System_Double:
                 kind = ColumnKind.Double;
                 fixedSize = 8;
-                typeDisplay = "double";
+                typeDisplay = isNullable ? "double?" : "double";
                 isComparable = true;
                 return true;
             case SpecialType.System_Decimal:
                 kind = ColumnKind.Decimal;
                 fixedSize = 16;
-                typeDisplay = "decimal";
+                typeDisplay = isNullable ? "decimal?" : "decimal";
                 isComparable = true;
                 return true;
             case SpecialType.System_String:
+                if (isNullable)
+                {
+                    break;
+                }
+
                 kind = ColumnKind.String;
                 fixedSize = 4;
                 typeDisplay = "string";
@@ -1262,7 +1331,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 return true;
         }
 
-        if (type is IArrayTypeSymbol arrayType &&
+        if (!isNullable &&
+            type is IArrayTypeSymbol arrayType &&
             arrayType.Rank == 1 &&
             arrayType.ElementType.SpecialType == SpecialType.System_Byte)
         {
@@ -1273,7 +1343,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             return true;
         }
 
-        if (type is INamedTypeSymbol romType &&
+        if (!isNullable &&
+            type is INamedTypeSymbol romType &&
             romType.IsGenericType &&
             romType.TypeArguments.Length == 1 &&
             romType.TypeArguments[0].SpecialType == SpecialType.System_Byte &&
@@ -1290,7 +1361,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         {
             kind = ColumnKind.Guid;
             fixedSize = 16;
-            typeDisplay = "global::System.Guid";
+            typeDisplay = isNullable ? "global::System.Guid?" : "global::System.Guid";
             isComparable = true;
             return true;
         }
@@ -1346,8 +1417,30 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         return sb.ToString();
     }
 
-    private static string GetCompatibleReaderMethod(ColumnKind kind)
-        => kind switch
+    private static string GetCompatibleReaderMethod(ColumnKind kind, bool isNullable)
+    {
+        if (isNullable)
+        {
+            return kind switch
+            {
+                ColumnKind.Boolean => "ReadNullableBooleanCompatible",
+                ColumnKind.Byte => "ReadNullableByteCompatible",
+                ColumnKind.SByte => "ReadNullableSByteCompatible",
+                ColumnKind.Int16 => "ReadNullableInt16Compatible",
+                ColumnKind.UInt16 => "ReadNullableUInt16Compatible",
+                ColumnKind.Int32 => "ReadNullableInt32Compatible",
+                ColumnKind.UInt32 => "ReadNullableUInt32Compatible",
+                ColumnKind.Int64 => "ReadNullableInt64Compatible",
+                ColumnKind.UInt64 => "ReadNullableUInt64Compatible",
+                ColumnKind.Single => "ReadNullableSingleCompatible",
+                ColumnKind.Double => "ReadNullableDoubleCompatible",
+                ColumnKind.Decimal => "ReadNullableDecimalCompatible",
+                ColumnKind.Guid => "ReadNullableGuidCompatible",
+                _ => "ReadNullableInt32Compatible"
+            };
+        }
+
+        return kind switch
         {
             ColumnKind.Boolean => "ReadBooleanCompatible",
             ColumnKind.Byte => "ReadByteCompatible",
@@ -1367,6 +1460,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             ColumnKind.ReadOnlyBinary => "ReadMemoryCompatible",
             _ => "ReadInt32Compatible"
         };
+    }
 
     private static string ExtractDefaultLiteral(ISymbol member, INamedTypeSymbol colDefaultAttr, ColumnKind kind)
     {
@@ -1409,6 +1503,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         ushort columnOrdinal,
         string columnName,
         ITypeSymbol memberType,
+        bool isNullableColumn,
         AttributeData fkAttr,
         INamedTypeSymbol tableAttrSym,
         INamedTypeSymbol keyAttr,
@@ -1422,6 +1517,12 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         {
             return false;
         }
+
+        ITypeSymbol expectedPrincipalKeyType = isNullableColumn &&
+            memberType is INamedTypeSymbol nullableMember &&
+            nullableMember.TypeArguments.Length == 1
+            ? nullableMember.TypeArguments[0]
+            : memberType;
 
         string principalTableName = principalType.Name;
         ImmutableArray<AttributeData> pAttrs = principalType.GetAttributes();
@@ -1467,12 +1568,12 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             }
         }
 
-        if (keyCount != 1 || principalKeyType is null || !SymbolEqualityComparer.Default.Equals(principalKeyType, memberType))
+        if (keyCount != 1 || principalKeyType is null || !SymbolEqualityComparer.Default.Equals(principalKeyType, expectedPrincipalKeyType))
         {
             return false;
         }
 
-        if (!TryMapColumnKind(principalKeyType, out _, out _, out string principalKeyTypeDisplay, out bool isComp) || !isComp)
+        if (!TryMapColumnKind(principalKeyType, out _, out _, out string principalKeyTypeDisplay, out bool isComp, out bool pNullable) || !isComp || pNullable)
         {
             return false;
         }
@@ -1501,6 +1602,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             principalKeyTypeDisplay,
             onDelete,
             isOptional,
+            isNullableColumn,
             -1);
         return true;
     }

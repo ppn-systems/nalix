@@ -50,11 +50,11 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
         TContext.ConfigureTables(builder);
         configure?.Invoke(builder);
 
-        DatabaseDataSource? dataSource = builder.Build();
+        DatabaseDataSource? dataSource = builder.BuildDeferred();
         try
         {
             TContext context = TContext.CreateInstance(dataSource, partition: null, ownsDataSource: true);
-            context.InitializeModel();
+            context.ConfigureAndInitializeDataSource(!builder.HasExplicitSchemaUpgrade);
             dataSource = null;
             return context;
         }
@@ -92,6 +92,15 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
         DatabaseModelBuilder modelBuilder = new();
         this.OnModelCreating(modelBuilder);
         modelBuilder.ApplyTo(this.DataSource);
+    }
+
+    internal void ConfigureAndInitializeDataSource(bool allowImplicitSchemaUpgrade)
+    {
+        DatabaseModelBuilder modelBuilder = new();
+        this.OnModelCreating(modelBuilder);
+        this.DataSource.ConfigurePreRecoveryMigrations(modelBuilder.Migrations, allowImplicitSchemaUpgrade);
+        this.DataSource.Initialize();
+        modelBuilder.ApplySeeds(this.DataSource);
     }
 
     /// <summary>

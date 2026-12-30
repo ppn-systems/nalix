@@ -5,6 +5,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks.Sources;
 using Nalix.Abstractions;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Environment.Memory;
 using Nalix.Framework.Memory.Pools;
 
 namespace Nalix.Database.Concurrency;
@@ -15,7 +16,11 @@ public sealed partial class DatabasePartition
     {
         void ExecuteAndComplete(DatabaseDataSource dataSource);
 
-        void ExecuteDeferred(DatabaseDataSource dataSource);
+        bool ExecuteDeferred(
+            DatabaseDataSource dataSource,
+            ref LogSequenceNumber workingLsn,
+            List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads,
+            out Exception? ioFailure);
 
         void PublishCompletion();
 
@@ -68,19 +73,34 @@ public sealed partial class DatabasePartition
             "Design",
             "CA1031:Do not catch general exception types",
             Justification = "Partition work node forwards any transaction exception to the awaiter.")]
-        public void ExecuteDeferred(DatabaseDataSource dataSource)
+        public bool ExecuteDeferred(
+            DatabaseDataSource dataSource,
+            ref LogSequenceNumber workingLsn,
+            List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads,
+            out Exception? ioFailure)
         {
             try
             {
+                LogSequenceNumber beforeLsn = workingLsn;
                 _ = dataSource.ExecuteTransactionDeferred(_command!, static (tx, cmd) =>
                 {
                     cmd(tx);
                     return 0;
-                }, out _pendingResult);
+                }, ref workingLsn, observerPayloads, out _pendingResult, out ioFailure);
+
+                if (ioFailure is not null)
+                {
+                    _pendingException = ioFailure;
+                    return false;
+                }
+
+                return workingLsn != beforeLsn;
             }
             catch (Exception ex)
             {
                 _pendingException = ex;
+                ioFailure = null;
+                return false;
             }
         }
 
@@ -178,19 +198,34 @@ public sealed partial class DatabasePartition
             "Design",
             "CA1031:Do not catch general exception types",
             Justification = "Partition work node forwards any transaction exception to the awaiter.")]
-        public void ExecuteDeferred(DatabaseDataSource dataSource)
+        public bool ExecuteDeferred(
+            DatabaseDataSource dataSource,
+            ref LogSequenceNumber workingLsn,
+            List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads,
+            out Exception? ioFailure)
         {
             try
             {
+                LogSequenceNumber beforeLsn = workingLsn;
                 _ = dataSource.ExecuteTransactionDeferred((_state, _command!), static (tx, s) =>
                 {
                     s.Item2(tx, s._state);
                     return 0;
-                }, out _pendingResult);
+                }, ref workingLsn, observerPayloads, out _pendingResult, out ioFailure);
+
+                if (ioFailure is not null)
+                {
+                    _pendingException = ioFailure;
+                    return false;
+                }
+
+                return workingLsn != beforeLsn;
             }
             catch (Exception ex)
             {
                 _pendingException = ex;
+                ioFailure = null;
+                return false;
             }
         }
 
@@ -289,16 +324,37 @@ public sealed partial class DatabasePartition
             "Design",
             "CA1031:Do not catch general exception types",
             Justification = "Partition work node forwards any transaction exception to the awaiter.")]
-        public void ExecuteDeferred(DatabaseDataSource dataSource)
+        public bool ExecuteDeferred(
+            DatabaseDataSource dataSource,
+            ref LogSequenceNumber workingLsn,
+            List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads,
+            out Exception? ioFailure)
         {
             try
             {
-                TResult result = dataSource.ExecuteTransactionDeferred(_state, _command!, out LogSequenceNumber lsn);
+                LogSequenceNumber beforeLsn = workingLsn;
+                TResult result = dataSource.ExecuteTransactionDeferred(
+                    _state,
+                    _command!,
+                    ref workingLsn,
+                    observerPayloads,
+                    out LogSequenceNumber lsn,
+                    out ioFailure);
+
+                if (ioFailure is not null)
+                {
+                    _pendingException = ioFailure;
+                    return false;
+                }
+
                 _pendingResult = (lsn, result);
+                return workingLsn != beforeLsn;
             }
             catch (Exception ex)
             {
                 _pendingException = ex;
+                ioFailure = null;
+                return false;
             }
         }
 

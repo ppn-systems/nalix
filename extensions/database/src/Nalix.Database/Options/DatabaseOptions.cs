@@ -95,6 +95,13 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public bool AutoMigrateOnStartup { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets a value indicating whether <see cref="DatabaseDataSource.Dispose"/> captures a final checkpoint snapshot
+    /// and prunes superseded WAL segments on graceful shutdown.
+    /// </summary>
+    [IniComment("Capture a final checkpoint snapshot on graceful DatabaseDataSource.Dispose (false = WAL flush only)")]
+    public bool CheckpointOnDispose { get; set; }
+
+    /// <summary>
     /// Validates the configuration options.
     /// </summary>
     public void Validate()

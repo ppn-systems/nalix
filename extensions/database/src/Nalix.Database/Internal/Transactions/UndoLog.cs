@@ -37,6 +37,8 @@ internal sealed class UndoLog
     private UndoEntry[] _entries = new UndoEntry[64];
     private int _count;
 
+    public int Count => _count;
+
     public void RecordInsert(ITableStorage table, RowAddress address)
         => this.Add(new UndoEntry(UndoKind.Insert, table, address, -1, 0UL));
 
@@ -50,8 +52,11 @@ internal sealed class UndoLog
         => this.Add(new UndoEntry(UndoKind.AutoIncrementWatermark, table, RowAddress.Null, -1, previousValue));
 
     public void RollbackAll()
+        => this.RollbackTo(0);
+
+    public void RollbackTo(int savepoint)
     {
-        for (int i = _count - 1; i >= 0; i--)
+        for (int i = _count - 1; i >= savepoint; i--)
         {
             UndoEntry entry = _entries[i];
             switch (entry.Kind)
@@ -73,7 +78,7 @@ internal sealed class UndoLog
             }
         }
 
-        _count = 0;
+        _count = savepoint;
     }
 
     public void Clear() => _count = 0;

@@ -24,19 +24,51 @@ public static class DatabaseApplicationBuilderExtensions
     private sealed class HostedDatabaseRuntime(
         DatabaseDataSource dataSource,
         DatabasePartition partition,
-        IDisposable? context = null) : IDisposable
+        IDisposable? context = null,
+        Action? unregisterContext = null) : IDisposable
     {
         public readonly DatabaseDataSource DataSource = dataSource;
         public readonly DatabasePartition Partition = partition;
         private readonly IDisposable? _context = context;
+        private readonly Action? _unregisterContext = unregisterContext;
 
         public void Dispose()
         {
             _ = ReportRegistry.Instance.Unregister<DatabasePartition>(DatabaseReportKey.Partition);
             _ = ReportRegistry.Instance.Unregister<DatabaseDataSource>(DatabaseReportKey.DataSource);
+
+            TryRemoveRegisteredInstance(Partition);
+            TryRemoveRegisteredInstance(DataSource);
+            TryRemoveRegisteredInstance(DataSource.Options);
+            if (_unregisterContext is not null)
+            {
+                try
+                {
+                    _unregisterContext();
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                {
+                }
+            }
+
             _context?.Dispose();
             Partition.Dispose();
             DataSource.Dispose();
+        }
+
+        private static void TryRemoveRegisteredInstance<T>(T expected)
+            where T : class
+        {
+            try
+            {
+                if (ReferenceEquals(InstanceManager.Instance.GetExistingInstance<T>(), expected))
+                {
+                    _ = InstanceManager.Instance.RemoveInstance(typeof(T));
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+            {
+            }
         }
     }
 
@@ -94,21 +126,49 @@ public static class DatabaseApplicationBuilderExtensions
 
         Lazy<HostedDatabaseRuntime> lazyRuntime = new(() =>
         {
-            DatabaseDataSource dataSource = BuildConfiguredDataSource(hostBuilder);
-            TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
-            DatabasePartition partition = new(dataSource, taskManager);
-            TContext context = TContext.CreateInstance(dataSource, partition, ownsDataSource: false);
-            context.InitializeModel();
+            DatabaseDataSource? dataSource = BuildConfiguredDataSource(hostBuilder, deferInitialization: true);
+            DatabasePartition? partition = null;
+            TContext? context = null;
 
-            InstanceManager.Instance.Register(dataSource.Options);
-            InstanceManager.Instance.Register(dataSource);
-            InstanceManager.Instance.Register(partition);
-            InstanceManager.Instance.Register(context);
+            try
+            {
+                TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
+                partition = new DatabasePartition(dataSource, taskManager);
+                context = TContext.CreateInstance(dataSource, partition, ownsDataSource: false);
+                context.ConfigureAndInitializeDataSource(!hostBuilder.DataSourceBuilder.HasExplicitSchemaUpgrade);
 
-            ReportRegistry.Instance.Register(DatabaseReportKey.DataSource, dataSource);
-            ReportRegistry.Instance.Register(DatabaseReportKey.Partition, partition);
+                InstanceManager.Instance.Register(dataSource.Options);
+                InstanceManager.Instance.Register(dataSource);
+                InstanceManager.Instance.Register(partition);
+                InstanceManager.Instance.Register(context);
 
-            return new HostedDatabaseRuntime(dataSource, partition, context);
+                ReportRegistry.Instance.Register(DatabaseReportKey.DataSource, dataSource);
+                ReportRegistry.Instance.Register(DatabaseReportKey.Partition, partition);
+
+                TContext capturedContext = context;
+                HostedDatabaseRuntime runtime = new(
+                    dataSource,
+                    partition,
+                    context,
+                    () =>
+                    {
+                        if (ReferenceEquals(InstanceManager.Instance.GetExistingInstance<TContext>(), capturedContext))
+                        {
+                            _ = InstanceManager.Instance.RemoveInstance(typeof(TContext));
+                        }
+                    });
+
+                dataSource = null;
+                partition = null;
+                context = null;
+                return runtime;
+            }
+            finally
+            {
+                context?.Dispose();
+                partition?.Dispose();
+                dataSource?.Dispose();
+            }
         }, LazyThreadSafetyMode.ExecutionAndPublication);
 
         s_registrations.Add(builder, lazyRuntime);
@@ -117,55 +177,17 @@ public static class DatabaseApplicationBuilderExtensions
         return builder;
     }
 
-    private static DatabaseDataSource BuildConfiguredDataSource(DatabaseHostBuilder hostBuilder)
+    private static DatabaseDataSource BuildConfiguredDataSource(
+        DatabaseHostBuilder hostBuilder,
+        bool deferInitialization)
     {
         DatabaseOptions iniOptions = ConfigurationManager.Instance.Get<DatabaseOptions>();
         iniOptions.Validate();
+        hostBuilder.DataSourceBuilder.ApplyFallbackDefaults(iniOptions);
 
-        _ = hostBuilder.DataSourceBuilder.Configure(opts =>
-        {
-            if (opts.PageSlotCapacity == 1024 && iniOptions.PageSlotCapacity != 1024)
-            {
-                opts.PageSlotCapacity = iniOptions.PageSlotCapacity;
-            }
-
-            if (opts.MaxWalSegmentBytes == 1073741824L && iniOptions.MaxWalSegmentBytes != 1073741824L)
-            {
-                opts.MaxWalSegmentBytes = iniOptions.MaxWalSegmentBytes;
-            }
-
-            if (opts.WalBufferBytes == 131072 && iniOptions.WalBufferBytes != 131072)
-            {
-                opts.WalBufferBytes = iniOptions.WalBufferBytes;
-            }
-
-            if (string.IsNullOrEmpty(opts.DirectoryPath) && !string.IsNullOrEmpty(iniOptions.DirectoryPath))
-            {
-                opts.DirectoryPath = iniOptions.DirectoryPath;
-            }
-
-            if (opts.SyncMode == WalSyncMode.FlushPerCommit && iniOptions.SyncMode != WalSyncMode.FlushPerCommit)
-            {
-                opts.SyncMode = iniOptions.SyncMode;
-            }
-
-            if (opts.WalFlushIntervalMs == 50 && iniOptions.WalFlushIntervalMs != 50)
-            {
-                opts.WalFlushIntervalMs = iniOptions.WalFlushIntervalMs;
-            }
-
-            if (opts.AutoCheckpointIntervalSeconds == 0 && iniOptions.AutoCheckpointIntervalSeconds != 0)
-            {
-                opts.AutoCheckpointIntervalSeconds = iniOptions.AutoCheckpointIntervalSeconds;
-            }
-
-            if (opts.PartitionQueueCapacity == 4096 && iniOptions.PartitionQueueCapacity != 4096)
-            {
-                opts.PartitionQueueCapacity = iniOptions.PartitionQueueCapacity;
-            }
-        });
-
-        return hostBuilder.DataSourceBuilder.Build();
+        return deferInitialization
+            ? hostBuilder.DataSourceBuilder.BuildDeferred()
+            : hostBuilder.DataSourceBuilder.Build();
     }
 
     /// <summary>
@@ -193,53 +215,7 @@ public static class DatabaseApplicationBuilderExtensions
 
         Lazy<HostedDatabaseRuntime> lazyRuntime = new(() =>
         {
-            DatabaseOptions iniOptions = ConfigurationManager.Instance.Get<DatabaseOptions>();
-            iniOptions.Validate();
-
-            _ = hostBuilder.DataSourceBuilder.Configure(opts =>
-            {
-                if (opts.PageSlotCapacity == 1024 && iniOptions.PageSlotCapacity != 1024)
-                {
-                    opts.PageSlotCapacity = iniOptions.PageSlotCapacity;
-                }
-
-                if (opts.MaxWalSegmentBytes == 1073741824L && iniOptions.MaxWalSegmentBytes != 1073741824L)
-                {
-                    opts.MaxWalSegmentBytes = iniOptions.MaxWalSegmentBytes;
-                }
-
-                if (opts.WalBufferBytes == 131072 && iniOptions.WalBufferBytes != 131072)
-                {
-                    opts.WalBufferBytes = iniOptions.WalBufferBytes;
-                }
-
-                if (string.IsNullOrEmpty(opts.DirectoryPath) && !string.IsNullOrEmpty(iniOptions.DirectoryPath))
-                {
-                    opts.DirectoryPath = iniOptions.DirectoryPath;
-                }
-
-                if (opts.SyncMode == WalSyncMode.FlushPerCommit && iniOptions.SyncMode != WalSyncMode.FlushPerCommit)
-                {
-                    opts.SyncMode = iniOptions.SyncMode;
-                }
-
-                if (opts.WalFlushIntervalMs == 50 && iniOptions.WalFlushIntervalMs != 50)
-                {
-                    opts.WalFlushIntervalMs = iniOptions.WalFlushIntervalMs;
-                }
-
-                if (opts.AutoCheckpointIntervalSeconds == 0 && iniOptions.AutoCheckpointIntervalSeconds != 0)
-                {
-                    opts.AutoCheckpointIntervalSeconds = iniOptions.AutoCheckpointIntervalSeconds;
-                }
-
-                if (opts.PartitionQueueCapacity == 4096 && iniOptions.PartitionQueueCapacity != 4096)
-                {
-                    opts.PartitionQueueCapacity = iniOptions.PartitionQueueCapacity;
-                }
-            });
-
-            DatabaseDataSource dataSource = hostBuilder.DataSourceBuilder.Build();
+            DatabaseDataSource dataSource = BuildConfiguredDataSource(hostBuilder, deferInitialization: false);
             TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
             DatabasePartition partition = new(dataSource, taskManager);
 

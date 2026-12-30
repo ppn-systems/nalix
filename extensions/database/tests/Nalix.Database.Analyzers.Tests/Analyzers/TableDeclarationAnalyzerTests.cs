@@ -294,6 +294,85 @@ public sealed class TableDeclarationAnalyzerTests
         Assert.Equal("NLXDB008", diagnostic.Id);
     }
 
+    [Fact]
+    public async Task Analyze_WhenCustomCtorLeavesGetterOnlyDatabaseTableUninitialized_ReportsNlxdb009()
+    {
+        const string Source = """
+            using Nalix.Database;
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Nalix.Database
+            {
+                public sealed class DatabaseDataSource { }
+                public abstract class DatabaseContext
+                {
+                    protected DatabaseContext(DatabaseDataSource dataSource) { }
+                }
+                public readonly struct DatabaseTable<TKey, TRow> { }
+            }
+
+            namespace Sample
+            {
+                [Table]
+                public partial struct Item
+                {
+                    [Key]
+                    public ulong Id;
+                }
+
+                [DatabaseContext]
+                public sealed partial class CustomCtorContext : DatabaseContext
+                {
+                    public DatabaseTable<ulong, Item> Items { get; }
+
+                    public CustomCtorContext(DatabaseDataSource dataSource)
+                        : base(dataSource)
+                    {
+                    }
+                }
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB009", diagnostic.Id);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenNullableColumnAndNullableForeignKeyUsed_ReportsNoDiagnostics()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct Category
+            {
+                [Key]
+                public uint Id;
+            }
+
+            [Table]
+            public partial struct Product
+            {
+                [Key]
+                public ulong Id;
+
+                [Index]
+                [ForeignKey(typeof(Category), OnDelete = ReferentialAction.Cascade)]
+                public uint? CategoryId;
+
+                public int? Discount;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Assert.Empty(diagnostics);
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> RUN_ANALYZER_ASYNC(string source)
     {
         SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(source);

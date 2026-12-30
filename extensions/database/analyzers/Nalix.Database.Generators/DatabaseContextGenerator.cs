@@ -20,18 +20,25 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         public string PropertyName { get; }
         public string KeyTypeFullName { get; }
         public string RowTypeFullName { get; }
+        public bool AutoInitializeInConstructor { get; }
 
-        public ContextTableModel(string propertyName, string keyTypeFullName, string rowTypeFullName)
+        public ContextTableModel(
+            string propertyName,
+            string keyTypeFullName,
+            string rowTypeFullName,
+            bool autoInitializeInConstructor)
         {
             this.PropertyName = propertyName;
             this.KeyTypeFullName = keyTypeFullName;
             this.RowTypeFullName = rowTypeFullName;
+            this.AutoInitializeInConstructor = autoInitializeInConstructor;
         }
 
         public bool Equals(ContextTableModel other)
             => this.PropertyName == other.PropertyName &&
                this.KeyTypeFullName == other.KeyTypeFullName &&
-               this.RowTypeFullName == other.RowTypeFullName;
+               this.RowTypeFullName == other.RowTypeFullName &&
+               this.AutoInitializeInConstructor == other.AutoInitializeInConstructor;
 
         public override bool Equals(object? obj) => obj is ContextTableModel other && this.Equals(other);
 
@@ -42,6 +49,7 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
                 int hash = StringComparer.Ordinal.GetHashCode(this.PropertyName);
                 hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.KeyTypeFullName);
                 hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.RowTypeFullName);
+                hash = (hash * 397) ^ (this.AutoInitializeInConstructor ? 1 : 0);
                 return hash;
             }
         }
@@ -187,7 +195,8 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
                 tables.Add(new ContextTableModel(
                     prop.Name,
                     propType.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                    propType.TypeArguments[1].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+                    propType.TypeArguments[1].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    IsGetterOnlyAutoProperty(prop)));
             }
         }
 
@@ -265,6 +274,15 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
                 .AppendLine("(DatabaseDataSource dataSource, DatabasePartition? partition = null, bool ownsDataSource = false)");
             _ = sb.AppendLine("        : base(dataSource, partition, ownsDataSource)");
             _ = sb.AppendLine("    {");
+            for (int i = 0; i < model.Tables.Length; i++)
+            {
+                ContextTableModel t = model.Tables[i];
+                if (t.AutoInitializeInConstructor)
+                {
+                    _ = sb.Append("        this.").Append(t.PropertyName)
+                        .Append(" = this.Set<").Append(t.KeyTypeFullName).Append(", ").Append(t.RowTypeFullName).AppendLine(">();");
+                }
+            }
             _ = sb.AppendLine("    }");
             _ = sb.AppendLine();
         }
@@ -382,6 +400,37 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
             }
 
             current = current.BaseType;
+        }
+
+        return false;
+    }
+
+    private static bool IsGetterOnlyAutoProperty(IPropertySymbol prop)
+    {
+        if (prop.SetMethod is not null)
+        {
+            return false;
+        }
+
+        ImmutableArray<SyntaxReference> refs = prop.DeclaringSyntaxReferences;
+        for (int i = 0; i < refs.Length; i++)
+        {
+            if (refs[i].GetSyntax() is PropertyDeclarationSyntax propSyntax &&
+                propSyntax.ExpressionBody is null &&
+                propSyntax.Initializer is null &&
+                propSyntax.AccessorList is { } accessors)
+            {
+                for (int a = 0; a < accessors.Accessors.Count; a++)
+                {
+                    AccessorDeclarationSyntax acc = accessors.Accessors[a];
+                    if (acc.IsKind(SyntaxKind.GetAccessorDeclaration) &&
+                        acc.Body is null &&
+                        acc.ExpressionBody is null)
+                    {
+                        return true;
+                    }
+                }
+            }
         }
 
         return false;
