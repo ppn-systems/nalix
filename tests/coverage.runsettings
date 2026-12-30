@@ -20,6 +20,7 @@
                 <ModulePath>.*Tests?\.dll$</ModulePath>
                 <ModulePath>.*Tests\.[^\\/]*\.dll$</ModulePath>
                 <ModulePath>.*[\\/]Nalix\.Analyzers[^\\/]*\.dll$</ModulePath>
+                <ModulePath>.*[\\/]Nalix\.Database\.(Analyzers|Generators)[^\\/]*\.dll$</ModulePath>
               </Exclude>
             </ModulePaths>
             <CollectFromChildProcesses>True</CollectFromChildProcesses>

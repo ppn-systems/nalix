@@ -1,0 +1,542 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using Nalix.Abstractions;
+using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Abstractions.Serialization;
+using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Files;
+using Nalix.Database.Internal.Snapshots;
+using Nalix.Database.Internal.Storage;
+using Nalix.Database.Internal.Tables;
+using Nalix.Database.Internal.Transactions;
+using Nalix.Database.Internal.Wal;
+using Nalix.Database.Migrations;
+using Nalix.Database.Options;
+using Nalix.Database.Scheduling;
+using Nalix.Database.Subscriptions;
+using Nalix.Environment.Memory;
+
+namespace Nalix.Database;
+
+/// <summary>
+/// Represents a configured, thread-safe, Native-AOT in-memory database engine instance managing typed slabs,
+/// zero-boxing secondary/ordered indexes, concurrent readers, group-committed WAL durability, and streaming snapshots.
+/// </summary>
+public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposable
+{
+    private readonly Lock _ioGate = new();
+    private readonly ReaderWriterLockSlim _stateLock = new(LockRecursionPolicy.NoRecursion);
+    private readonly IStorageDevice _storageDevice;
+    private readonly bool _ownsStorageDevice;
+    private readonly TimeProvider _timeProvider;
+    private readonly TableDirectory _tables;
+    private readonly ITableStorage[] _orderedTables;
+    private readonly ITableStorage[] _ephemeralTables;
+    private readonly List<IDatabaseMigration> _migrations;
+    private readonly WriteAheadLog _wal;
+    private readonly SnapshotStore _snapshots;
+    private readonly TieredStorageManager _tieredManager;
+    private readonly UndoLog _undoLog = new();
+    private readonly ChangeLog _changeLog = new();
+    private Action<LogSequenceNumber, ReadOnlySpan<byte>>? _commitObserver;
+    private LogSequenceNumber _currentLsn;
+    private ulong _currentLsnValue;
+    private ulong _nextTxToken;
+    private ulong _activeTxToken;
+    private long _committedTransactionCount;
+    private long _rolledBackTransactionCount;
+    private bool _initialized;
+    private int _disposed;
+
+    internal Lock IoGate => _ioGate;
+
+    internal bool IsReadLockHeld => _stateLock.IsReadLockHeld;
+
+    internal bool IsWriteLockHeld => _stateLock.IsWriteLockHeld;
+
+    internal bool IsAnyStateLockHeld => _stateLock.IsReadLockHeld || _stateLock.IsWriteLockHeld;
+
+    internal ulong ActiveTxToken => Volatile.Read(ref _activeTxToken);
+
+    /// <summary>
+    /// Gets the validated configuration options for this data source.
+    /// </summary>
+    public DatabaseOptions Options { get; }
+
+    /// <summary>
+    /// Gets the most recently committed <see cref="LogSequenceNumber"/>.
+    /// </summary>
+    public LogSequenceNumber CurrentLsn => new(Volatile.Read(ref _currentLsnValue));
+
+    /// <summary>
+    /// Gets the total number of committed write transactions observed by this instance.
+    /// </summary>
+    public long CommittedTransactionCount => Volatile.Read(ref _committedTransactionCount);
+
+    /// <summary>
+    /// Gets the total number of rolled-back write transactions observed by this instance.
+    /// </summary>
+    public long RolledBackTransactionCount => Volatile.Read(ref _rolledBackTransactionCount);
+
+    /// <summary>
+    /// Gets the content-addressed external file store (<see cref="DatabaseFileStore"/>) bound to this data source.
+    /// </summary>
+    public DatabaseFileStore Files { get; }
+
+    /// <summary>
+    /// Gets the durable database-backed job scheduler (<see cref="DatabaseScheduler"/>) bound to this data source.
+    /// </summary>
+    public DatabaseScheduler Scheduler { get; }
+
+    /// <summary>
+    /// Gets the incremental table subscription manager (<see cref="DatabaseSubscriptionManager"/>) bound to this data source.
+    /// </summary>
+    public DatabaseSubscriptionManager Subscriptions { get; }
+
+    /// <summary>
+    /// Gets the approximate RAM in bytes currently held by resident <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages.
+    /// </summary>
+    public long TieredResidentBytes => _tieredManager.ResidentBytes;
+
+    /// <summary>
+    /// Gets the number of cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages currently evicted to disk.
+    /// </summary>
+    public int EvictedPageCount => _tieredManager.EvictedPageCount;
+
+    /// <summary>
+    /// Gets a value indicating whether this data source has been disposed.
+    /// </summary>
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    internal DatabaseDataSource(
+        DatabaseOptions options,
+        IStorageDevice storageDevice,
+        bool ownsStorageDevice,
+        TimeProvider timeProvider,
+        IReadOnlyList<Func<ushort, int, ITableStorage>> tableFactories,
+        IReadOnlyList<IDatabaseMigration>? migrations = null,
+        bool deferInitialization = false)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(storageDevice);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(tableFactories);
+
+        this.Options = options;
+        _storageDevice = storageDevice;
+        _ownsStorageDevice = ownsStorageDevice;
+        _timeProvider = timeProvider;
+        _orderedTables = new ITableStorage[tableFactories.Count];
+        _migrations = migrations is null ? [] : [.. migrations];
+
+        int ephemeralCount = 0;
+        for (int i = 0; i < tableFactories.Count; i++)
+        {
+            ITableStorage storage = tableFactories[i]((ushort)i, options.PageSlotCapacity);
+            _orderedTables[i] = storage;
+            if (storage.Schema.IsEphemeral)
+            {
+                ephemeralCount++;
+            }
+        }
+
+        _tables = new TableDirectory(_orderedTables);
+        if (ephemeralCount == 0)
+        {
+            _ephemeralTables = [];
+        }
+        else
+        {
+            _ephemeralTables = new ITableStorage[ephemeralCount];
+            int eIdx = 0;
+            for (int i = 0; i < _orderedTables.Length; i++)
+            {
+                if (_orderedTables[i].Schema.IsEphemeral)
+                {
+                    _ephemeralTables[eIdx++] = _orderedTables[i];
+                }
+            }
+        }
+
+        for (int i = 0; i < _orderedTables.Length; i++)
+        {
+            _orderedTables[i].BindForeignKeys(_tables.AsDictionary);
+        }
+
+        _snapshots = new SnapshotStore(_storageDevice);
+        _wal = new WriteAheadLog(_storageDevice, options.MaxWalSegmentBytes, options.WalBufferBytes, options.SyncMode, _orderedTables);
+        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables);
+        this.Files = new DatabaseFileStore(this, _storageDevice, _timeProvider);
+        this.Scheduler = new DatabaseScheduler(this, _timeProvider);
+        this.Subscriptions = new DatabaseSubscriptionManager(this);
+
+        for (int i = 0; i < _orderedTables.Length; i++)
+        {
+            _orderedTables[i].BindTieredStorage(_storageDevice, _tieredManager, options.CompressSnapshots);
+        }
+
+        if (!deferInitialization)
+        {
+            this.Initialize();
+        }
+    }
+
+    internal void Initialize()
+    {
+        lock (_ioGate)
+        {
+            _stateLock.EnterWriteLock();
+            try
+            {
+                if (_initialized)
+                {
+                    return;
+                }
+
+                _initialized = true;
+                _tieredManager.PurgeSwapFiles();
+                this.Files.CleanTempSpools();
+                this.RecoverState();
+            }
+            finally
+            {
+                _stateLock.ExitWriteLock();
+            }
+        }
+
+        if (this.Options.AutoMigrateOnStartup && _migrations.Count > 0)
+        {
+            _ = this.Migrate();
+        }
+    }
+
+    /// <summary>
+    /// Evicts cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages in LRU order
+    /// until resident tiered memory is at or below <paramref name="targetResidentBytes"/>.
+    /// </summary>
+    /// <param name="targetResidentBytes">The target maximum resident bytes (<c>0</c> evicts all eligible cold pages).</param>
+    /// <returns>The number of pages evicted to disk.</returns>
+    public int EvictColdPages(long targetResidentBytes = 0L)
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
+
+        lock (_ioGate)
+        {
+            _stateLock.EnterWriteLock();
+            try
+            {
+                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+                return _tieredManager.EvictToTarget(targetResidentBytes, this.Options.MinResidentPagesPerTieredTable);
+            }
+            finally
+            {
+                _stateLock.ExitWriteLock();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Registers or clears a post-commit binary observer receiving committed LSN and <see cref="ChangeBatchFormat"/> encoded change bytes.
+    /// </summary>
+    /// <param name="observer">The observer callback, or <see langword="null"/> to detach.</param>
+    public void SetCommitObserver(Action<LogSequenceNumber, ReadOnlySpan<byte>>? observer)
+        => Volatile.Write(ref _commitObserver, observer);
+
+    internal TableStorage<TKey, TRow>? TryResolveTableStorage<TKey, TRow>()
+        where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
+        where TRow : struct, IKeyedTableRow<TRow, TKey>
+        => _tables.TryGetValue(TRow.Schema.Id, out ITableStorage? storage)
+            ? storage as TableStorage<TKey, TRow>
+            : null;
+
+    /// <summary>
+    /// Exports all committed rows of <paramref name="tableId"/> into a pooled <see cref="BufferLease"/>
+    /// formatted via <see cref="ChangeBatchFormat.WriteSnapshotRowHeader"/>.
+    /// </summary>
+    /// <param name="tableId">The target table identifier.</param>
+    /// <param name="snapshotLsn">Receives the consistent <see cref="LogSequenceNumber"/> of the snapshot.</param>
+    /// <param name="rowCount">Receives the number of serialized rows.</param>
+    /// <returns>An owned <see cref="BufferLease"/> containing the encoded snapshot rows (caller must dispose).</returns>
+    public BufferLease ExportTableSnapshotLease(
+        TableId tableId,
+        out LogSequenceNumber snapshotLsn,
+        out uint rowCount)
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        _stateLock.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+            if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
+            {
+                throw new KeyNotFoundException($"TableId {tableId} is not registered.");
+            }
+
+            int payloadSize = storage.GetSnapshotPayloadSize(out int count);
+            snapshotLsn = _currentLsn;
+            rowCount = (uint)count;
+
+            if (payloadSize == 0)
+            {
+                return BufferLease.Rent(0);
+            }
+
+            BufferLease lease = BufferLease.Rent(payloadSize);
+            try
+            {
+                DataWriter writer = new(lease.SpanFull);
+                storage.WriteSnapshotRows(ref writer);
+                lease.CommitLength(writer.WrittenCount);
+                return lease;
+            }
+            catch
+            {
+                lease.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Executes an atomic write transaction and returns the committed <see cref="LogSequenceNumber"/>.
+    /// </summary>
+    /// <param name="command">The transactional command callback.</param>
+    /// <returns>The committed <see cref="LogSequenceNumber"/> (or current LSN when no rows changed).</returns>
+    public LogSequenceNumber ExecuteTransaction(Action<DatabaseTransaction> command)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        _ = this.ExecuteTransaction(command, static (tx, cmd) =>
+        {
+            cmd(tx);
+            return 0;
+        }, out LogSequenceNumber lsn);
+
+        return lsn;
+    }
+
+    /// <summary>
+    /// Executes an atomic write transaction with caller-supplied state and zero closure allocation.
+    /// </summary>
+    /// <typeparam name="TState">The caller state type.</typeparam>
+    /// <param name="state">The caller state forwarded to <paramref name="command"/>.</param>
+    /// <param name="command">The transactional command callback.</param>
+    /// <returns>The committed <see cref="LogSequenceNumber"/> (or current LSN when no rows changed).</returns>
+    public LogSequenceNumber ExecuteTransaction<TState>(
+        TState state,
+        Action<DatabaseTransaction, TState> command)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        _ = this.ExecuteTransaction((state, command), static (tx, s) =>
+        {
+            s.command(tx, s.state);
+            return 0;
+        }, out LogSequenceNumber lsn);
+
+        return lsn;
+    }
+
+    /// <summary>
+    /// Executes an atomic write transaction returning both a result value and the committed <see cref="LogSequenceNumber"/>.
+    /// </summary>
+    /// <typeparam name="TResult">The result type produced by <paramref name="command"/>.</typeparam>
+    /// <param name="command">The transactional command callback.</param>
+    /// <param name="committedLsn">Receives the committed <see cref="LogSequenceNumber"/>.</param>
+    /// <returns>The value returned by <paramref name="command"/>.</returns>
+    public TResult ExecuteTransaction<TResult>(
+        Func<DatabaseTransaction, TResult> command,
+        out LogSequenceNumber committedLsn)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return this.ExecuteTransaction(command, static (tx, cmd) => cmd(tx), out committedLsn);
+    }
+
+    /// <summary>
+    /// Executes an atomic write transaction with caller-supplied state, returning both a result and the committed LSN.
+    /// </summary>
+    /// <typeparam name="TState">The caller state type.</typeparam>
+    /// <typeparam name="TResult">The result type produced by <paramref name="command"/>.</typeparam>
+    /// <param name="state">The caller state forwarded to <paramref name="command"/>.</param>
+    /// <param name="command">The transactional command callback.</param>
+    /// <param name="committedLsn">Receives the committed <see cref="LogSequenceNumber"/>.</param>
+    /// <returns>The value returned by <paramref name="command"/>.</returns>
+    public TResult ExecuteTransaction<TState, TResult>(
+        TState state,
+        Func<DatabaseTransaction, TState, TResult> command,
+        out LogSequenceNumber committedLsn)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
+
+        TResult result;
+        lock (_ioGate)
+        {
+            _stateLock.EnterWriteLock();
+            try
+            {
+                result = this.ExecuteTransactionCore(state, command, deferDiskFlush: false, out committedLsn);
+            }
+            finally
+            {
+                _stateLock.ExitWriteLock();
+            }
+        }
+
+        this.Subscriptions.FlushCommittedDeltas(_orderedTables);
+        return result;
+    }
+
+    /// <summary>
+    /// Executes a concurrent read-only point-in-time query against the current committed state.
+    /// </summary>
+    /// <param name="reader">The read callback.</param>
+    public void Read(Action<ReadOnlySnapshot> reader)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        _stateLock.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            reader(new ReadOnlySnapshot(_tables, this));
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Executes a concurrent read-only point-in-time query returning a value.
+    /// </summary>
+    /// <typeparam name="TResult">The result type.</typeparam>
+    /// <param name="reader">The read callback.</param>
+    /// <returns>The value returned by <paramref name="reader"/>.</returns>
+    public TResult Read<TResult>(Func<ReadOnlySnapshot, TResult> reader)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        _stateLock.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            return reader(new ReadOnlySnapshot(_tables, this));
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Executes a concurrent read-only point-in-time query with caller state and zero closure allocation.
+    /// </summary>
+    /// <typeparam name="TState">The caller state type.</typeparam>
+    /// <typeparam name="TResult">The result type.</typeparam>
+    /// <param name="state">The caller state forwarded to <paramref name="reader"/>.</param>
+    /// <param name="reader">The read callback.</param>
+    /// <returns>The value returned by <paramref name="reader"/>.</returns>
+    public TResult Read<TState, TResult>(TState state, Func<ReadOnlySnapshot, TState, TResult> reader)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        _stateLock.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            return reader(new ReadOnlySnapshot(_tables, this), state);
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Flushes any buffered Write-Ahead Log (WAL) frames to the underlying storage device without blocking concurrent readers.
+    /// </summary>
+    public void FlushWal()
+    {
+        this.ThrowIfStateLockHeld();
+        if (this.IsDisposed || this.Options.SyncMode == WalSyncMode.Disabled)
+        {
+            return;
+        }
+
+        lock (_ioGate)
+        {
+            if (this.IsDisposed)
+            {
+                return;
+            }
+
+            _wal.Flush(flushToDisk: true);
+        }
+    }
+
+    /// <summary>
+    /// Captures a streaming point-in-time snapshot at <see cref="CurrentLsn"/> without blocking concurrent readers,
+    /// then optionally prunes superseded WAL segments and older snapshot files.
+    /// </summary>
+    /// <param name="pruneWalSegments">Whether to delete closed WAL segments superseded by this snapshot.</param>
+    /// <returns>The <see cref="LogSequenceNumber"/> captured by the snapshot.</returns>
+    public LogSequenceNumber CreateSnapshot(bool pruneWalSegments = true)
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
+
+        lock (_ioGate)
+        {
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+            _wal.Flush(flushToDisk: true);
+
+            LogSequenceNumber snapLsn;
+            string tempName;
+            string finalName;
+
+            _stateLock.EnterReadLock();
+            try
+            {
+                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+                snapLsn = _currentLsn;
+                _snapshots.WriteSnapshotToTempFile(snapLsn, _orderedTables, this.Options.CompressSnapshots, out tempName, out finalName);
+            }
+            finally
+            {
+                _stateLock.ExitReadLock();
+            }
+
+            _snapshots.CommitTempSnapshot(tempName, finalName, this.Options.RetainedSnapshotCount);
+            if (pruneWalSegments)
+            {
+                _ = _wal.PruneSegmentsBefore(snapLsn);
+            }
+
+            return snapLsn;
+        }
+    }
+
+    private void ThrowIfStateLockHeld()
+    {
+        if (_stateLock.IsReadLockHeld || _stateLock.IsWriteLockHeld)
+        {
+            throw new InvalidOperationException(
+                "Cannot invoke write or I/O operations from inside an active ReadOnlySnapshot or DatabaseTransaction callback.");
+        }
+    }
+}

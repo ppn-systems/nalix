@@ -1,0 +1,10 @@
+# Nalix.Database
+
+Server-first, Native-AOT, zero-allocation transactional in-memory database engine for Nalix with Entity Framework-style modeling, migrations, and foreign keys.
+
+## Architecture
+
+- **`Nalix.Database.Abstractions`**: `[Table]`, `[Key]`, `[Index]` (hash, unique, ordered, composite), `[ForeignKey]` (`Restrict` / `Cascade` / `SetDefault`), `[ColumnDefault]`, `[AutoIncrement]`, `[DatabaseContext]`, `ITableRow<TSelf>`, `TableIndexHandle<TRow, TColumn>`, `TableIndex<TRow, TColumn>` (inline 2-slot `AddressBucket`), `OrderedTableIndex<TRow, TColumn>` (range & Top-K), `ChangeBatchFormat` (schema-compatible column readers), `DatabaseException` / `DatabaseSchemaMismatchException` / `ForeignKeyConstraintException`, `IStorageDevice`.
+- **`Nalix.Database.Analyzers` & `Nalix.Database.Generators`**: Roslyn `NLXDB001`–`NLXDB008` diagnostics + incremental source generators (`DatabaseSchemaGenerator` & `DatabaseContextGenerator`) emitting `DataWriter`/`DataReader` serialization, `ReadCompatible(...)`, strongly typed `IndexBy*` handles, `CreateForeignKeys()`, and `[DatabaseContext]` `ReadScope`/`WriteScope`/`SaveChanges`/`SaveChangesAsync`.
+- **`Nalix.Database`**: Pure server engine with hybrid `O(1)` `PrimaryKeyMap<TKey>`, `O(1)` `DataPage<TRow>` slab allocation, zero-alloc `ref struct` fluent queries (`Where`, `WhereIndex`, `WhereRange`, `Skip`, `Take`, `FirstOrDefault`, `TrySingle`, `ExecuteUpdate`, `ExecuteDelete`), `DatabaseContext` / `DatabaseTable<TKey, TRow>` (`this.Set<TKey, TRow>()`), `OnModelCreating` seeding, `IDatabaseMigration` (`__nalix_migrations`), concurrent `ReaderWriterLockSlim` reads, `WalSyncMode` (`FlushPerCommit`, `Buffered`, `Disabled` / `UseVolatileMemory`), LZ4-compressed 64 KiB streaming `SnapshotStore` (V3) with automatic schema evolution, and `DatabasePartition` Group Commit managed by Nalix `ITaskManager`.
+- **`Nalix.Database.Hosting`**: Pure host lifecycle (`UseDatabase(...)` and `UseDatabase<TContext>(...)`), registering `TContext`, `DatabaseOptions`, `DatabaseDataSource`, and `DatabasePartition` in `InstanceManager` and `ReportRegistry` without exposing any built-in network endpoints.

@@ -1,0 +1,22 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+	<Import Project="$(MSBuildThisFileDirectory)..\..\Directory.Build.props" />
+
+	<PropertyGroup>
+		<TargetFramework>netstandard2.0</TargetFramework>
+		<LangVersion>latest</LangVersion>
+		<Nullable>enable</Nullable>
+		<IsPackable>false</IsPackable>
+		<IsRoslynComponent>true</IsRoslynComponent>
+		<EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+		<EnableNETAnalyzers>true</EnableNETAnalyzers>
+		<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+		<PublishAot>false</PublishAot>
+		<PublishTrimmed>false</PublishTrimmed>
+		<IsTrimmable>false</IsTrimmable>
+		<IsAotCompatible>false</IsAotCompatible>
+		<Deterministic>true</Deterministic>
+		<NoWarn>$(NoWarn);RS2008;CS1591;CA1720;CA2231;IDE0072;IDE0010;IDE0066</NoWarn>
+		<BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\..\build\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+		<OutputPath>$(MSBuildThisFileDirectory)..\..\..\build\bin\$(Configuration)\$(MSBuildProjectName)\</OutputPath>
+	</PropertyGroup>
+</Project>

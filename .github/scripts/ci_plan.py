@@ -59,12 +59,12 @@ SHARDS = [
     {"name": "windows-client", "kind": "test", "os": "windows-latest", "coverage": False, "projects": [
         "tests/Nalix.Abstractions.Tests", "tests/Nalix.Environment.Tests", "tests/Nalix.Codec.Tests",
         "tests/Nalix.SDK.Tests"]},
-    {"name": "build", "kind": "build", "projects": ["src/*", "extensions/*/src/*", "analyzers/*"]},
+    {"name": "build", "kind": "build", "projects": ["src/*", "extensions/*/src/*", "extensions/*/analyzers/*", "analyzers/*"]},
     {"name": "lint", "kind": "lint", "projects": [], "inputs": [".github/workflows/*", ".github/scripts/*"]},
 ]
 
 # Tracked files that cannot change a build or test result. `*` also matches `/`.
-NOT_INPUT = ("*.md", "LICENSE", ".gitignore", ".claude/*", ".github/*", "assets/*", "benchmarks/*", "lab/*",
+NOT_INPUT = ("*.md", "LICENSE", ".gitignore", ".claude/*", ".github/*", "assets/*", "benchmarks/*", "extensions/*/benchmarks/*", "lab/*",
              "samples/*", "scripts/*")
 # ...except these, which define the CI run itself.
 CI_FILES = (".github/workflows/ci.yml", ".github/scripts/*")

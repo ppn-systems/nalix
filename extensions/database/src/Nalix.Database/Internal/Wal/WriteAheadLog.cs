@@ -1,0 +1,392 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.Buffers.Binary;
+using System.Globalization;
+using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Serialization;
+using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Tables;
+using Nalix.Database.Internal.Transactions;
+using Nalix.Database.Options;
+using Nalix.Environment.Hashing;
+using Nalix.Environment.Memory;
+
+namespace Nalix.Database.Internal.Wal;
+
+/// <summary>
+/// Segmented, checksummed Write-Ahead Log (WAL) reusing Nalix's <see cref="BufferLease.ByteArrayPool"/>,
+/// <see cref="ChangeBatchFormat"/>, <see cref="DataWriter"/>, <see cref="DataReader"/>, and <see cref="XxHash32"/>,
+/// with embedded table schema directories for crash-safe WAL schema evolution.
+/// </summary>
+internal sealed partial class WriteAheadLog : IDisposable
+{
+    private const int SegmentHeaderSize = 16;
+    private const int SchemaFrameHeaderSize = 12;
+    private const int CommitHeaderSize = 28;
+    private const byte LogVersion = 1;
+    private const byte ChecksumAlgXxHash32 = 1;
+
+    private static ReadOnlySpan<byte> SegmentMagic => "NLXWAL"u8;
+
+    private readonly IStorageDevice _device;
+    private readonly long _maxSegmentBytes;
+    private readonly WalSyncMode _syncMode;
+    private readonly IReadOnlyList<ITableStorage> _orderedTables;
+    private readonly List<SegmentRecord> _segments = [];
+    private byte[] _writeBuffer;
+    private int _bufferedCount;
+    private IStorageFile? _activeFile;
+    private long _activeWriteOffset;
+    private LogSequenceNumber _activeMaxLsn;
+    private bool _disposed;
+
+    private sealed class SegmentRecord(string fileName, LogSequenceNumber baseLsn, LogSequenceNumber maxLsn)
+    {
+        public readonly string FileName = fileName;
+        public readonly LogSequenceNumber BaseLsn = baseLsn;
+        public LogSequenceNumber MaxLsn = maxLsn;
+        public WalSegmentIndex Index = new(baseLsn);
+    }
+
+    public int BufferedBytes => Volatile.Read(ref _bufferedCount);
+
+    public LogSequenceNumber EarliestSegmentBaseLsn
+        => _segments.Count > 0 ? _segments[0].BaseLsn : LogSequenceNumber.Zero;
+
+    public WriteAheadLog(
+        IStorageDevice device,
+        long maxSegmentBytes,
+        int writeBufferBytes,
+        WalSyncMode syncMode,
+        IReadOnlyList<ITableStorage> orderedTables)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(orderedTables);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxSegmentBytes, 4096L);
+        ArgumentOutOfRangeException.ThrowIfLessThan(writeBufferBytes, 4096);
+
+        _device = device;
+        _maxSegmentBytes = maxSegmentBytes;
+        _syncMode = syncMode;
+        _orderedTables = orderedTables;
+        _writeBuffer = syncMode == WalSyncMode.Disabled
+            ? []
+            : BufferLease.ByteArrayPool.Rent(writeBufferBytes);
+    }
+
+    public WalSavepoint CaptureSavepoint()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (Volatile.Read(ref _bufferedCount) > 0)
+        {
+            this.FlushBufferInternal(flushToDisk: false);
+        }
+
+        return new WalSavepoint(
+            _segments.Count,
+            _activeWriteOffset,
+            0,
+            _activeMaxLsn,
+            _segments.Count > 0 ? _segments[^1].Index.Count : 0);
+    }
+
+    public void RollbackToSavepoint(WalSavepoint savepoint)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        try
+        {
+            while (_segments.Count > savepoint.SegmentCount)
+            {
+                int lastIdx = _segments.Count - 1;
+                SegmentRecord seg = _segments[lastIdx];
+                _activeFile?.Dispose();
+                _activeFile = null;
+                _device.DeleteFile(seg.FileName);
+                _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
+                _segments.RemoveAt(lastIdx);
+            }
+
+            if (_segments.Count > 0)
+            {
+                SegmentRecord last = _segments[^1];
+                _activeFile ??= _device.OpenFile(last.FileName, writable: true);
+                if (_activeFile.Length != savepoint.ActiveWriteOffset)
+                {
+                    _activeFile.SetLength(savepoint.ActiveWriteOffset);
+                }
+
+                last.MaxLsn = savepoint.ActiveMaxLsn;
+                last.Index.TruncateToCount(savepoint.ActiveIndexEntryCount, _device, last.FileName);
+            }
+            else
+            {
+                _activeFile?.Dispose();
+                _activeFile = null;
+            }
+        }
+        finally
+        {
+            _activeWriteOffset = savepoint.ActiveWriteOffset;
+            Volatile.Write(ref _bufferedCount, savepoint.BufferedCount);
+            _activeMaxLsn = savepoint.ActiveMaxLsn;
+        }
+    }
+
+    public void AppendCommit(
+        LogSequenceNumber lsn,
+        long timestampUnixMs,
+        ReadOnlySpan<ChangeLog.ChangeRecord> records,
+        int walOpCount,
+        int payloadLen,
+        bool deferDiskFlush = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (_syncMode == WalSyncMode.Disabled)
+        {
+            return;
+        }
+
+        int totalFrameBytes = CommitHeaderSize + payloadLen;
+        bool useBuffer = _syncMode == WalSyncMode.Buffered || deferDiskFlush;
+
+        if (useBuffer)
+        {
+            int buffered = Volatile.Read(ref _bufferedCount);
+            if (buffered > 0 && buffered + totalFrameBytes > _writeBuffer.Length)
+            {
+                this.FlushBufferInternal(flushToDisk: false);
+            }
+
+            this.EnsureActiveSegment(lsn, totalFrameBytes);
+
+            if (totalFrameBytes <= _writeBuffer.Length)
+            {
+                buffered = Volatile.Read(ref _bufferedCount);
+                long frameOffset = _activeWriteOffset + buffered;
+                Span<byte> target = _writeBuffer.AsSpan(buffered, totalFrameBytes);
+                WriteFrame(target, lsn, timestampUnixMs, records, walOpCount, payloadLen);
+                Volatile.Write(ref _bufferedCount, buffered + totalFrameBytes);
+                _activeMaxLsn = lsn;
+                _segments[^1].MaxLsn = lsn;
+                _segments[^1].Index.Append(lsn.Value, frameOffset);
+                return;
+            }
+        }
+        else
+        {
+            this.EnsureActiveSegment(lsn, totalFrameBytes);
+        }
+
+        byte[] frameBuf = BufferLease.ByteArrayPool.Rent(totalFrameBytes);
+        try
+        {
+            long frameOffset = _activeWriteOffset;
+            Span<byte> frame = frameBuf.AsSpan(0, totalFrameBytes);
+            WriteFrame(frame, lsn, timestampUnixMs, records, walOpCount, payloadLen);
+            _activeFile!.WriteAt(_activeWriteOffset, frame);
+            if (_syncMode == WalSyncMode.FlushPerCommit && !deferDiskFlush)
+            {
+                _activeFile.Flush(flushToDisk: true);
+            }
+
+            _activeWriteOffset += totalFrameBytes;
+            _activeMaxLsn = lsn;
+            _segments[^1].MaxLsn = lsn;
+            _segments[^1].Index.Append(lsn.Value, frameOffset);
+            if (_syncMode == WalSyncMode.FlushPerCommit && !deferDiskFlush)
+            {
+                _segments[^1].Index.FlushToDevice(_device, _segments[^1].FileName, flushToDisk: true);
+            }
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(frameBuf);
+        }
+    }
+
+    public void Flush(bool flushToDisk = true)
+    {
+        if (_disposed || _syncMode == WalSyncMode.Disabled)
+        {
+            return;
+        }
+
+        this.FlushBufferInternal(flushToDisk);
+    }
+
+    public int PruneSegmentsBefore(LogSequenceNumber snapshotLsn)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        int removed = 0;
+        for (int i = _segments.Count - 2; i >= 0; i--)
+        {
+            SegmentRecord seg = _segments[i];
+            if (seg.MaxLsn <= snapshotLsn)
+            {
+                _device.DeleteFile(seg.FileName);
+                _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
+                _segments.RemoveAt(i);
+                removed++;
+            }
+        }
+
+        return removed;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            this.FlushBufferInternal(flushToDisk: true);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // Best-effort flush on teardown; avoid throwing from Dispose.
+        }
+
+        _disposed = true;
+        _activeFile?.Dispose();
+        _activeFile = null;
+
+        if (_writeBuffer.Length > 0)
+        {
+            BufferLease.ByteArrayPool.Return(_writeBuffer);
+            _writeBuffer = [];
+        }
+    }
+
+    private void FlushBufferInternal(bool flushToDisk)
+    {
+        int buffered = Volatile.Read(ref _bufferedCount);
+        if (buffered > 0 && _activeFile is not null)
+        {
+            _activeFile.WriteAt(_activeWriteOffset, _writeBuffer.AsSpan(0, buffered));
+            _activeWriteOffset += buffered;
+            Volatile.Write(ref _bufferedCount, 0);
+        }
+
+        if (flushToDisk && _activeFile is not null)
+        {
+            _activeFile.Flush(flushToDisk: true);
+        }
+
+        if (_segments.Count > 0)
+        {
+            _segments[^1].Index.FlushToDevice(_device, _segments[^1].FileName, flushToDisk);
+        }
+    }
+
+    private void EnsureActiveSegment(LogSequenceNumber lsn, int nextFrameBytes)
+    {
+        int buffered = Volatile.Read(ref _bufferedCount);
+        if (_activeFile is not null &&
+            ((_segments.Count > 0 && _segments[^1].Index.Count == 0 && buffered == 0) ||
+             _activeWriteOffset + buffered + nextFrameBytes <= _maxSegmentBytes))
+        {
+            return;
+        }
+
+        this.FlushBufferInternal(flushToDisk: true);
+        _activeFile?.Dispose();
+        _activeFile = null;
+
+        string fileName = string.Format(CultureInfo.InvariantCulture, "wal_{0:D20}.seg", lsn.Value);
+        byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables);
+        int preambleBytes = SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayload.Length;
+
+        IStorageFile file = _device.OpenFile(fileName, writable: true, truncate: true);
+        byte[] preambleBuf = BufferLease.ByteArrayPool.Rent(preambleBytes);
+        try
+        {
+            Span<byte> hdr = preambleBuf.AsSpan(0, SegmentHeaderSize);
+            SegmentMagic.CopyTo(hdr[..6]);
+            hdr[6] = LogVersion;
+            hdr[7] = ChecksumAlgXxHash32;
+            BinaryPrimitives.WriteUInt64LittleEndian(hdr.Slice(8, 8), lsn.Value);
+
+            Span<byte> schemaHdr = preambleBuf.AsSpan(SegmentHeaderSize, SchemaFrameHeaderSize);
+            BinaryPrimitives.WriteInt32LittleEndian(schemaHdr[..4], schemaPayload.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(schemaHdr.Slice(4, 4), ~unchecked((uint)schemaPayload.Length));
+            BinaryPrimitives.WriteUInt32LittleEndian(schemaHdr.Slice(8, 4), XxHash32.Compute(schemaPayload));
+
+            if (schemaPayload.Length > 0)
+            {
+                schemaPayload.AsSpan().CopyTo(preambleBuf.AsSpan(SegmentHeaderSize + SchemaFrameHeaderSize));
+            }
+
+            file.WriteAt(0L, preambleBuf.AsSpan(0, preambleBytes));
+            file.Flush(flushToDisk: true);
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(preambleBuf);
+        }
+
+        _activeFile = file;
+        _activeWriteOffset = preambleBytes;
+        _activeMaxLsn = lsn;
+        _segments.Add(new SegmentRecord(fileName, lsn, lsn));
+    }
+
+    private static void WriteFrame(
+        Span<byte> frame,
+        LogSequenceNumber lsn,
+        long timestampUnixMs,
+        ReadOnlySpan<ChangeLog.ChangeRecord> records,
+        int walOpCount,
+        int payloadLen)
+    {
+        BinaryPrimitives.WriteUInt64LittleEndian(frame[..8], lsn.Value);
+        BinaryPrimitives.WriteInt64LittleEndian(frame.Slice(8, 8), timestampUnixMs);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(16, 4), (uint)walOpCount);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.Slice(20, 4), payloadLen);
+        frame.Slice(24, 4).Clear();
+
+        if (payloadLen > 0)
+        {
+            Span<byte> payloadSlice = frame.Slice(CommitHeaderSize, payloadLen);
+            DataWriter payloadWriter = new(payloadSlice);
+            for (int i = 0; i < records.Length; i++)
+            {
+                ChangeLog.ChangeRecord rec = records[i];
+                if (rec.Action == ChangeAction.None || rec.Table.Schema.IsEphemeral)
+                {
+                    continue;
+                }
+
+                int headerOffset = payloadWriter.WrittenCount;
+                payloadWriter.Expand(ChangeBatchFormat.EntryHeaderSize);
+                payloadWriter.Advance(ChangeBatchFormat.EntryHeaderSize);
+                int rowStart = payloadWriter.WrittenCount;
+                rec.Table.WriteCommittedRow(
+                    ref payloadWriter,
+                    rec.Address,
+                    rec.Action == ChangeAction.Delete ? rec.SavedRowIndex : -1);
+                int rowBytes = payloadWriter.WrittenCount - rowStart;
+                ChangeBatchFormat.WriteEntryHeaderAt(
+                    payloadSlice.Slice(headerOffset, ChangeBatchFormat.EntryHeaderSize),
+                    rec.Table.Schema.Id,
+                    rec.Action,
+                    rowBytes);
+            }
+        }
+
+        uint hash = XxHash32.Compute(frame);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(24, 4), hash);
+    }
+}
