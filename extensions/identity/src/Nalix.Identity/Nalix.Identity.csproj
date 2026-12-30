@@ -11,6 +11,18 @@
 		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<PackageTags>Nalix,Identity,Authentication,Security,AOT</PackageTags>
+		<Description><![CDATA[
+Nalix.Identity provides authentication, OIDC/JWT verification, session token issuance, and identity access control for Nalix servers.
+
+It integrates directly with Nalix.Hosting and Nalix.Framework to enforce policy-driven identity verification on incoming network connections.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Identity Verification: Built-in OIDC JWT verification with JWKS caching and configurable access policies.
+- Handler Integration: Source-generated [PacketHandler] endpoints for identity access and token validation.
+- Hosting Support: Seamless UseIdentity() extension wiring options, verifiers, and handlers.
+- Native AOT Ready: Trimmable, deterministic implementation targeting net10.0 and net11.0.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -22,13 +34,9 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\src\Nalix.Hosting\Nalix.Hosting.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
-	</ItemGroup>
-
-	<!-- Source generator for [PacketHandler] registration -->
-	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Framework" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Hosting" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 
 </Project>

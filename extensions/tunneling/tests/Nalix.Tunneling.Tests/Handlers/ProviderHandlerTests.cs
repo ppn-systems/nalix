@@ -6,7 +6,6 @@ using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
-using Nalix.Runtime.Internal.Compilation;
 using Nalix.Tunneling.Handlers;
 using Nalix.Tunneling.Tests.TestSupport;
 
@@ -19,7 +18,7 @@ public sealed class ProviderHandlerTests
     [InlineData(PermissionLevel.GUEST)]
     public void TunnelProvide_WhenLevelBelowUser_ReturnsUnauthorized(PermissionLevel level)
     {
-        PacketHandler<IPacket> handler = DispatchProbe.ResolveHandler(CreateHandler(new ProviderRegistry()), (ushort)ProtocolOpCode.TUNNEL_PROVIDE);
+        ResolvedHandler handler = DispatchProbe.ResolveHandler(CreateHandler(new ProviderRegistry()), (ushort)ProtocolOpCode.TUNNEL_PROVIDE);
 
         bool allowed = DispatchProbe.CanExecute(handler, new TunnelProvide { ChannelId = 1 }, new FakeConnection { Level = level }, out ProtocolReason reason);
 
@@ -30,7 +29,7 @@ public sealed class ProviderHandlerTests
     [Fact]
     public void TunnelProvide_WhenLevelIsUser_IsAllowed()
     {
-        PacketHandler<IPacket> handler = DispatchProbe.ResolveHandler(CreateHandler(new ProviderRegistry()), (ushort)ProtocolOpCode.TUNNEL_PROVIDE);
+        ResolvedHandler handler = DispatchProbe.ResolveHandler(CreateHandler(new ProviderRegistry()), (ushort)ProtocolOpCode.TUNNEL_PROVIDE);
 
         bool allowed = DispatchProbe.CanExecute(handler, new TunnelProvide { ChannelId = 1 }, new FakeConnection { Level = PermissionLevel.USER }, out _);
 

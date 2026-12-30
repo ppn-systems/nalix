@@ -7,7 +7,19 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <NoWarn>$(NoWarn);1591</NoWarn>
+    <NoWarn>$(NoWarn);1591;NALIX035;NALIX037;NALIX054</NoWarn>
+    <PackageTags>Nalix,Tunneling,Networking,Relay,AOT</PackageTags>
+    <Description><![CDATA[
+Nalix.Tunneling provides secure packet tunneling, provider-consumer rendezvous, and zero-copy socket relay pipes for the Nalix ecosystem.
+
+It integrates with Nalix.Hosting and Nalix.Runtime to establish authenticated, challenge-verified data tunnels between providers and consumers.
+    ]]></Description>
+    <PackageReleaseNotes><![CDATA[
+- Authenticated Tunnels: Challenge-response HMAC verification before binding provider data sockets to consumers.
+- Socket Relay Pipes: High-throughput bidirectional TunnelPipe forwarding with clean teardown and session tracking.
+- Resource & Rate Guards: Concurrent tunnel limits, provider ownership registries, and per-endpoint throttling.
+- Native AOT Ready: Deterministic, trimmable server module targeting net10.0 and net11.0.
+    ]]></PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,20 +27,15 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Hosting\Nalix.Hosting.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Runtime\Nalix.Runtime.csproj" />
+    <PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Framework" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Runtime" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Hosting" Version="$(NalixPackageVersion)" />
     <ProjectReference Include="..\Nalix.Tunneling.Contracts\Nalix.Tunneling.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.8" />
-  </ItemGroup>
-
-  <!-- Source generator for [PacketHandler] handler registration -->
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
   </ItemGroup>
 
 </Project>

@@ -5,7 +5,6 @@ using Nalix.Abstractions.Networking;
 using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
-using Nalix.Runtime.Internal.Compilation;
 using Nalix.Traversal.Handlers;
 using Nalix.Traversal.Packets;
 using Nalix.Traversal.Tests.TestSupport;
@@ -19,7 +18,7 @@ public sealed class ReflectorInitHandlerTests
     [InlineData(PermissionLevel.GUEST)]
     public void ReflectorInit_WhenLevelBelowUser_ReturnsUnauthorized(PermissionLevel level)
     {
-        PacketHandler<IPacket> handler = Resolve();
+        ResolvedHandler handler = Resolve();
 
         bool allowed = DispatchProbe.CanExecute(handler, new ReflectorInit(), new FakeConnection { Level = level }, out ProtocolReason reason);
 
@@ -30,7 +29,7 @@ public sealed class ReflectorInitHandlerTests
     [Fact]
     public void ReflectorInit_WhenLevelIsUserAndFrameEncrypted_IsAllowed()
     {
-        PacketHandler<IPacket> handler = Resolve();
+        ResolvedHandler handler = Resolve();
 
         bool allowed = DispatchProbe.CanExecute(handler, new ReflectorInit(), new FakeConnection { Level = PermissionLevel.USER }, encryptedOnWire: true, out _);
 
@@ -40,7 +39,7 @@ public sealed class ReflectorInitHandlerTests
     [Fact]
     public void ReflectorInit_WhenFrameArrivedInPlaintext_ReturnsForbidden()
     {
-        PacketHandler<IPacket> handler = Resolve();
+        ResolvedHandler handler = Resolve();
 
         bool allowed = DispatchProbe.CanExecute(handler, new ReflectorInit(), new FakeConnection { Level = PermissionLevel.USER }, encryptedOnWire: false, out ProtocolReason reason);
 
@@ -51,11 +50,11 @@ public sealed class ReflectorInitHandlerTests
     [Fact]
     public void ReflectorInit_Metadata_RequiresEncryptionSoTheTokenIsSentEncrypted()
     {
-        PacketHandler<IPacket> handler = Resolve();
+        ResolvedHandler handler = Resolve();
 
         Assert.True(handler.Metadata.Encryption?.IsEncrypted);
     }
 
-    private static PacketHandler<IPacket> Resolve() =>
+    private static ResolvedHandler Resolve() =>
         DispatchProbe.ResolveHandler(new ReflectorInitHandler(null!), (ushort)ProtocolOpCode.TRAVERSAL_REFLECTOR_INIT);
 }

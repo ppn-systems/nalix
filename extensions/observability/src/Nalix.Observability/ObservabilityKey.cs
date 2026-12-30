@@ -1,9 +1,9 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Security.Cryptography;
 using Nalix.Abstractions.Primitives;
 using Nalix.Environment.IO;
+using Nalix.Environment.Random;
 
 namespace Nalix.Observability;
 
@@ -104,7 +104,7 @@ public static class ObservabilityKey
         }
 
         Span<byte> generated = stackalloc byte[Bytes32.Size];
-        RandomNumberGenerator.Fill(generated);
+        Csprng.Fill(generated);
         _ = Directories.TryWriteNewFile(path, Convert.ToHexStringLower(generated), isPrivate: true);
         return new Bytes32(generated);
     }

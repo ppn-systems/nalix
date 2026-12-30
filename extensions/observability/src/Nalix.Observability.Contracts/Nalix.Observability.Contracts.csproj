@@ -10,13 +10,24 @@
 		<OutputType>Library</OutputType>
 		<AssemblyName>Nalix.Observability.Contracts</AssemblyName>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<PackageTags>Nalix,Observability,Telemetry,Contracts,AOT</PackageTags>
+		<Description><![CDATA[
+Nalix.Observability.Contracts defines the telemetry, metrics, diagnostic report, and health-probe packet contracts for the Nalix.Observability ecosystem.
+
+It provides compact, source-generated wire frames for querying runtime diagnostics and transport metrics without heavy serialization overhead.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Telemetry Contracts: Structured packet definitions for process, thread-pool, exception, and transport metrics.
+- Source-Generated Framing: Zero-allocation serialization via Nalix.Codec formatters.
+- Lightweight Footprint: Minimal dependencies suitable for both server and client tooling.
+- Native AOT Ready: Fully compatible with trimming and Native AOT on net10.0 and net11.0.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Environment" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Codec" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 
 </Project>

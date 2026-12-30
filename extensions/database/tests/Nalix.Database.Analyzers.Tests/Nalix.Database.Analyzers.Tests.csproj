@@ -19,7 +19,6 @@
     <ProjectReference Include="..\..\analyzers\Nalix.Database.Analyzers\Nalix.Database.Analyzers.csproj" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
     <ProjectReference Include="..\..\analyzers\Nalix.Database.Generators\Nalix.Database.Generators.csproj" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
     <ProjectReference Include="..\..\src\Nalix.Database.Abstractions\Nalix.Database.Abstractions.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
   </ItemGroup>
 
 </Project>

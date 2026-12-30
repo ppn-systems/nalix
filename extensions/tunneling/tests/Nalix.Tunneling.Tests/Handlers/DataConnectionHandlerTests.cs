@@ -9,7 +9,6 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
 using Nalix.Codec.Security.Hashing;
-using Nalix.Runtime.Internal.Compilation;
 using Nalix.Tunneling.Handlers;
 using Nalix.Tunneling.Tests.TestSupport;
 
@@ -20,7 +19,7 @@ public sealed class DataConnectionHandlerTests
     [Fact]
     public void TunnelReady_WhenLevelIsNone_IsAllowed()
     {
-        PacketHandler<IPacket> handler = DispatchProbe.ResolveHandler(CreateHandler(new TunnelRegistry()), (ushort)ProtocolOpCode.TUNNEL_READY);
+        ResolvedHandler handler = DispatchProbe.ResolveHandler(CreateHandler(new TunnelRegistry()), (ushort)ProtocolOpCode.TUNNEL_READY);
 
         bool allowed = DispatchProbe.CanExecute(handler, new TunnelReady(), new FakeConnection { Level = PermissionLevel.NONE }, out ProtocolReason reason);
 
@@ -31,7 +30,7 @@ public sealed class DataConnectionHandlerTests
     [Fact]
     public void TunnelProof_WhenLevelIsNone_IsAllowed()
     {
-        PacketHandler<IPacket> handler = DispatchProbe.ResolveHandler(CreateHandler(new TunnelRegistry()), (ushort)ProtocolOpCode.TUNNEL_PROOF);
+        ResolvedHandler handler = DispatchProbe.ResolveHandler(CreateHandler(new TunnelRegistry()), (ushort)ProtocolOpCode.TUNNEL_PROOF);
 
         bool allowed = DispatchProbe.CanExecute(handler, new TunnelProof(), new FakeConnection { Level = PermissionLevel.NONE }, out ProtocolReason reason);
 

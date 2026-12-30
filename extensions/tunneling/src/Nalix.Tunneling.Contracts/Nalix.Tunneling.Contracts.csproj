@@ -8,12 +8,23 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);1591</NoWarn>
+    <PackageTags>Nalix,Tunneling,Networking,Contracts,AOT</PackageTags>
+    <Description><![CDATA[
+Nalix.Tunneling.Contracts defines the encrypted tunnel framing, handshake proof, and control packet contracts for the Nalix.Tunneling ecosystem.
+
+It provides source-generated wire packets for provider registration, consumer connection requests, challenge-response proofs, and stream control.
+    ]]></Description>
+    <PackageReleaseNotes><![CDATA[
+- Tunnel Control Packets: Wire contracts for TUNNEL_PROVIDE, TUNNEL_CONNECT, TUNNEL_REQUEST, TUNNEL_READY, and TUNNEL_PROOF.
+- Challenge-Response Proof: Compact cryptographic token and HMAC proof payloads for data connection binding.
+- Source-Generated Framing: Zero-allocation serialization powered by Nalix.Codec.
+- Native AOT Ready: Fully trimmable and AOT-compatible across net10.0 and net11.0.
+    ]]></PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
-    <ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
+    <PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Codec" Version="$(NalixPackageVersion)" />
   </ItemGroup>
 
 </Project>

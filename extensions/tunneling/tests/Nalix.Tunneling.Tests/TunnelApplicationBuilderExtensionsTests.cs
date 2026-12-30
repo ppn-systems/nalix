@@ -10,7 +10,6 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Security;
 using Nalix.Framework.Injection;
 using Nalix.Hosting;
-using Nalix.Runtime.Internal.Compilation;
 using Nalix.Runtime.Routing;
 using Nalix.Tunneling.Handlers;
 using Nalix.Tunneling.Tests.TestSupport;
@@ -32,10 +31,10 @@ public sealed class TunnelApplicationBuilderExtensionsTests
 
         PacketDispatchOptions<IPacket> options = ConfigureDispatch();
 
-        Assert.True(options.TryResolveHandler((ushort)ProtocolOpCode.TUNNEL_PROVIDE, out _));
-        Assert.True(options.TryResolveHandler((ushort)ProtocolOpCode.TUNNEL_CONNECT, out _));
-        Assert.True(options.TryResolveHandler((ushort)ProtocolOpCode.TUNNEL_READY, out _));
-        Assert.True(options.TryResolveHandler((ushort)ProtocolOpCode.TUNNEL_PROOF, out _));
+        Assert.True(DispatchProbe.TryResolve(options, (ushort)ProtocolOpCode.TUNNEL_PROVIDE, out _));
+        Assert.True(DispatchProbe.TryResolve(options, (ushort)ProtocolOpCode.TUNNEL_CONNECT, out _));
+        Assert.True(DispatchProbe.TryResolve(options, (ushort)ProtocolOpCode.TUNNEL_READY, out _));
+        Assert.True(DispatchProbe.TryResolve(options, (ushort)ProtocolOpCode.TUNNEL_PROOF, out _));
     }
 
     [Fact]
@@ -106,7 +105,7 @@ public sealed class TunnelApplicationBuilderExtensionsTests
     private static TController ResolveController<TController>(PacketDispatchOptions<IPacket> options, ProtocolOpCode opCode)
         where TController : class
     {
-        Assert.True(options.TryResolveHandler((ushort)opCode, out PacketHandler<IPacket> handler));
+        Assert.True(DispatchProbe.TryResolve(options, (ushort)opCode, out ResolvedHandler handler));
         return Assert.IsType<TController>(handler.Instance);
     }
 

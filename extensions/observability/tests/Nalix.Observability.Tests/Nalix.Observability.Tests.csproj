@@ -12,12 +12,22 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
+    <PackageReference Include="Nalix.Codec" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Environment" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Framework" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Network" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Runtime" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Hosting" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.SDK" Version="$(NalixPackageVersion)" />
     <ProjectReference Include="..\..\src\Nalix.Observability\Nalix.Observability.csproj" />
     <ProjectReference Include="..\..\src\Nalix.Observability.Contracts\Nalix.Observability.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\..\..\tests\Shared\IsolatedConfigurationDirectory.cs" Link="TestSupport\IsolatedConfigurationDirectory.cs" />
+    <Compile Include="..\..\..\..\tests\Shared\TestRuntimeBootstrap.cs" Link="TestSupport\TestRuntimeBootstrap.cs" />
+    <Compile Include="..\..\..\..\tests\Shared\TestPorts.cs" Link="TestSupport\TestPorts.cs" />
+    <Compile Include="..\..\..\..\tests\Shared\TestInstances.cs" Link="TestSupport\TestInstances.cs" />
   </ItemGroup>
 
   <!-- The README table of the Process section is compared with the fields the section writes. -->

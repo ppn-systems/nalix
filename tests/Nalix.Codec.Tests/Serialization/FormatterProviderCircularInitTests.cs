@@ -3,7 +3,7 @@
 
 using Nalix.Abstractions.Exceptions;
 using Nalix.Codec.Serialization;
-using Nalix.Observability.Contracts;
+using Nalix.Codec.Tests.TestSupport;
 
 namespace Nalix.Codec.Tests.Serialization;
 
@@ -21,29 +21,29 @@ namespace Nalix.Codec.Tests.Serialization;
 public sealed class FormatterProviderCircularInitTests
 {
     // ────────────────────────────────────────────────────────────────────
-    //  Requirement: Loading Nalix.Observability.Contracts must not throw
+    //  Requirement: Loading generated packet types must not throw
     // ────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Accessing <see cref="RuntimeObservation.StaticOpCode"/> must not trigger
+    /// Accessing <see cref="VariablePayloadProbePacket.StaticOpCode"/> must not trigger
     /// a <see cref="TypeInitializationException"/> from circular codec init.
     /// </summary>
     [Fact]
-    public void RuntimeObservation_StaticOpCode_DoesNotThrow()
+    public void VariablePayloadProbePacket_StaticOpCode_DoesNotThrow()
     {
-        ushort opCode = RuntimeObservation.StaticOpCode;
+        ushort opCode = VariablePayloadProbePacket.StaticOpCode;
 
         Assert.NotEqual(0, opCode);
     }
 
     /// <summary>
-    /// Creating a <see cref="RuntimeObservation"/> instance must not trigger
+    /// Creating a <see cref="VariablePayloadProbePacket"/> instance must not trigger
     /// circular formatter initialization.
     /// </summary>
     [Fact]
-    public void RuntimeObservation_CreateInstance_DoesNotThrow()
+    public void VariablePayloadProbePacket_CreateInstance_DoesNotThrow()
     {
-        RuntimeObservation packet = new();
+        VariablePayloadProbePacket packet = new();
 
         Assert.NotNull(packet);
     }

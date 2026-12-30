@@ -9,21 +9,21 @@ using System.Threading.Tasks;
 using Nalix.Codec.DataFrames;
 using Nalix.Hosting;
 using Nalix.Hosting.Protocols;
-using Nalix.Integration.Tests.TestSupport;
 using Nalix.Observability;
 using Nalix.Observability.Contracts;
+using Nalix.Observability.Tests.TestSupport;
 using Nalix.SDK.Options;
 using Nalix.SDK.Transport;
 using Nalix.SDK.Transport.Extensions;
 using Nalix.Tests.Shared;
 using Xunit;
 
-namespace Nalix.Integration.Tests.Observability;
+namespace Nalix.Observability.Tests.Integration;
 
 /// <summary>
 /// A failing handler of a real server shows up in the <c>Events</c> section a client asks for.
 /// </summary>
-[Collection(TestCollections.ObservationEvents)]
+[Collection(TestCollections.ObservabilityState)]
 public sealed class ObservationEventsEndToEndTests : IDisposable
 {
     private const int Failures = 5;
@@ -104,7 +104,6 @@ public sealed class ObservationEventsEndToEndTests : IDisposable
         return document.RootElement.GetProperty(RuntimeObservationSections.Events).Clone();
     }
 
-    // The memory belongs to the process: only a call with events disabled drops it.
     private static void DropEvents()
     {
         string key = Path.Combine(Path.GetTempPath(), $"nalix-events-{Guid.NewGuid():N}.key");

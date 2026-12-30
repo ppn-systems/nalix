@@ -15,12 +15,23 @@
 		<RootNamespace>Nalix.Rbac.Contracts</RootNamespace>
 		<EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<PackageTags>Nalix,RBAC,Authorization,Contracts,AOT</PackageTags>
+		<Description><![CDATA[
+Nalix.Rbac.Contracts defines role-based access control permissions, role definitions, claims, and synchronization packet contracts for the Nalix.Rbac ecosystem.
+
+It provides compact, source-generated wire contracts shared between authorization servers and client applications.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Authorization Contracts: Standardized permission, role catalog, and RBAC sync packet models.
+- Source-Generated Framing: Zero-allocation serialization powered by Nalix.Codec.
+- Minimal Footprint: Lightweight contracts assembly with zero runtime host dependencies.
+- Native AOT Ready: Fully trimmable and AOT-compatible across net10.0 and net11.0.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Codec" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 
 </Project>

@@ -3,6 +3,18 @@
 	<PropertyGroup>
 		<AssemblyName>Nalix.Database.Hosting</AssemblyName>
 		<RootNamespace>Nalix.Database.Hosting</RootNamespace>
+		<PackageTags>Nalix,Database,Hosting,DI,AOT</PackageTags>
+		<Description><![CDATA[
+Nalix.Database.Hosting provides Microsoft-style hosting, dependency injection, and application lifecycle integration for Nalix.Database.
+
+It wires database data sources, background maintenance, WAL flushing, and graceful shutdown hooks directly into the Nalix.Hosting builder pipeline.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Builder Integration: Streamlined UseDatabase() extension methods for Nalix.Hosting application builders.
+- Lifecycle Orchestration: Automatic startup initialization, scheduled maintenance, and graceful shutdown flush.
+- DI & InstanceManager: First-class registration of DatabaseDataSource and typed database contexts.
+- Native AOT Ready: Zero-reflection hosting registration compatible with trimming and Native AOT.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -12,16 +24,13 @@
 	<ItemGroup>
 		<ProjectReference Include="..\Nalix.Database.Abstractions\Nalix.Database.Abstractions.csproj" />
 		<ProjectReference Include="..\Nalix.Database\Nalix.Database.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Environment\Nalix.Environment.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Hosting\Nalix.Hosting.csproj" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Environment" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Framework" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Hosting" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers\Nalix.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.CodeFixes\Nalix.Analyzers.CodeFixes.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 		<ProjectReference Include="..\..\analyzers\Nalix.Database.Analyzers\Nalix.Database.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 		<ProjectReference Include="..\..\analyzers\Nalix.Database.Generators\Nalix.Database.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
 	</ItemGroup>

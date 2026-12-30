@@ -3,18 +3,27 @@
 	<PropertyGroup>
 		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<IsAotCompatible>true</IsAotCompatible>
-
 		<Nullable>enable</Nullable>
-		<IsTrimmable>false</IsTrimmable>
 		<OutputType>Library</OutputType>
 		<Deterministic>true</Deterministic>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<DisableImplicitMicrosoftCSharpReference>true</DisableImplicitMicrosoftCSharpReference>
+		<PackageTags>Nalix,Traversal,NAT,Networking,Contracts,AOT</PackageTags>
+		<Description><![CDATA[
+Nalix.Traversal.Contracts defines NAT traversal, endpoint reflection, peer signaling, and STUN/ICE coordination packet contracts for the Nalix.Traversal ecosystem.
+
+It provides compact, source-generated wire packets shared between traversal servers and Nalix.SDK.Traversal clients.
+		]]></Description>
+		<PackageReleaseNotes><![CDATA[
+- Traversal Contracts: Wire packets for reflector initialization, address observation, and peer candidate signaling.
+- Source-Generated Framing: Zero-allocation serialization powered by Nalix.Codec.
+- Shared Surface: Decoupled contracts library for both server-side and SDK-side traversal modules.
+- Native AOT Ready: Fully trimmable and AOT-compatible across net10.0 and net11.0.
+		]]></PackageReleaseNotes>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
-		<ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
-		<ProjectReference Include="..\..\..\..\analyzers\Nalix.Analyzers.Generators\Nalix.Analyzers.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;IsTrimmable;IsAotCompatible;RuntimeIdentifier;RuntimeIdentifiers" />
+		<PackageReference Include="Nalix.Abstractions" Version="$(NalixPackageVersion)" />
+		<PackageReference Include="Nalix.Codec" Version="$(NalixPackageVersion)" />
 	</ItemGroup>
 </Project>

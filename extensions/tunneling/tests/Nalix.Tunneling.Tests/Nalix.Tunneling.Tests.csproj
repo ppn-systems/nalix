@@ -12,10 +12,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Framework\Nalix.Framework.csproj" />
-    <ProjectReference Include="..\..\..\..\src\Nalix.Runtime\Nalix.Runtime.csproj" />
+    <PackageReference Include="Nalix.Codec" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Framework" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Runtime" Version="$(NalixPackageVersion)" />
+    <PackageReference Include="Nalix.Network" Version="$(NalixPackageVersion)" />
     <ProjectReference Include="..\..\src\Nalix.Tunneling\Nalix.Tunneling.csproj" />
     <ProjectReference Include="..\..\src\Nalix.Tunneling.Contracts\Nalix.Tunneling.Contracts.csproj" />
   </ItemGroup>

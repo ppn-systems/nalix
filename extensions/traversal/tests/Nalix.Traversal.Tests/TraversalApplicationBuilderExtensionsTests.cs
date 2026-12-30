@@ -6,6 +6,7 @@ using Nalix.Abstractions.Networking.Packets;
 using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Hosting;
 using Nalix.Runtime.Routing;
+using Nalix.Traversal.Tests.TestSupport;
 using NSubstitute;
 
 namespace Nalix.Traversal.Tests;
@@ -30,7 +31,7 @@ public sealed class TraversalApplicationBuilderExtensionsTests
         PacketDispatchOptions<IPacket> options = new();
         configureDispatch(options);
 
-        Assert.True(options.TryResolveHandler((ushort)ProtocolOpCode.TRAVERSAL_REFLECTOR_INIT, out _));
-        Assert.True(options.TryResolveHandler((ushort)ProtocolOpCode.TRAVERSAL_PEER_SIGNAL, out _));
+        Assert.True(DispatchProbe.TryResolve(options, (ushort)ProtocolOpCode.TRAVERSAL_REFLECTOR_INIT, out _));
+        Assert.True(DispatchProbe.TryResolve(options, (ushort)ProtocolOpCode.TRAVERSAL_PEER_SIGNAL, out _));
     }
 }
