@@ -380,6 +380,23 @@ TestEnvironment.SetupCertificate();
             static (session, port) => session.ConnectWithResumeDetailedAsync("127.0.0.1", port, TestContext.Current.CancellationToken)));
     }
 
+    [Fact]
+    public async Task ConnectWithResumeDetailedAsync_WhenTheServerDoesNotAnswerWithoutFallback_ThrowsNoIdentityFailure()
+    {
+        using RaisableFakeSession session = new();
+        session.Options.ResumeEnabled = true;
+        session.Options.ResumeFallbackToHandshake = false;
+        session.Options.ResumeTimeoutMillis = 50;
+        session.State.Secret = FakeServerSecret(0x79);
+        session.State.SessionToken = Snowflake.NewId(SnowflakeType.Session).ToUInt64();
+
+        // The exact type: a retry can solve this one.
+        NetworkException error = await Assert.ThrowsAsync<NetworkException>(
+            () => session.ConnectWithResumeDetailedAsync(ct: TestContext.Current.CancellationToken).AsTask());
+
+        Assert.Contains(nameof(ProtocolReason.TIMEOUT), error.Message, StringComparison.Ordinal);
+    }
+
     private static Bytes32 FakeServerSecret(byte first)
     {
         byte[] secretBytes = new byte[32];
