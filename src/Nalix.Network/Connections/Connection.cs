@@ -216,7 +216,7 @@ public sealed partial class Connection :
     TimingWheel.TimeoutTask? TimingWheel.ITimeoutTrackedConnection.TimeoutTask { get; set; }
 
     /// <inheritdoc />
-    long TimingWheel.ITimeoutTrackedConnection.AcceptedAtMs { get; set; }
+    long TimingWheel.ITimeoutTrackedConnection.ReceivingSinceMs => Volatile.Read(ref _receivingSinceMs);
 
     /// <inheritdoc />
     bool TimingWheel.ITimeoutTrackedConnection.AppliesHandshakeTimeout => true;

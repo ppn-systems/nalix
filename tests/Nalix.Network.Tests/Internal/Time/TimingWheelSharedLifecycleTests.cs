@@ -76,7 +76,7 @@ public sealed class TimingWheelSharedLifecycleTests
         public int TimeoutVersion { get; set; }
         public bool IsRegisteredInWheel { get; set; }
         public TimingWheel.TimeoutTask? TimeoutTask { get; set; }
-        public long AcceptedAtMs { get; set; } = Clock.UnixMillisecondsNow();
+        public long ReceivingSinceMs { get; } = Clock.UnixMillisecondsNow();
         public bool AppliesHandshakeTimeout => false;
         public bool IsDisposed => false;
         public ulong ConnectionId { get; } = Snowflake.NewId(SnowflakeType.Session).ToUInt64();

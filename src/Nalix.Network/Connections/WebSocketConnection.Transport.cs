@@ -17,6 +17,7 @@ using Nalix.Environment.Configuration;
 using Nalix.Environment.Memory;
 using Nalix.Environment.Options;
 using Nalix.Environment.Sequencing;
+using Nalix.Environment.Time;
 using Nalix.Network.Internal;
 using Nalix.Network.Internal.Connections;
 using Nalix.Network.Internal.Transport;
@@ -59,6 +60,9 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
 
     private int _transportDisposed;
     private int _receiveStarted;
+
+    // When the receive loop started; 0 before it.
+    private long _receivingSinceMs;
     private Task? _receiveLoopTask;
 
     // 1 while the receive loop is inside ReceiveAsync. The loop is its only writer.
@@ -383,6 +387,7 @@ public sealed partial class WebSocketConnection : IConnection.ITransport
             return;
         }
 
+        Volatile.Write(ref _receivingSinceMs, Clock.UnixMillisecondsNow());
         _receiveLoopTask = this.RECEIVE_LOOP_ASYNC(cancellationToken);
     }
 

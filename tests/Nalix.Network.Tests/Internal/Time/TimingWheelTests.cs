@@ -149,7 +149,7 @@ public sealed class TimingWheelTests
         public long LastPingTime { get; set; }
         public bool ExcludeFromIdleTimeout { get; set; }
         public IObjectMap<AttributeKey, object> Attributes => throw new NotSupportedException();
-        public long AcceptedAtMs { get; set; }
+        public long ReceivingSinceMs { get; } = Clock.UnixMillisecondsNow();
         public bool AppliesHandshakeTimeout => false;
         public ConcurrentDictionary<ushort, object> RateLimitCache { get; } = new();
         public int ErrorCount => 0;
