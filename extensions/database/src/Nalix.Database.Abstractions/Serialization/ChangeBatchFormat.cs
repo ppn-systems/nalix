@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -42,6 +43,25 @@ public static class ChangeBatchFormat
         writer.Write(tableId.Value);
         writer.Write((byte)action);
         writer.Write(rowByteLength);
+    }
+
+    /// <summary>
+    /// Writes a 9-byte change entry header directly into <paramref name="destination"/> (used for single-pass header patching).
+    /// </summary>
+    /// <param name="destination">The destination span (at least 9 bytes).</param>
+    /// <param name="tableId">The table identifier.</param>
+    /// <param name="action">The mutation action.</param>
+    /// <param name="rowByteLength">The exact byte length of the serialized row that follows.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void WriteEntryHeaderAt(
+        Span<byte> destination,
+        TableId tableId,
+        ChangeAction action,
+        int rowByteLength)
+    {
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[..4], tableId.Value);
+        destination[4] = (byte)action;
+        BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(5, 4), rowByteLength);
     }
 
     /// <summary>

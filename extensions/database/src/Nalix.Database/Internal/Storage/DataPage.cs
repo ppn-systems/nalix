@@ -139,6 +139,33 @@ internal sealed class DataPage<TRow> : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetResidentRow(ushort slotIndex, ushort expectedGeneration, out TRow row)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (!this.IsSlotValid(slotIndex, expectedGeneration))
+        {
+            row = default;
+            return false;
+        }
+
+        TRow[]? slots = Volatile.Read(ref _slots);
+        if (slots is not null)
+        {
+            if (_pageGate is not null)
+            {
+                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+            }
+
+            row = slots[slotIndex];
+            return true;
+        }
+
+        row = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TRow GetRowRef(ushort slotIndex, ushort expectedGeneration)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -246,16 +273,24 @@ internal sealed class DataPage<TRow> : IDisposable
 
     public bool ReleaseCleanSwap()
     {
-        if (_pageGate is null || _dirtySwap || !_hasSwapFile || _slots is null)
+        if (_pageGate is null || _slots is null)
         {
             return false;
         }
 
-        TRow[] evicted = _slots;
-        Volatile.Write(ref _slots, null);
-        ArrayPool<TRow>.Shared.Return(evicted, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
-        _residentBytesDelta?.Invoke(-_residentBytes);
-        return true;
+        lock (_pageGate)
+        {
+            if (_dirtySwap || !_hasSwapFile || _slots is null)
+            {
+                return false;
+            }
+
+            TRow[] evicted = _slots;
+            Volatile.Write(ref _slots, null);
+            ArrayPool<TRow>.Shared.Return(evicted, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+            _residentBytesDelta?.Invoke(-_residentBytes);
+            return true;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

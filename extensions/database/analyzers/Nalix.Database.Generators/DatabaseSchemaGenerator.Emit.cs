@@ -19,6 +19,7 @@ public sealed partial class DatabaseSchemaGenerator
         _ = sb.AppendLine("#nullable enable");
         _ = sb.AppendLine();
         _ = sb.AppendLine("using System;");
+        _ = sb.AppendLine("using System.Buffers.Binary;");
         _ = sb.AppendLine("using System.Collections.Generic;");
         _ = sb.AppendLine("using System.Text;");
         _ = sb.AppendLine("using Nalix.Abstractions.Primitives;");
@@ -178,10 +179,11 @@ public sealed partial class DatabaseSchemaGenerator
                 string keyTypeExpr = BuildIndexKeyTypeExpr(model.Columns, idx.ColumnOrdinals);
                 string selectorExpr = BuildIndexSelectorExpr(model.Columns, idx.ColumnOrdinals);
                 string indexTypeName = idx.IsOrdered ? "OrderedTableIndex" : "TableIndex";
+                string comparisonArg = BuildOrderedCompositeComparisonExpr(model.Columns, idx);
                 _ = sb.Append("            new ").Append(indexTypeName).Append('<')
                     .Append(model.TypeName).Append(", ").Append(keyTypeExpr)
                     .Append(">(s_tableSchema.Indexes[").Append(i).Append("], static (in ")
-                    .Append(model.TypeName).Append(" r) => ").Append(selectorExpr).Append(')')
+                    .Append(model.TypeName).Append(" r) => ").Append(selectorExpr).Append(comparisonArg).Append(')')
                     .AppendLine(i + 1 < model.Indexes.Length ? "," : string.Empty);
             }
             _ = sb.AppendLine("        };");
@@ -416,11 +418,21 @@ public sealed partial class DatabaseSchemaGenerator
                 _ = sb.Append(indent).AppendLine("}");
                 _ = sb.Append(indent).AppendLine("else");
                 _ = sb.Append(indent).AppendLine("{");
-                _ = sb.Append(indent).Append("    int strBytes_").Append(col.Ordinal).Append(" = Encoding.UTF8.GetByteCount(").Append(valueExpr).AppendLine(");");
-                _ = sb.Append(indent).Append("    writer.Write(strBytes_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.Append(indent).Append("    writer.Expand(strBytes_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.Append(indent).Append("    _ = Encoding.UTF8.GetBytes(").Append(valueExpr).Append(".AsSpan(), writer.FreeBuffer.Slice(0, strBytes_").Append(col.Ordinal).AppendLine("));");
-                _ = sb.Append(indent).Append("    writer.Advance(strBytes_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).Append("    Span<byte> free_").Append(col.Ordinal).AppendLine(" = writer.FreeBuffer;");
+                _ = sb.Append(indent).Append("    if (free_").Append(col.Ordinal).Append(".Length >= 4 + ").Append(valueExpr).AppendLine(".Length * 3)");
+                _ = sb.Append(indent).AppendLine("    {");
+                _ = sb.Append(indent).Append("        int strBytes_").Append(col.Ordinal).Append(" = Encoding.UTF8.GetBytes(").Append(valueExpr).Append(".AsSpan(), free_").Append(col.Ordinal).AppendLine(".Slice(4));");
+                _ = sb.Append(indent).Append("        BinaryPrimitives.WriteInt32LittleEndian(free_").Append(col.Ordinal).Append(".Slice(0, 4), strBytes_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).Append("        writer.Advance(4 + strBytes_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).AppendLine("    }");
+                _ = sb.Append(indent).AppendLine("    else");
+                _ = sb.Append(indent).AppendLine("    {");
+                _ = sb.Append(indent).Append("        int strBytes_").Append(col.Ordinal).Append(" = Encoding.UTF8.GetByteCount(").Append(valueExpr).AppendLine(");");
+                _ = sb.Append(indent).Append("        writer.Write(strBytes_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).Append("        writer.Expand(strBytes_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).Append("        _ = Encoding.UTF8.GetBytes(").Append(valueExpr).Append(".AsSpan(), writer.FreeBuffer.Slice(0, strBytes_").Append(col.Ordinal).AppendLine("));");
+                _ = sb.Append(indent).Append("        writer.Advance(strBytes_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append(indent).AppendLine("    }");
                 _ = sb.Append(indent).AppendLine("}");
                 break;
             case ColumnKind.Binary:
@@ -611,6 +623,51 @@ public sealed partial class DatabaseSchemaGenerator
         }
 
         _ = sb.Append(')');
+        return sb.ToString();
+    }
+
+    private static string BuildOrderedCompositeComparisonExpr(ImmutableArray<ColumnModel> columns, IndexModel idx)
+    {
+        if (!idx.IsOrdered || idx.ColumnOrdinals.Length <= 1)
+        {
+            return string.Empty;
+        }
+
+        bool hasString = false;
+        for (int i = 0; i < idx.ColumnOrdinals.Length; i++)
+        {
+            if (columns[idx.ColumnOrdinals[i]].Kind == ColumnKind.String)
+            {
+                hasString = true;
+                break;
+            }
+        }
+
+        if (!hasString)
+        {
+            return string.Empty;
+        }
+
+        StringBuilder sb = new(", static (a, b) => { ");
+        for (int i = 0; i < idx.ColumnOrdinals.Length; i++)
+        {
+            int itemNum = i + 1;
+            ColumnModel col = columns[idx.ColumnOrdinals[i]];
+            string cmpExpr = col.Kind == ColumnKind.String
+                ? $"string.CompareOrdinal(a.Item{itemNum}, b.Item{itemNum})"
+                : $"a.Item{itemNum}.CompareTo(b.Item{itemNum})";
+
+            if (i + 1 < idx.ColumnOrdinals.Length)
+            {
+                _ = sb.Append("int c").Append(i).Append(" = ").Append(cmpExpr).Append("; if (c").Append(i).Append(" != 0) { return c").Append(i).Append("; } ");
+            }
+            else
+            {
+                _ = sb.Append("return ").Append(cmpExpr).Append("; ");
+            }
+        }
+
+        _ = sb.Append('}');
         return sb.ToString();
     }
 

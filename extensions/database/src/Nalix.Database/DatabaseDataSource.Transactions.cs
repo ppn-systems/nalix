@@ -170,7 +170,6 @@ public sealed partial class DatabaseDataSource
         {
             _undoLog.RollbackTo(undoSavepoint);
             _changeLog.Clear();
-            this.ResetTableScratch();
             _ = Interlocked.Increment(ref _rolledBackTransactionCount);
             ioFailure = null;
             throw;
@@ -263,9 +262,14 @@ public sealed partial class DatabaseDataSource
 
         if (_changeLog.EffectiveCount == 0)
         {
+            bool hasUndo = _undoLog.Count > 0;
             _undoLog.Clear();
             _changeLog.Clear();
-            this.ResetTableScratch();
+            if (hasUndo)
+            {
+                this.ResetTableScratch();
+            }
+
             committedLsn = _currentLsn;
             return result;
         }
@@ -318,9 +322,14 @@ public sealed partial class DatabaseDataSource
             }
         }
 
+        bool shouldResetScratch = _undoLog.Count > 0;
         _undoLog.Clear();
         _changeLog.Clear();
-        this.ResetTableScratch();
+        if (shouldResetScratch)
+        {
+            this.ResetTableScratch();
+        }
+
         this.ClearEphemeralTables();
         _tieredManager.EvictIfOverBudget();
 
@@ -379,9 +388,17 @@ public sealed partial class DatabaseDataSource
                 continue;
             }
 
-            int rowBytes = rec.Table.GetCommittedRowSize(rec.Address, rec.DeletedSavedRowIndex);
-            ChangeBatchFormat.WriteEntryHeader(ref obsWriter, rec.Table.Schema.Id, rec.Action, rowBytes);
+            int headerOffset = obsWriter.WrittenCount;
+            obsWriter.Expand(ChangeBatchFormat.EntryHeaderSize);
+            obsWriter.Advance(ChangeBatchFormat.EntryHeaderSize);
+            int rowStart = obsWriter.WrittenCount;
             rec.Table.WriteCommittedRow(ref obsWriter, rec.Address, rec.DeletedSavedRowIndex);
+            int rowBytes = obsWriter.WrittenCount - rowStart;
+            ChangeBatchFormat.WriteEntryHeaderAt(
+                destination.Slice(headerOffset, ChangeBatchFormat.EntryHeaderSize),
+                rec.Table.Schema.Id,
+                rec.Action,
+                rowBytes);
         }
 
         return obsWriter.WrittenCount;
@@ -389,11 +406,11 @@ public sealed partial class DatabaseDataSource
 
     private void ClearEphemeralTables()
     {
-        for (int i = 0; i < _orderedTables.Length; i++)
+        for (int i = 0; i < _ephemeralTables.Length; i++)
         {
-            if (_orderedTables[i].Schema.IsEphemeral && _orderedTables[i].Count > 0)
+            if (_ephemeralTables[i].Count > 0)
             {
-                _orderedTables[i].ClearAll();
+                _ephemeralTables[i].ClearAll();
             }
         }
     }

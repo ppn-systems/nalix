@@ -3,6 +3,7 @@
 
 using Nalix.Abstractions;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Files;
@@ -28,8 +29,9 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     private readonly IStorageDevice _storageDevice;
     private readonly bool _ownsStorageDevice;
     private readonly TimeProvider _timeProvider;
-    private readonly Dictionary<TableId, ITableStorage> _tables;
+    private readonly TableDirectory _tables;
     private readonly ITableStorage[] _orderedTables;
+    private readonly ITableStorage[] _ephemeralTables;
     private readonly List<IDatabaseMigration> _migrations;
     private readonly WriteAheadLog _wal;
     private readonly SnapshotStore _snapshots;
@@ -102,20 +104,41 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         _storageDevice = storageDevice;
         _ownsStorageDevice = ownsStorageDevice;
         _timeProvider = timeProvider;
-        _tables = new Dictionary<TableId, ITableStorage>(tableFactories.Count);
         _orderedTables = new ITableStorage[tableFactories.Count];
         _migrations = migrations is null ? [] : [.. migrations];
 
+        int ephemeralCount = 0;
         for (int i = 0; i < tableFactories.Count; i++)
         {
             ITableStorage storage = tableFactories[i]((ushort)i, options.PageSlotCapacity);
-            _tables.Add(storage.Schema.Id, storage);
             _orderedTables[i] = storage;
+            if (storage.Schema.IsEphemeral)
+            {
+                ephemeralCount++;
+            }
+        }
+
+        _tables = new TableDirectory(_orderedTables);
+        if (ephemeralCount == 0)
+        {
+            _ephemeralTables = [];
+        }
+        else
+        {
+            _ephemeralTables = new ITableStorage[ephemeralCount];
+            int eIdx = 0;
+            for (int i = 0; i < _orderedTables.Length; i++)
+            {
+                if (_orderedTables[i].Schema.IsEphemeral)
+                {
+                    _ephemeralTables[eIdx++] = _orderedTables[i];
+                }
+            }
         }
 
         for (int i = 0; i < _orderedTables.Length; i++)
         {
-            _orderedTables[i].BindForeignKeys(_tables);
+            _orderedTables[i].BindForeignKeys(_tables.AsDictionary);
         }
 
         _snapshots = new SnapshotStore(_storageDevice);
@@ -182,6 +205,13 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// <param name="observer">The observer callback, or <see langword="null"/> to detach.</param>
     public void SetCommitObserver(Action<LogSequenceNumber, ReadOnlySpan<byte>>? observer)
         => Volatile.Write(ref _commitObserver, observer);
+
+    internal TableStorage<TKey, TRow>? TryResolveTableStorage<TKey, TRow>()
+        where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
+        where TRow : struct, IKeyedTableRow<TRow, TKey>
+        => _tables.TryGetValue(TRow.Schema.Id, out ITableStorage? storage)
+            ? storage as TableStorage<TKey, TRow>
+            : null;
 
     /// <summary>
     /// Exports all committed rows of <paramref name="tableId"/> into a pooled <see cref="BufferLease"/>

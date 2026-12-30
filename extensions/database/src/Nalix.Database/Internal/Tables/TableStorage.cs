@@ -237,20 +237,24 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     public TRow Insert(TRow row, UndoLog undoLog, ChangeLog changeLog)
     {
         TKey key = TRow.GetKey(in row);
+        bool assignAutoInc = false;
+        ulong previousAutoInc = _nextAutoIncrementValue;
+        ulong nextAutoInc = previousAutoInc;
+
         if (_isAutoIncrement && EqualityComparer<TKey>.Default.Equals(key, default))
         {
-            undoLog.RecordAutoIncrementWatermark(this, _nextAutoIncrementValue);
-            _nextAutoIncrementValue++;
-            key = FromUInt64(_nextAutoIncrementValue);
+            nextAutoInc = checked(previousAutoInc + 1UL);
+            key = FromUInt64(nextAutoInc);
             TRow.SetKey(ref row, key);
+            assignAutoInc = true;
         }
         else if (_isAutoIncrement)
         {
             ulong numericKey = ToUInt64(key);
-            if (numericKey > _nextAutoIncrementValue)
+            if (numericKey > previousAutoInc)
             {
-                undoLog.RecordAutoIncrementWatermark(this, _nextAutoIncrementValue);
-                _nextAutoIncrementValue = numericKey;
+                nextAutoInc = numericKey;
+                assignAutoInc = true;
             }
         }
 
@@ -267,6 +271,12 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
             _secondaryIndexes[i].ValidateInsert(in row);
+        }
+
+        if (assignAutoInc)
+        {
+            undoLog.RecordAutoIncrementWatermark(this, previousAutoInc);
+            _nextAutoIncrementValue = nextAutoInc;
         }
 
         RowAddress address = this.AllocateSlot(out DataPage<TRow> page);
@@ -454,8 +464,14 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         return results;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ResetTransactionScratch()
     {
+        if (_savedRowCount == 0 && (_deletingKeys is null || _deletingKeys.Count == 0))
+        {
+            return;
+        }
+
         if (_savedRowCount > 0 && RuntimeHelpers.IsReferenceOrContainsReferences<TRow>())
         {
             Array.Clear(_savedRows, 0, _savedRowCount);

@@ -223,7 +223,7 @@ public sealed partial class DatabaseDataSource
 
         LogSequenceNumber afterLsn = LogSequenceNumber.Zero;
         if (_snapshots.TryLoadLatestValidSnapshot(
-            _tables,
+            _tables.AsDictionary,
             earliestWalLsn,
             this.Options.AllowAutomaticSchemaUpgrade,
             out LogSequenceNumber snapshotLsn))

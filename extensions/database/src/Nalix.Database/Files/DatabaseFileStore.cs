@@ -351,13 +351,13 @@ public sealed class DatabaseFileStore
         string name)
     {
         string finalName = GetBlobFileName(blobId);
-        if (_device.FileExists(finalName))
+        if (_device.FileExists(finalName) && _dataSource.TryGetStoredFileRow(blobId, out _))
         {
             _device.DeleteFile(tempFileName);
         }
         else
         {
-            _device.MoveFile(tempFileName, finalName, overwrite: false);
+            _device.MoveFile(tempFileName, finalName, overwrite: true);
         }
 
         long nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();

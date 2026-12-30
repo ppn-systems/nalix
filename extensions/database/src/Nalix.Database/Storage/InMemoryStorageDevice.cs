@@ -104,6 +104,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         {
             if (_files.Remove(relativePath, out SimulatedFileBuffer? removed))
             {
+                removed.MarkDeleted();
                 removed.Dispose();
             }
         }
@@ -129,6 +130,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
                     throw new IOException($"Destination file '{destinationRelativePath}' already exists.");
                 }
 
+                existingDest.MarkDeleted();
                 existingDest.Dispose();
             }
 
@@ -158,7 +160,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
                 buffer.SetLength(0L);
             }
 
-            return new InMemoryStorageFile(this, relativePath, writable);
+            return new InMemoryStorageFile(this, buffer, writable);
         }
     }
 
@@ -169,6 +171,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         {
             foreach (SimulatedFileBuffer buffer in _files.Values)
             {
+                buffer.MarkDeleted();
                 buffer.Dispose();
             }
 
@@ -176,29 +179,20 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         }
     }
 
-    private long GetLength(string path)
+    private int ReadAt(SimulatedFileBuffer buffer, long offset, Span<byte> destination)
     {
         lock (_gate)
         {
-            return _files.TryGetValue(path, out SimulatedFileBuffer? buffer) ? buffer.Length : 0L;
+            return buffer.IsDeleted ? 0 : buffer.ReadAt(offset, destination);
         }
     }
 
-    private int ReadAt(string path, long offset, Span<byte> destination)
+    private void WriteAt(SimulatedFileBuffer buffer, long offset, ReadOnlySpan<byte> source)
     {
         lock (_gate)
         {
-            return _files.TryGetValue(path, out SimulatedFileBuffer? buffer)
-                ? buffer.ReadAt(offset, destination)
-                : 0;
-        }
-    }
+            ObjectDisposedException.ThrowIf(buffer.IsDeleted, nameof(InMemoryStorageDevice));
 
-    private void WriteAt(string path, long offset, ReadOnlySpan<byte> source)
-    {
-        lock (_gate)
-        {
-            SimulatedFileBuffer buffer = _files[path];
             int writeLen = source.Length;
             bool throwTorn = false;
 
@@ -218,11 +212,14 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         }
     }
 
-    private void SetLength(string path, long length)
+    private void SetLength(SimulatedFileBuffer buffer, long length)
     {
         lock (_gate)
         {
-            _files[path].SetLength(length);
+            if (!buffer.IsDeleted)
+            {
+                buffer.SetLength(length);
+            }
         }
     }
 
@@ -242,8 +239,13 @@ public sealed class InMemoryStorageDevice : IStorageDevice
     {
         private readonly List<byte[]> _chunks = [];
         private long _length;
+        private bool _deleted;
 
         public long Length => _length;
+
+        public bool IsDeleted => _deleted;
+
+        public void MarkDeleted() => _deleted = true;
 
         public int ReadAt(long offset, Span<byte> destination)
         {
@@ -286,8 +288,12 @@ public sealed class InMemoryStorageDevice : IStorageDevice
             while (_chunks.Count < neededChunks)
             {
                 byte[] rented = BufferLease.ByteArrayPool.Rent(ChunkSize);
-                rented.AsSpan(0, ChunkSize).Clear();
                 _chunks.Add(rented);
+            }
+
+            if (offset > _length)
+            {
+                this.ZeroRange(_length, offset - _length);
             }
 
             long cursor = offset;
@@ -344,6 +350,21 @@ public sealed class InMemoryStorageDevice : IStorageDevice
             _length = length;
         }
 
+        private void ZeroRange(long startOffset, long length)
+        {
+            long cursor = startOffset;
+            long remaining = length;
+            while (remaining > 0)
+            {
+                int chunkIdx = (int)(cursor / ChunkSize);
+                int chunkOffset = (int)(cursor % ChunkSize);
+                int clearLen = (int)Math.Min(remaining, ChunkSize - chunkOffset);
+                _chunks[chunkIdx].AsSpan(chunkOffset, clearLen).Clear();
+                cursor += clearLen;
+                remaining -= clearLen;
+            }
+        }
+
         public void CorruptByte(long offset, byte xorMask)
         {
             int chunkIdx = (int)(offset / ChunkSize);
@@ -365,17 +386,27 @@ public sealed class InMemoryStorageDevice : IStorageDevice
 
     private sealed class InMemoryStorageFile(
         InMemoryStorageDevice owner,
-        string path,
+        SimulatedFileBuffer buffer,
         bool writable) : IStorageFile
     {
         [SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "File handle does not own the parent InMemoryStorageDevice.")]
         private readonly InMemoryStorageDevice _owner = owner;
-        private readonly string _path = path;
+        [SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "File handle does not own the parent SimulatedFileBuffer.")]
+        private readonly SimulatedFileBuffer _buffer = buffer;
         private readonly bool _writable = writable;
 
-        public long Length => _owner.GetLength(_path);
+        public long Length
+        {
+            get
+            {
+                lock (_owner._gate)
+                {
+                    return _buffer.IsDeleted ? 0L : _buffer.Length;
+                }
+            }
+        }
 
-        public int ReadAt(long offset, Span<byte> destination) => _owner.ReadAt(_path, offset, destination);
+        public int ReadAt(long offset, Span<byte> destination) => _owner.ReadAt(_buffer, offset, destination);
 
         public void WriteAt(long offset, ReadOnlySpan<byte> source)
         {
@@ -384,7 +415,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
                 throw new NotSupportedException("File is opened read-only.");
             }
 
-            _owner.WriteAt(_path, offset, source);
+            _owner.WriteAt(_buffer, offset, source);
         }
 
         public void SetLength(long length)
@@ -394,7 +425,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
                 throw new NotSupportedException("File is opened read-only.");
             }
 
-            _owner.SetLength(_path, length);
+            _owner.SetLength(_buffer, length);
         }
 
         public void Flush(bool flushToDisk) => _owner.Flush();

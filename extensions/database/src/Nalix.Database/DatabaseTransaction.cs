@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Runtime.CompilerServices;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Internal.Tables;
@@ -13,12 +14,12 @@ namespace Nalix.Database;
 /// </summary>
 public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
 {
-    private readonly Dictionary<TableId, ITableStorage>? _tables;
+    private readonly TableDirectory? _tables;
     private readonly UndoLog? _undoLog;
     private readonly ChangeLog? _changeLog;
 
     internal DatabaseTransaction(
-        Dictionary<TableId, ITableStorage> tables,
+        TableDirectory tables,
         UndoLog undoLog,
         ChangeLog changeLog)
     {
@@ -33,11 +34,12 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
     /// <typeparam name="TKey">The primary key type.</typeparam>
     /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
     /// <returns>A <see cref="TableSet{TKey, TRow}"/> bound to this transaction.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TableSet<TKey, TRow> Table<TKey, TRow>()
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
     {
-        Dictionary<TableId, ITableStorage> tables = _tables ?? throw new InvalidOperationException("DatabaseTransaction is not initialized.");
+        TableDirectory tables = _tables ?? throw new InvalidOperationException("DatabaseTransaction is not initialized.");
         TableId tableId = TRow.Schema.Id;
         if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
             storage is not TableStorage<TKey, TRow> typed)
@@ -91,10 +93,11 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
         where TRow : struct, ITableRow<TRow>
         => this.GetRowTyped<TRow>().SeedIfAbsent(in row, _undoLog!, _changeLog!);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IRowTableStorage<TRow> GetRowTyped<TRow>()
         where TRow : struct, ITableRow<TRow>
     {
-        Dictionary<TableId, ITableStorage> tables = _tables ?? throw new InvalidOperationException("DatabaseTransaction is not initialized.");
+        TableDirectory tables = _tables ?? throw new InvalidOperationException("DatabaseTransaction is not initialized.");
         TableId tableId = TRow.Schema.Id;
         if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
             storage is not IRowTableStorage<TRow> typed)

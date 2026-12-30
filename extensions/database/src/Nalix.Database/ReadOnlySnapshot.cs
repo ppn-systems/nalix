@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Runtime.CompilerServices;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Internal.Tables;
@@ -12,9 +13,9 @@ namespace Nalix.Database;
 /// </summary>
 public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
 {
-    private readonly Dictionary<TableId, ITableStorage>? _tables;
+    private readonly TableDirectory? _tables;
 
-    internal ReadOnlySnapshot(Dictionary<TableId, ITableStorage> tables)
+    internal ReadOnlySnapshot(TableDirectory tables)
         => _tables = tables;
 
     /// <summary>
@@ -333,11 +334,12 @@ public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
     public static bool operator !=(ReadOnlySnapshot left, ReadOnlySnapshot right)
         => !left.Equals(right);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private TableStorage<TKey, TRow> GetTyped<TKey, TRow>()
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
     {
-        Dictionary<TableId, ITableStorage> tables = _tables ?? throw new InvalidOperationException("ReadOnlySnapshot is not initialized.");
+        TableDirectory tables = _tables ?? throw new InvalidOperationException("ReadOnlySnapshot is not initialized.");
         TableId tableId = TRow.Schema.Id;
         if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
             storage is not TableStorage<TKey, TRow> typed)
@@ -348,10 +350,11 @@ public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
         return typed;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IRowTableStorage<TRow> GetRowTyped<TRow>()
         where TRow : struct, ITableRow<TRow>
     {
-        Dictionary<TableId, ITableStorage> tables = _tables ?? throw new InvalidOperationException("ReadOnlySnapshot is not initialized.");
+        TableDirectory tables = _tables ?? throw new InvalidOperationException("ReadOnlySnapshot is not initialized.");
         TableId tableId = TRow.Schema.Id;
         if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
             storage is not IRowTableStorage<TRow> typed)

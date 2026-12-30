@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Runtime.CompilerServices;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 
@@ -26,7 +27,9 @@ public ref struct OrderedRangeAddressCursor<TColumn>
     private readonly List<OrderedLeafBlock<TColumn>>? _leaves;
     private readonly TColumn _maxValue;
     private readonly bool _includeMax;
-    private readonly IComparer<TColumn>? _comparer;
+    private readonly Comparison<TColumn>? _customComparison;
+    private OrderedLeafBlock<TColumn>? _currentLeaf;
+    private bool _currentLeafWithinMax;
     private int _leafIndex;
     private int _entryIndex;
     private IndexAddressCursor _bucketCursor;
@@ -38,16 +41,24 @@ public ref struct OrderedRangeAddressCursor<TColumn>
         int startEntryIndex,
         TColumn maxValue,
         bool includeMax,
-        IComparer<TColumn> comparer)
+        Comparison<TColumn>? customComparison)
     {
         _leaves = leaves;
         _leafIndex = startLeafIndex;
         _entryIndex = startEntryIndex;
         _maxValue = maxValue;
         _includeMax = includeMax;
-        _comparer = comparer;
+        _customComparison = customComparison;
+        _currentLeaf = startLeafIndex < leaves.Count ? leaves[startLeafIndex] : null;
+        _currentLeafWithinMax = false;
         _bucketCursor = default;
         _hasActiveBucket = false;
+
+        if (_currentLeaf is not null)
+        {
+            int maxCmp = OrderedTableIndex<byte, TColumn>.CompareKeys(_currentLeaf.MaxKey, _maxValue, _customComparison);
+            _currentLeafWithinMax = maxCmp < 0 || (maxCmp == 0 && _includeMax);
+        }
     }
 
     /// <summary>
@@ -57,7 +68,7 @@ public ref struct OrderedRangeAddressCursor<TColumn>
     /// <returns><see langword="true"/> if an address was yielded; otherwise, <see langword="false"/>.</returns>
     public bool TryGetNext(out RowAddress address)
     {
-        if (_leaves is null || _comparer is null)
+        if (_leaves is null)
         {
             address = RowAddress.Null;
             return false;
@@ -76,29 +87,50 @@ public ref struct OrderedRangeAddressCursor<TColumn>
                 _entryIndex++;
             }
 
-            if (_leafIndex >= _leaves.Count)
+            if (_currentLeaf is null)
             {
                 address = RowAddress.Null;
                 return false;
             }
 
-            OrderedLeafBlock<TColumn> leaf = _leaves[_leafIndex];
-            if (_entryIndex >= leaf.Count)
+            if (_entryIndex >= _currentLeaf.Count)
             {
                 _leafIndex++;
                 _entryIndex = 0;
+                if (_leafIndex >= _leaves.Count)
+                {
+                    _currentLeaf = null;
+                    address = RowAddress.Null;
+                    return false;
+                }
+
+                _currentLeaf = _leaves[_leafIndex];
+                int maxCmp = OrderedTableIndex<byte, TColumn>.CompareKeys(_currentLeaf.MaxKey, _maxValue, _customComparison);
+                _currentLeafWithinMax = maxCmp < 0 || (maxCmp == 0 && _includeMax);
                 continue;
             }
 
-            int cmp = _comparer.Compare(leaf.Keys[_entryIndex], _maxValue);
-            if (cmp > 0 || (cmp == 0 && !_includeMax))
+            if (!_currentLeafWithinMax)
             {
-                _leafIndex = _leaves.Count;
-                address = RowAddress.Null;
-                return false;
+                int cmp = OrderedTableIndex<byte, TColumn>.CompareKeys(_currentLeaf.Keys[_entryIndex], _maxValue, _customComparison);
+                if (cmp > 0 || (cmp == 0 && !_includeMax))
+                {
+                    _leafIndex = _leaves.Count;
+                    _currentLeaf = null;
+                    address = RowAddress.Null;
+                    return false;
+                }
             }
 
-            _bucketCursor = new IndexAddressCursor(in leaf.Buckets[_entryIndex]);
+            ref AddressBucket bucket = ref _currentLeaf.Buckets[_entryIndex];
+            if (bucket.Overflow is null && bucket.Count == 1)
+            {
+                address = bucket.GetInline(0);
+                _entryIndex++;
+                return true;
+            }
+
+            _bucketCursor = new IndexAddressCursor(in bucket);
             _hasActiveBucket = true;
         }
     }
@@ -115,7 +147,7 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
     private const int MaxPooledLeaves = 8;
 
     private readonly ColumnValueSelector<TRow, TColumn> _selector;
-    private readonly IComparer<TColumn> _comparer;
+    private readonly Comparison<TColumn>? _customComparison;
     private readonly bool _isUnique;
     private readonly List<OrderedLeafBlock<TColumn>> _leaves = [];
     private readonly Stack<OrderedLeafBlock<TColumn>> _freeLeaves = new(4);
@@ -131,15 +163,19 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
     /// </summary>
     /// <param name="schema">The index schema metadata.</param>
     /// <param name="selector">The zero-allocation column value selector.</param>
-    public OrderedTableIndex(IndexSchema schema, ColumnValueSelector<TRow, TColumn> selector)
+    /// <param name="customComparison">Optional custom comparison delegate (for example ordinal string tuple comparisons).</param>
+    public OrderedTableIndex(
+        IndexSchema schema,
+        ColumnValueSelector<TRow, TColumn> selector,
+        Comparison<TColumn>? customComparison = null)
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(selector);
 
         this.Schema = schema;
         _selector = selector;
+        _customComparison = customComparison;
         _isUnique = schema.IsUnique;
-        _comparer = CreateComparer();
     }
 
     /// <inheritdoc/>
@@ -192,6 +228,19 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
             return;
         }
 
+        if (oldValue is not null &&
+            newValue is not null &&
+            this.TryLocateKey(oldValue, out int leafIdx, out int entryIdx))
+        {
+            OrderedLeafBlock<TColumn> leaf = _leaves[leafIdx];
+            if (leaf.Buckets[entryIdx].Count == 1 &&
+                this.IsStrictlyBetweenNeighbors(leafIdx, entryIdx, newValue))
+            {
+                leaf.Keys[entryIdx] = newValue;
+                return;
+            }
+        }
+
         this.RemoveValue(address, oldValue);
         this.InsertValue(address, newValue);
     }
@@ -203,8 +252,20 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
     /// <inheritdoc/>
     public void Clear()
     {
+        for (int i = 0; i < _leaves.Count; i++)
+        {
+            OrderedLeafBlock<TColumn> leaf = _leaves[i];
+            if (leaf.Count > 0)
+            {
+                Array.Clear(leaf.Keys, 0, leaf.Count);
+                Array.Clear(leaf.Buckets, 0, leaf.Count);
+                leaf.Count = 0;
+            }
+
+            this.ReturnLeaf(leaf);
+        }
+
         _leaves.Clear();
-        _freeLeaves.Clear();
         _hasNullUnique = false;
         _nullUniqueAddress = default;
         _nullBucket = default;
@@ -308,7 +369,7 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
             return default;
         }
 
-        int boundCmp = _comparer.Compare(minValue, maxValue);
+        int boundCmp = CompareKeys(minValue, maxValue, _customComparison);
         if (boundCmp > 0 || (boundCmp == 0 && (!includeMin || !includeMax)))
         {
             return default;
@@ -339,7 +400,7 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
 
         return leafIdx >= _leaves.Count
             ? default
-            : new OrderedRangeAddressCursor<TColumn>(_leaves, leafIdx, entryIdx, maxValue, includeMax, _comparer);
+            : new OrderedRangeAddressCursor<TColumn>(_leaves, leafIdx, entryIdx, maxValue, includeMax, _customComparison);
     }
 
     /// <summary>
@@ -382,6 +443,25 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         return copied;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int CompareKeys(TColumn x, TColumn y, Comparison<TColumn>? customComparison)
+    {
+        if (customComparison is not null)
+        {
+            return customComparison(x, y);
+        }
+
+        if (typeof(TColumn) == typeof(string))
+        {
+            return string.CompareOrdinal(
+                Unsafe.As<TColumn, string>(ref x),
+                Unsafe.As<TColumn, string>(ref y));
+        }
+
+        return Comparer<TColumn>.Default.Compare(x, y);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool AreKeysEqual(TColumn x, TColumn y)
     {
         if (x is null || y is null)
@@ -389,7 +469,43 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
             return x is null && y is null;
         }
 
-        return _comparer.Compare(x, y) == 0;
+        return CompareKeys(x, y, _customComparison) == 0;
+    }
+
+    private bool IsStrictlyBetweenNeighbors(int leafIdx, int entryIdx, TColumn newValue)
+    {
+        OrderedLeafBlock<TColumn> leaf = _leaves[leafIdx];
+        if (entryIdx > 0)
+        {
+            if (CompareKeys(leaf.Keys[entryIdx - 1], newValue, _customComparison) >= 0)
+            {
+                return false;
+            }
+        }
+        else if (leafIdx > 0)
+        {
+            if (CompareKeys(_leaves[leafIdx - 1].MaxKey, newValue, _customComparison) >= 0)
+            {
+                return false;
+            }
+        }
+
+        if (entryIdx + 1 < leaf.Count)
+        {
+            if (CompareKeys(newValue, leaf.Keys[entryIdx + 1], _customComparison) >= 0)
+            {
+                return false;
+            }
+        }
+        else if (leafIdx + 1 < _leaves.Count)
+        {
+            if (CompareKeys(newValue, _leaves[leafIdx + 1].Keys[0], _customComparison) >= 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private bool ContainsUnique(TColumn value)
@@ -562,7 +678,7 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         while (lo <= hi)
         {
             int mid = lo + ((hi - lo) >> 1);
-            if (_comparer.Compare(_leaves[mid].MaxKey, value) >= 0)
+            if (CompareKeys(_leaves[mid].MaxKey, value, _customComparison) >= 0)
             {
                 ans = mid;
                 hi = mid - 1;
@@ -590,7 +706,7 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         while (lo <= hi)
         {
             int mid = lo + ((hi - lo) >> 1);
-            int cmp = _comparer.Compare(leaf.Keys[mid], value);
+            int cmp = CompareKeys(leaf.Keys[mid], value, _customComparison);
             if (cmp == 0)
             {
                 return mid;
@@ -607,15 +723,5 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         }
 
         return ~lo;
-    }
-
-    private static IComparer<TColumn> CreateComparer()
-    {
-        if (typeof(TColumn) == typeof(string))
-        {
-            return (IComparer<TColumn>)(object)StringComparer.Ordinal;
-        }
-
-        return Comparer<TColumn>.Default;
     }
 }

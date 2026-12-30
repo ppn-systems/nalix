@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
@@ -104,37 +106,53 @@ internal sealed partial class TableStorage<TKey, TRow>
             for (int p = 0; p < _pages.Count; p++)
             {
                 DataPage<TRow> page = _pages[p];
-                bool wasEvicted = !page.IsResident;
-                page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
-                while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
+                TRow[]? tempTieredSlots = null;
+                try
                 {
-                    if (!page.TryGetRow(slotIndex, generation, out TRow row))
+                    if (!page.IsResident && _tieredDevice is not null)
                     {
-                        continue;
+                        tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredDevice, this.Schema.Id, page.PageId, _pageSlotCapacity);
                     }
 
-                    int rowBytes = TRow.GetSerializedSize(in row);
-                    writer.WriteInt32(rowBytes);
-
-                    if (rowBytes == 0)
+                    page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+                    while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
                     {
-                        continue;
-                    }
+                        TRow row;
+                        if (tempTieredSlots is not null)
+                        {
+                            row = tempTieredSlots[slotIndex];
+                        }
+                        else if (!page.TryGetResidentRow(slotIndex, generation, out row) &&
+                                 !page.TryGetRow(slotIndex, generation, out row))
+                        {
+                            continue;
+                        }
 
-                    if (rowBytes > rowBuf.Length)
-                    {
-                        BufferLease.ByteArrayPool.Return(rowBuf);
-                        rowBuf = BufferLease.ByteArrayPool.Rent(rowBytes);
-                    }
+                        int rowBytes = TRow.GetSerializedSize(in row);
+                        writer.WriteInt32(rowBytes);
 
-                    DataWriter rowWriter = new(rowBuf.AsSpan(0, rowBytes));
-                    TRow.Write(ref rowWriter, in row);
-                    writer.WriteBytes(rowBuf.AsSpan(0, rowWriter.WrittenCount));
+                        if (rowBytes == 0)
+                        {
+                            continue;
+                        }
+
+                        if (rowBytes > rowBuf.Length)
+                        {
+                            BufferLease.ByteArrayPool.Return(rowBuf);
+                            rowBuf = BufferLease.ByteArrayPool.Rent(rowBytes);
+                        }
+
+                        DataWriter rowWriter = new(rowBuf.AsSpan(0, rowBytes));
+                        TRow.Write(ref rowWriter, in row);
+                        writer.WriteBytes(rowBuf.AsSpan(0, rowWriter.WrittenCount));
+                    }
                 }
-
-                if (wasEvicted && page.ReleaseCleanSwap())
+                finally
                 {
-                    _tieredManager?.IncrementEvictedPageCount(1);
+                    if (tempTieredSlots is not null)
+                    {
+                        ArrayPool<TRow>.Shared.Return(tempTieredSlots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+                    }
                 }
             }
         }
@@ -402,8 +420,9 @@ internal sealed partial class TableStorage<TKey, TRow>
         _compressTieredSwap = compressSwap;
         _tieredFaultLoader = pageId =>
         {
+            TRow[] hydrated = TieredPageCodec.ReadPage<TRow>(device, this.Schema.Id, pageId, _pageSlotCapacity);
             manager.IncrementEvictedPageCount(-1);
-            return TieredPageCodec.ReadPage<TRow>(device, this.Schema.Id, pageId, _pageSlotCapacity);
+            return hydrated;
         };
         _tieredEvictor = (pageId, slots, occupiedBits, liveCount)
             => TieredPageCodec.WritePage(device, this.Schema.Id, pageId, _pageSlotCapacity, slots, occupiedBits, liveCount, compressSwap);

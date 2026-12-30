@@ -4,6 +4,7 @@
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Concurrency;
+using Nalix.Database.Internal.Tables;
 
 namespace Nalix.Database;
 
@@ -19,6 +20,7 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
 {
     private readonly DatabaseDataSource? _dataSource;
     private readonly DatabasePartition? _partition;
+    private readonly TableStorage<TKey, TRow>? _storage;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DatabaseTable{TKey, TRow}"/> struct.
@@ -30,24 +32,42 @@ public readonly struct DatabaseTable<TKey, TRow> : IEquatable<DatabaseTable<TKey
         ArgumentNullException.ThrowIfNull(dataSource);
         _dataSource = dataSource;
         _partition = partition;
+        _storage = dataSource.TryResolveTableStorage<TKey, TRow>();
     }
 
     /// <summary>Gets a value indicating whether this table handle is bound to a <see cref="DatabaseDataSource"/>.</summary>
     public bool IsInitialized => _dataSource is not null;
 
     /// <summary>Gets the number of live rows currently in this table.</summary>
-    public int Count => this.EnsureDataSource().Read(static snap => snap.Count<TKey, TRow>());
+    public int Count
+        => _storage is not null
+            ? this.EnsureDataSource().Read(_storage, static (_, st) => st.Count)
+            : this.EnsureDataSource().Read(static snap => snap.Count<TKey, TRow>());
 
     /// <summary>Determines whether the table contains at least one row.</summary>
     public bool Any() => this.Count > 0;
 
     /// <summary>Determines whether a row with the specified primary key exists.</summary>
     public bool ContainsKey(TKey key)
-        => this.EnsureDataSource().Read(key, static (snap, k) => snap.Table<TKey, TRow>().ContainsKey(k));
+        => _storage is not null
+            ? this.EnsureDataSource().Read((_storage, key), static (_, state) => state._storage.ContainsKey(state.key))
+            : this.EnsureDataSource().Read(key, static (snap, k) => snap.Table<TKey, TRow>().ContainsKey(k));
 
     /// <summary>Attempts to find a row by its primary key.</summary>
     public bool TryFind(TKey key, out TRow row)
     {
+        if (_storage is not null)
+        {
+            (bool foundCached, TRow cachedVal) = this.EnsureDataSource().Read((_storage, key), static (_, state) =>
+            {
+                bool ok = state._storage.TryFindByKey(state.key, out TRow r);
+                return (ok, r);
+            });
+
+            row = cachedVal;
+            return foundCached;
+        }
+
         (bool found, TRow value) = this.EnsureDataSource().Read(key, static (snap, k) =>
         {
             bool ok = snap.TryFindByKey<TKey, TRow>(k, out TRow r);

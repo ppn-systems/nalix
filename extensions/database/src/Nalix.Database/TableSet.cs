@@ -445,16 +445,32 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
 
     private int DeletePooledKeys(TableStorage<TKey, TRow> storage, ReadOnlySpan<TKey> keys)
     {
-        int deleted = 0;
-        for (int i = 0; i < keys.Length; i++)
+        if (keys.IsEmpty)
         {
-            if (storage.Delete(keys[i], _undoLog!, _changeLog!))
-            {
-                deleted++;
-            }
+            return 0;
         }
 
-        return deleted;
+        int undoSavepoint = _undoLog!.Count;
+        ChangeLog.ChangeLogSavepoint changeSavepoint = _changeLog!.CaptureSavepoint();
+        int deleted = 0;
+        try
+        {
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (storage.Delete(keys[i], _undoLog, _changeLog))
+                {
+                    deleted++;
+                }
+            }
+
+            return deleted;
+        }
+        catch
+        {
+            _undoLog.RollbackTo(undoSavepoint);
+            _changeLog.RollbackTo(changeSavepoint);
+            throw;
+        }
     }
 
     private int ApplyPooledUpdates<TState>(
@@ -463,20 +479,36 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         TState state,
         StatefulRowMutator<TRow, TState> mutator)
     {
-        int updated = 0;
-        for (int i = 0; i < matches.Length; i++)
+        if (matches.IsEmpty)
         {
-            TRow row = matches[i];
-            TKey originalKey = TRow.GetKey(in row);
-            mutator(ref row, state);
-            EnsurePrimaryKeyUnchanged(originalKey, TRow.GetKey(in row));
-            if (storage.Update(in row, _undoLog!, _changeLog!))
-            {
-                updated++;
-            }
+            return 0;
         }
 
-        return updated;
+        int undoSavepoint = _undoLog!.Count;
+        ChangeLog.ChangeLogSavepoint changeSavepoint = _changeLog!.CaptureSavepoint();
+        int updated = 0;
+        try
+        {
+            for (int i = 0; i < matches.Length; i++)
+            {
+                TRow row = matches[i];
+                TKey originalKey = TRow.GetKey(in row);
+                mutator(ref row, state);
+                EnsurePrimaryKeyUnchanged(originalKey, TRow.GetKey(in row));
+                if (storage.Update(in row, _undoLog, _changeLog))
+                {
+                    updated++;
+                }
+            }
+
+            return updated;
+        }
+        catch
+        {
+            _undoLog.RollbackTo(undoSavepoint);
+            _changeLog.RollbackTo(changeSavepoint);
+            throw;
+        }
     }
 
     private static void EnsurePrimaryKeyUnchanged(TKey originalKey, TKey updatedKey)

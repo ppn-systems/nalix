@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Nalix.Codec.Extensions;
 using Nalix.Database.Abstractions.Exceptions;
@@ -683,9 +684,16 @@ internal sealed class WriteAheadLog : IDisposable
                         throw new DatabaseCorruptionException($"WAL segment '{fileName}' has invalid column name length.");
                     }
 
-                    string colName = nameLen == 0
-                        ? string.Empty
-                        : Encoding.UTF8.GetString(reader.ReadBytes(nameLen));
+                    string colName;
+                    if (nameLen == 0)
+                    {
+                        colName = string.Empty;
+                    }
+                    else
+                    {
+                        colName = Encoding.UTF8.GetString(MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(nameLen), nameLen));
+                        reader.Advance(nameLen);
+                    }
                     cols[c] = new ColumnSchema(ordinal, colName, dataType, isKey, isAutoInc, isNullable);
                 }
 
@@ -721,7 +729,8 @@ internal sealed class WriteAheadLog : IDisposable
 
         if (payloadLen > 0)
         {
-            DataWriter payloadWriter = new(frame.Slice(CommitHeaderSize, payloadLen));
+            Span<byte> payloadSlice = frame.Slice(CommitHeaderSize, payloadLen);
+            DataWriter payloadWriter = new(payloadSlice);
             for (int i = 0; i < records.Length; i++)
             {
                 ChangeLog.ChangeRecord rec = records[i];
@@ -730,9 +739,17 @@ internal sealed class WriteAheadLog : IDisposable
                     continue;
                 }
 
-                int rowBytes = rec.Table.GetCommittedRowSize(rec.Address, rec.DeletedSavedRowIndex);
-                ChangeBatchFormat.WriteEntryHeader(ref payloadWriter, rec.Table.Schema.Id, rec.Action, rowBytes);
+                int headerOffset = payloadWriter.WrittenCount;
+                payloadWriter.Expand(ChangeBatchFormat.EntryHeaderSize);
+                payloadWriter.Advance(ChangeBatchFormat.EntryHeaderSize);
+                int rowStart = payloadWriter.WrittenCount;
                 rec.Table.WriteCommittedRow(ref payloadWriter, rec.Address, rec.DeletedSavedRowIndex);
+                int rowBytes = payloadWriter.WrittenCount - rowStart;
+                ChangeBatchFormat.WriteEntryHeaderAt(
+                    payloadSlice.Slice(headerOffset, ChangeBatchFormat.EntryHeaderSize),
+                    rec.Table.Schema.Id,
+                    rec.Action,
+                    rowBytes);
             }
         }
 
