@@ -1,0 +1,177 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.Runtime.CompilerServices;
+using Nalix.Codec.Extensions;
+using Nalix.Database.Abstractions.Exceptions;
+using Nalix.Database.Abstractions.Primitives;
+using Nalix.Environment.Memory;
+
+namespace Nalix.Database.Abstractions.Serialization;
+
+/// <summary>
+/// Canonical binary framing helpers shared between <c>Nalix.Database</c> (WAL / commit observers)
+/// and <c>Nalix.Database.Contracts</c> (logical replication change sets and snapshots).
+/// </summary>
+public static class ChangeBatchFormat
+{
+    /// <summary>
+    /// Fixed byte header size of each encoded <see cref="ChangeEntry"/> (<c>TableId</c> 4B + <c>Action</c> 1B + <c>RowLength</c> 4B).
+    /// </summary>
+    public const int EntryHeaderSize = 9;
+
+    /// <summary>
+    /// Writes a single change entry header to <paramref name="writer"/>; the caller immediately writes <paramref name="rowByteLength"/> bytes next.
+    /// </summary>
+    /// <param name="writer">The destination binary writer.</param>
+    /// <param name="tableId">The table identifier.</param>
+    /// <param name="action">The mutation action.</param>
+    /// <param name="rowByteLength">The exact byte length of the serialized row that follows.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void WriteEntryHeader(
+        ref DataWriter writer,
+        TableId tableId,
+        ChangeAction action,
+        int rowByteLength)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(rowByteLength);
+
+        writer.Write(tableId.Value);
+        writer.Write((byte)action);
+        writer.Write(rowByteLength);
+    }
+
+    /// <summary>
+    /// Reads a single change entry as a zero-copy span view from <paramref name="reader"/>.
+    /// </summary>
+    /// <param name="reader">The source binary reader.</param>
+    /// <param name="backingSpan">The backing span wrapped by <paramref name="reader"/>.</param>
+    /// <param name="tableId">Receives the table identifier.</param>
+    /// <param name="action">Receives the mutation action.</param>
+    /// <param name="rowBytes">Receives the row payload slice.</param>
+    /// <returns><see langword="true"/> if an entry was read; <see langword="false"/> if at end of stream.</returns>
+    public static bool TryReadEntrySpan(
+        ref DataReader reader,
+        ReadOnlySpan<byte> backingSpan,
+        out TableId tableId,
+        out ChangeAction action,
+        out ReadOnlySpan<byte> rowBytes)
+    {
+        if (!TryReadEntryHeader(ref reader, out tableId, out action, out int startOffset, out int rowLength))
+        {
+            rowBytes = ReadOnlySpan<byte>.Empty;
+            return false;
+        }
+
+        rowBytes = backingSpan.Slice(startOffset, rowLength);
+        return true;
+    }
+
+    /// <summary>
+    /// Reads a single change entry as a sliced <see cref="ReadOnlyMemory{T}"/> from <paramref name="reader"/>.
+    /// </summary>
+    /// <param name="reader">The source binary reader.</param>
+    /// <param name="backingMemory">The backing memory wrapped by <paramref name="reader"/>.</param>
+    /// <param name="entry">Receives the decoded <see cref="ChangeEntry"/>.</param>
+    /// <returns><see langword="true"/> if an entry was read; <see langword="false"/> if at end of stream.</returns>
+    public static bool TryReadEntry(
+        ref DataReader reader,
+        ReadOnlyMemory<byte> backingMemory,
+        out ChangeEntry entry)
+    {
+        if (!TryReadEntryHeader(ref reader, out TableId tableId, out ChangeAction action, out int startOffset, out int rowLength))
+        {
+            entry = default;
+            return false;
+        }
+
+        entry = new ChangeEntry(tableId, action, backingMemory.Slice(startOffset, rowLength));
+        return true;
+    }
+
+    /// <summary>
+    /// Writes a snapshot row length prefix to <paramref name="writer"/> before the serialized row bytes.
+    /// </summary>
+    /// <param name="writer">The destination binary writer.</param>
+    /// <param name="rowByteLength">The exact byte length of the serialized row that follows.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void WriteSnapshotRowHeader(ref DataWriter writer, int rowByteLength)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(rowByteLength);
+        writer.Write(rowByteLength);
+    }
+
+    /// <summary>
+    /// Reads the next snapshot row payload slice from <paramref name="reader"/>.
+    /// </summary>
+    /// <param name="reader">The source binary reader.</param>
+    /// <param name="backingSpan">The backing span wrapped by <paramref name="reader"/>.</param>
+    /// <param name="rowBytes">Receives the row payload slice.</param>
+    /// <returns><see langword="true"/> if a row was read; <see langword="false"/> if at end of stream.</returns>
+    public static bool TryReadSnapshotRowSpan(
+        ref DataReader reader,
+        ReadOnlySpan<byte> backingSpan,
+        out ReadOnlySpan<byte> rowBytes)
+    {
+        if (reader.BytesRemaining == 0)
+        {
+            rowBytes = ReadOnlySpan<byte>.Empty;
+            return false;
+        }
+
+        if (reader.BytesRemaining < sizeof(int))
+        {
+            throw new DatabaseCorruptionException("Snapshot row header is truncated.");
+        }
+
+        int rowLength = reader.ReadInt32();
+        if (reader.IsFailed || rowLength < 0 || rowLength > reader.BytesRemaining)
+        {
+            throw new DatabaseCorruptionException("Snapshot row payload is truncated or invalid.");
+        }
+
+        int start = reader.BytesRead;
+        reader.Advance(rowLength);
+
+        rowBytes = backingSpan.Slice(start, rowLength);
+        return true;
+    }
+
+    private static bool TryReadEntryHeader(
+        ref DataReader reader,
+        out TableId tableId,
+        out ChangeAction action,
+        out int startOffset,
+        out int rowLength)
+    {
+        if (reader.BytesRemaining == 0)
+        {
+            tableId = default;
+            action = ChangeAction.None;
+            startOffset = 0;
+            rowLength = 0;
+            return false;
+        }
+
+        if (reader.BytesRemaining < EntryHeaderSize)
+        {
+            throw new DatabaseCorruptionException("Change batch entry header is truncated.");
+        }
+
+        uint rawTableId = reader.ReadUInt32();
+        ChangeAction rawAction = (ChangeAction)reader.ReadByte();
+        rowLength = reader.ReadInt32();
+
+        if (reader.IsFailed || rowLength < 0 || rowLength > reader.BytesRemaining)
+        {
+            throw new DatabaseCorruptionException("Change batch entry row payload is truncated or invalid.");
+        }
+
+        startOffset = reader.BytesRead;
+        reader.Advance(rowLength);
+
+        tableId = new TableId(rawTableId);
+        action = rawAction;
+        return true;
+    }
+}

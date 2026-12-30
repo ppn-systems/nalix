@@ -4,6 +4,7 @@
 using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Options;
 using Nalix.Database.Storage;
 
 namespace Nalix.Database.Tests.Simulation;
@@ -23,22 +24,28 @@ public partial struct DstAccount
 
 public sealed class DeterministicCrashRecoveryTests
 {
+    private sealed class SteppingTimeProvider(DateTimeOffset initial) : TimeProvider
+    {
+        private DateTimeOffset _now = initial;
+
+        public void AdvanceMilliseconds(long ms) => _now = _now.AddMilliseconds(ms);
+
+        public override DateTimeOffset GetUtcNow() => _now;
+    }
+
     [Fact]
     public void Recovery_AfterMultiSegmentRolloverAndTornWrite_PreservesCommittedState()
     {
         using InMemoryStorageDevice device = new();
-        DeterministicClock clock = new();
-        DeterministicRandom random = new(12345UL);
+        SteppingTimeProvider clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
         using (DatabaseDataSource db = new DatabaseDataSourceBuilder()
             .Configure(static opts =>
             {
-                opts.PageSizeBytes = 4096;
                 opts.MaxWalSegmentBytes = 4096L;
             })
             .UseStorageDevice(device)
-            .UseClock(clock)
-            .UseRandom(random)
+            .UseTimeProvider(clock)
             .RegisterTable<ulong, DstAccount>()
             .Build())
         {
@@ -46,20 +53,19 @@ public sealed class DeterministicCrashRecoveryTests
             {
                 int idx = i;
                 clock.AdvanceMilliseconds(5);
-                _ = db.ExecuteTransaction(tx =>
+                _ = db.ExecuteTransaction(idx, static (tx, state) =>
                 {
                     _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount
                     {
-                        Handle = $"user_{idx}",
-                        Balance = idx * 100L
+                        Handle = $"user_{state}",
+                        Balance = state * 100L
                     });
                 });
             }
 
-            // Simulate power loss mid-WAL-frame on commit #151.
             device.ArmTornWrite(persistByteCount: 19);
             _ = Assert.Throws<IOException>(() =>
-                db.ExecuteTransaction(tx =>
+                db.ExecuteTransaction(static tx =>
                 {
                     _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount
                     {
@@ -69,21 +75,18 @@ public sealed class DeterministicCrashRecoveryTests
                 }));
         }
 
-        // Reopen against the same simulated device: torn write is truncated and 150 rows remain intact.
         using (DatabaseDataSource recovered = new DatabaseDataSourceBuilder()
             .Configure(static opts =>
             {
-                opts.PageSizeBytes = 4096;
                 opts.MaxWalSegmentBytes = 4096L;
             })
             .UseStorageDevice(device)
-            .UseClock(clock)
-            .UseRandom(random)
+            .UseTimeProvider(clock)
             .RegisterTable<ulong, DstAccount>()
             .Build())
         {
             Assert.Equal(150UL, recovered.CurrentLsn.Value);
-            recovered.Read(snap =>
+            recovered.Read(static snap =>
             {
                 Assert.Equal(150, snap.Count<ulong, DstAccount>());
                 Assert.True(snap.TryFindByKey<ulong, DstAccount>(150UL, out DstAccount last));
@@ -102,7 +105,7 @@ public sealed class DeterministicCrashRecoveryTests
             .RegisterTable<ulong, DstAccount>()
             .Build())
         {
-            _ = db.ExecuteTransaction(tx =>
+            _ = db.ExecuteTransaction(static tx =>
             {
                 _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount
                 {
@@ -126,15 +129,15 @@ public sealed class DeterministicCrashRecoveryTests
     }
 
     [Fact]
-    public void CreateSnapshot_WithWalPruningAndTrailingCommits_RecoversExactState()
+    public void CreateSnapshot_WithWalPruningAndBufferedSync_RecoversExactState()
     {
         using InMemoryStorageDevice device = new();
 
         using (DatabaseDataSource db = new DatabaseDataSourceBuilder()
             .Configure(static opts =>
             {
-                opts.PageSizeBytes = 4096;
                 opts.MaxWalSegmentBytes = 4096L;
+                opts.SyncMode = WalSyncMode.Buffered;
             })
             .UseStorageDevice(device)
             .RegisterTable<ulong, DstAccount>()
@@ -143,12 +146,12 @@ public sealed class DeterministicCrashRecoveryTests
             for (int i = 1; i <= 120; i++)
             {
                 int idx = i;
-                _ = db.ExecuteTransaction(tx =>
+                _ = db.ExecuteTransaction(idx, static (tx, state) =>
                 {
                     _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount
                     {
-                        Handle = $"snap_{idx}",
-                        Balance = idx
+                        Handle = $"snap_{state}",
+                        Balance = state
                     });
                 });
             }
@@ -156,7 +159,7 @@ public sealed class DeterministicCrashRecoveryTests
             LogSequenceNumber snapLsn = db.CreateSnapshot(pruneWalSegments: true);
             Assert.Equal(120UL, snapLsn.Value);
 
-            _ = db.ExecuteTransaction(tx =>
+            _ = db.ExecuteTransaction(static tx =>
             {
                 _ = tx.Table<ulong, DstAccount>().Update(new DstAccount
                 {
@@ -165,12 +168,13 @@ public sealed class DeterministicCrashRecoveryTests
                     Balance = 9999L
                 });
             });
+
+            db.FlushWal();
         }
 
         using (DatabaseDataSource recovered = new DatabaseDataSourceBuilder()
             .Configure(static opts =>
             {
-                opts.PageSizeBytes = 4096;
                 opts.MaxWalSegmentBytes = 4096L;
             })
             .UseStorageDevice(device)
@@ -178,7 +182,7 @@ public sealed class DeterministicCrashRecoveryTests
             .Build())
         {
             Assert.Equal(121UL, recovered.CurrentLsn.Value);
-            recovered.Read(snap =>
+            recovered.Read(static snap =>
             {
                 Assert.Equal(120, snap.Count<ulong, DstAccount>());
                 Assert.True(snap.TryFindByKey<ulong, DstAccount>(1UL, out DstAccount updated));

@@ -64,7 +64,7 @@ SHARDS = [
 ]
 
 # Tracked files that cannot change a build or test result. `*` also matches `/`.
-NOT_INPUT = ("*.md", "LICENSE", ".gitignore", ".claude/*", ".github/*", "assets/*", "benchmarks/*", "lab/*",
+NOT_INPUT = ("*.md", "LICENSE", ".gitignore", ".claude/*", ".github/*", "assets/*", "benchmarks/*", "extensions/*/benchmarks/*", "lab/*",
              "samples/*", "scripts/*")
 # ...except these, which define the CI run itself.
 CI_FILES = (".github/workflows/ci.yml", ".github/scripts/*")

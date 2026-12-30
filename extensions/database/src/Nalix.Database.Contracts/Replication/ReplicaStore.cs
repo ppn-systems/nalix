@@ -3,13 +3,16 @@
 
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
-using Nalix.Database.Contracts.Messages;
+using Nalix.Database.Abstractions.Serialization;
+using Nalix.Database.Contracts.Packets;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Contracts.Replication;
 
 /// <summary>
 /// Manages client-side replicated tables and applies server snapshots and transaction deltas
-/// atomically across all registered tables in three phases (<c>PreApply</c>, <c>Apply</c>, <c>PostApply</c>).
+/// atomically across all registered tables in three phases (<c>PreApply</c>, <c>Apply</c>, <c>PostApply</c>)
+/// with zero intermediate array allocation.
 /// </summary>
 public sealed class ReplicaStore
 {
@@ -45,6 +48,9 @@ public sealed class ReplicaStore
     /// <summary>
     /// Gets the registered <see cref="ReplicaTable{TKey, TRow}"/> for <typeparamref name="TRow"/>.
     /// </summary>
+    /// <typeparam name="TKey">The primary key type.</typeparam>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <returns>The typed <see cref="ReplicaTable{TKey, TRow}"/> instance.</returns>
     public ReplicaTable<TKey, TRow> Table<TKey, TRow>()
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
@@ -73,8 +79,7 @@ public sealed class ReplicaStore
 
         if (!chunk.RowsPayload.IsEmpty)
         {
-            IReadOnlyList<ReadOnlyMemory<byte>> rows = ChangeSetEncoder.DecodeSnapshotRows(chunk.RowsPayload);
-            table.StageSnapshotRows(rows);
+            table.StageSnapshotRows(chunk.RowsPayload.Span);
         }
 
         if (chunk.IsEndOfStream)
@@ -88,43 +93,55 @@ public sealed class ReplicaStore
     }
 
     /// <summary>
-    /// Applies an atomic <see cref="ReplicationChangeSet"/> using 3-phase orchestration
+    /// Applies a raw binary change-set batch encoded via <see cref="ChangeBatchFormat"/> using 3-phase orchestration
     /// (<c>PreApply</c> -> <c>Apply</c> -> <c>PostApply</c>).
     /// </summary>
-    /// <param name="changeSet">The incoming transaction change set.</param>
-    public void ApplyChangeSet(ReplicationChangeSet changeSet)
+    /// <param name="committedLsn">The committed <see cref="LogSequenceNumber"/> of the batch.</param>
+    /// <param name="entriesPayload">The binary change-batch payload.</param>
+    public void ApplyChangeBatch(LogSequenceNumber committedLsn, ReadOnlySpan<byte> entriesPayload)
     {
-        ArgumentNullException.ThrowIfNull(changeSet);
-
-        if (changeSet.CommittedLsn <= this.AppliedLsn.Value)
+        if (committedLsn <= this.AppliedLsn)
         {
             return;
         }
 
-        IReadOnlyList<ChangeSetEntry> entries = ChangeSetEncoder.Decode(changeSet.EntriesPayload);
-
-        // Phase 1: Decode all entries and capture pre-mutation snapshots before touching any table.
-        for (int i = 0; i < entries.Count; i++)
+        if (!entriesPayload.IsEmpty)
         {
-            ChangeSetEntry entry = entries[i];
-            if (_tables.TryGetValue(entry.TableId, out IReplicaTable? table))
+            DataReader reader = new(entriesPayload);
+            while (ChangeBatchFormat.TryReadEntrySpan(
+                ref reader,
+                entriesPayload,
+                out TableId tableId,
+                out ChangeAction action,
+                out ReadOnlySpan<byte> rowBytes))
             {
-                table.PreApply(entry.Action, entry.RowWireBytes.Span);
+                if (_tables.TryGetValue(tableId, out IReplicaTable? table))
+                {
+                    table.PreApply(action, rowBytes);
+                }
+            }
+
+            for (int i = 0; i < _orderedTables.Count; i++)
+            {
+                _orderedTables[i].ApplyStaged();
             }
         }
 
-        // Phase 2: Commit all table mutations together so callbacks observe a consistent multi-table state.
-        for (int i = 0; i < _orderedTables.Count; i++)
-        {
-            _orderedTables[i].ApplyStaged();
-        }
+        this.AppliedLsn = committedLsn;
 
-        this.AppliedLsn = new LogSequenceNumber(changeSet.CommittedLsn);
-
-        // Phase 3: Fire user callbacks after every table in the transaction is updated.
         for (int i = 0; i < _orderedTables.Count; i++)
         {
             _orderedTables[i].PostApply();
         }
+    }
+
+    /// <summary>
+    /// Applies an atomic <see cref="ReplicationChangeSet"/> packet using 3-phase orchestration.
+    /// </summary>
+    /// <param name="changeSet">The incoming transaction change-set packet.</param>
+    public void ApplyChangeSet(ReplicationChangeSet changeSet)
+    {
+        ArgumentNullException.ThrowIfNull(changeSet);
+        this.ApplyChangeBatch(new LogSequenceNumber(changeSet.CommittedLsn), changeSet.EntriesPayload.Span);
     }
 }

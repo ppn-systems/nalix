@@ -28,7 +28,7 @@ public sealed class FileSystemStorageDevice : IStorageDevice
     }
 
     /// <inheritdoc/>
-    public bool FileExists(string relativePath) => File.Exists(this.RESOLVE_PATH(relativePath));
+    public bool FileExists(string relativePath) => File.Exists(this.ResolvePath(relativePath));
 
     /// <inheritdoc/>
     public IReadOnlyList<string> ListFiles()
@@ -51,7 +51,7 @@ public sealed class FileSystemStorageDevice : IStorageDevice
     /// <inheritdoc/>
     public void DeleteFile(string relativePath)
     {
-        string path = this.RESOLVE_PATH(relativePath);
+        string path = this.ResolvePath(relativePath);
         if (File.Exists(path))
         {
             File.Delete(path);
@@ -61,8 +61,8 @@ public sealed class FileSystemStorageDevice : IStorageDevice
     /// <inheritdoc/>
     public void MoveFile(string sourceRelativePath, string destinationRelativePath, bool overwrite)
     {
-        string source = this.RESOLVE_PATH(sourceRelativePath);
-        string destination = this.RESOLVE_PATH(destinationRelativePath);
+        string source = this.ResolvePath(sourceRelativePath);
+        string destination = this.ResolvePath(destinationRelativePath);
         File.Move(source, destination, overwrite);
     }
 
@@ -70,7 +70,7 @@ public sealed class FileSystemStorageDevice : IStorageDevice
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "SafeFileHandle ownership is transferred to FileSystemStorageFile.")]
     public IStorageFile OpenFile(string relativePath, bool writable, bool truncate = false)
     {
-        string path = this.RESOLVE_PATH(relativePath);
+        string path = this.ResolvePath(relativePath);
         FileMode mode = writable
             ? (truncate ? FileMode.Create : FileMode.OpenOrCreate)
             : FileMode.Open;
@@ -86,7 +86,7 @@ public sealed class FileSystemStorageDevice : IStorageDevice
     {
     }
 
-    private string RESOLVE_PATH(string relativePath)
+    private string ResolvePath(string relativePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
 
@@ -120,7 +120,12 @@ public sealed class FileSystemStorageDevice : IStorageDevice
             => RandomAccess.SetLength(_handle, length);
 
         public void Flush(bool flushToDisk)
-            => RandomAccess.FlushToDisk(_handle);
+        {
+            if (flushToDisk)
+            {
+                RandomAccess.FlushToDisk(_handle);
+            }
+        }
 
         public void Dispose() => _handle.Dispose();
     }

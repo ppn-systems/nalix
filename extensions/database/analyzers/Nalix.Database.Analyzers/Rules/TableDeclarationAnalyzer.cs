@@ -45,7 +45,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                 DatabaseKnownNames.IndexAttributeMetadataName);
 
             startContext.RegisterSymbolAction(
-                symbolContext => ANALYZE_NAMED_TYPE(
+                symbolContext => AnalyzeNamedType(
                     symbolContext,
                     tableAttribute,
                     keyAttribute,
@@ -55,7 +55,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         });
     }
 
-    private static void ANALYZE_NAMED_TYPE(
+    private static void AnalyzeNamedType(
         SymbolAnalysisContext context,
         INamedTypeSymbol tableAttribute,
         INamedTypeSymbol? keyAttribute,
@@ -67,13 +67,13 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (!HAS_ATTRIBUTE(namedType, tableAttribute))
+        if (!HasAttribute(namedType, tableAttribute))
         {
             return;
         }
 
         Location typeLocation = namedType.Locations.Length > 0 ? namedType.Locations[0] : Location.None;
-        if (namedType.TypeKind != TypeKind.Struct || !HAS_PARTIAL_DECLARATION(namedType, context.CancellationToken))
+        if (namedType.TypeKind != TypeKind.Struct || !HasPartialDeclaration(namedType, context.CancellationToken))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 DatabaseDiagnosticDescriptors.TableMustBePartialStruct,
@@ -90,7 +90,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         for (int i = 0; i < members.Length; i++)
         {
             ISymbol member = members[i];
-            if (!IS_COLUMN_MEMBER(member, out ITypeSymbol? memberType) || memberType is null)
+            if (!IsColumnMember(member, out ITypeSymbol? memberType) || memberType is null)
             {
                 continue;
             }
@@ -98,14 +98,14 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             columns.Add(member);
             _ = columnNames.Add(member.Name);
 
-            bool isKey = keyAttribute is not null && HAS_ATTRIBUTE(member, keyAttribute);
-            bool isAutoInc = autoIncAttribute is not null && HAS_ATTRIBUTE(member, autoIncAttribute);
+            bool isKey = keyAttribute is not null && HasAttribute(member, keyAttribute);
+            bool isAutoInc = autoIncAttribute is not null && HasAttribute(member, autoIncAttribute);
             if (isKey)
             {
                 keyCount++;
             }
 
-            bool supportedType = IS_SUPPORTED_COLUMN_TYPE(memberType, out bool isComparable, out bool isAutoIncType);
+            bool supportedType = IsSupportedColumnType(memberType, out bool isComparable, out bool isAutoIncType);
             if (!supportedType || (isKey && !isComparable))
             {
                 Location memberLocation = member.Locations.Length > 0 ? member.Locations[0] : typeLocation;
@@ -163,7 +163,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool IS_COLUMN_MEMBER(ISymbol member, out ITypeSymbol? memberType)
+    private static bool IsColumnMember(ISymbol member, out ITypeSymbol? memberType)
     {
         if (member.DeclaredAccessibility != Accessibility.Public || member.IsStatic)
         {
@@ -199,7 +199,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool IS_SUPPORTED_COLUMN_TYPE(ITypeSymbol type, out bool isComparable, out bool isAutoIncType)
+    private static bool IsSupportedColumnType(ITypeSymbol type, out bool isComparable, out bool isAutoIncType)
     {
         switch (type.SpecialType)
         {
@@ -246,7 +246,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool HAS_ATTRIBUTE(ISymbol symbol, INamedTypeSymbol attributeSymbol)
+    private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol attributeSymbol)
     {
         ImmutableArray<AttributeData> attributes = symbol.GetAttributes();
         for (int i = 0; i < attributes.Length; i++)
@@ -260,7 +260,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool HAS_PARTIAL_DECLARATION(INamedTypeSymbol namedType, CancellationToken cancellationToken)
+    private static bool HasPartialDeclaration(INamedTypeSymbol namedType, CancellationToken cancellationToken)
     {
         ImmutableArray<SyntaxReference> references = namedType.DeclaringSyntaxReferences;
         for (int i = 0; i < references.Length; i++)

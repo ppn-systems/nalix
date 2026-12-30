@@ -9,11 +9,11 @@ internal interface IReplicaTable
 {
     TableId TableId { get; }
 
-    void StageSnapshotRows(IReadOnlyList<ReadOnlyMemory<byte>> rows);
+    void StageSnapshotRows(ReadOnlySpan<byte> payload);
 
     void CommitSnapshot();
 
-    void PreApply(ReplicationAction action, ReadOnlySpan<byte> rowWireBytes);
+    void PreApply(ChangeAction action, ReadOnlySpan<byte> rowBytes);
 
     void ApplyStaged();
 

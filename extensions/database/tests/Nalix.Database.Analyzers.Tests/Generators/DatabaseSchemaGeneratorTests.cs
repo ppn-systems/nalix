@@ -46,6 +46,11 @@ public sealed class DatabaseSchemaGeneratorTests
         GeneratorDriverRunResult result = driver.RunGenerators(compilation).GetRunResult();
 
         Assert.Empty(result.Diagnostics);
-        _ = Assert.Single(result.GeneratedTrees);
+        SyntaxTree generated = Assert.Single(result.GeneratedTrees);
+        string text = generated.ToString();
+        Assert.Contains("CreateIndexes()", text, StringComparison.Ordinal);
+        Assert.Contains("GetSerializedSize(", text, StringComparison.Ordinal);
+        Assert.Contains("Write(ref DataWriter writer", text, StringComparison.Ordinal);
+        Assert.Contains("Read(ref DataReader reader)", text, StringComparison.Ordinal);
     }
 }

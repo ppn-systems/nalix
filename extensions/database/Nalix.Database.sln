@@ -9,6 +9,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{B2D1A020-002
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{B2D1A030-0030-4A30-9030-000000000030}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "benchmarks", "benchmarks", "{B2D1A040-0040-4A40-9040-000000000040}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Analyzers", "analyzers\Nalix.Database.Analyzers\Nalix.Database.Analyzers.csproj", "{B2D1A101-1F01-4A11-9001-100000000001}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Generators", "analyzers\Nalix.Database.Generators\Nalix.Database.Generators.csproj", "{B2D1A102-1F02-4A12-9002-100000000002}"
@@ -30,6 +32,8 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Tests", "tests\Nalix.Database.Tests\Nalix.Database.Tests.csproj", "{B2D1A304-3F04-4A34-9024-300000000004}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Hosting.Tests", "tests\Nalix.Database.Hosting.Tests\Nalix.Database.Hosting.Tests.csproj", "{B2D1A305-3F05-4A35-9025-300000000005}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Nalix.Database.Benchmarks", "benchmarks\Nalix.Database.Benchmarks\Nalix.Database.Benchmarks.csproj", "{B2D1A401-4F01-4A41-9031-400000000001}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -81,6 +85,10 @@ Global
 		{B2D1A305-3F05-4A35-9025-300000000005}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{B2D1A305-3F05-4A35-9025-300000000005}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{B2D1A305-3F05-4A35-9025-300000000005}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2D1A401-4F01-4A41-9031-400000000001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2D1A401-4F01-4A41-9031-400000000001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2D1A401-4F01-4A41-9031-400000000001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2D1A401-4F01-4A41-9031-400000000001}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -97,6 +105,7 @@ Global
 		{B2D1A303-3F03-4A33-9023-300000000003} = {B2D1A030-0030-4A30-9030-000000000030}
 		{B2D1A304-3F04-4A34-9024-300000000004} = {B2D1A030-0030-4A30-9030-000000000030}
 		{B2D1A305-3F05-4A35-9025-300000000005} = {B2D1A030-0030-4A30-9030-000000000030}
+		{B2D1A401-4F01-4A41-9031-400000000001} = {B2D1A040-0040-4A40-9040-000000000040}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {B2D1A000-0000-4A00-9000-000000000000}

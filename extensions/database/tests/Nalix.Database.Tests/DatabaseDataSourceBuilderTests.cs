@@ -11,15 +11,15 @@ public sealed class DatabaseDataSourceBuilderTests
         using DatabaseDataSource dataSource = new DatabaseDataSourceBuilder().Build();
 
         Assert.False(dataSource.IsDisposed);
-        Assert.Equal(65536, dataSource.Options.PageSizeBytes);
+        Assert.Equal(1024, dataSource.Options.PageSlotCapacity);
     }
 
     [Fact]
-    public void Build_WithInvalidPageSize_ThrowsArgumentOutOfRangeException()
+    public void Build_WithInvalidWalBufferBytes_ThrowsArgumentOutOfRangeException()
     {
         DatabaseDataSourceBuilder builder = new DatabaseDataSourceBuilder()
-            .Configure(static options => options.PageSizeBytes = 12345);
+            .Configure(static options => options.WalBufferBytes = 12345);
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => builder.Build());
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => builder.Build());
     }
 }

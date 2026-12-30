@@ -1,8 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using Nalix.Database.Abstractions.Primitives;
-
 namespace Nalix.Database.Abstractions.Attributes;
 
 /// <summary>
@@ -42,9 +40,4 @@ public sealed class TableAttribute : Attribute
     /// Gets or sets a value indicating whether this table is a transient event stream rather than persisted state.
     /// </summary>
     public bool IsEphemeral { get; set; }
-
-    /// <summary>
-    /// Gets or sets the storage residency policy for this table.
-    /// </summary>
-    public TableCachePolicy CachePolicy { get; set; } = TableCachePolicy.InMemory;
 }

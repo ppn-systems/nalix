@@ -31,16 +31,6 @@ public sealed class TableSchema
     public bool IsEphemeral { get; }
 
     /// <summary>
-    /// Gets the storage residency policy for this table.
-    /// </summary>
-    public TableCachePolicy CachePolicy { get; }
-
-    /// <summary>
-    /// Gets the fixed slot size in bytes for rows stored in a page.
-    /// </summary>
-    public int FixedRowSize { get; }
-
-    /// <summary>
     /// Gets the zero-based ordinal of the primary key column, or <c>-1</c> if unspecified.
     /// </summary>
     public int KeyColumnOrdinal { get; }
@@ -62,14 +52,12 @@ public sealed class TableSchema
     /// <param name="name">The canonical table name.</param>
     /// <param name="isPublic">Whether clients may replicate this table directly.</param>
     /// <param name="isEphemeral">Whether this table is a transient event stream.</param>
-    /// <param name="cachePolicy">The storage residency policy.</param>
     public TableSchema(
         TableId id,
         string name,
         bool isPublic = false,
-        bool isEphemeral = false,
-        TableCachePolicy cachePolicy = TableCachePolicy.InMemory)
-        : this(id, name, isPublic, isEphemeral, cachePolicy, fixedRowSize: 0, keyColumnOrdinal: -1, columns: [], indexes: [])
+        bool isEphemeral = false)
+        : this(id, name, isPublic, isEphemeral, keyColumnOrdinal: -1, columns: [], indexes: [])
     {
     }
 
@@ -80,8 +68,6 @@ public sealed class TableSchema
     /// <param name="name">The canonical table name.</param>
     /// <param name="isPublic">Whether clients may replicate this table directly.</param>
     /// <param name="isEphemeral">Whether this table is a transient event stream.</param>
-    /// <param name="cachePolicy">The storage residency policy.</param>
-    /// <param name="fixedRowSize">The fixed slot size in bytes for rows stored in a page.</param>
     /// <param name="keyColumnOrdinal">The zero-based ordinal of the primary key column, or <c>-1</c>.</param>
     /// <param name="columns">The ordered column definitions.</param>
     /// <param name="indexes">The secondary and unique index definitions.</param>
@@ -90,8 +76,6 @@ public sealed class TableSchema
         string name,
         bool isPublic,
         bool isEphemeral,
-        TableCachePolicy cachePolicy,
-        int fixedRowSize,
         int keyColumnOrdinal,
         IReadOnlyList<ColumnSchema> columns,
         IReadOnlyList<IndexSchema> indexes)
@@ -104,8 +88,6 @@ public sealed class TableSchema
         this.Name = name;
         this.IsPublic = isPublic;
         this.IsEphemeral = isEphemeral;
-        this.CachePolicy = cachePolicy;
-        this.FixedRowSize = fixedRowSize;
         this.KeyColumnOrdinal = keyColumnOrdinal;
         this.Columns = columns;
         this.Indexes = indexes;

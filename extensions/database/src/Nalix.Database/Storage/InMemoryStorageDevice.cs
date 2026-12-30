@@ -159,7 +159,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         }
     }
 
-    private long GET_LENGTH(string path)
+    private long GetLength(string path)
     {
         lock (_gate)
         {
@@ -167,7 +167,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         }
     }
 
-    private int READ_AT(string path, long offset, Span<byte> destination)
+    private int ReadAt(string path, long offset, Span<byte> destination)
     {
         lock (_gate)
         {
@@ -183,7 +183,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         }
     }
 
-    private void WRITE_AT(string path, long offset, ReadOnlySpan<byte> source)
+    private void WriteAt(string path, long offset, ReadOnlySpan<byte> source)
     {
         lock (_gate)
         {
@@ -214,7 +214,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         }
     }
 
-    private void SET_LENGTH(string path, long length)
+    private void SetLength(string path, long length)
     {
         lock (_gate)
         {
@@ -224,7 +224,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         }
     }
 
-    private void FLUSH()
+    private void Flush()
     {
         lock (_gate)
         {
@@ -246,9 +246,9 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         private readonly string _path = path;
         private readonly bool _writable = writable;
 
-        public long Length => _owner.GET_LENGTH(_path);
+        public long Length => _owner.GetLength(_path);
 
-        public int ReadAt(long offset, Span<byte> destination) => _owner.READ_AT(_path, offset, destination);
+        public int ReadAt(long offset, Span<byte> destination) => _owner.ReadAt(_path, offset, destination);
 
         public void WriteAt(long offset, ReadOnlySpan<byte> source)
         {
@@ -257,7 +257,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
                 throw new NotSupportedException("File is opened read-only.");
             }
 
-            _owner.WRITE_AT(_path, offset, source);
+            _owner.WriteAt(_path, offset, source);
         }
 
         public void SetLength(long length)
@@ -267,10 +267,10 @@ public sealed class InMemoryStorageDevice : IStorageDevice
                 throw new NotSupportedException("File is opened read-only.");
             }
 
-            _owner.SET_LENGTH(_path, length);
+            _owner.SetLength(_path, length);
         }
 
-        public void Flush(bool flushToDisk) => _owner.FLUSH();
+        public void Flush(bool flushToDisk) => _owner.Flush();
 
         public void Dispose()
         {

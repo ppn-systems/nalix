@@ -1,10 +1,12 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Text;
 using Nalix.Database.Abstractions.Attributes;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Abstractions.Serialization;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Abstractions.Tests.Schema;
 
@@ -43,7 +45,7 @@ public sealed class GeneratedTableRowTests
     }
 
     [Fact]
-    public void FixedAndWireSerialization_RoundTrip_PreservesAllColumns()
+    public void DataWriterAndDataReader_RoundTrip_PreservesAllColumnsIncludingNulls()
     {
         Guid token = Guid.NewGuid();
         byte[] hash = [1, 2, 3, 4];
@@ -57,58 +59,103 @@ public sealed class GeneratedTableRowTests
             AvatarHash = hash
         };
 
-        InMemoryRowBlobStore blobs = new();
-        byte[] fixedSlot = new byte[TestPlayerRow.FixedRowSize];
-        TestPlayerRow.WriteFixed(original, fixedSlot, blobs);
-        TestPlayerRow fromFixed = TestPlayerRow.ReadFixed(fixedSlot, blobs);
+        int size = TestPlayerRow.GetSerializedSize(in original);
+        byte[] buffer = new byte[size];
+        DataWriter writer = new(buffer);
+        TestPlayerRow.Write(ref writer, in original);
+        Assert.Equal(size, writer.WrittenCount);
 
-        Assert.Equal(original.Id, fromFixed.Id);
-        Assert.Equal(original.Username, fromFixed.Username);
-        Assert.Equal(original.ZoneId, fromFixed.ZoneId);
-        Assert.Equal(original.Health, fromFixed.Health);
-        Assert.Equal(original.SessionToken, fromFixed.SessionToken);
-        Assert.Equal(original.AvatarHash, fromFixed.AvatarHash);
+        DataReader reader = new(buffer);
+        TestPlayerRow decoded = TestPlayerRow.Read(ref reader);
+        Assert.Equal(size, reader.BytesRead);
+        Assert.Equal(original.Id, decoded.Id);
+        Assert.Equal(original.Username, decoded.Username);
+        Assert.Equal(original.ZoneId, decoded.ZoneId);
+        Assert.Equal(original.Health, decoded.Health);
+        Assert.Equal(original.SessionToken, decoded.SessionToken);
+        Assert.Equal(original.AvatarHash, decoded.AvatarHash);
 
-        int wireSize = TestPlayerRow.GetWireByteCount(original);
-        byte[] wire = new byte[wireSize];
-        int written = TestPlayerRow.SerializeWire(original, wire);
-        TestPlayerRow fromWire = TestPlayerRow.DeserializeWire(wire, out int consumed);
+        TestPlayerRow withNulls = new()
+        {
+            Id = 100UL,
+            Username = null!,
+            ZoneId = 1U,
+            Health = 50,
+            SessionToken = Guid.Empty,
+            AvatarHash = null!
+        };
 
-        Assert.Equal(wireSize, written);
-        Assert.Equal(wireSize, consumed);
-        Assert.Equal(original.Id, fromWire.Id);
-        Assert.Equal(original.Username, fromWire.Username);
-        Assert.Equal(original.ZoneId, fromWire.ZoneId);
-        Assert.Equal(original.Health, fromWire.Health);
-        Assert.Equal(original.SessionToken, fromWire.SessionToken);
-        Assert.Equal(original.AvatarHash, fromWire.AvatarHash);
+        int nullSize = TestPlayerRow.GetSerializedSize(in withNulls);
+        byte[] nullBuffer = new byte[nullSize];
+        DataWriter nullWriter = new(nullBuffer);
+        TestPlayerRow.Write(ref nullWriter, in withNulls);
+
+        DataReader nullReader = new(nullBuffer);
+        TestPlayerRow decodedNulls = TestPlayerRow.Read(ref nullReader);
+        Assert.Null(decodedNulls.Username);
+        Assert.Null(decodedNulls.AvatarHash);
     }
 
-    private sealed class InMemoryRowBlobStore : IRowBlobWriter, IRowBlobReader
+    [Fact]
+    public void CreateIndexes_WithUniqueAndNullValues_MaintainsZeroBoxingLookups()
     {
-        private readonly List<byte[]> _blobs = [];
+        ITableIndex<TestPlayerRow>[] indexes = TestPlayerRow.CreateIndexes();
+        Assert.Equal(2, indexes.Length);
 
-        public BlobHandle WriteBlob(ReadOnlySpan<byte> source)
-        {
-            if (source.IsEmpty)
-            {
-                return BlobHandle.Empty;
-            }
+        TableIndex<TestPlayerRow, string> usernameIdx = Assert.IsType<TableIndex<TestPlayerRow, string>>(indexes[0]);
+        TableIndex<TestPlayerRow, uint> zoneIdx = Assert.IsType<TableIndex<TestPlayerRow, uint>>(indexes[1]);
 
-            uint id = (uint)(_blobs.Count + 1);
-            _blobs.Add(source.ToArray());
-            return new BlobHandle(id, 0, source.Length);
-        }
+        TestPlayerRow r1 = new() { Id = 1UL, Username = null!, ZoneId = 7U };
+        TestPlayerRow r2 = new() { Id = 2UL, Username = "bob", ZoneId = 7U };
+        RowAddress a1 = new(0U, 0, 1);
+        RowAddress a2 = new(0U, 1, 1);
 
-        public BlobHandle WriteString(string? value)
-            => string.IsNullOrEmpty(value)
-                ? BlobHandle.Empty
-                : this.WriteBlob(Encoding.UTF8.GetBytes(value));
+        usernameIdx.ValidateInsert(in r1);
+        usernameIdx.Insert(a1, in r1);
+        zoneIdx.Insert(a1, in r1);
 
-        public ReadOnlySpan<byte> ReadBlob(BlobHandle handle)
-            => handle.IsEmpty ? ReadOnlySpan<byte>.Empty : _blobs[(int)handle.SegmentId - 1];
+        Assert.Throws<DuplicateKeyException>(() => usernameIdx.ValidateInsert(in r1));
 
-        public string ReadString(BlobHandle handle)
-            => handle.IsEmpty ? string.Empty : Encoding.UTF8.GetString(this.ReadBlob(handle));
+        usernameIdx.Insert(a2, in r2);
+        zoneIdx.Insert(a2, in r2);
+
+        Assert.True(usernameIdx.TryFindUnique(null!, out RowAddress foundNull));
+        Assert.Equal(a1, foundNull);
+        Assert.True(usernameIdx.TryFindUnique("bob", out RowAddress foundBob));
+        Assert.Equal(a2, foundBob);
+
+        Span<RowAddress> zoneMatches = stackalloc RowAddress[4];
+        int matchCount = zoneIdx.CopyMatches(7U, zoneMatches);
+        Assert.Equal(2, matchCount);
+    }
+
+    [Fact]
+    public void ChangeBatchFormat_WriteAndReadSpan_RoundTripsEntries()
+    {
+        TestPlayerRow row = new() { Id = 5UL, Username = "charlie", ZoneId = 3U };
+        int rowLen = TestPlayerRow.GetSerializedSize(in row);
+        byte[] buffer = new byte[ChangeBatchFormat.EntryHeaderSize + rowLen];
+
+        DataWriter writer = new(buffer);
+        ChangeBatchFormat.WriteEntryHeader(ref writer, TestPlayerRow.Schema.Id, ChangeAction.Insert, rowLen);
+        TestPlayerRow.Write(ref writer, in row);
+
+        DataReader reader = new(buffer);
+        Assert.True(ChangeBatchFormat.TryReadEntrySpan(
+            ref reader,
+            buffer,
+            out TableId tableId,
+            out ChangeAction action,
+            out ReadOnlySpan<byte> rowBytes));
+
+        Assert.Equal(TestPlayerRow.Schema.Id, tableId);
+        Assert.Equal(ChangeAction.Insert, action);
+
+        DataReader rowReader = new(rowBytes);
+        TestPlayerRow decoded = TestPlayerRow.Read(ref rowReader);
+        Assert.Equal(row.Id, decoded.Id);
+        Assert.Equal(row.Username, decoded.Username);
+
+        Assert.False(ChangeBatchFormat.TryReadEntrySpan(ref reader, buffer, out _, out _, out _));
     }
 }

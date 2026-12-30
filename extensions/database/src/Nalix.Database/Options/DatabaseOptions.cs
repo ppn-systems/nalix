@@ -11,14 +11,21 @@ namespace Nalix.Database.Options;
 /// Configuration options for the <c>Nalix.Database</c> storage and Write-Ahead Log (WAL) engine.
 /// Binds from the <c>[Database]</c> section of Nalix's standard INI configuration file.
 /// </summary>
-[IniComment("Nalix.Database engine configuration — storage pages, WAL segments, and write buffering")]
+[IniComment("Nalix.Database engine configuration — storage pages, WAL segments, buffering, and checkpoints")]
 public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableConfiguration
 {
     /// <summary>
-    /// Gets or sets the fixed size in bytes of each storage page (must be at least 4096 and a power of two).
+    /// Gets or sets the optional file-system directory for WAL segments and snapshots.
+    /// When empty and file-system storage is enabled, defaults to <c>Directories.DatabaseDirectory</c>.
     /// </summary>
-    [IniComment("Fixed storage page size in bytes (minimum 4096, must be a power of two)")]
-    public int PageSizeBytes { get; set; } = 65536;
+    [IniComment("Optional WAL and snapshot directory path (empty = Directories.DatabaseDirectory)")]
+    public string DirectoryPath { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the number of row slots allocated per typed storage page (minimum 64, maximum 65535).
+    /// </summary>
+    [IniComment("Number of row slots per typed DataPage (64..65535)")]
+    public int PageSlotCapacity { get; set; } = 1024;
 
     /// <summary>
     /// Gets or sets the maximum size in bytes of a single Write-Ahead Log (WAL) segment before rolling over.
@@ -27,38 +34,86 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public long MaxWalSegmentBytes { get; set; } = 1073741824L;
 
     /// <summary>
-    /// Gets or sets the size in bytes of the Write-Ahead Log (WAL) buffer before flushing to storage.
+    /// Gets or sets the size in bytes of the pooled Write-Ahead Log (WAL) write buffer (minimum 4096).
     /// </summary>
     [IniComment("WAL write buffer size in bytes (minimum 4096)")]
     public int WalBufferBytes { get; set; } = 131072;
+
+    /// <summary>
+    /// Gets or sets the WAL durability synchronization mode.
+    /// </summary>
+    [IniComment("WAL sync mode: FlushPerCommit or Buffered")]
+    public WalSyncMode SyncMode { get; set; } = WalSyncMode.FlushPerCommit;
+
+    /// <summary>
+    /// Gets or sets the recurring background flush interval in milliseconds when <see cref="SyncMode"/> is <see cref="WalSyncMode.Buffered"/>.
+    /// </summary>
+    [IniComment("Recurring WAL flush interval in milliseconds when SyncMode=Buffered (0 = manual FlushWal only)")]
+    public int WalFlushIntervalMs { get; set; } = 50;
+
+    /// <summary>
+    /// Gets or sets the automatic snapshot and WAL pruning interval in seconds (<c>0</c> disables automatic checkpoints).
+    /// </summary>
+    [IniComment("Automatic snapshot and WAL pruning interval in seconds (0 = disabled)")]
+    public int AutoCheckpointIntervalSeconds { get; set; }
+
+    /// <summary>
+    /// Gets or sets the bounded queue capacity for <see cref="Concurrency.DatabasePartition"/>.
+    /// </summary>
+    [IniComment("Maximum queued partition write operations before backpressure applies")]
+    public int PartitionQueueCapacity { get; set; } = 4096;
 
     /// <summary>
     /// Validates the configuration options.
     /// </summary>
     public void Validate()
     {
-        if (this.PageSizeBytes < 4096 || !BitOperations.IsPow2((uint)this.PageSizeBytes))
+        if (this.PageSlotCapacity < 64 || this.PageSlotCapacity > ushort.MaxValue)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(this.PageSizeBytes),
-                this.PageSizeBytes,
-                "PageSizeBytes must be at least 4096 and a power of two.");
+                nameof(this.PageSlotCapacity),
+                this.PageSlotCapacity,
+                "PageSlotCapacity must be between 64 and 65535.");
         }
 
-        if (this.MaxWalSegmentBytes < this.PageSizeBytes)
+        if (this.MaxWalSegmentBytes < 4096L)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(this.MaxWalSegmentBytes),
                 this.MaxWalSegmentBytes,
-                "MaxWalSegmentBytes must be greater than or equal to PageSizeBytes.");
+                "MaxWalSegmentBytes must be at least 4096.");
         }
 
-        if (this.WalBufferBytes < 4096)
+        if (this.WalBufferBytes < 4096 || !BitOperations.IsPow2((uint)this.WalBufferBytes))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(this.WalBufferBytes),
                 this.WalBufferBytes,
-                "WalBufferBytes must be at least 4096.");
+                "WalBufferBytes must be at least 4096 and a power of two.");
+        }
+
+        if (this.WalFlushIntervalMs < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.WalFlushIntervalMs),
+                this.WalFlushIntervalMs,
+                "WalFlushIntervalMs cannot be negative.");
+        }
+
+        if (this.AutoCheckpointIntervalSeconds < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.AutoCheckpointIntervalSeconds),
+                this.AutoCheckpointIntervalSeconds,
+                "AutoCheckpointIntervalSeconds cannot be negative.");
+        }
+
+        if (this.PartitionQueueCapacity < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.PartitionQueueCapacity),
+                this.PartitionQueueCapacity,
+                "PartitionQueueCapacity must be at least 1.");
         }
     }
 }

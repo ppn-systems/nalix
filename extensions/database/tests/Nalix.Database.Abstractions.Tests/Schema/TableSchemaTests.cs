@@ -17,12 +17,14 @@ public sealed class TableSchemaTests
         Assert.Equal("players", schema.Name);
         Assert.True(schema.IsPublic);
         Assert.False(schema.IsEphemeral);
-        Assert.Equal(TableCachePolicy.InMemory, schema.CachePolicy);
+        Assert.Equal(-1, schema.KeyColumnOrdinal);
+        Assert.Empty(schema.Columns);
+        Assert.Empty(schema.Indexes);
     }
 
     [Fact]
     public void Ctor_WhenNameIsWhitespace_ThrowsArgumentException()
     {
-        Assert.Throws<ArgumentException>(() => new TableSchema(new TableId(1U), "   "));
+        _ = Assert.Throws<ArgumentException>(() => new TableSchema(new TableId(1U), "   "));
     }
 }

@@ -8,23 +8,36 @@ namespace Nalix.Database.Tests.Options;
 public sealed class DatabaseOptionsTests
 {
     [Fact]
-    public void PageSizeBytes_Default_ReturnsSixtyFourKilobytes()
+    public void Validate_WithDefaults_Succeeds()
     {
         DatabaseOptions options = new();
 
         options.Validate();
 
-        Assert.Equal(65536, options.PageSizeBytes);
+        Assert.Equal(1024, options.PageSlotCapacity);
+        Assert.Equal(131072, options.WalBufferBytes);
+        Assert.Equal(WalSyncMode.FlushPerCommit, options.SyncMode);
     }
 
     [Fact]
-    public void Validate_WhenPageSizeIsNotPowerOfTwo_ThrowsArgumentOutOfRangeException()
+    public void Validate_WhenWalBufferBytesIsNotPowerOfTwo_ThrowsArgumentOutOfRangeException()
     {
         DatabaseOptions options = new()
         {
-            PageSizeBytes = 12345
+            WalBufferBytes = 12345
         };
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate());
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate());
+    }
+
+    [Fact]
+    public void Validate_WhenPageSlotCapacityTooSmall_ThrowsArgumentOutOfRangeException()
+    {
+        DatabaseOptions options = new()
+        {
+            PageSlotCapacity = 16
+        };
+
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate());
     }
 }

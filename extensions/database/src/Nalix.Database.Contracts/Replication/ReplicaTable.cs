@@ -3,6 +3,8 @@
 
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Abstractions.Serialization;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Contracts.Replication;
 
@@ -17,13 +19,13 @@ public sealed class ReplicaTable<TKey, TRow> : IReplicaTable
     where TRow : struct, IKeyedTableRow<TRow, TKey>
 {
     private readonly struct StagedMutation(
-        ReplicationAction action,
+        ChangeAction action,
         TKey key,
         TRow newRow,
         TRow oldRow,
         bool hadOld)
     {
-        public readonly ReplicationAction Action = action;
+        public readonly ChangeAction Action = action;
         public readonly TKey Key = key;
         public readonly TRow NewRow = newRow;
         public readonly TRow OldRow = oldRow;
@@ -60,16 +62,23 @@ public sealed class ReplicaTable<TKey, TRow> : IReplicaTable
     /// <summary>
     /// Attempts to find a row in the local replica by its primary key.
     /// </summary>
+    /// <param name="key">The primary key to locate.</param>
+    /// <param name="row">When this method returns <see langword="true"/>, contains the matching row.</param>
+    /// <returns><see langword="true"/> if found; otherwise, <see langword="false"/>.</returns>
     public bool TryFindByKey(TKey key, out TRow row) => _rows.TryGetValue(key, out row);
 
     /// <summary>
     /// Determines whether the local replica contains a row with the specified primary key.
     /// </summary>
+    /// <param name="key">The primary key to check.</param>
+    /// <returns><see langword="true"/> if present; otherwise, <see langword="false"/>.</returns>
     public bool ContainsKey(TKey key) => _rows.ContainsKey(key);
 
     /// <summary>
     /// Copies up to <paramref name="destination"/> length rows from the local replica.
     /// </summary>
+    /// <param name="destination">The destination span.</param>
+    /// <returns>The number of rows copied.</returns>
     public int CopyAllTo(Span<TRow> destination)
     {
         int count = 0;
@@ -86,11 +95,13 @@ public sealed class ReplicaTable<TKey, TRow> : IReplicaTable
         return count;
     }
 
-    void IReplicaTable.StageSnapshotRows(IReadOnlyList<ReadOnlyMemory<byte>> rows)
+    void IReplicaTable.StageSnapshotRows(ReadOnlySpan<byte> payload)
     {
-        for (int i = 0; i < rows.Count; i++)
+        DataReader reader = new(payload);
+        while (ChangeBatchFormat.TryReadSnapshotRowSpan(ref reader, payload, out ReadOnlySpan<byte> rowBytes))
         {
-            TRow row = TRow.DeserializeWire(rows[i].Span, out _);
+            DataReader rowReader = new(rowBytes);
+            TRow row = TRow.Read(ref rowReader);
             _stagedSnapshot.Add(row);
         }
     }
@@ -113,9 +124,10 @@ public sealed class ReplicaTable<TKey, TRow> : IReplicaTable
         }
     }
 
-    void IReplicaTable.PreApply(ReplicationAction action, ReadOnlySpan<byte> rowWireBytes)
+    void IReplicaTable.PreApply(ChangeAction action, ReadOnlySpan<byte> rowBytes)
     {
-        TRow row = TRow.DeserializeWire(rowWireBytes, out _);
+        DataReader rowReader = new(rowBytes);
+        TRow row = TRow.Read(ref rowReader);
         TKey key = TRow.GetKey(in row);
         bool hadOld = _rows.TryGetValue(key, out TRow oldRow);
         _stagedMutations.Add(new StagedMutation(action, key, row, oldRow, hadOld));
@@ -128,15 +140,16 @@ public sealed class ReplicaTable<TKey, TRow> : IReplicaTable
             StagedMutation m = _stagedMutations[i];
             switch (m.Action)
             {
-                case ReplicationAction.Insert:
-                case ReplicationAction.Update:
+                case ChangeAction.Insert:
+                case ChangeAction.Update:
                     _rows[m.Key] = m.NewRow;
                     break;
 
-                case ReplicationAction.Delete:
+                case ChangeAction.Delete:
                     _ = _rows.Remove(m.Key);
                     break;
-
+                case ChangeAction.None:
+                    break;
                 default:
                     break;
             }
@@ -154,7 +167,8 @@ public sealed class ReplicaTable<TKey, TRow> : IReplicaTable
             StagedMutation m = _pendingCallbacks[i];
             switch (m.Action)
             {
-                case ReplicationAction.Insert:
+                case ChangeAction.Insert:
+                case ChangeAction.Update:
                     if (m.HadOld)
                     {
                         this.OnUpdate?.Invoke(m.OldRow, m.NewRow);
@@ -165,24 +179,14 @@ public sealed class ReplicaTable<TKey, TRow> : IReplicaTable
                     }
                     break;
 
-                case ReplicationAction.Update:
-                    if (m.HadOld)
-                    {
-                        this.OnUpdate?.Invoke(m.OldRow, m.NewRow);
-                    }
-                    else
-                    {
-                        this.OnInsert?.Invoke(m.NewRow);
-                    }
-                    break;
-
-                case ReplicationAction.Delete:
+                case ChangeAction.Delete:
                     if (m.HadOld)
                     {
                         this.OnDelete?.Invoke(m.OldRow);
                     }
                     break;
-
+                case ChangeAction.None:
+                    break;
                 default:
                     break;
             }

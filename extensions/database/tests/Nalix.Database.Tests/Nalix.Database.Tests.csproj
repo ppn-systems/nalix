@@ -13,7 +13,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Nalix.Database.Abstractions\Nalix.Database.Abstractions.csproj" />
-    <ProjectReference Include="..\..\src\Nalix.Database.Contracts\Nalix.Database.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Nalix.Database\Nalix.Database.csproj" />
     <ProjectReference Include="..\..\..\..\src\Nalix.Abstractions\Nalix.Abstractions.csproj" />
     <ProjectReference Include="..\..\..\..\src\Nalix.Codec\Nalix.Codec.csproj" />

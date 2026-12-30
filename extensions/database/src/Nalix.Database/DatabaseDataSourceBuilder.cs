@@ -3,31 +3,33 @@
 
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
-using Nalix.Database.Memory;
+using Nalix.Database.Internal.Tables;
 using Nalix.Database.Options;
 using Nalix.Database.Storage;
-using Nalix.Database.Tables;
+using Nalix.Environment.IO;
+using Nalix.Environment.Time;
 
 namespace Nalix.Database;
 
 /// <summary>
-/// Builds a configured <see cref="DatabaseDataSource"/> instance following the .NET Data / Npgsql data-source pattern.
+/// Fluently configures and constructs a <see cref="DatabaseDataSource"/> instance.
 /// </summary>
 public sealed class DatabaseDataSourceBuilder
 {
     private readonly DatabaseOptions _options = new();
-    private readonly List<Func<PagePool, ITableContainer>> _tableFactories = [];
-    private readonly HashSet<uint> _registeredTableIds = [];
+    private readonly List<Func<ushort, int, ITableStorage>> _tableFactories = [];
+    private readonly HashSet<Type> _registeredRowTypes = [];
     private IStorageDevice? _storageDevice;
     private string? _directoryPath;
-    private IDatabaseClock? _clock;
-    private IDatabaseRandom? _random;
+    private bool _useDefaultDirectory;
+    private TimeProvider _timeProvider = Clock.TimeProvider;
 
     /// <summary>
-    /// Configures the <see cref="DatabaseOptions"/> used by the resulting <see cref="DatabaseDataSource"/>.
+    /// Configures engine options such as <see cref="DatabaseOptions.PageSlotCapacity"/>,
+    /// <see cref="DatabaseOptions.SyncMode"/>, and WAL buffering.
     /// </summary>
-    /// <param name="configure">The configuration callback.</param>
-    /// <returns>This <see cref="DatabaseDataSourceBuilder"/> instance for chaining.</returns>
+    /// <param name="configure">The options callback.</param>
+    /// <returns>This builder instance.</returns>
     public DatabaseDataSourceBuilder Configure(Action<DatabaseOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
@@ -36,88 +38,122 @@ public sealed class DatabaseDataSourceBuilder
     }
 
     /// <summary>
-    /// Configures an OS directory for WAL segments and snapshots.
+    /// Configures WAL segments and snapshots to persist inside Nalix's standard <see cref="Directories.DatabaseDirectory"/>.
     /// </summary>
-    /// <param name="directoryPath">The target directory path.</param>
-    /// <returns>This <see cref="DatabaseDataSourceBuilder"/> instance for chaining.</returns>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder UseDefaultDirectory()
+    {
+        _useDefaultDirectory = true;
+        _directoryPath = null;
+        _storageDevice = null;
+        return this;
+    }
+
+    /// <summary>
+    /// Configures WAL segments and snapshots to persist inside <paramref name="directoryPath"/>.
+    /// </summary>
+    /// <param name="directoryPath">The directory path on disk.</param>
+    /// <returns>This builder instance.</returns>
     public DatabaseDataSourceBuilder UseDirectory(string directoryPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
+        _useDefaultDirectory = false;
         _directoryPath = directoryPath;
         _storageDevice = null;
         return this;
     }
 
     /// <summary>
-    /// Configures a custom or simulated <see cref="IStorageDevice"/>.
+    /// Configures a pure in-memory storage device (default when no directory or custom device is specified).
     /// </summary>
-    /// <param name="storageDevice">The storage device.</param>
-    /// <returns>This <see cref="DatabaseDataSourceBuilder"/> instance for chaining.</returns>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder UseInMemoryStorage()
+    {
+        _useDefaultDirectory = false;
+        _directoryPath = null;
+        _storageDevice = null;
+        return this;
+    }
+
+    /// <summary>
+    /// Configures a custom or simulated <see cref="IStorageDevice"/> (such as <see cref="InMemoryStorageDevice"/>).
+    /// </summary>
+    /// <param name="storageDevice">The storage device implementation.</param>
+    /// <returns>This builder instance.</returns>
     public DatabaseDataSourceBuilder UseStorageDevice(IStorageDevice storageDevice)
     {
         ArgumentNullException.ThrowIfNull(storageDevice);
-        _storageDevice = storageDevice;
+        _useDefaultDirectory = false;
         _directoryPath = null;
+        _storageDevice = storageDevice;
         return this;
     }
 
     /// <summary>
-    /// Configures a custom or deterministic <see cref="IDatabaseClock"/>.
+    /// Configures the <see cref="TimeProvider"/> used for WAL commit timestamps (defaults to <see cref="Clock.TimeProvider"/>).
     /// </summary>
-    /// <param name="clock">The clock implementation.</param>
-    /// <returns>This <see cref="DatabaseDataSourceBuilder"/> instance for chaining.</returns>
-    public DatabaseDataSourceBuilder UseClock(IDatabaseClock clock)
+    /// <param name="timeProvider">The time provider instance.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder UseTimeProvider(TimeProvider timeProvider)
     {
-        ArgumentNullException.ThrowIfNull(clock);
-        _clock = clock;
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        _timeProvider = timeProvider;
         return this;
     }
 
     /// <summary>
-    /// Configures a custom or deterministic <see cref="IDatabaseRandom"/>.
-    /// </summary>
-    /// <param name="random">The random implementation.</param>
-    /// <returns>This <see cref="DatabaseDataSourceBuilder"/> instance for chaining.</returns>
-    public DatabaseDataSourceBuilder UseRandom(IDatabaseRandom random)
-    {
-        ArgumentNullException.ThrowIfNull(random);
-        _random = random;
-        return this;
-    }
-
-    /// <summary>
-    /// Registers a source-generated <see cref="IKeyedTableRow{TSelf, TKey}"/> schema with the database engine.
+    /// Registers a source-generated table row type with the database engine.
     /// </summary>
     /// <typeparam name="TKey">The primary key type.</typeparam>
-    /// <typeparam name="TRow">The table row struct type.</typeparam>
-    /// <returns>This <see cref="DatabaseDataSourceBuilder"/> instance for chaining.</returns>
+    /// <typeparam name="TRow">The source-generated <c>partial struct</c> row type.</typeparam>
+    /// <returns>This builder instance.</returns>
     public DatabaseDataSourceBuilder RegisterTable<TKey, TRow>()
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
     {
-        uint id = TRow.Schema.Id.Value;
-        if (_registeredTableIds.Add(id))
+        if (!_registeredRowTypes.Add(typeof(TRow)))
         {
-            _tableFactories.Add(static pool => new TableContainer<TKey, TRow>(pool));
+            return this;
         }
 
+        _tableFactories.Add(static (ordinal, slotCapacity) => new TableStorage<TKey, TRow>(ordinal, slotCapacity));
         return this;
     }
 
     /// <summary>
-    /// Validates options, recovers any existing snapshot/WAL state, and builds a new <see cref="DatabaseDataSource"/>.
+    /// Builds and recovers the <see cref="DatabaseDataSource"/> instance.
     /// </summary>
-    /// <returns>A newly initialized <see cref="DatabaseDataSource"/>.</returns>
+    /// <returns>An initialized <see cref="DatabaseDataSource"/>.</returns>
     public DatabaseDataSource Build()
     {
         _options.Validate();
 
-        bool ownsStorageDevice = _storageDevice is null;
-        IStorageDevice device = _storageDevice
-            ?? (_directoryPath is not null ? new FileSystemStorageDevice(_directoryPath) : new InMemoryStorageDevice());
-        IDatabaseClock clock = _clock ?? SystemDatabaseClock.Instance;
-        IDatabaseRandom random = _random ?? SystemDatabaseRandom.Instance;
+        IStorageDevice device;
+        bool ownsDevice;
+        if (_storageDevice is not null)
+        {
+            device = _storageDevice;
+            ownsDevice = false;
+        }
+        else if (_useDefaultDirectory || !string.IsNullOrWhiteSpace(_directoryPath))
+        {
+            string targetDir = !string.IsNullOrWhiteSpace(_directoryPath)
+                ? _directoryPath
+                : (!string.IsNullOrWhiteSpace(_options.DirectoryPath) ? _options.DirectoryPath : Directories.DatabaseDirectory);
+            device = new FileSystemStorageDevice(targetDir);
+            ownsDevice = true;
+        }
+        else if (!string.IsNullOrWhiteSpace(_options.DirectoryPath))
+        {
+            device = new FileSystemStorageDevice(_options.DirectoryPath);
+            ownsDevice = true;
+        }
+        else
+        {
+            device = new InMemoryStorageDevice();
+            ownsDevice = true;
+        }
 
-        return new DatabaseDataSource(_options, device, ownsStorageDevice, clock, random, _tableFactories);
+        return new DatabaseDataSource(_options, device, ownsDevice, _timeProvider, _tableFactories);
     }
 }

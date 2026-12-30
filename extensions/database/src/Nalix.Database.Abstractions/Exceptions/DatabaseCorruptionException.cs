@@ -6,7 +6,7 @@ namespace Nalix.Database.Abstractions.Exceptions;
 /// <summary>
 /// The exception that is thrown when on-disk WAL or snapshot data fails checksum or structural verification.
 /// </summary>
-public sealed class DatabaseCorruptionException : InvalidOperationException
+public sealed class DatabaseCorruptionException : DatabaseException
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="DatabaseCorruptionException"/> class.

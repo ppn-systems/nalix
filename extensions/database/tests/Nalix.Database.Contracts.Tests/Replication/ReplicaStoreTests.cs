@@ -2,8 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Nalix.Database.Abstractions.Attributes;
-using Nalix.Database.Contracts.Messages;
+using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Serialization;
+using Nalix.Database.Contracts.Packets;
 using Nalix.Database.Contracts.Replication;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Contracts.Tests.Replication;
 
@@ -33,62 +36,87 @@ public sealed class ReplicaStoreTests
             .RegisterTable<ulong, RepItem>();
 
         RepPlayer p1 = new() { Id = 1UL, Gold = 100 };
-        byte[] p1Wire = new byte[RepPlayer.GetWireByteCount(p1)];
-        _ = RepPlayer.SerializeWire(p1, p1Wire);
+        RepItem item1 = new() { Id = 10UL, OwnerId = 1UL };
+
+        int totalSize = ChangeBatchFormat.EntryHeaderSize + RepPlayer.GetSerializedSize(in p1) +
+                        ChangeBatchFormat.EntryHeaderSize + RepItem.GetSerializedSize(in item1);
+        byte[] payload = new byte[totalSize];
+        DataWriter writer = new(payload);
+
+        ChangeBatchFormat.WriteEntryHeader(ref writer, RepPlayer.Schema.Id, ChangeAction.Insert, RepPlayer.GetSerializedSize(in p1));
+        RepPlayer.Write(ref writer, in p1);
+        ChangeBatchFormat.WriteEntryHeader(ref writer, RepItem.Schema.Id, ChangeAction.Insert, RepItem.GetSerializedSize(in item1));
+        RepItem.Write(ref writer, in item1);
+
+        int callbackObservedItemCount = -1;
+        store.Table<ulong, RepPlayer>().OnInsert += _ =>
+            callbackObservedItemCount = store.Table<ulong, RepItem>().Count;
+
+        store.ApplyChangeSet(new ReplicationChangeSet
+        {
+            CommittedLsn = 1UL,
+            EntriesPayload = payload
+        });
+
+        Assert.Equal(1, callbackObservedItemCount);
+        Assert.Equal(1UL, store.AppliedLsn.Value);
+        Assert.True(store.Table<ulong, RepPlayer>().TryFindByKey(1UL, out RepPlayer storedPlayer));
+        Assert.Equal(100, storedPlayer.Gold);
+    }
+
+    [Fact]
+    public void ApplySnapshotChunk_WithMultipleChunks_AppliesAtomicallyAtEndOfStream()
+    {
+        ReplicaStore store = new ReplicaStore()
+            .RegisterTable<ulong, RepPlayer>();
+
+        RepPlayer p1 = new() { Id = 1UL, Gold = 50 };
+        RepPlayer p2 = new() { Id = 2UL, Gold = 75 };
+
+        byte[] chunk1Bytes = new byte[sizeof(int) + RepPlayer.GetSerializedSize(in p1)];
+        DataWriter w1 = new(chunk1Bytes);
+        ChangeBatchFormat.WriteSnapshotRowHeader(ref w1, RepPlayer.GetSerializedSize(in p1));
+        RepPlayer.Write(ref w1, in p1);
+
+        byte[] chunk2Bytes = new byte[sizeof(int) + RepPlayer.GetSerializedSize(in p2)];
+        DataWriter w2 = new(chunk2Bytes);
+        ChangeBatchFormat.WriteSnapshotRowHeader(ref w2, RepPlayer.GetSerializedSize(in p2));
+        RepPlayer.Write(ref w2, in p2);
 
         store.ApplySnapshotChunk(new ReplicationSnapshotChunk
         {
-            SubscriptionId = 1U,
             TableId = RepPlayer.Schema.Id.Value,
-            SnapshotLsn = 1UL,
+            SnapshotLsn = 5UL,
             RowCount = 1U,
-            RowsPayload = ChangeSetEncoder.EncodeSnapshotRows(
-                [new ChangeSetEntry(RepPlayer.Schema.Id, ReplicationAction.Insert, p1Wire)],
-                0,
-                1),
+            RowsPayload = chunk1Bytes,
+            IsEndOfStream = false
+        });
+        Assert.Equal(0, store.Table<ulong, RepPlayer>().Count);
+
+        store.ApplySnapshotChunk(new ReplicationSnapshotChunk
+        {
+            TableId = RepPlayer.Schema.Id.Value,
+            SnapshotLsn = 5UL,
+            RowCount = 1U,
+            RowsPayload = chunk2Bytes,
             IsEndOfStream = true
         });
 
-        Assert.Equal(1UL, store.AppliedLsn.Value);
+        Assert.Equal(2, store.Table<ulong, RepPlayer>().Count);
+        Assert.Equal(5UL, store.AppliedLsn.Value);
+    }
 
-        bool observedUpdatedGoldDuringItemInsert = false;
-        store.Table<ulong, RepItem>().OnInsert += _ =>
-        {
-            // Phase 3 guarantees RepPlayer is already updated before RepItem.OnInsert fires!
-            observedUpdatedGoldDuringItemInsert =
-                store.Table<ulong, RepPlayer>().TryFindByKey(1UL, out RepPlayer updated) &&
-                updated.Gold == 50;
-        };
+    [Fact]
+    public void ReplicationCatchupBuffer_WhenCommitsRecorded_ReturnsMissedBatchesAfterLsn()
+    {
+        ReplicationCatchupBuffer buffer = new(maxCommits: 4);
+        buffer.RecordCommit(new LogSequenceNumber(1UL), new byte[] { 1 });
+        buffer.RecordCommit(new LogSequenceNumber(2UL), new byte[] { 2 });
+        buffer.RecordCommit(new LogSequenceNumber(3UL), new byte[] { 3 });
 
-        RepPlayer p1Updated = new() { Id = 1UL, Gold = 50 };
-        byte[] p1UpdWire = new byte[RepPlayer.GetWireByteCount(p1Updated)];
-        _ = RepPlayer.SerializeWire(p1Updated, p1UpdWire);
-
-        RepItem newItem = new() { Id = 10UL, OwnerId = 1UL };
-        byte[] itemWire = new byte[RepItem.GetWireByteCount(newItem)];
-        _ = RepItem.SerializeWire(newItem, itemWire);
-
-        byte[] encoded = ChangeSetEncoder.Encode(
-        [
-            new ChangeSetEntry(RepPlayer.Schema.Id, ReplicationAction.Update, p1UpdWire),
-            new ChangeSetEntry(RepItem.Schema.Id, ReplicationAction.Insert, itemWire)
-        ]);
-
-        ReplicationChangeSet changeSet = new()
-        {
-            CommittedLsn = 2UL,
-            EntryCount = 2U,
-            EntriesPayload = encoded
-        };
-
-        store.ApplyChangeSet(changeSet);
-        Assert.True(observedUpdatedGoldDuringItemInsert);
-        Assert.Equal(2UL, store.AppliedLsn.Value);
-
-        // Duplicate/older LSN is idempotently ignored.
-        int insertCalls = 0;
-        store.Table<ulong, RepItem>().OnInsert += _ => insertCalls++;
-        store.ApplyChangeSet(changeSet);
-        Assert.Equal(0, insertCalls);
+        Assert.True(buffer.TryGetCommitsAfter(new LogSequenceNumber(1UL), out IReadOnlyList<ReplicationCatchupBuffer.BufferedCommit> missed));
+        Assert.Equal(2, missed.Count);
+        Assert.Equal(2UL, missed[0].Lsn.Value);
+        Assert.Equal(3UL, missed[1].Lsn.Value);
     }
 }

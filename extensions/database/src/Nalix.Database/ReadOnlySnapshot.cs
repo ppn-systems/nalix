@@ -3,59 +3,136 @@
 
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
-using Nalix.Database.Tables;
+using Nalix.Database.Internal.Tables;
 
 namespace Nalix.Database;
 
 /// <summary>
-/// Provides read-only point-in-time access to registered database tables.
+/// Provides zero-allocation, read-only point-in-time access to registered database tables.
 /// </summary>
-public sealed class ReadOnlySnapshot
+public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
 {
-    private readonly Dictionary<TableId, ITableContainer> _tables;
+    private readonly Dictionary<TableId, ITableStorage>? _tables;
 
-    internal ReadOnlySnapshot(Dictionary<TableId, ITableContainer> tables)
+    internal ReadOnlySnapshot(Dictionary<TableId, ITableStorage> tables)
         => _tables = tables;
 
     /// <summary>
     /// Gets the live row count of the specified table.
     /// </summary>
+    /// <typeparam name="TKey">The primary key type.</typeparam>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <returns>The number of live rows in the table.</returns>
     public int Count<TKey, TRow>()
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
-        => this.GET_TYPED<TKey, TRow>().Count;
+        => this.GetTyped<TKey, TRow>().Count;
 
     /// <summary>
     /// Attempts to find a row by its primary key.
     /// </summary>
+    /// <typeparam name="TKey">The primary key type.</typeparam>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <param name="key">The primary key to locate.</param>
+    /// <param name="row">When this method returns <see langword="true"/>, contains the matching row.</param>
+    /// <returns><see langword="true"/> if found; otherwise, <see langword="false"/>.</returns>
     public bool TryFindByKey<TKey, TRow>(TKey key, out TRow row)
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
-        => this.GET_TYPED<TKey, TRow>().TryFindByKey(key, out row);
+        => this.GetTyped<TKey, TRow>().TryFindByKey(key, out row);
+
+    /// <summary>
+    /// Attempts to find a row using a unique secondary index.
+    /// </summary>
+    /// <typeparam name="TKey">The primary key type.</typeparam>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <typeparam name="TColumn">The indexed column type.</typeparam>
+    /// <param name="indexName">The declared unique index name.</param>
+    /// <param name="value">The indexed value to match.</param>
+    /// <param name="row">When this method returns <see langword="true"/>, contains the matching row.</param>
+    /// <returns><see langword="true"/> if found; otherwise, <see langword="false"/>.</returns>
+    public bool TryFindByUniqueIndex<TKey, TRow, TColumn>(string indexName, TColumn value, out TRow row)
+        where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
+        where TRow : struct, IKeyedTableRow<TRow, TKey>
+        => this.GetTyped<TKey, TRow>().TryFindByUniqueIndex(indexName, value, out row);
+
+    /// <summary>
+    /// Copies up to <paramref name="destination"/> length rows matching a secondary index value.
+    /// </summary>
+    /// <typeparam name="TKey">The primary key type.</typeparam>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <typeparam name="TColumn">The indexed column type.</typeparam>
+    /// <param name="indexName">The declared index name.</param>
+    /// <param name="value">The indexed value to match.</param>
+    /// <param name="destination">The destination span.</param>
+    /// <returns>The number of matching rows copied.</returns>
+    public int QueryByIndex<TKey, TRow, TColumn>(string indexName, TColumn value, Span<TRow> destination)
+        where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
+        where TRow : struct, IKeyedTableRow<TRow, TKey>
+        => this.GetTyped<TKey, TRow>().QueryByIndex(indexName, value, destination);
 
     /// <summary>
     /// Copies up to <paramref name="destination"/> length live rows into <paramref name="destination"/>.
     /// </summary>
+    /// <typeparam name="TKey">The primary key type.</typeparam>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <param name="destination">The destination span.</param>
+    /// <returns>The number of rows copied.</returns>
     public int CopyAllTo<TKey, TRow>(Span<TRow> destination)
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
-        => this.GET_TYPED<TKey, TRow>().CopyAllTo(destination);
+        => this.GetTyped<TKey, TRow>().CopyAllTo(destination);
 
     /// <summary>
     /// Evaluates <paramref name="predicate"/> over live rows and returns matching copies.
     /// </summary>
+    /// <typeparam name="TKey">The primary key type.</typeparam>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <param name="predicate">The filter predicate.</param>
+    /// <returns>A read-only list of matching rows.</returns>
     public IReadOnlyList<TRow> QueryWhere<TKey, TRow>(Predicate<TRow> predicate)
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
-        => this.GET_TYPED<TKey, TRow>().QueryWhere(predicate);
+        => this.GetTyped<TKey, TRow>().QueryWhere(predicate);
 
-    private TableContainer<TKey, TRow> GET_TYPED<TKey, TRow>()
+    /// <inheritdoc/>
+    public bool Equals(ReadOnlySnapshot other)
+        => ReferenceEquals(_tables, other._tables);
+
+    /// <inheritdoc/>
+    public override bool Equals(object? obj)
+        => obj is ReadOnlySnapshot other && this.Equals(other);
+
+    /// <inheritdoc/>
+    public override int GetHashCode()
+        => _tables?.GetHashCode() ?? 0;
+
+    /// <summary>
+    /// Determines whether two <see cref="ReadOnlySnapshot"/> handles are equal.
+    /// </summary>
+    /// <param name="left">The left operand.</param>
+    /// <param name="right">The right operand.</param>
+    /// <returns><see langword="true"/> if both handles reference the same snapshot table map.</returns>
+    public static bool operator ==(ReadOnlySnapshot left, ReadOnlySnapshot right)
+        => left.Equals(right);
+
+    /// <summary>
+    /// Determines whether two <see cref="ReadOnlySnapshot"/> handles are not equal.
+    /// </summary>
+    /// <param name="left">The left operand.</param>
+    /// <param name="right">The right operand.</param>
+    /// <returns><see langword="true"/> if the handles differ.</returns>
+    public static bool operator !=(ReadOnlySnapshot left, ReadOnlySnapshot right)
+        => !left.Equals(right);
+
+    private TableStorage<TKey, TRow> GetTyped<TKey, TRow>()
         where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
         where TRow : struct, IKeyedTableRow<TRow, TKey>
     {
+        Dictionary<TableId, ITableStorage> tables = _tables ?? throw new InvalidOperationException("ReadOnlySnapshot is not initialized.");
         TableId tableId = TRow.Schema.Id;
-        if (!_tables.TryGetValue(tableId, out ITableContainer? container) ||
-            container is not TableContainer<TKey, TRow> typed)
+        if (!tables.TryGetValue(tableId, out ITableStorage? storage) ||
+            storage is not TableStorage<TKey, TRow> typed)
         {
             throw new InvalidOperationException($"Table '{TRow.TableName}' is not registered on this DatabaseDataSource.");
         }

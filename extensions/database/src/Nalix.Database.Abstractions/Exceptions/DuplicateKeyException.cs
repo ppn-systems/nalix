@@ -6,7 +6,7 @@ namespace Nalix.Database.Abstractions.Exceptions;
 /// <summary>
 /// The exception that is thrown when an insert or update violates a primary key or unique index constraint.
 /// </summary>
-public sealed class DuplicateKeyException : InvalidOperationException
+public sealed class DuplicateKeyException : DatabaseException
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="DuplicateKeyException"/> class.

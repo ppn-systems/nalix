@@ -5,42 +5,42 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Nalix.Abstractions.Networking;
-using Nalix.Database.Hosting.Handlers;
-using Nalix.Database.Hosting.Partitions;
-using Nalix.Database.Hosting.Replication;
+using Nalix.Database.Concurrency;
 using Nalix.Database.Options;
 using Nalix.Environment.Configuration;
+using Nalix.Framework;
 using Nalix.Framework.Injection;
+using Nalix.Framework.Tasks;
 using Nalix.Hosting;
 
 namespace Nalix.Database.Hosting;
 
 /// <summary>
-/// Provides extension methods to register <c>Nalix.Database</c> on <see cref="INetworkApplicationBuilder"/>.
+/// Provides extension methods to register server-side <c>Nalix.Database</c> services on <see cref="INetworkApplicationBuilder"/>
+/// without exposing any default network command or replication endpoints.
 /// </summary>
 public static class DatabaseApplicationBuilderExtensions
 {
     private sealed class HostedDatabaseRuntime(
         DatabaseDataSource dataSource,
-        PartitionWorker partitionWorker,
-        ReplicationSlotManager slotManager) : IDisposable
+        DatabasePartition partition) : IDisposable
     {
         public readonly DatabaseDataSource DataSource = dataSource;
-        public readonly PartitionWorker PartitionWorker = partitionWorker;
-        public readonly ReplicationSlotManager SlotManager = slotManager;
+        public readonly DatabasePartition Partition = partition;
 
         public void Dispose()
         {
-            this.SlotManager.Dispose();
-            this.PartitionWorker.Dispose();
-            this.DataSource.Dispose();
+            _ = ReportRegistry.Instance.Unregister<DatabasePartition>(DatabaseReportKey.Partition);
+            _ = ReportRegistry.Instance.Unregister<DatabaseDataSource>(DatabaseReportKey.DataSource);
+            Partition.Dispose();
+            DataSource.Dispose();
         }
     }
 
     private static readonly ConditionalWeakTable<INetworkApplicationBuilder, Lazy<HostedDatabaseRuntime>> s_registrations = new();
 
     /// <summary>
-    /// Registers the database engine and lifecycle listener using <see cref="DatabaseOptions"/>
+    /// Registers the database engine and <see cref="DatabasePartition"/> lifecycle listener using <see cref="DatabaseOptions"/>
     /// bound from Nalix's standard INI configuration and any <c>Configure&lt;DatabaseOptions&gt;</c> delegates.
     /// Calling this method multiple times on the same builder is idempotent.
     /// </summary>
@@ -53,7 +53,7 @@ public static class DatabaseApplicationBuilderExtensions
     /// Registers the database engine with an inline <see cref="DatabaseOptions"/> configuration callback.
     /// </summary>
     /// <param name="builder">The application builder.</param>
-    /// <param name="configure">Configures storage page, WAL segment, and write-buffer options.</param>
+    /// <param name="configure">Configures storage pages, WAL segments, buffering, and checkpoints.</param>
     /// <returns>The builder instance for chaining.</returns>
     public static INetworkApplicationBuilder UseDatabase(
         this INetworkApplicationBuilder builder,
@@ -66,10 +66,11 @@ public static class DatabaseApplicationBuilderExtensions
     }
 
     /// <summary>
-    /// Registers the hosted database engine, partition worker, command handlers, and logical replication handlers.
+    /// Registers the hosted server-side database engine, <see cref="DatabasePartition"/>, DI registrations,
+    /// and <see cref="ReportRegistry"/> diagnostics without adding any built-in network packet handlers.
     /// </summary>
     /// <param name="builder">The application builder.</param>
-    /// <param name="configureHost">Configures tables, commands, procedures, and security policies.</param>
+    /// <param name="configureHost">Configures tables, storage, and engine options.</param>
     /// <returns>The builder instance for chaining.</returns>
     [OverloadResolutionPriority(1)]
     public static INetworkApplicationBuilder UseDatabase(
@@ -94,9 +95,9 @@ public static class DatabaseApplicationBuilderExtensions
 
             _ = hostBuilder.DataSourceBuilder.Configure(opts =>
             {
-                if (opts.PageSizeBytes == 65536 && iniOptions.PageSizeBytes != 65536)
+                if (opts.PageSlotCapacity == 1024 && iniOptions.PageSlotCapacity != 1024)
                 {
-                    opts.PageSizeBytes = iniOptions.PageSizeBytes;
+                    opts.PageSlotCapacity = iniOptions.PageSlotCapacity;
                 }
 
                 if (opts.MaxWalSegmentBytes == 1073741824L && iniOptions.MaxWalSegmentBytes != 1073741824L)
@@ -108,43 +109,49 @@ public static class DatabaseApplicationBuilderExtensions
                 {
                     opts.WalBufferBytes = iniOptions.WalBufferBytes;
                 }
+
+                if (string.IsNullOrEmpty(opts.DirectoryPath) && !string.IsNullOrEmpty(iniOptions.DirectoryPath))
+                {
+                    opts.DirectoryPath = iniOptions.DirectoryPath;
+                }
+
+                if (opts.SyncMode == WalSyncMode.FlushPerCommit && iniOptions.SyncMode != WalSyncMode.FlushPerCommit)
+                {
+                    opts.SyncMode = iniOptions.SyncMode;
+                }
+
+                if (opts.WalFlushIntervalMs == 50 && iniOptions.WalFlushIntervalMs != 50)
+                {
+                    opts.WalFlushIntervalMs = iniOptions.WalFlushIntervalMs;
+                }
+
+                if (opts.AutoCheckpointIntervalSeconds == 0 && iniOptions.AutoCheckpointIntervalSeconds != 0)
+                {
+                    opts.AutoCheckpointIntervalSeconds = iniOptions.AutoCheckpointIntervalSeconds;
+                }
+
+                if (opts.PartitionQueueCapacity == 4096 && iniOptions.PartitionQueueCapacity != 4096)
+                {
+                    opts.PartitionQueueCapacity = iniOptions.PartitionQueueCapacity;
+                }
             });
 
             DatabaseDataSource dataSource = hostBuilder.DataSourceBuilder.Build();
-            PartitionWorker partition = new(dataSource);
-            WalCatchupBuffer catchup = new();
-            ReplicationSlotManager slotManager = new(dataSource, catchup);
+            TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
+            DatabasePartition partition = new(dataSource, taskManager);
 
             InstanceManager.Instance.Register(dataSource.Options);
             InstanceManager.Instance.Register(dataSource);
             InstanceManager.Instance.Register(partition);
 
-            return new HostedDatabaseRuntime(dataSource, partition, slotManager);
+            ReportRegistry.Instance.Register(DatabaseReportKey.DataSource, dataSource);
+            ReportRegistry.Instance.Register(DatabaseReportKey.Partition, partition);
+
+            return new HostedDatabaseRuntime(dataSource, partition);
         }, LazyThreadSafetyMode.ExecutionAndPublication);
 
         s_registrations.Add(builder, lazyRuntime);
         _ = builder.AddListener(() => new DatabaseLifecycleListener(lazyRuntime));
-        _ = builder.ConfigureDispatchOptions(dispatchOptions =>
-        {
-            _ = dispatchOptions.WithHandler(() =>
-            {
-                HostedDatabaseRuntime rt = lazyRuntime.Value;
-                return new DatabaseCommandHandlers(
-                    rt.PartitionWorker,
-                    hostBuilder.CommandRegistry,
-                    hostBuilder.MinimumPermissionLevel,
-                    hostBuilder.RequireEncryption);
-            });
-
-            _ = dispatchOptions.WithHandler(() =>
-            {
-                HostedDatabaseRuntime rt = lazyRuntime.Value;
-                return new DatabaseReplicationHandlers(
-                    rt.SlotManager,
-                    hostBuilder.MinimumPermissionLevel,
-                    hostBuilder.RequireEncryption);
-            });
-        });
 
         return builder;
     }
@@ -169,13 +176,11 @@ public static class DatabaseApplicationBuilderExtensions
                 return "Database: uninitialized";
             }
 
-            DatabaseOptions options = lazyRuntime.Value.DataSource.Options;
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "Database: pageSize={0}, maxWalSegment={1}, lsn={2}",
-                options.PageSizeBytes,
-                options.MaxWalSegmentBytes,
-                lazyRuntime.Value.DataSource.CurrentLsn.Value);
+                "{0} | {1}",
+                lazyRuntime.Value.DataSource.GenerateReport(),
+                lazyRuntime.Value.Partition.GenerateReport());
         }
 
         public void WriteReportData(Utf8JsonWriter writer)
@@ -190,12 +195,11 @@ public static class DatabaseApplicationBuilderExtensions
                 return;
             }
 
-            DatabaseDataSource ds = lazyRuntime.Value.DataSource;
             writer.WriteBoolean("initialized", true);
-            writer.WriteNumber("pageSizeBytes", ds.Options.PageSizeBytes);
-            writer.WriteNumber("maxWalSegmentBytes", ds.Options.MaxWalSegmentBytes);
-            writer.WriteNumber("walBufferBytes", ds.Options.WalBufferBytes);
-            writer.WriteNumber("currentLsn", ds.CurrentLsn.Value);
+            writer.WritePropertyName("dataSource");
+            lazyRuntime.Value.DataSource.WriteReportData(writer);
+            writer.WritePropertyName("partition");
+            lazyRuntime.Value.Partition.WriteReportData(writer);
             writer.WriteEndObject();
         }
 
