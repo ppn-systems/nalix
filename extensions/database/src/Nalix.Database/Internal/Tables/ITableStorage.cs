@@ -3,6 +3,7 @@
 
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Internal.Snapshots;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Internal.Tables;
@@ -30,7 +31,9 @@ internal interface ITableStorage : IDisposable
 
     void WriteSnapshotRows(ref DataWriter writer);
 
-    void ReadSnapshotRows(ref DataReader reader, int rowCount, ulong nextAutoIncrementValue);
+    void WriteSnapshotStream(SnapshotChunkWriter writer);
+
+    void ReadSnapshotStream(SnapshotChunkReader reader, int rowCount, ulong nextAutoIncrementValue);
 
     void ApplyWalOperation(ChangeAction action, ReadOnlySpan<byte> rowBytes);
 

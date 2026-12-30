@@ -271,13 +271,33 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
 
     private async ValueTask RunLoopAsync(IWorkerContext workerContext, CancellationToken cancellationToken)
     {
+        int maxBatch = Math.Max(1, _dataSource.Options.MaxGroupCommitBatchSize);
+        IPartitionWorkNode[] batch = new IPartitionWorkNode[maxBatch];
+
         try
         {
-            await foreach (IPartitionWorkNode node in _channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            while (await _channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                node.ExecuteAndComplete(_dataSource);
-                workerContext.Advance(1);
-                workerContext.Beat();
+                int count = 0;
+                while (count < maxBatch && _channel.Reader.TryRead(out IPartitionWorkNode? node))
+                {
+                    batch[count++] = node;
+                }
+
+                if (count == 1)
+                {
+                    batch[0].ExecuteAndComplete(_dataSource);
+                    batch[0] = null!;
+                    workerContext.Advance(1);
+                    workerContext.Beat();
+                }
+                else if (count > 1)
+                {
+                    _dataSource.ExecutePartitionBatch(batch.AsSpan(0, count));
+                    Array.Clear(batch, 0, count);
+                    workerContext.Advance(count);
+                    workerContext.Beat();
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

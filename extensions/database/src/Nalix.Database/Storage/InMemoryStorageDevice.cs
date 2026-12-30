@@ -3,17 +3,20 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Storage;
 
 /// <summary>
-/// Thread-safe in-memory <see cref="IStorageDevice"/> supporting Deterministic Simulation Testing (DST)
-/// fault injection such as torn writes, bit flips, and flush failures.
+/// Thread-safe in-memory <see cref="IStorageDevice"/> backed by pooled 64 KiB chunks (<see cref="BufferLease.ByteArrayPool"/>),
+/// supporting Deterministic Simulation Testing (DST) fault injection such as torn writes, bit flips, and flush failures.
 /// </summary>
 public sealed class InMemoryStorageDevice : IStorageDevice
 {
+    private const int ChunkSize = 65536;
+
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, byte[]> _files = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SimulatedFileBuffer> _files = new(StringComparer.Ordinal);
     private int? _armedTornWritePersistBytes;
     private bool _armedFlushFailure;
 
@@ -53,17 +56,17 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
         lock (_gate)
         {
-            if (!_files.TryGetValue(relativePath, out byte[]? data))
+            if (!_files.TryGetValue(relativePath, out SimulatedFileBuffer? buffer))
             {
                 throw new FileNotFoundException("Target simulation file not found.", relativePath);
             }
 
-            if ((ulong)offset >= (ulong)data.Length)
+            if ((ulong)offset >= (ulong)buffer.Length)
             {
                 throw new ArgumentOutOfRangeException(nameof(offset));
             }
 
-            data[(int)offset] ^= xorMask;
+            buffer.CorruptByte(offset, xorMask);
         }
     }
 
@@ -99,7 +102,10 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
         lock (_gate)
         {
-            _ = _files.Remove(relativePath);
+            if (_files.Remove(relativePath, out SimulatedFileBuffer? removed))
+            {
+                removed.Dispose();
+            }
         }
     }
 
@@ -111,17 +117,22 @@ public sealed class InMemoryStorageDevice : IStorageDevice
 
         lock (_gate)
         {
-            if (!_files.TryGetValue(sourceRelativePath, out byte[]? data))
+            if (!_files.TryGetValue(sourceRelativePath, out SimulatedFileBuffer? buffer))
             {
                 throw new FileNotFoundException("Source simulation file not found.", sourceRelativePath);
             }
 
-            if (!overwrite && _files.ContainsKey(destinationRelativePath))
+            if (_files.TryGetValue(destinationRelativePath, out SimulatedFileBuffer? existingDest))
             {
-                throw new IOException($"Destination file '{destinationRelativePath}' already exists.");
+                if (!overwrite)
+                {
+                    throw new IOException($"Destination file '{destinationRelativePath}' already exists.");
+                }
+
+                existingDest.Dispose();
             }
 
-            _files[destinationRelativePath] = data;
+            _files[destinationRelativePath] = buffer;
             _ = _files.Remove(sourceRelativePath);
         }
     }
@@ -132,18 +143,19 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
         lock (_gate)
         {
-            if (!_files.ContainsKey(relativePath))
+            if (!_files.TryGetValue(relativePath, out SimulatedFileBuffer? buffer))
             {
                 if (!writable)
                 {
                     throw new FileNotFoundException("Simulation file not found.", relativePath);
                 }
 
-                _files[relativePath] = [];
+                buffer = new SimulatedFileBuffer();
+                _files[relativePath] = buffer;
             }
             else if (writable && truncate)
             {
-                _files[relativePath] = [];
+                buffer.SetLength(0L);
             }
 
             return new InMemoryStorageFile(this, relativePath, writable);
@@ -155,6 +167,11 @@ public sealed class InMemoryStorageDevice : IStorageDevice
     {
         lock (_gate)
         {
+            foreach (SimulatedFileBuffer buffer in _files.Values)
+            {
+                buffer.Dispose();
+            }
+
             _files.Clear();
         }
     }
@@ -163,7 +180,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
     {
         lock (_gate)
         {
-            return _files.TryGetValue(path, out byte[]? data) ? data.Length : 0L;
+            return _files.TryGetValue(path, out SimulatedFileBuffer? buffer) ? buffer.Length : 0L;
         }
     }
 
@@ -171,15 +188,9 @@ public sealed class InMemoryStorageDevice : IStorageDevice
     {
         lock (_gate)
         {
-            if (!_files.TryGetValue(path, out byte[]? data) || offset >= data.Length)
-            {
-                return 0;
-            }
-
-            int available = data.Length - (int)offset;
-            int toCopy = Math.Min(available, destination.Length);
-            data.AsSpan((int)offset, toCopy).CopyTo(destination);
-            return toCopy;
+            return _files.TryGetValue(path, out SimulatedFileBuffer? buffer)
+                ? buffer.ReadAt(offset, destination)
+                : 0;
         }
     }
 
@@ -187,7 +198,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
     {
         lock (_gate)
         {
-            byte[] data = _files[path];
+            SimulatedFileBuffer buffer = _files[path];
             int writeLen = source.Length;
             bool throwTorn = false;
 
@@ -198,14 +209,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
                 throwTorn = true;
             }
 
-            int requiredEnd = checked((int)offset + writeLen);
-            if (requiredEnd > data.Length)
-            {
-                Array.Resize(ref data, requiredEnd);
-                _files[path] = data;
-            }
-
-            source[..writeLen].CopyTo(data.AsSpan((int)offset, writeLen));
+            buffer.WriteAt(offset, source[..writeLen]);
 
             if (throwTorn)
             {
@@ -218,9 +222,7 @@ public sealed class InMemoryStorageDevice : IStorageDevice
     {
         lock (_gate)
         {
-            byte[] data = _files[path];
-            Array.Resize(ref data, checked((int)length));
-            _files[path] = data;
+            _files[path].SetLength(length);
         }
     }
 
@@ -233,6 +235,131 @@ public sealed class InMemoryStorageDevice : IStorageDevice
                 _armedFlushFailure = false;
                 throw new IOException("Simulated disk flush failure.");
             }
+        }
+    }
+
+    private sealed class SimulatedFileBuffer : IDisposable
+    {
+        private readonly List<byte[]> _chunks = [];
+        private long _length;
+
+        public long Length => _length;
+
+        public int ReadAt(long offset, Span<byte> destination)
+        {
+            if (offset < 0 || offset >= _length || destination.IsEmpty)
+            {
+                return 0;
+            }
+
+            int available = (int)Math.Min(destination.Length, _length - offset);
+            int remaining = available;
+            long cursor = offset;
+            int destOffset = 0;
+
+            while (remaining > 0)
+            {
+                int chunkIdx = (int)(cursor / ChunkSize);
+                int chunkOffset = (int)(cursor % ChunkSize);
+                int copyLen = Math.Min(remaining, ChunkSize - chunkOffset);
+
+                _chunks[chunkIdx].AsSpan(chunkOffset, copyLen).CopyTo(destination.Slice(destOffset, copyLen));
+
+                cursor += copyLen;
+                destOffset += copyLen;
+                remaining -= copyLen;
+            }
+
+            return available;
+        }
+
+        public void WriteAt(long offset, ReadOnlySpan<byte> source)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            if (source.IsEmpty)
+            {
+                return;
+            }
+
+            long requiredEnd = offset + source.Length;
+            int neededChunks = (int)((requiredEnd + ChunkSize - 1) / ChunkSize);
+            while (_chunks.Count < neededChunks)
+            {
+                byte[] rented = BufferLease.ByteArrayPool.Rent(ChunkSize);
+                rented.AsSpan(0, ChunkSize).Clear();
+                _chunks.Add(rented);
+            }
+
+            long cursor = offset;
+            int srcOffset = 0;
+            int remaining = source.Length;
+
+            while (remaining > 0)
+            {
+                int chunkIdx = (int)(cursor / ChunkSize);
+                int chunkOffset = (int)(cursor % ChunkSize);
+                int copyLen = Math.Min(remaining, ChunkSize - chunkOffset);
+
+                source.Slice(srcOffset, copyLen).CopyTo(_chunks[chunkIdx].AsSpan(chunkOffset, copyLen));
+
+                cursor += copyLen;
+                srcOffset += copyLen;
+                remaining -= copyLen;
+            }
+
+            if (requiredEnd > _length)
+            {
+                _length = requiredEnd;
+            }
+        }
+
+        public void SetLength(long length)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(length);
+
+            int neededChunks = length == 0 ? 0 : (int)((length + ChunkSize - 1) / ChunkSize);
+            while (_chunks.Count > neededChunks)
+            {
+                int last = _chunks.Count - 1;
+                BufferLease.ByteArrayPool.Return(_chunks[last]);
+                _chunks.RemoveAt(last);
+            }
+
+            while (_chunks.Count < neededChunks)
+            {
+                byte[] rented = BufferLease.ByteArrayPool.Rent(ChunkSize);
+                rented.AsSpan(0, ChunkSize).Clear();
+                _chunks.Add(rented);
+            }
+
+            if (length > _length && _chunks.Count > 0)
+            {
+                int tailStart = (int)(_length % ChunkSize);
+                if (tailStart != 0 && _length / ChunkSize < _chunks.Count)
+                {
+                    _chunks[(int)(_length / ChunkSize)].AsSpan(tailStart, ChunkSize - tailStart).Clear();
+                }
+            }
+
+            _length = length;
+        }
+
+        public void CorruptByte(long offset, byte xorMask)
+        {
+            int chunkIdx = (int)(offset / ChunkSize);
+            int chunkOffset = (int)(offset % ChunkSize);
+            _chunks[chunkIdx][chunkOffset] ^= xorMask;
+        }
+
+        public void Dispose()
+        {
+            for (int i = 0; i < _chunks.Count; i++)
+            {
+                BufferLease.ByteArrayPool.Return(_chunks[i]);
+            }
+
+            _chunks.Clear();
+            _length = 0L;
         }
     }
 

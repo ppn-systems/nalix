@@ -167,6 +167,81 @@ public sealed class TableDeclarationAnalyzerTests
         Assert.Equal("NLXDB005", diagnostic.Id);
     }
 
+    [Fact]
+    public async Task Analyze_WhenCompositeIndexSecondMemberMissing_ReportsNlxdb005()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            [Index("ZoneId", "MissingColumn")]
+            public partial struct BadCompositeIndexTable
+            {
+                [Key]
+                public ulong Id;
+                public uint ZoneId;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB005", diagnostic.Id);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenOrderedIndexTargetsBinaryColumn_ReportsNlxdb006()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct BadOrderedIndexTable
+            {
+                [Key]
+                public ulong Id;
+
+                [Index(IsOrdered = true)]
+                public byte[] Payload;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB006", diagnostic.Id);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenValidCompositeOrderedIndexAndReadOnlyMemory_ReportsNoDiagnostics()
+    {
+        const string Source = """
+            using System;
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            [Index(nameof(ZoneId), nameof(Score), IsOrdered = true)]
+            public partial struct ValidCompositeTable
+            {
+                [Key]
+                public ulong Id;
+                public uint ZoneId;
+                public int Score;
+                public ReadOnlyMemory<byte> Blob;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Assert.Empty(diagnostics);
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> RUN_ANALYZER_ASYNC(string source)
     {
         SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(source);

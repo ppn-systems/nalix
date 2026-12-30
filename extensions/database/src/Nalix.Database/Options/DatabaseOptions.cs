@@ -42,7 +42,7 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     /// <summary>
     /// Gets or sets the WAL durability synchronization mode.
     /// </summary>
-    [IniComment("WAL sync mode: FlushPerCommit or Buffered")]
+    [IniComment("WAL sync mode: FlushPerCommit, Buffered, or Disabled")]
     public WalSyncMode SyncMode { get; set; } = WalSyncMode.FlushPerCommit;
 
     /// <summary>
@@ -62,6 +62,18 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     /// </summary>
     [IniComment("Maximum queued partition write operations before backpressure applies")]
     public int PartitionQueueCapacity { get; set; } = 4096;
+
+    /// <summary>
+    /// Gets or sets the maximum number of queued transactions grouped into a single WAL flush batch in <see cref="Concurrency.DatabasePartition"/>.
+    /// </summary>
+    [IniComment("Maximum transactions grouped per partition group-commit batch (1..4096)")]
+    public int MaxGroupCommitBatchSize { get; set; } = 64;
+
+    /// <summary>
+    /// Gets or sets the number of newest completed snapshot files retained on storage after checkpointing.
+    /// </summary>
+    [IniComment("Number of newest snapshot files retained after checkpoint pruning (minimum 1)")]
+    public int RetainedSnapshotCount { get; set; } = 2;
 
     /// <summary>
     /// Validates the configuration options.
@@ -114,6 +126,22 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
                 nameof(this.PartitionQueueCapacity),
                 this.PartitionQueueCapacity,
                 "PartitionQueueCapacity must be at least 1.");
+        }
+
+        if (this.MaxGroupCommitBatchSize < 1 || this.MaxGroupCommitBatchSize > 4096)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.MaxGroupCommitBatchSize),
+                this.MaxGroupCommitBatchSize,
+                "MaxGroupCommitBatchSize must be between 1 and 4096.");
+        }
+
+        if (this.RetainedSnapshotCount < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.RetainedSnapshotCount),
+                this.RetainedSnapshotCount,
+                "RetainedSnapshotCount must be at least 1.");
         }
     }
 }

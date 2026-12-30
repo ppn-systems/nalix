@@ -11,9 +11,15 @@ namespace Nalix.Database.Concurrency;
 
 public sealed partial class DatabasePartition
 {
-    private interface IPartitionWorkNode
+    internal interface IPartitionWorkNode
     {
         void ExecuteAndComplete(DatabaseDataSource dataSource);
+
+        void ExecuteDeferred(DatabaseDataSource dataSource);
+
+        void PublishCompletion();
+
+        void PublishFlushFailure(Exception exception);
     }
 
     private sealed class ActionWorkNode : IPartitionWorkNode, IValueTaskSource<LogSequenceNumber>, IPoolable
@@ -22,6 +28,8 @@ public sealed partial class DatabasePartition
         private ManualResetValueTaskSourceCore<LogSequenceNumber> _core;
         private Action<DatabaseTransaction>? _command;
         private ObjectPool? _ownerPool;
+        private LogSequenceNumber _pendingResult;
+        private Exception? _pendingException;
         private int _returned;
 
         public ActionWorkNode()
@@ -33,6 +41,8 @@ public sealed partial class DatabasePartition
         {
             _command = command;
             _ownerPool = ownerPool;
+            _pendingResult = LogSequenceNumber.Zero;
+            _pendingException = null;
             _returned = 0;
             _core.Reset();
         }
@@ -54,10 +64,47 @@ public sealed partial class DatabasePartition
             }
         }
 
+        [SuppressMessage(
+            "Design",
+            "CA1031:Do not catch general exception types",
+            Justification = "Partition work node forwards any transaction exception to the awaiter.")]
+        public void ExecuteDeferred(DatabaseDataSource dataSource)
+        {
+            try
+            {
+                _ = dataSource.ExecuteTransactionDeferred(_command!, static (tx, cmd) =>
+                {
+                    cmd(tx);
+                    return 0;
+                }, out _pendingResult);
+            }
+            catch (Exception ex)
+            {
+                _pendingException = ex;
+            }
+        }
+
+        public void PublishCompletion()
+        {
+            if (_pendingException is not null)
+            {
+                _core.SetException(_pendingException);
+            }
+            else
+            {
+                _core.SetResult(_pendingResult);
+            }
+        }
+
+        public void PublishFlushFailure(Exception exception)
+            => _core.SetException(_pendingException ?? exception);
+
         public void ResetForPool()
         {
             _command = null;
             _ownerPool = null;
+            _pendingResult = LogSequenceNumber.Zero;
+            _pendingException = null;
             _returned = 0;
         }
 
@@ -90,6 +137,8 @@ public sealed partial class DatabasePartition
         private TState _state = default!;
         private Action<DatabaseTransaction, TState>? _command;
         private ObjectPool? _ownerPool;
+        private LogSequenceNumber _pendingResult;
+        private Exception? _pendingException;
         private int _returned;
 
         public StateWorkNode()
@@ -102,6 +151,8 @@ public sealed partial class DatabasePartition
             _state = state;
             _command = command;
             _ownerPool = ownerPool;
+            _pendingResult = LogSequenceNumber.Zero;
+            _pendingException = null;
             _returned = 0;
             _core.Reset();
         }
@@ -123,11 +174,48 @@ public sealed partial class DatabasePartition
             }
         }
 
+        [SuppressMessage(
+            "Design",
+            "CA1031:Do not catch general exception types",
+            Justification = "Partition work node forwards any transaction exception to the awaiter.")]
+        public void ExecuteDeferred(DatabaseDataSource dataSource)
+        {
+            try
+            {
+                _ = dataSource.ExecuteTransactionDeferred((_state, _command!), static (tx, s) =>
+                {
+                    s.Item2(tx, s._state);
+                    return 0;
+                }, out _pendingResult);
+            }
+            catch (Exception ex)
+            {
+                _pendingException = ex;
+            }
+        }
+
+        public void PublishCompletion()
+        {
+            if (_pendingException is not null)
+            {
+                _core.SetException(_pendingException);
+            }
+            else
+            {
+                _core.SetResult(_pendingResult);
+            }
+        }
+
+        public void PublishFlushFailure(Exception exception)
+            => _core.SetException(_pendingException ?? exception);
+
         public void ResetForPool()
         {
             _state = default!;
             _command = null;
             _ownerPool = null;
+            _pendingResult = LogSequenceNumber.Zero;
+            _pendingException = null;
             _returned = 0;
         }
 
@@ -160,6 +248,8 @@ public sealed partial class DatabasePartition
         private TState _state = default!;
         private Func<DatabaseTransaction, TState, TResult>? _command;
         private ObjectPool? _ownerPool;
+        private (LogSequenceNumber Lsn, TResult Result) _pendingResult;
+        private Exception? _pendingException;
         private int _returned;
 
         public ResultWorkNode()
@@ -172,6 +262,8 @@ public sealed partial class DatabasePartition
             _state = state;
             _command = command;
             _ownerPool = ownerPool;
+            _pendingResult = default;
+            _pendingException = null;
             _returned = 0;
             _core.Reset();
         }
@@ -193,11 +285,45 @@ public sealed partial class DatabasePartition
             }
         }
 
+        [SuppressMessage(
+            "Design",
+            "CA1031:Do not catch general exception types",
+            Justification = "Partition work node forwards any transaction exception to the awaiter.")]
+        public void ExecuteDeferred(DatabaseDataSource dataSource)
+        {
+            try
+            {
+                TResult result = dataSource.ExecuteTransactionDeferred(_state, _command!, out LogSequenceNumber lsn);
+                _pendingResult = (lsn, result);
+            }
+            catch (Exception ex)
+            {
+                _pendingException = ex;
+            }
+        }
+
+        public void PublishCompletion()
+        {
+            if (_pendingException is not null)
+            {
+                _core.SetException(_pendingException);
+            }
+            else
+            {
+                _core.SetResult(_pendingResult);
+            }
+        }
+
+        public void PublishFlushFailure(Exception exception)
+            => _core.SetException(_pendingException ?? exception);
+
         public void ResetForPool()
         {
             _state = default!;
             _command = null;
             _ownerPool = null;
+            _pendingResult = default;
+            _pendingException = null;
             _returned = 0;
         }
 

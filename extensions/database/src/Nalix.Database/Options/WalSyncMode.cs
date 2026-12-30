@@ -17,5 +17,10 @@ public enum WalSyncMode : byte
     /// Appends committed transactions into a pooled write buffer in memory and flushes in batches when full
     /// or on a recurring <c>TaskManager</c> interval.
     /// </summary>
-    Buffered = 1
+    Buffered = 1,
+
+    /// <summary>
+    /// Disables Write-Ahead Log serialization and disk I/O for pure volatile in-memory state.
+    /// </summary>
+    Disabled = 2
 }

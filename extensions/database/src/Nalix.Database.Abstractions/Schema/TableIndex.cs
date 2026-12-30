@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Environment.Hashing;
@@ -9,11 +10,11 @@ using Nalix.Environment.Hashing;
 namespace Nalix.Database.Abstractions.Schema;
 
 /// <summary>
-/// Maintains a strongly typed, zero-boxing secondary or unique index over a single column of <typeparamref name="TRow"/>.
+/// Maintains a strongly typed, zero-boxing hash secondary or unique index over a single column or composite tuple of <typeparamref name="TRow"/>.
 /// </summary>
 /// <typeparam name="TRow">The row struct type.</typeparam>
-/// <typeparam name="TColumn">The indexed column type.</typeparam>
-public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
+/// <typeparam name="TColumn">The indexed column or composite tuple type.</typeparam>
+public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
     where TRow : struct
 {
     private readonly struct IndexKey(TColumn value)
@@ -34,10 +35,10 @@ public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
     private readonly IEqualityComparer<TColumn> _comparer;
     private readonly bool _isUnique;
     private readonly Dictionary<IndexKey, RowAddress>? _uniqueMap;
-    private readonly Dictionary<IndexKey, HashSet<RowAddress>>? _multiMap;
+    private readonly Dictionary<IndexKey, AddressBucket>? _multiMap;
     private bool _hasNullUnique;
     private RowAddress _nullUniqueAddress;
-    private HashSet<RowAddress>? _nullMultiSet;
+    private AddressBucket _nullBucket;
 
     /// <inheritdoc/>
     public IndexSchema Schema { get; }
@@ -64,7 +65,7 @@ public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
         }
         else
         {
-            _multiMap = new Dictionary<IndexKey, HashSet<RowAddress>>(keyComparer);
+            _multiMap = new Dictionary<IndexKey, AddressBucket>(keyComparer);
         }
     }
 
@@ -133,15 +134,10 @@ public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
         _multiMap?.Clear();
         _hasNullUnique = false;
         _nullUniqueAddress = default;
-        _nullMultiSet?.Clear();
+        _nullBucket = default;
     }
 
-    /// <summary>
-    /// Attempts to locate the unique row address matching <paramref name="value"/>.
-    /// </summary>
-    /// <param name="value">The indexed column value to look up.</param>
-    /// <param name="address">Receives the matching <see cref="RowAddress"/> if found.</param>
-    /// <returns><see langword="true"/> if found; otherwise, <see langword="false"/>.</returns>
+    /// <inheritdoc/>
     public bool TryFindUnique(TColumn value, out RowAddress address)
     {
         if (!_isUnique)
@@ -164,12 +160,7 @@ public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
         return _uniqueMap!.TryGetValue(new IndexKey(value), out address);
     }
 
-    /// <summary>
-    /// Copies up to <paramref name="destination"/> length matching row addresses for <paramref name="value"/>.
-    /// </summary>
-    /// <param name="value">The indexed column value to look up.</param>
-    /// <param name="destination">The destination span.</param>
-    /// <returns>The number of addresses copied.</returns>
+    /// <inheritdoc/>
     public int CopyMatches(TColumn value, Span<RowAddress> destination)
     {
         if (destination.IsEmpty)
@@ -188,33 +179,36 @@ public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
             return 0;
         }
 
-        HashSet<RowAddress>? set;
         if (value is null)
         {
-            set = _nullMultiSet;
+            return _nullBucket.CopyTo(destination);
         }
-        else if (!_multiMap!.TryGetValue(new IndexKey(value), out set))
+
+        ref AddressBucket bucket = ref CollectionsMarshal.GetValueRefOrNullRef(_multiMap!, new IndexKey(value));
+        return System.Runtime.CompilerServices.Unsafe.IsNullRef(ref bucket)
+            ? 0
+            : bucket.CopyTo(destination);
+    }
+
+    /// <inheritdoc/>
+    public IndexAddressCursor Seek(TColumn value)
+    {
+        if (_isUnique)
         {
-            return 0;
+            return this.TryFindUnique(value, out RowAddress single)
+                ? new IndexAddressCursor(single)
+                : default;
         }
 
-        if (set is null || set.Count == 0)
+        if (value is null)
         {
-            return 0;
+            return _nullBucket.IsEmpty ? default : new IndexAddressCursor(in _nullBucket);
         }
 
-        int copied = 0;
-        foreach (RowAddress addr in set)
-        {
-            if (copied >= destination.Length)
-            {
-                break;
-            }
-
-            destination[copied++] = addr;
-        }
-
-        return copied;
+        ref AddressBucket bucket = ref CollectionsMarshal.GetValueRefOrNullRef(_multiMap!, new IndexKey(value));
+        return System.Runtime.CompilerServices.Unsafe.IsNullRef(ref bucket) || bucket.IsEmpty
+            ? default
+            : new IndexAddressCursor(in bucket);
     }
 
     private bool ContainsUnique(TColumn value)
@@ -246,19 +240,12 @@ public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
 
         if (value is null)
         {
-            _nullMultiSet ??= new HashSet<RowAddress>();
-            _ = _nullMultiSet.Add(address);
+            _nullBucket.Add(address);
             return;
         }
 
-        IndexKey key = new(value);
-        if (!_multiMap!.TryGetValue(key, out HashSet<RowAddress>? set))
-        {
-            set = new HashSet<RowAddress>();
-            _multiMap.Add(key, set);
-        }
-
-        _ = set.Add(address);
+        ref AddressBucket bucket = ref CollectionsMarshal.GetValueRefOrAddDefault(_multiMap!, new IndexKey(value), out _);
+        bucket.Add(address);
     }
 
     private void RemoveValue(RowAddress address, TColumn value)
@@ -278,18 +265,17 @@ public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
 
         if (value is null)
         {
-            _ = _nullMultiSet?.Remove(address);
+            _ = _nullBucket.Remove(address);
             return;
         }
 
         IndexKey key = new(value);
-        if (_multiMap!.TryGetValue(key, out HashSet<RowAddress>? set))
+        ref AddressBucket bucket = ref CollectionsMarshal.GetValueRefOrNullRef(_multiMap!, key);
+        if (!System.Runtime.CompilerServices.Unsafe.IsNullRef(ref bucket) &&
+            bucket.Remove(address) &&
+            bucket.IsEmpty)
         {
-            _ = set.Remove(address);
-            if (set.Count == 0)
-            {
-                _ = _multiMap.Remove(key);
-            }
+            _ = _multiMap!.Remove(key);
         }
     }
 
@@ -303,6 +289,11 @@ public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
         if (typeof(TColumn) == typeof(byte[]))
         {
             return (IEqualityComparer<TColumn>)(object)ByteArrayComparer.Instance;
+        }
+
+        if (typeof(TColumn) == typeof(ReadOnlyMemory<byte>))
+        {
+            return (IEqualityComparer<TColumn>)(object)ReadOnlyMemoryByteComparer.Instance;
         }
 
         return EqualityComparer<TColumn>.Default;
@@ -329,5 +320,16 @@ public sealed class TableIndex<TRow, TColumn> : ITableIndex<TRow>
 
         public int GetHashCode(byte[] obj)
             => obj.Length == 0 ? 0 : unchecked((int)XxHash32.Compute(obj));
+    }
+
+    private sealed class ReadOnlyMemoryByteComparer : IEqualityComparer<ReadOnlyMemory<byte>>
+    {
+        public static readonly ReadOnlyMemoryByteComparer Instance = new();
+
+        public bool Equals(ReadOnlyMemory<byte> x, ReadOnlyMemory<byte> y)
+            => x.Span.SequenceEqual(y.Span);
+
+        public int GetHashCode(ReadOnlyMemory<byte> obj)
+            => obj.IsEmpty ? 0 : unchecked((int)XxHash32.Compute(obj.Span));
     }
 }

@@ -53,4 +53,13 @@ internal static class DatabaseDiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: "Struct-level [Index] attributes must name an existing public instance field or property on the table.");
+
+    internal static readonly DiagnosticDescriptor OrderedIndexRequiresComparableColumn = new(
+        id: "NLXDB006",
+        title: "Ordered index requires comparable column type",
+        messageFormat: "[Index(IsOrdered = true)] on table '{0}' cannot target binary column '{1}' of type '{2}'",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Ordered indexes require comparable column types and cannot target byte[] or ReadOnlyMemory<byte> columns.");
 }

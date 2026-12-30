@@ -2,11 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Runtime.CompilerServices;
-using Nalix.Codec.Extensions;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
+using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Transactions;
 using Nalix.Environment.Memory;
@@ -15,7 +15,7 @@ namespace Nalix.Database.Internal.Tables;
 
 /// <summary>
 /// Stores rows of <typeparamref name="TRow"/> in typed <see cref="DataPage{TRow}"/> slabs,
-/// maintaining primary key lookups, zero-boxing secondary indexes, and pre-allocated undo scratch.
+/// maintaining <c>O(1)</c> free-page allocation, primary key lookups, zero-boxing secondary/ordered indexes, and pre-allocated undo scratch.
 /// </summary>
 internal sealed class TableStorage<TKey, TRow> : ITableStorage
     where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
@@ -23,6 +23,8 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
 {
     private readonly int _pageSlotCapacity;
     private readonly List<DataPage<TRow>> _pages = [];
+    private readonly Stack<uint> _freePages = new();
+    private ulong[] _inFreePagesBits = new ulong[4];
     private readonly Dictionary<TKey, RowAddress> _primaryIndex = new();
     private readonly ITableIndex<TRow>[] _secondaryIndexes;
     private readonly Dictionary<string, ITableIndex<TRow>>? _indexByName;
@@ -79,7 +81,20 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
 
-        TableIndex<TRow, TColumn> typedIndex = this.GetTypedIndex<TColumn>(indexName);
+        ITypedTableIndex<TRow, TColumn> typedIndex = this.GetTypedIndex<TColumn>(indexName);
+        if (!typedIndex.TryFindUnique(value, out RowAddress address))
+        {
+            row = default;
+            return false;
+        }
+
+        return _pages[(int)address.PageId].TryGetRow(address.SlotIndex, address.Generation, out row);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryFindByUniqueIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value, out TRow row)
+    {
+        ITypedTableIndex<TRow, TColumn> typedIndex = this.GetTypedIndexByHandle(index);
         if (!typedIndex.TryFindUnique(value, out RowAddress address))
         {
             row = default;
@@ -98,12 +113,56 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
             return 0;
         }
 
-        TableIndex<TRow, TColumn> typedIndex = this.GetTypedIndex<TColumn>(indexName);
+        ITypedTableIndex<TRow, TColumn> typedIndex = this.GetTypedIndex<TColumn>(indexName);
+        return this.CopyRowsForIndex(typedIndex, value, destination);
+    }
+
+    public int QueryByIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value, Span<TRow> destination)
+    {
+        if (destination.IsEmpty)
+        {
+            return 0;
+        }
+
+        ITypedTableIndex<TRow, TColumn> typedIndex = this.GetTypedIndexByHandle(index);
+        return this.CopyRowsForIndex(typedIndex, value, destination);
+    }
+
+    public TableRowCursor<TRow> Scan() => new(_pages);
+
+    public IndexRowCursor<TRow> QueryIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
+    {
+        ITypedTableIndex<TRow, TColumn> typedIndex = this.GetTypedIndexByHandle(index);
+        return new IndexRowCursor<TRow>(_pages, typedIndex.Seek(value));
+    }
+
+    public RangeRowCursor<TRow, TColumn> QueryRange<TColumn>(
+        TableIndexHandle<TRow, TColumn> index,
+        TColumn minValue,
+        TColumn maxValue,
+        bool includeMin = true,
+        bool includeMax = true)
+    {
+        OrderedTableIndex<TRow, TColumn> ordered = this.GetOrderedIndexByHandle(index);
+        return new RangeRowCursor<TRow, TColumn>(_pages, ordered.SeekRange(minValue, maxValue, includeMin, includeMax));
+    }
+
+    public int QueryTop<TColumn>(
+        TableIndexHandle<TRow, TColumn> index,
+        Span<TRow> destination,
+        bool descending = true)
+    {
+        if (destination.IsEmpty)
+        {
+            return 0;
+        }
+
+        OrderedTableIndex<TRow, TColumn> ordered = this.GetOrderedIndexByHandle(index);
         Span<RowAddress> addresses = destination.Length <= 64
             ? stackalloc RowAddress[destination.Length]
             : new RowAddress[destination.Length];
 
-        int count = typedIndex.CopyMatches(value, addresses);
+        int count = ordered.CopyTop(addresses, descending);
         int written = 0;
         for (int i = 0; i < count; i++)
         {
@@ -224,6 +283,7 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
         }
 
         page.FreeSlot(address.SlotIndex, address.Generation);
+        this.MarkPageHasFreeSlot(address.PageId);
 
         undoLog.RecordDelete(this, address, savedIdx);
         changeLog.RecordDelete(this, address, savedIdx);
@@ -335,27 +395,96 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
         }
     }
 
-    public void ReadSnapshotRows(ref DataReader reader, int rowCount, ulong nextAutoIncrementValue)
+    public void WriteSnapshotStream(SnapshotChunkWriter writer)
+    {
+        writer.WriteUInt32(this.Schema.Id.Value);
+        writer.WriteUInt32(this.Schema.SchemaHash);
+        writer.WriteUInt64(_nextAutoIncrementValue);
+        writer.WriteInt32(this.Count);
+
+        byte[] rowBuf = BufferLease.ByteArrayPool.Rent(4096);
+        try
+        {
+            for (int p = 0; p < _pages.Count; p++)
+            {
+                DataPage<TRow> page = _pages[p];
+                page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+                while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
+                {
+                    if (!page.TryGetRow(slotIndex, generation, out TRow row))
+                    {
+                        continue;
+                    }
+
+                    int rowBytes = TRow.GetSerializedSize(in row);
+                    writer.WriteInt32(rowBytes);
+
+                    if (rowBytes == 0)
+                    {
+                        continue;
+                    }
+
+                    if (rowBytes > rowBuf.Length)
+                    {
+                        BufferLease.ByteArrayPool.Return(rowBuf);
+                        rowBuf = BufferLease.ByteArrayPool.Rent(rowBytes);
+                    }
+
+                    DataWriter rowWriter = new(rowBuf.AsSpan(0, rowBytes));
+                    TRow.Write(ref rowWriter, in row);
+                    writer.WriteBytes(rowBuf.AsSpan(0, rowWriter.WrittenCount));
+                }
+            }
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(rowBuf);
+        }
+    }
+
+    public void ReadSnapshotStream(SnapshotChunkReader reader, int rowCount, ulong nextAutoIncrementValue)
     {
         this.ClearAll();
         _nextAutoIncrementValue = nextAutoIncrementValue;
 
-        for (int i = 0; i < rowCount; i++)
+        if (rowCount == 0)
         {
-            int rowLen = reader.ReadInt32();
-            if (reader.IsFailed || rowLen < 0 || rowLen > reader.BytesRemaining)
-            {
-                throw new DatabaseCorruptionException("Snapshot row payload is truncated or invalid.");
-            }
+            return;
+        }
 
-            int startRead = reader.BytesRead;
-            TRow row = TRow.Read(ref reader);
-            if (reader.BytesRead - startRead != rowLen)
+        byte[] rowBuf = BufferLease.ByteArrayPool.Rent(4096);
+        try
+        {
+            for (int i = 0; i < rowCount; i++)
             {
-                throw new DatabaseCorruptionException("Snapshot row payload byte count mismatch.");
-            }
+                int rowLen = reader.ReadInt32();
+                if (rowLen < 0)
+                {
+                    throw new DatabaseCorruptionException($"Snapshot row length {rowLen} is invalid.");
+                }
 
-            this.ApplyUpsert(in row);
+                if (rowLen > rowBuf.Length)
+                {
+                    BufferLease.ByteArrayPool.Return(rowBuf);
+                    rowBuf = BufferLease.ByteArrayPool.Rent(rowLen);
+                }
+
+                Span<byte> rowSpan = rowBuf.AsSpan(0, rowLen);
+                reader.ReadExact(rowSpan);
+
+                DataReader rowReader = new(rowSpan);
+                TRow row = TRow.Read(ref rowReader);
+                if (rowReader.BytesRemaining != 0)
+                {
+                    throw new DatabaseSchemaMismatchException($"Snapshot row byte layout mismatch for table '{this.Schema.Name}'.");
+                }
+
+                this.ApplyUpsert(in row);
+            }
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(rowBuf);
         }
     }
 
@@ -363,6 +492,11 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
     {
         DataReader reader = new(rowBytes);
         TRow row = TRow.Read(ref reader);
+        if (reader.BytesRemaining != 0)
+        {
+            throw new DatabaseSchemaMismatchException($"WAL row byte layout mismatch for table '{this.Schema.Name}'.");
+        }
+
         TKey key = TRow.GetKey(in row);
 
         switch (action)
@@ -395,10 +529,10 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
 
                     _ = _primaryIndex.Remove(key);
                     page.FreeSlot(delAddr.SlotIndex, delAddr.Generation);
+                    this.MarkPageHasFreeSlot(delAddr.PageId);
                 }
                 break;
             case ChangeAction.None:
-                break;
             default:
                 break;
         }
@@ -421,6 +555,7 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
         }
 
         page.FreeSlot(address.SlotIndex, address.Generation);
+        this.MarkPageHasFreeSlot(address.PageId);
     }
 
     public void UndoUpdate(RowAddress address, int savedRowIndex)
@@ -476,6 +611,8 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
         }
 
         _pages.Clear();
+        _freePages.Clear();
+        Array.Clear(_inFreePagesBits);
         this.ResetTransactionScratch();
         _nextAutoIncrementValue = 0UL;
     }
@@ -507,14 +644,34 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
         }
     }
 
-    private TableIndex<TRow, TColumn> GetTypedIndex<TColumn>(string indexName)
+    private int CopyRowsForIndex<TColumn>(ITypedTableIndex<TRow, TColumn> typedIndex, TColumn value, Span<TRow> destination)
+    {
+        Span<RowAddress> addresses = destination.Length <= 64
+            ? stackalloc RowAddress[destination.Length]
+            : new RowAddress[destination.Length];
+
+        int count = typedIndex.CopyMatches(value, addresses);
+        int written = 0;
+        for (int i = 0; i < count; i++)
+        {
+            RowAddress addr = addresses[i];
+            if (_pages[(int)addr.PageId].TryGetRow(addr.SlotIndex, addr.Generation, out TRow row))
+            {
+                destination[written++] = row;
+            }
+        }
+
+        return written;
+    }
+
+    private ITypedTableIndex<TRow, TColumn> GetTypedIndex<TColumn>(string indexName)
     {
         if (_indexByName is null || !_indexByName.TryGetValue(indexName, out ITableIndex<TRow>? index))
         {
             throw new KeyNotFoundException($"Index '{indexName}' is not registered on table '{this.Schema.Name}'.");
         }
 
-        if (index is not TableIndex<TRow, TColumn> typed)
+        if (index is not ITypedTableIndex<TRow, TColumn> typed)
         {
             throw new InvalidOperationException($"Index '{indexName}' column type does not match '{typeof(TColumn).Name}'.");
         }
@@ -522,22 +679,91 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
         return typed;
     }
 
-    private RowAddress AllocateSlot(out DataPage<TRow> targetPage)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ITypedTableIndex<TRow, TColumn> GetTypedIndexByHandle<TColumn>(TableIndexHandle<TRow, TColumn> handle)
     {
-        for (int i = 0; i < _pages.Count; i++)
+        if (handle.Ordinal >= _secondaryIndexes.Length ||
+            _secondaryIndexes[handle.Ordinal] is not ITypedTableIndex<TRow, TColumn> typed)
         {
-            if (_pages[i].TryAllocateSlot(out ushort slotIndex, out ushort generation))
-            {
-                targetPage = _pages[i];
-                return new RowAddress((uint)i, slotIndex, generation);
-            }
+            throw new InvalidOperationException($"Index handle '{handle.Name}' is not valid for table '{this.Schema.Name}'.");
         }
 
-        DataPage<TRow> newPage = new((uint)_pages.Count, _pageSlotCapacity);
+        return typed;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private OrderedTableIndex<TRow, TColumn> GetOrderedIndexByHandle<TColumn>(TableIndexHandle<TRow, TColumn> handle)
+    {
+        if (handle.Ordinal >= _secondaryIndexes.Length ||
+            _secondaryIndexes[handle.Ordinal] is not OrderedTableIndex<TRow, TColumn> ordered)
+        {
+            throw new InvalidOperationException($"Index '{handle.Name}' on table '{this.Schema.Name}' is not an ordered index.");
+        }
+
+        return ordered;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private RowAddress AllocateSlot(out DataPage<TRow> targetPage)
+    {
+        while (_freePages.Count > 0)
+        {
+            uint pageId = _freePages.Peek();
+            DataPage<TRow> page = _pages[(int)pageId];
+            if (page.TryAllocateSlot(out ushort slotIndex, out ushort generation))
+            {
+                if (!page.HasFreeSlot)
+                {
+                    _ = _freePages.Pop();
+                    this.ClearFreePageBit(pageId);
+                }
+
+                targetPage = page;
+                return new RowAddress(pageId, slotIndex, generation);
+            }
+
+            _ = _freePages.Pop();
+            this.ClearFreePageBit(pageId);
+        }
+
+        uint newPageId = (uint)_pages.Count;
+        DataPage<TRow> newPage = new(newPageId, _pageSlotCapacity);
         _pages.Add(newPage);
         _ = newPage.TryAllocateSlot(out ushort newSlot, out ushort newGen);
+        if (newPage.HasFreeSlot)
+        {
+            this.MarkPageHasFreeSlot(newPageId);
+        }
+
         targetPage = newPage;
-        return new RowAddress(newPage.PageId, newSlot, newGen);
+        return new RowAddress(newPageId, newSlot, newGen);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void MarkPageHasFreeSlot(uint pageId)
+    {
+        int wordIdx = (int)(pageId >> 6);
+        if (wordIdx >= _inFreePagesBits.Length)
+        {
+            Array.Resize(ref _inFreePagesBits, Math.Max(wordIdx + 1, _inFreePagesBits.Length * 2));
+        }
+
+        ulong mask = 1UL << ((int)pageId & 63);
+        if ((_inFreePagesBits[wordIdx] & mask) == 0UL)
+        {
+            _inFreePagesBits[wordIdx] |= mask;
+            _freePages.Push(pageId);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ClearFreePageBit(uint pageId)
+    {
+        int wordIdx = (int)(pageId >> 6);
+        if (wordIdx < _inFreePagesBits.Length)
+        {
+            _inFreePagesBits[wordIdx] &= ~(1UL << ((int)pageId & 63));
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

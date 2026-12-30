@@ -19,6 +19,7 @@ internal sealed class DataPage<TRow> : IDisposable
     private readonly ulong[] _occupiedBits;
     private readonly ushort[] _generations;
     private readonly ushort[] _freeStack;
+    private readonly ushort[] _freePos;
     private int _freeTop;
     private int _liveRowCount;
     private bool _disposed;
@@ -42,11 +43,14 @@ internal sealed class DataPage<TRow> : IDisposable
         _occupiedBits = new ulong[(capacitySlots + 63) >> 6];
         _generations = new ushort[capacitySlots];
         _freeStack = new ushort[capacitySlots];
+        _freePos = new ushort[capacitySlots];
 
         for (int i = 0; i < capacitySlots; i++)
         {
+            ushort slot = (ushort)(capacitySlots - 1 - i);
             _generations[i] = 1;
-            _freeStack[i] = (ushort)(capacitySlots - 1 - i);
+            _freeStack[i] = slot;
+            _freePos[slot] = (ushort)i;
         }
 
         _freeTop = capacitySlots;
@@ -121,6 +125,7 @@ internal sealed class DataPage<TRow> : IDisposable
 
         ushort nextGen = unchecked((ushort)(expectedGeneration + 1));
         _generations[slotIndex] = nextGen == 0 ? (ushort)1 : nextGen;
+        _freePos[slotIndex] = (ushort)_freeTop;
         _freeStack[_freeTop++] = slotIndex;
         _liveRowCount--;
     }
@@ -139,13 +144,13 @@ internal sealed class DataPage<TRow> : IDisposable
             throw new InvalidOperationException($"Slot {slotIndex} is already occupied.");
         }
 
-        for (int i = _freeTop - 1; i >= 0; i--)
+        int pos = _freePos[slotIndex];
+        int lastIdx = --_freeTop;
+        if (pos != lastIdx)
         {
-            if (_freeStack[i] == slotIndex)
-            {
-                _freeStack[i] = _freeStack[--_freeTop];
-                break;
-            }
+            ushort swapped = _freeStack[lastIdx];
+            _freeStack[pos] = swapped;
+            _freePos[swapped] = (ushort)pos;
         }
 
         _generations[slotIndex] = generation == 0 ? (ushort)1 : generation;

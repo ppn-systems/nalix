@@ -32,7 +32,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         Decimal = 12,
         Guid = 13,
         String = 14,
-        Binary = 15
+        Binary = 15,
+        ReadOnlyBinary = 16
     }
 
     public readonly struct ColumnModel : IEquatable<ColumnModel>
@@ -89,24 +90,55 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
 
     public readonly struct IndexModel : IEquatable<IndexModel>
     {
+        public ushort IndexOrdinal { get; }
         public uint Id { get; }
         public string Name { get; }
-        public ushort ColumnOrdinal { get; }
+        public ImmutableArray<ushort> ColumnOrdinals { get; }
         public bool IsUnique { get; }
+        public bool IsOrdered { get; }
+        public string HandlePropertyName { get; }
 
-        public IndexModel(uint id, string name, ushort columnOrdinal, bool isUnique)
+        public IndexModel(
+            ushort indexOrdinal,
+            uint id,
+            string name,
+            ImmutableArray<ushort> columnOrdinals,
+            bool isUnique,
+            bool isOrdered,
+            string handlePropertyName)
         {
+            this.IndexOrdinal = indexOrdinal;
             this.Id = id;
             this.Name = name;
-            this.ColumnOrdinal = columnOrdinal;
+            this.ColumnOrdinals = columnOrdinals;
             this.IsUnique = isUnique;
+            this.IsOrdered = isOrdered;
+            this.HandlePropertyName = handlePropertyName;
         }
 
         public bool Equals(IndexModel other)
-            => this.Id == other.Id &&
-               this.Name == other.Name &&
-               this.ColumnOrdinal == other.ColumnOrdinal &&
-               this.IsUnique == other.IsUnique;
+        {
+            if (this.IndexOrdinal != other.IndexOrdinal ||
+                this.Id != other.Id ||
+                this.Name != other.Name ||
+                this.IsUnique != other.IsUnique ||
+                this.IsOrdered != other.IsOrdered ||
+                this.HandlePropertyName != other.HandlePropertyName ||
+                this.ColumnOrdinals.Length != other.ColumnOrdinals.Length)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < this.ColumnOrdinals.Length; i++)
+            {
+                if (this.ColumnOrdinals[i] != other.ColumnOrdinals[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
 
         public override bool Equals(object? obj) => obj is IndexModel other && this.Equals(other);
 
@@ -114,10 +146,11 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         {
             unchecked
             {
-                int hash = (int)this.Id;
+                int hash = this.IndexOrdinal;
+                hash = (hash * 397) ^ (int)this.Id;
                 hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.Name);
-                hash = (hash * 397) ^ this.ColumnOrdinal;
                 hash = (hash * 397) ^ (this.IsUnique ? 1 : 0);
+                hash = (hash * 397) ^ (this.IsOrdered ? 1 : 0);
                 return hash;
             }
         }
@@ -284,12 +317,18 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
 
         ImmutableArray<ColumnModel>.Builder columnsBuilder = ImmutableArray.CreateBuilder<ColumnModel>();
         Dictionary<string, ushort> columnOrdinalByName = new(StringComparer.Ordinal);
+        HashSet<string> usedMemberNames = new(StringComparer.Ordinal);
         ImmutableArray<IndexModel>.Builder indexesBuilder = ImmutableArray.CreateBuilder<IndexModel>();
 
         int keyColumnOrdinal = -1;
         int keyCount = 0;
 
         ImmutableArray<ISymbol> members = symbol.GetMembers();
+        for (int i = 0; i < members.Length; i++)
+        {
+            _ = usedMemberNames.Add(members[i].Name);
+        }
+
         for (int i = 0; i < members.Length; i++)
         {
             ISymbol member = members[i];
@@ -338,7 +377,20 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                         continue;
                     }
 
-                    indexesBuilder.Add(BuildIndexModel(tableName, member.Name, ordinal, idxAttr));
+                    IndexModel? indexModel = BuildIndexModel(
+                        tableName,
+                        ImmutableArray.Create(member.Name),
+                        ImmutableArray.Create(ordinal),
+                        isComparable,
+                        (ushort)indexesBuilder.Count,
+                        usedMemberNames,
+                        idxAttr);
+                    if (indexModel is null)
+                    {
+                        return default;
+                    }
+
+                    indexesBuilder.Add(indexModel.Value);
                 }
             }
         }
@@ -350,6 +402,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
 
         if (indexAttr is not null)
         {
+            ImmutableArray<ColumnModel> currentCols = columnsBuilder.ToImmutable();
             ImmutableArray<AttributeData> typeAttrs = symbol.GetAttributes();
             for (int i = 0; i < typeAttrs.Length; i++)
             {
@@ -359,16 +412,45 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                     continue;
                 }
 
-                if (idxAttr.ConstructorArguments.Length > 0 &&
-                    idxAttr.ConstructorArguments[0].Value is string targetMember)
+                if (idxAttr.ConstructorArguments.Length == 0)
                 {
-                    if (!columnOrdinalByName.TryGetValue(targetMember, out ushort colOrdinal))
+                    continue;
+                }
+
+                ImmutableArray<string>.Builder colNames = ImmutableArray.CreateBuilder<string>(idxAttr.ConstructorArguments.Length);
+                ImmutableArray<ushort>.Builder colOrdinals = ImmutableArray.CreateBuilder<ushort>(idxAttr.ConstructorArguments.Length);
+                bool allComparable = true;
+
+                for (int c = 0; c < idxAttr.ConstructorArguments.Length; c++)
+                {
+                    if (idxAttr.ConstructorArguments[c].Value is not string targetMember ||
+                        !columnOrdinalByName.TryGetValue(targetMember, out ushort colOrdinal))
                     {
                         return default;
                     }
 
-                    indexesBuilder.Add(BuildIndexModel(tableName, targetMember, colOrdinal, idxAttr));
+                    colNames.Add(targetMember);
+                    colOrdinals.Add(colOrdinal);
+                    if (currentCols[colOrdinal].Kind is ColumnKind.Binary or ColumnKind.ReadOnlyBinary)
+                    {
+                        allComparable = false;
+                    }
                 }
+
+                IndexModel? indexModel = BuildIndexModel(
+                    tableName,
+                    colNames.ToImmutable(),
+                    colOrdinals.ToImmutable(),
+                    allComparable,
+                    (ushort)indexesBuilder.Count,
+                    usedMemberNames,
+                    idxAttr);
+                if (indexModel is null)
+                {
+                    return default;
+                }
+
+                indexesBuilder.Add(indexModel.Value);
             }
         }
 
@@ -384,14 +466,18 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             indexesBuilder.ToImmutable());
     }
 
-    private static IndexModel BuildIndexModel(
+    private static IndexModel? BuildIndexModel(
         string tableName,
-        string memberName,
-        ushort colOrdinal,
+        ImmutableArray<string> columnNames,
+        ImmutableArray<ushort> columnOrdinals,
+        bool allComparable,
+        ushort indexOrdinal,
+        HashSet<string> usedMemberNames,
         AttributeData idxAttr)
     {
-        string idxName = $"{tableName}_{memberName}_idx";
+        string idxName = $"{tableName}_{string.Join("_", columnNames)}_idx";
         bool isUnique = false;
+        bool isOrdered = false;
         for (int k = 0; k < idxAttr.NamedArguments.Length; k++)
         {
             if (idxAttr.NamedArguments[k].Key == "Name" &&
@@ -405,9 +491,33 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             {
                 isUnique = u;
             }
+            else if (idxAttr.NamedArguments[k].Key == "IsOrdered" &&
+                     idxAttr.NamedArguments[k].Value.Value is bool o)
+            {
+                isOrdered = o;
+            }
         }
 
-        return new IndexModel(Fnv1a32($"{tableName}:{idxName}"), idxName, colOrdinal, isUnique);
+        if (isOrdered && !allComparable)
+        {
+            return null;
+        }
+
+        string handleName = $"IndexBy{string.Join("And", columnNames)}";
+        if (!usedMemberNames.Add(handleName))
+        {
+            handleName = $"{handleName}_{indexOrdinal}";
+            _ = usedMemberNames.Add(handleName);
+        }
+
+        return new IndexModel(
+            indexOrdinal,
+            Fnv1a32($"{tableName}:{idxName}"),
+            idxName,
+            columnOrdinals,
+            isUnique,
+            isOrdered,
+            handleName);
     }
 
     private static void EmitTable(SourceProductionContext context, TableDeclarationModel model)
@@ -454,10 +564,13 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         for (int i = 0; i < model.Columns.Length; i++)
         {
             ColumnModel col = model.Columns[i];
+            string schemaDataType = col.Kind == ColumnKind.ReadOnlyBinary
+                ? "Binary"
+                : col.Kind.ToString();
             _ = sb.Append("            new ColumnSchema(")
                 .Append(col.Ordinal).Append(", ")
                 .Append("\"").Append(Escape(col.Name)).Append("\", ")
-                .Append("ColumnDataType.").Append(col.Kind.ToString()).Append(", ")
+                .Append("ColumnDataType.").Append(schemaDataType).Append(", ")
                 .Append(col.IsKey ? "true" : "false").Append(", ")
                 .Append(col.IsAutoIncrement ? "true" : "false")
                 .Append(')')
@@ -471,9 +584,20 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             IndexModel idx = model.Indexes[i];
             _ = sb.Append("            new IndexSchema(new IndexId(")
                 .Append(idx.Id).Append("U), ")
-                .Append("\"").Append(Escape(idx.Name)).Append("\", ")
-                .Append(idx.ColumnOrdinal).Append(", ")
-                .Append(idx.IsUnique ? "true" : "false")
+                .Append("\"").Append(Escape(idx.Name)).Append("\", new ushort[] { ");
+            for (int c = 0; c < idx.ColumnOrdinals.Length; c++)
+            {
+                if (c > 0)
+                {
+                    _ = sb.Append(", ");
+                }
+
+                _ = sb.Append(idx.ColumnOrdinals[c]);
+            }
+
+            _ = sb.Append(" }, ")
+                .Append(idx.IsUnique ? "true" : "false").Append(", ")
+                .Append(idx.IsOrdered ? "true" : "false")
                 .Append(')')
                 .AppendLine(i + 1 < model.Indexes.Length ? "," : string.Empty);
         }
@@ -484,6 +608,21 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         _ = sb.Append("    public static string TableName => \"").Append(Escape(model.TableName)).AppendLine("\";");
         _ = sb.Append("    public static ").Append(keyCol.TypeDisplayName).Append(" GetKey(in ").Append(model.TypeName).Append(" row) => row.").Append(keyCol.Name).AppendLine(";");
         _ = sb.Append("    public static void SetKey(ref ").Append(model.TypeName).Append(" row, ").Append(keyCol.TypeDisplayName).Append(" key) => row.").Append(keyCol.Name).AppendLine(" = key;");
+
+        for (int i = 0; i < model.Indexes.Length; i++)
+        {
+            IndexModel idx = model.Indexes[i];
+            string keyTypeExpr = BuildIndexKeyTypeExpr(model.Columns, idx.ColumnOrdinals);
+            _ = sb.Append("    public static TableIndexHandle<")
+                .Append(model.TypeName).Append(", ").Append(keyTypeExpr).Append("> ")
+                .Append(idx.HandlePropertyName)
+                .Append(" => new(")
+                .Append(idx.IndexOrdinal).Append(", \"")
+                .Append(Escape(idx.Name)).Append("\", ")
+                .Append(idx.IsUnique ? "true" : "false").Append(", ")
+                .Append(idx.IsOrdered ? "true" : "false")
+                .AppendLine(");");
+        }
         _ = sb.AppendLine();
 
         // CreateIndexes
@@ -500,11 +639,13 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             for (int i = 0; i < model.Indexes.Length; i++)
             {
                 IndexModel idx = model.Indexes[i];
-                ColumnModel col = model.Columns[idx.ColumnOrdinal];
-                _ = sb.Append("            new TableIndex<")
-                    .Append(model.TypeName).Append(", ").Append(col.TypeDisplayName)
+                string keyTypeExpr = BuildIndexKeyTypeExpr(model.Columns, idx.ColumnOrdinals);
+                string selectorExpr = BuildIndexSelectorExpr(model.Columns, idx.ColumnOrdinals);
+                string indexTypeName = idx.IsOrdered ? "OrderedTableIndex" : "TableIndex";
+                _ = sb.Append("            new ").Append(indexTypeName).Append('<')
+                    .Append(model.TypeName).Append(", ").Append(keyTypeExpr)
                     .Append(">(s_tableSchema.Indexes[").Append(i).Append("], static (in ")
-                    .Append(model.TypeName).Append(" r) => r.").Append(col.Name).Append(')')
+                    .Append(model.TypeName).Append(" r) => ").Append(selectorExpr).Append(')')
                     .AppendLine(i + 1 < model.Indexes.Length ? "," : string.Empty);
             }
             _ = sb.AppendLine("        };");
@@ -519,7 +660,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         for (int i = 0; i < model.Columns.Length; i++)
         {
             ColumnModel col = model.Columns[i];
-            if (col.Kind is not ColumnKind.String and not ColumnKind.Binary)
+            if (col.Kind is not ColumnKind.String and not ColumnKind.Binary and not ColumnKind.ReadOnlyBinary)
             {
                 fixedSum += col.FixedSize;
             }
@@ -535,6 +676,10 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             else if (col.Kind == ColumnKind.Binary)
             {
                 _ = sb.Append("        total += 4 + (row.").Append(col.Name).Append(" is null ? 0 : row.").Append(col.Name).AppendLine(".Length);");
+            }
+            else if (col.Kind == ColumnKind.ReadOnlyBinary)
+            {
+                _ = sb.Append("        total += 4 + row.").Append(col.Name).AppendLine(".Length;");
             }
         }
         _ = sb.AppendLine("        return total;");
@@ -652,6 +797,13 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 _ = sb.Append("            writer.Write((ReadOnlySpan<byte>)row.").Append(col.Name).AppendLine(".AsSpan());");
                 _ = sb.AppendLine("        }");
                 break;
+            case ColumnKind.ReadOnlyBinary:
+                _ = sb.Append("        writer.Write(row.").Append(col.Name).AppendLine(".Length);");
+                _ = sb.Append("        if (!row.").Append(col.Name).AppendLine(".IsEmpty)");
+                _ = sb.AppendLine("        {");
+                _ = sb.Append("            writer.Write(row.").Append(col.Name).AppendLine(".Span);");
+                _ = sb.AppendLine("        }");
+                break;
         }
     }
 
@@ -734,6 +886,20 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 _ = sb.AppendLine("        else");
                 _ = sb.AppendLine("        {");
                 _ = sb.Append("            row.").Append(col.Name).Append(" = reader.ReadBytes(binLen_").Append(col.Ordinal).AppendLine(");");
+                _ = sb.Append("            if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary payload.\"); }").AppendLine();
+                _ = sb.AppendLine("        }");
+                break;
+            case ColumnKind.ReadOnlyBinary:
+                _ = sb.Append("        int romLen_").Append(col.Ordinal).AppendLine(" = reader.ReadInt32();");
+                _ = sb.Append("        if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary length.\"); }").AppendLine();
+                _ = sb.Append("        if (romLen_").Append(col.Ordinal).AppendLine(" < 0) { throw new DatabaseCorruptionException(\"Invalid negative ReadOnlyMemory length.\"); }");
+                _ = sb.Append("        if (romLen_").Append(col.Ordinal).AppendLine(" == 0)");
+                _ = sb.AppendLine("        {");
+                _ = sb.Append("            row.").Append(col.Name).AppendLine(" = global::System.ReadOnlyMemory<byte>.Empty;");
+                _ = sb.AppendLine("        }");
+                _ = sb.AppendLine("        else");
+                _ = sb.AppendLine("        {");
+                _ = sb.Append("            row.").Append(col.Name).Append(" = new global::System.ReadOnlyMemory<byte>(reader.ReadBytes(romLen_").Append(col.Ordinal).AppendLine("));");
                 _ = sb.Append("            if (reader.IsFailed) { throw new DatabaseCorruptionException(\"Truncated binary payload.\"); }").AppendLine();
                 _ = sb.AppendLine("        }");
                 break;
@@ -876,6 +1042,19 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             return true;
         }
 
+        if (type is INamedTypeSymbol romType &&
+            romType.IsGenericType &&
+            romType.TypeArguments.Length == 1 &&
+            romType.TypeArguments[0].SpecialType == SpecialType.System_Byte &&
+            romType.OriginalDefinition.ToDisplayString() == "System.ReadOnlyMemory<T>")
+        {
+            kind = ColumnKind.ReadOnlyBinary;
+            fixedSize = 4;
+            typeDisplay = "global::System.ReadOnlyMemory<byte>";
+            isComparable = false;
+            return true;
+        }
+
         if (type.ToDisplayString() == "System.Guid")
         {
             kind = ColumnKind.Guid;
@@ -890,6 +1069,50 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         typeDisplay = string.Empty;
         isComparable = false;
         return false;
+    }
+
+    private static string BuildIndexKeyTypeExpr(ImmutableArray<ColumnModel> columns, ImmutableArray<ushort> columnOrdinals)
+    {
+        if (columnOrdinals.Length == 1)
+        {
+            return columns[columnOrdinals[0]].TypeDisplayName;
+        }
+
+        StringBuilder sb = new("(");
+        for (int i = 0; i < columnOrdinals.Length; i++)
+        {
+            if (i > 0)
+            {
+                _ = sb.Append(", ");
+            }
+
+            _ = sb.Append(columns[columnOrdinals[i]].TypeDisplayName);
+        }
+
+        _ = sb.Append(')');
+        return sb.ToString();
+    }
+
+    private static string BuildIndexSelectorExpr(ImmutableArray<ColumnModel> columns, ImmutableArray<ushort> columnOrdinals)
+    {
+        if (columnOrdinals.Length == 1)
+        {
+            return $"r.{columns[columnOrdinals[0]].Name}";
+        }
+
+        StringBuilder sb = new("(");
+        for (int i = 0; i < columnOrdinals.Length; i++)
+        {
+            if (i > 0)
+            {
+                _ = sb.Append(", ");
+            }
+
+            _ = sb.Append("r.").Append(columns[columnOrdinals[i]].Name);
+        }
+
+        _ = sb.Append(')');
+        return sb.ToString();
     }
 
     private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol attributeSymbol)

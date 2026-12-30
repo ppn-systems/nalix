@@ -53,4 +53,56 @@ public sealed class DatabaseSchemaGeneratorTests
         Assert.Contains("Write(ref DataWriter writer", text, StringComparison.Ordinal);
         Assert.Contains("Read(ref DataReader reader)", text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Execute_WithOrderedCompositeAndReadOnlyMemory_GeneratesHandlesAndOrderedIndex()
+    {
+        const string Source = """
+            using System;
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("scores")]
+            [Index(nameof(ZoneId), nameof(Score), IsOrdered = true)]
+            public partial struct PlayerScore
+            {
+                [Key]
+                public ulong Id;
+                public uint ZoneId;
+
+                [Index(IsOrdered = true)]
+                public int Score;
+
+                public ReadOnlyMemory<byte> Payload;
+            }
+            """;
+
+        SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(Source);
+        MetadataReference[] references =
+        [
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
+            MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location)
+        ];
+
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            assemblyName: "SchemaGeneratorOrderedTestAssembly",
+            syntaxTrees: [syntaxTree],
+            references: references,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        DatabaseSchemaGenerator generator = new();
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
+        GeneratorDriverRunResult result = driver.RunGenerators(compilation).GetRunResult();
+
+        Assert.Empty(result.Diagnostics);
+        SyntaxTree generated = Assert.Single(result.GeneratedTrees);
+        string text = generated.ToString();
+        Assert.Contains("OrderedTableIndex<PlayerScore, int>", text, StringComparison.Ordinal);
+        Assert.Contains("OrderedTableIndex<PlayerScore, (uint, int)>", text, StringComparison.Ordinal);
+        Assert.Contains("IndexByScore", text, StringComparison.Ordinal);
+        Assert.Contains("IndexByZoneIdAndScore", text, StringComparison.Ordinal);
+        Assert.Contains("global::System.ReadOnlyMemory<byte>", text, StringComparison.Ordinal);
+    }
 }

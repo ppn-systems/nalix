@@ -22,6 +22,7 @@ public sealed class DatabaseDataSourceBuilder
     private IStorageDevice? _storageDevice;
     private string? _directoryPath;
     private bool _useDefaultDirectory;
+    private bool _useVolatileMemory;
     private TimeProvider _timeProvider = Clock.TimeProvider;
 
     /// <summary>
@@ -76,6 +77,20 @@ public sealed class DatabaseDataSourceBuilder
     }
 
     /// <summary>
+    /// Configures pure in-memory storage with Write-Ahead Logging disabled (<see cref="WalSyncMode.Disabled"/>)
+    /// for maximum throughput on volatile state.
+    /// </summary>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder UseVolatileMemory()
+    {
+        _useDefaultDirectory = false;
+        _directoryPath = null;
+        _storageDevice = null;
+        _useVolatileMemory = true;
+        return this;
+    }
+
+    /// <summary>
     /// Configures a custom or simulated <see cref="IStorageDevice"/> (such as <see cref="InMemoryStorageDevice"/>).
     /// </summary>
     /// <param name="storageDevice">The storage device implementation.</param>
@@ -126,6 +141,11 @@ public sealed class DatabaseDataSourceBuilder
     /// <returns>An initialized <see cref="DatabaseDataSource"/>.</returns>
     public DatabaseDataSource Build()
     {
+        if (_useVolatileMemory)
+        {
+            _options.SyncMode = WalSyncMode.Disabled;
+        }
+
         _options.Validate();
 
         IStorageDevice device;

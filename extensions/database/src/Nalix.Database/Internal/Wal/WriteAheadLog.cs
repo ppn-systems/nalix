@@ -49,6 +49,9 @@ internal sealed class WriteAheadLog : IDisposable
 
     public int BufferedBytes => _bufferedCount;
 
+    public LogSequenceNumber EarliestSegmentBaseLsn
+        => _segments.Count > 0 ? _segments[0].BaseLsn : LogSequenceNumber.Zero;
+
     public WriteAheadLog(IStorageDevice device, long maxSegmentBytes, int writeBufferBytes, WalSyncMode syncMode)
     {
         ArgumentNullException.ThrowIfNull(device);
@@ -58,7 +61,9 @@ internal sealed class WriteAheadLog : IDisposable
         _device = device;
         _maxSegmentBytes = maxSegmentBytes;
         _syncMode = syncMode;
-        _writeBuffer = BufferLease.ByteArrayPool.Rent(writeBufferBytes);
+        _writeBuffer = syncMode == WalSyncMode.Disabled
+            ? []
+            : BufferLease.ByteArrayPool.Rent(writeBufferBytes);
     }
 
     public void ReplayFrom(LogSequenceNumber afterLsn, Action<LogSequenceNumber> onCommitLsn, WalOperationCallback onOperation)
@@ -227,13 +232,20 @@ internal sealed class WriteAheadLog : IDisposable
         long timestampUnixMs,
         ReadOnlySpan<ChangeLog.ChangeRecord> records,
         int walOpCount,
-        int payloadLen)
+        int payloadLen,
+        bool deferDiskFlush = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        int totalFrameBytes = CommitHeaderSize + payloadLen;
+        if (_syncMode == WalSyncMode.Disabled)
+        {
+            return;
+        }
 
-        if (_syncMode == WalSyncMode.Buffered)
+        int totalFrameBytes = CommitHeaderSize + payloadLen;
+        bool useBuffer = _syncMode == WalSyncMode.Buffered || deferDiskFlush;
+
+        if (useBuffer)
         {
             if (_bufferedCount > 0 && _bufferedCount + totalFrameBytes > _writeBuffer.Length)
             {
@@ -263,7 +275,7 @@ internal sealed class WriteAheadLog : IDisposable
             Span<byte> frame = frameBuf.AsSpan(0, totalFrameBytes);
             WriteFrame(frame, lsn, timestampUnixMs, records, walOpCount, payloadLen);
             _activeFile!.WriteAt(_activeWriteOffset, frame);
-            if (_syncMode == WalSyncMode.FlushPerCommit)
+            if (_syncMode == WalSyncMode.FlushPerCommit && !deferDiskFlush)
             {
                 _activeFile.Flush(flushToDisk: true);
             }
@@ -280,7 +292,7 @@ internal sealed class WriteAheadLog : IDisposable
 
     public void Flush(bool flushToDisk = true)
     {
-        if (_disposed)
+        if (_disposed || _syncMode == WalSyncMode.Disabled)
         {
             return;
         }

@@ -26,6 +26,11 @@ public sealed class TableSchema
     public bool IsEphemeral { get; }
 
     /// <summary>
+    /// Gets the deterministic 32-bit schema fingerprint computed from table and column metadata.
+    /// </summary>
+    public uint SchemaHash { get; }
+
+    /// <summary>
     /// Gets the zero-based ordinal of the primary key column, or <c>-1</c> if unspecified.
     /// </summary>
     public int KeyColumnOrdinal { get; }
@@ -81,5 +86,66 @@ public sealed class TableSchema
         this.KeyColumnOrdinal = keyColumnOrdinal;
         this.Columns = columns;
         this.Indexes = indexes;
+        this.SchemaHash = ComputeSchemaHash(name, isEphemeral, keyColumnOrdinal, columns);
+    }
+
+    private static uint ComputeSchemaHash(
+        string name,
+        bool isEphemeral,
+        int keyColumnOrdinal,
+        IReadOnlyList<ColumnSchema> columns)
+    {
+        uint hash = 2166136261U;
+        hash = HashString(hash, name);
+        hash = HashByte(hash, isEphemeral ? (byte)1 : (byte)0);
+        hash = HashInt32(hash, keyColumnOrdinal);
+        hash = HashInt32(hash, columns.Count);
+
+        for (int i = 0; i < columns.Count; i++)
+        {
+            ColumnSchema col = columns[i];
+            hash = HashInt32(hash, col.Ordinal);
+            hash = HashString(hash, col.Name);
+            hash = HashByte(hash, (byte)col.DataType);
+            hash = HashByte(hash, col.IsKey ? (byte)1 : (byte)0);
+            hash = HashByte(hash, col.IsAutoIncrement ? (byte)1 : (byte)0);
+        }
+
+        return hash;
+    }
+
+    private static uint HashString(uint hash, string text)
+    {
+        hash = HashInt32(hash, text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            hash ^= text[i];
+            hash *= 16777619U;
+        }
+
+        return hash;
+    }
+
+    private static uint HashInt32(uint hash, int value)
+    {
+        unchecked
+        {
+            uint u = (uint)value;
+            hash = HashByte(hash, (byte)u);
+            hash = HashByte(hash, (byte)(u >> 8));
+            hash = HashByte(hash, (byte)(u >> 16));
+            hash = HashByte(hash, (byte)(u >> 24));
+            return hash;
+        }
+    }
+
+    private static uint HashByte(uint hash, byte value)
+    {
+        unchecked
+        {
+            hash ^= value;
+            hash *= 16777619U;
+            return hash;
+        }
     }
 }

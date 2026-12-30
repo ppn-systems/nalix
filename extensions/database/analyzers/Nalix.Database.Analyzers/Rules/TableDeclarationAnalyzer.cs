@@ -22,7 +22,8 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             DatabaseDiagnosticDescriptors.TableMustHaveSingleKey,
             DatabaseDiagnosticDescriptors.UnsupportedColumnOrKeyType,
             DatabaseDiagnosticDescriptors.InvalidAutoIncrementTarget,
-            DatabaseDiagnosticDescriptors.IndexTargetMemberNotFound);
+            DatabaseDiagnosticDescriptors.IndexTargetMemberNotFound,
+            DatabaseDiagnosticDescriptors.OrderedIndexRequiresComparableColumn);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -83,7 +84,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         }
 
         List<ISymbol> columns = new();
-        HashSet<string> columnNames = new(System.StringComparer.Ordinal);
+        Dictionary<string, (ITypeSymbol Type, bool IsComparable)> columnByName = new(System.StringComparer.Ordinal);
         int keyCount = 0;
 
         ImmutableArray<ISymbol> members = namedType.GetMembers();
@@ -96,7 +97,6 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             }
 
             columns.Add(member);
-            _ = columnNames.Add(member.Name);
 
             bool isKey = keyAttribute is not null && HasAttribute(member, keyAttribute);
             bool isAutoInc = autoIncAttribute is not null && HasAttribute(member, autoIncAttribute);
@@ -106,6 +106,8 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             }
 
             bool supportedType = IsSupportedColumnType(memberType, out bool isComparable, out bool isAutoIncType);
+            columnByName[member.Name] = (memberType, isComparable);
+
             if (!supportedType || (isKey && !isComparable))
             {
                 Location memberLocation = member.Locations.Length > 0 ? member.Locations[0] : typeLocation;
@@ -124,6 +126,26 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                     DatabaseDiagnosticDescriptors.InvalidAutoIncrementTarget,
                     memberLocation,
                     member.Name));
+            }
+
+            if (indexAttribute is not null && !isComparable)
+            {
+                ImmutableArray<AttributeData> memberAttrs = member.GetAttributes();
+                for (int j = 0; j < memberAttrs.Length; j++)
+                {
+                    AttributeData attr = memberAttrs[j];
+                    if (SymbolEqualityComparer.Default.Equals(attr.AttributeClass, indexAttribute) &&
+                        HasOrderedNamedArgument(attr))
+                    {
+                        Location attrLocation = attr.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation() ?? typeLocation;
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DatabaseDiagnosticDescriptors.OrderedIndexRequiresComparableColumn,
+                            attrLocation,
+                            namedType.Name,
+                            member.Name,
+                            memberType.ToDisplayString()));
+                    }
+                }
             }
         }
 
@@ -146,17 +168,31 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                     continue;
                 }
 
-                if (attr.ConstructorArguments.Length > 0 &&
-                    attr.ConstructorArguments[0].Value is string targetMember)
+                bool isOrdered = HasOrderedNamedArgument(attr);
+                Location attrLocation = attr.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation() ?? typeLocation;
+                for (int c = 0; c < attr.ConstructorArguments.Length; c++)
                 {
-                    if (!columnNames.Contains(targetMember))
+                    if (attr.ConstructorArguments[c].Value is not string targetMember)
                     {
-                        Location attrLocation = attr.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation() ?? typeLocation;
+                        continue;
+                    }
+
+                    if (!columnByName.TryGetValue(targetMember, out (ITypeSymbol Type, bool IsComparable) colInfo))
+                    {
                         context.ReportDiagnostic(Diagnostic.Create(
                             DatabaseDiagnosticDescriptors.IndexTargetMemberNotFound,
                             attrLocation,
                             targetMember,
                             namedType.Name));
+                    }
+                    else if (isOrdered && !colInfo.IsComparable)
+                    {
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DatabaseDiagnosticDescriptors.OrderedIndexRequiresComparableColumn,
+                            attrLocation,
+                            namedType.Name,
+                            targetMember,
+                            colInfo.Type.ToDisplayString()));
                     }
                 }
             }
@@ -234,6 +270,17 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
+        if (type is INamedTypeSymbol romType &&
+            romType.IsGenericType &&
+            romType.TypeArguments.Length == 1 &&
+            romType.TypeArguments[0].SpecialType == SpecialType.System_Byte &&
+            romType.OriginalDefinition.ToDisplayString() == "System.ReadOnlyMemory<T>")
+        {
+            isComparable = false;
+            isAutoIncType = false;
+            return true;
+        }
+
         if (type.ToDisplayString() == "System.Guid")
         {
             isComparable = true;
@@ -243,6 +290,20 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
 
         isComparable = false;
         isAutoIncType = false;
+        return false;
+    }
+
+    private static bool HasOrderedNamedArgument(AttributeData attr)
+    {
+        for (int i = 0; i < attr.NamedArguments.Length; i++)
+        {
+            if (attr.NamedArguments[i].Key == "IsOrdered" &&
+                attr.NamedArguments[i].Value.Value is bool ordered)
+            {
+                return ordered;
+            }
+        }
+
         return false;
     }
 

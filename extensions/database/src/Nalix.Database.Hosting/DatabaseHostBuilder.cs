@@ -57,6 +57,16 @@ public sealed class DatabaseHostBuilder
     }
 
     /// <summary>
+    /// Configures pure in-memory storage with Write-Ahead Logging disabled (<see cref="Options.WalSyncMode.Disabled"/>).
+    /// </summary>
+    /// <returns>This builder instance.</returns>
+    public DatabaseHostBuilder UseVolatileMemory()
+    {
+        _ = this.DataSourceBuilder.UseVolatileMemory();
+        return this;
+    }
+
+    /// <summary>
     /// Configures a custom or simulated <see cref="IStorageDevice"/>.
     /// </summary>
     /// <param name="storageDevice">The storage device.</param>
