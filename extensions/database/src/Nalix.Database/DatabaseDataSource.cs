@@ -13,6 +13,7 @@ using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Internal.Transactions;
 using Nalix.Database.Internal.Wal;
+using Nalix.Database.Migrations;
 using Nalix.Database.Options;
 using Nalix.Environment.Memory;
 
@@ -31,6 +32,7 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
     private readonly TimeProvider _timeProvider;
     private readonly Dictionary<TableId, ITableStorage> _tables;
     private readonly ITableStorage[] _orderedTables;
+    private readonly List<IDatabaseMigration> _migrations;
     private readonly WriteAheadLog _wal;
     private readonly SnapshotStore _snapshots;
     private readonly UndoLog _undoLog = new();
@@ -72,7 +74,8 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
         IStorageDevice storageDevice,
         bool ownsStorageDevice,
         TimeProvider timeProvider,
-        IReadOnlyList<Func<ushort, int, ITableStorage>> tableFactories)
+        IReadOnlyList<Func<ushort, int, ITableStorage>> tableFactories,
+        IReadOnlyList<IDatabaseMigration>? migrations = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(storageDevice);
@@ -85,6 +88,7 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
         _timeProvider = timeProvider;
         _tables = new Dictionary<TableId, ITableStorage>(tableFactories.Count);
         _orderedTables = new ITableStorage[tableFactories.Count];
+        _migrations = migrations is null ? [] : [.. migrations];
 
         for (int i = 0; i < tableFactories.Count; i++)
         {
@@ -93,10 +97,175 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
             _orderedTables[i] = storage;
         }
 
+        for (int i = 0; i < _orderedTables.Length; i++)
+        {
+            _orderedTables[i].BindForeignKeys(_tables);
+        }
+
         _snapshots = new SnapshotStore(_storageDevice);
         _wal = new WriteAheadLog(_storageDevice, options.MaxWalSegmentBytes, options.WalBufferBytes, options.SyncMode);
 
         this.RecoverState();
+
+        if (options.AutoMigrateOnStartup && _migrations.Count > 0)
+        {
+            _ = this.Migrate();
+        }
+    }
+
+    internal void RegisterAdditionalMigrations(IReadOnlyList<IDatabaseMigration> migrations)
+    {
+        if (migrations.Count == 0)
+        {
+            return;
+        }
+
+        lock (_ioGate)
+        {
+            for (int i = 0; i < migrations.Count; i++)
+            {
+                IDatabaseMigration m = migrations[i];
+                bool exists = false;
+                for (int j = 0; j < _migrations.Count; j++)
+                {
+                    if (string.Equals(_migrations[j].MigrationId, m.MigrationId, StringComparison.Ordinal))
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+
+                if (!exists)
+                {
+                    _migrations.Add(m);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies any pending registered <see cref="IDatabaseMigration"/> steps atomically and records them in <see cref="MigrationHistoryRow"/>.
+    /// </summary>
+    /// <returns>The number of migrations applied.</returns>
+    public int Migrate()
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        lock (_ioGate)
+        {
+            _stateLock.EnterWriteLock();
+            try
+            {
+                if (_migrations.Count == 0)
+                {
+                    return 0;
+                }
+
+                if (!_tables.ContainsKey(MigrationHistoryRow.Schema.Id))
+                {
+                    throw new InvalidOperationException("MigrationHistoryRow must be registered to execute migrations.");
+                }
+
+                int appliedCount = 0;
+                for (int i = 0; i < _migrations.Count; i++)
+                {
+                    IDatabaseMigration migration = _migrations[i];
+                    bool applied = this.ExecuteTransactionCore((migration, _timeProvider), static (tx, state) =>
+                    {
+                        TableSet<string, MigrationHistoryRow> history = tx.Table<string, MigrationHistoryRow>();
+                        if (history.ContainsKey(state.migration.MigrationId))
+                        {
+                            return false;
+                        }
+
+                        state.migration.Up(tx);
+                        _ = history.Insert(new MigrationHistoryRow
+                        {
+                            MigrationId = state.migration.MigrationId,
+                            AppliedAtUnixMs = state._timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+                            Description = state.migration.Description
+                        });
+                        return true;
+                    }, deferDiskFlush: false, out _);
+
+                    if (applied)
+                    {
+                        appliedCount++;
+                    }
+                }
+
+                return appliedCount;
+            }
+            finally
+            {
+                _stateLock.ExitWriteLock();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns the ordered list of migration identifiers that have already been applied to this database.
+    /// </summary>
+    /// <returns>The applied migration identifiers.</returns>
+    public IReadOnlyList<string> GetAppliedMigrations()
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        return this.Read(static snap =>
+        {
+            List<MigrationHistoryRow> rows = [];
+            foreach (MigrationHistoryRow row in snap.Scan<string, MigrationHistoryRow>())
+            {
+                rows.Add(row);
+            }
+
+            rows.Sort(static (a, b) => a.AppliedAtUnixMs.CompareTo(b.AppliedAtUnixMs));
+            string[] ids = new string[rows.Count];
+            for (int i = 0; i < rows.Count; i++)
+            {
+                ids[i] = rows[i].MigrationId;
+            }
+
+            return ids;
+        });
+    }
+
+    /// <summary>
+    /// Returns the ordered list of registered migration identifiers that have not yet been applied.
+    /// </summary>
+    /// <returns>The pending migration identifiers.</returns>
+    public IReadOnlyList<string> GetPendingMigrations()
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        lock (_ioGate)
+        {
+            _stateLock.EnterReadLock();
+            try
+            {
+                if (_migrations.Count == 0)
+                {
+                    return [];
+                }
+
+                ReadOnlySnapshot snap = new(_tables);
+                List<string> pending = [];
+                for (int i = 0; i < _migrations.Count; i++)
+                {
+                    string id = _migrations[i].MigrationId;
+                    if (!snap.TryFindByKey<string, MigrationHistoryRow>(id, out _))
+                    {
+                        pending.Add(id);
+                    }
+                }
+
+                return [.. pending];
+            }
+            finally
+            {
+                _stateLock.ExitReadLock();
+            }
+        }
     }
 
     /// <summary>
@@ -421,7 +590,7 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
             {
                 ObjectDisposedException.ThrowIf(this.IsDisposed, this);
                 snapLsn = _currentLsn;
-                _snapshots.WriteSnapshotToTempFile(snapLsn, _orderedTables, out tempName, out finalName);
+                _snapshots.WriteSnapshotToTempFile(snapLsn, _orderedTables, this.Options.CompressSnapshots, out tempName, out finalName);
             }
             finally
             {
@@ -706,7 +875,11 @@ public sealed class DatabaseDataSource : IReportable, IDisposable, IAsyncDisposa
         }
 
         LogSequenceNumber afterLsn = LogSequenceNumber.Zero;
-        if (_snapshots.TryLoadLatestValidSnapshot(_tables, earliestWalLsn, out LogSequenceNumber snapshotLsn))
+        if (_snapshots.TryLoadLatestValidSnapshot(
+            _tables,
+            earliestWalLsn,
+            this.Options.AllowAutomaticSchemaUpgrade,
+            out LogSequenceNumber snapshotLsn))
         {
             afterLsn = snapshotLsn;
             _currentLsn = snapshotLsn;

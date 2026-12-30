@@ -45,6 +45,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         public int FixedSize { get; }
         public bool IsKey { get; }
         public bool IsAutoIncrement { get; }
+        public string DefaultLiteralExpr { get; }
 
         public ColumnModel(
             ushort ordinal,
@@ -53,7 +54,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             ColumnKind kind,
             int fixedSize,
             bool isKey,
-            bool isAutoIncrement)
+            bool isAutoIncrement,
+            string defaultLiteralExpr)
         {
             this.Ordinal = ordinal;
             this.Name = name;
@@ -62,6 +64,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             this.FixedSize = fixedSize;
             this.IsKey = isKey;
             this.IsAutoIncrement = isAutoIncrement;
+            this.DefaultLiteralExpr = defaultLiteralExpr;
         }
 
         public bool Equals(ColumnModel other)
@@ -71,7 +74,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                this.Kind == other.Kind &&
                this.FixedSize == other.FixedSize &&
                this.IsKey == other.IsKey &&
-               this.IsAutoIncrement == other.IsAutoIncrement;
+               this.IsAutoIncrement == other.IsAutoIncrement &&
+               this.DefaultLiteralExpr == other.DefaultLiteralExpr;
 
         public override bool Equals(object? obj) => obj is ColumnModel other && this.Equals(other);
 
@@ -156,6 +160,66 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         }
     }
 
+    public readonly struct ForeignKeyModel : IEquatable<ForeignKeyModel>
+    {
+        public ushort ColumnOrdinal { get; }
+        public string ColumnName { get; }
+        public string PrincipalTypeFullName { get; }
+        public string PrincipalTableName { get; }
+        public uint PrincipalTableId { get; }
+        public string PrincipalKeyTypeDisplay { get; }
+        public byte OnDeleteByte { get; }
+        public bool IsOptional { get; }
+        public int DependentIndexOrdinal { get; }
+
+        public ForeignKeyModel(
+            ushort columnOrdinal,
+            string columnName,
+            string principalTypeFullName,
+            string principalTableName,
+            uint principalTableId,
+            string principalKeyTypeDisplay,
+            byte onDeleteByte,
+            bool isOptional,
+            int dependentIndexOrdinal)
+        {
+            this.ColumnOrdinal = columnOrdinal;
+            this.ColumnName = columnName;
+            this.PrincipalTypeFullName = principalTypeFullName;
+            this.PrincipalTableName = principalTableName;
+            this.PrincipalTableId = principalTableId;
+            this.PrincipalKeyTypeDisplay = principalKeyTypeDisplay;
+            this.OnDeleteByte = onDeleteByte;
+            this.IsOptional = isOptional;
+            this.DependentIndexOrdinal = dependentIndexOrdinal;
+        }
+
+        public bool Equals(ForeignKeyModel other)
+            => this.ColumnOrdinal == other.ColumnOrdinal &&
+               this.ColumnName == other.ColumnName &&
+               this.PrincipalTypeFullName == other.PrincipalTypeFullName &&
+               this.PrincipalTableName == other.PrincipalTableName &&
+               this.PrincipalTableId == other.PrincipalTableId &&
+               this.PrincipalKeyTypeDisplay == other.PrincipalKeyTypeDisplay &&
+               this.OnDeleteByte == other.OnDeleteByte &&
+               this.IsOptional == other.IsOptional &&
+               this.DependentIndexOrdinal == other.DependentIndexOrdinal;
+
+        public override bool Equals(object? obj) => obj is ForeignKeyModel other && this.Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = this.ColumnOrdinal;
+                hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.ColumnName);
+                hash = (hash * 397) ^ (int)this.PrincipalTableId;
+                hash = (hash * 397) ^ this.OnDeleteByte;
+                return hash;
+            }
+        }
+    }
+
     public readonly struct TableDeclarationModel : IEquatable<TableDeclarationModel>
     {
         public string NamespaceName { get; }
@@ -167,6 +231,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         public int KeyColumnOrdinal { get; }
         public ImmutableArray<ColumnModel> Columns { get; }
         public ImmutableArray<IndexModel> Indexes { get; }
+        public ImmutableArray<ForeignKeyModel> ForeignKeys { get; }
 
         public TableDeclarationModel(
             string namespaceName,
@@ -177,7 +242,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             bool isEphemeral,
             int keyColumnOrdinal,
             ImmutableArray<ColumnModel> columns,
-            ImmutableArray<IndexModel> indexes)
+            ImmutableArray<IndexModel> indexes,
+            ImmutableArray<ForeignKeyModel> foreignKeys)
         {
             this.NamespaceName = namespaceName;
             this.TypeName = typeName;
@@ -188,6 +254,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             this.KeyColumnOrdinal = keyColumnOrdinal;
             this.Columns = columns;
             this.Indexes = indexes;
+            this.ForeignKeys = foreignKeys;
         }
 
         public bool Equals(TableDeclarationModel other)
@@ -200,7 +267,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 this.IsEphemeral != other.IsEphemeral ||
                 this.KeyColumnOrdinal != other.KeyColumnOrdinal ||
                 this.Columns.Length != other.Columns.Length ||
-                this.Indexes.Length != other.Indexes.Length)
+                this.Indexes.Length != other.Indexes.Length ||
+                this.ForeignKeys.Length != other.ForeignKeys.Length)
             {
                 return false;
             }
@@ -216,6 +284,14 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             for (int i = 0; i < this.Indexes.Length; i++)
             {
                 if (!this.Indexes[i].Equals(other.Indexes[i]))
+                {
+                    return false;
+                }
+            }
+
+            for (int i = 0; i < this.ForeignKeys.Length; i++)
+            {
+                if (!this.ForeignKeys[i].Equals(other.ForeignKeys[i]))
                 {
                     return false;
                 }
@@ -265,6 +341,9 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         INamedTypeSymbol? keyAttr = compilation.GetTypeByMetadataName(GeneratorKnownNames.KeyAttributeMetadataName);
         INamedTypeSymbol? indexAttr = compilation.GetTypeByMetadataName(GeneratorKnownNames.IndexAttributeMetadataName);
         INamedTypeSymbol? autoIncAttr = compilation.GetTypeByMetadataName(GeneratorKnownNames.AutoIncrementAttributeMetadataName);
+        INamedTypeSymbol? tableAttrSym = compilation.GetTypeByMetadataName(GeneratorKnownNames.TableAttributeMetadataName);
+        INamedTypeSymbol? foreignKeyAttr = compilation.GetTypeByMetadataName(GeneratorKnownNames.ForeignKeyAttributeMetadataName);
+        INamedTypeSymbol? colDefaultAttr = compilation.GetTypeByMetadataName(GeneratorKnownNames.ColumnDefaultAttributeMetadataName);
         if (keyAttr is null)
         {
             return default;
@@ -319,6 +398,7 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         Dictionary<string, ushort> columnOrdinalByName = new(StringComparer.Ordinal);
         HashSet<string> usedMemberNames = new(StringComparer.Ordinal);
         ImmutableArray<IndexModel>.Builder indexesBuilder = ImmutableArray.CreateBuilder<IndexModel>();
+        ImmutableArray<ForeignKeyModel>.Builder fkBuilder = ImmutableArray.CreateBuilder<ForeignKeyModel>();
 
         int keyColumnOrdinal = -1;
         int keyCount = 0;
@@ -355,6 +435,9 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             }
 
             bool isAutoInc = autoIncAttr is not null && HasAttribute(member, autoIncAttr);
+            string defaultLiteral = colDefaultAttr is not null
+                ? ExtractDefaultLiteral(member, colDefaultAttr, kind)
+                : string.Empty;
             ushort ordinal = (ushort)columnsBuilder.Count;
             columnsBuilder.Add(new ColumnModel(
                 ordinal,
@@ -363,8 +446,34 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 kind,
                 fixedSize,
                 isKey,
-                isAutoInc));
+                isAutoInc,
+                defaultLiteral));
             columnOrdinalByName[member.Name] = ordinal;
+
+            if (foreignKeyAttr is not null && tableAttrSym is not null)
+            {
+                ImmutableArray<AttributeData> memberFkAttrs = member.GetAttributes();
+                for (int j = 0; j < memberFkAttrs.Length; j++)
+                {
+                    AttributeData fkAttr = memberFkAttrs[j];
+                    if (!SymbolEqualityComparer.Default.Equals(fkAttr.AttributeClass, foreignKeyAttr))
+                    {
+                        continue;
+                    }
+
+                    if (TryExtractForeignKey(
+                        ordinal,
+                        member.Name,
+                        memberType,
+                        fkAttr,
+                        tableAttrSym,
+                        keyAttr,
+                        out ForeignKeyModel fkModel))
+                    {
+                        fkBuilder.Add(fkModel);
+                    }
+                }
+            }
 
             if (indexAttr is not null)
             {
@@ -454,6 +563,33 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             }
         }
 
+        ImmutableArray<IndexModel> finalIndexes = indexesBuilder.ToImmutable();
+        for (int i = 0; i < fkBuilder.Count; i++)
+        {
+            ForeignKeyModel fk = fkBuilder[i];
+            int depIdx = -1;
+            for (int j = 0; j < finalIndexes.Length; j++)
+            {
+                if (finalIndexes[j].ColumnOrdinals.Length == 1 &&
+                    finalIndexes[j].ColumnOrdinals[0] == fk.ColumnOrdinal)
+                {
+                    depIdx = j;
+                    break;
+                }
+            }
+
+            fkBuilder[i] = new ForeignKeyModel(
+                fk.ColumnOrdinal,
+                fk.ColumnName,
+                fk.PrincipalTypeFullName,
+                fk.PrincipalTableName,
+                fk.PrincipalTableId,
+                fk.PrincipalKeyTypeDisplay,
+                fk.OnDeleteByte,
+                fk.IsOptional,
+                depIdx);
+        }
+
         return new TableDeclarationModel(
             ns,
             symbol.Name,
@@ -463,7 +599,8 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
             isEphemeral,
             keyColumnOrdinal,
             columnsBuilder.ToImmutable(),
-            indexesBuilder.ToImmutable());
+            finalIndexes,
+            fkBuilder.ToImmutable());
     }
 
     private static IndexModel? BuildIndexModel(
@@ -531,9 +668,11 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         _ = sb.AppendLine("using System;");
         _ = sb.AppendLine("using System.Text;");
         _ = sb.AppendLine("using Nalix.Codec.Extensions;");
+        _ = sb.AppendLine("using Nalix.Database.Abstractions.Attributes;");
         _ = sb.AppendLine("using Nalix.Database.Abstractions.Exceptions;");
         _ = sb.AppendLine("using Nalix.Database.Abstractions.Primitives;");
         _ = sb.AppendLine("using Nalix.Database.Abstractions.Schema;");
+        _ = sb.AppendLine("using Nalix.Database.Abstractions.Serialization;");
         _ = sb.AppendLine("using Nalix.Environment.Memory;");
         _ = sb.AppendLine();
 
@@ -601,6 +740,23 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
                 .Append(')')
                 .AppendLine(i + 1 < model.Indexes.Length ? "," : string.Empty);
         }
+        _ = sb.AppendLine("        },");
+        _ = sb.AppendLine("        foreignKeys: new ForeignKeySchema[]");
+        _ = sb.AppendLine("        {");
+        for (int i = 0; i < model.ForeignKeys.Length; i++)
+        {
+            ForeignKeyModel fk = model.ForeignKeys[i];
+            _ = sb.Append("            new ForeignKeySchema(")
+                .Append(fk.ColumnOrdinal).Append(", ")
+                .Append("\"").Append(Escape(fk.ColumnName)).Append("\", ")
+                .Append("new TableId(").Append(fk.PrincipalTableId).Append("U), ")
+                .Append("\"").Append(Escape(fk.PrincipalTableName)).Append("\", ")
+                .Append("(ReferentialAction)").Append(fk.OnDeleteByte).Append(", ")
+                .Append(fk.IsOptional ? "true" : "false").Append(", ")
+                .Append(fk.DependentIndexOrdinal)
+                .Append(')')
+                .AppendLine(i + 1 < model.ForeignKeys.Length ? "," : string.Empty);
+        }
         _ = sb.AppendLine("        });");
         _ = sb.AppendLine();
 
@@ -652,6 +808,43 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         }
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
+
+        // CreateForeignKeys
+        _ = sb.Append("    public static ITableForeignKeyMetadata<").Append(model.TypeName).AppendLine(">[] CreateForeignKeys()");
+        _ = sb.AppendLine("    {");
+        if (model.ForeignKeys.Length == 0)
+        {
+            _ = sb.Append("        return Array.Empty<ITableForeignKeyMetadata<").Append(model.TypeName).AppendLine(">>();");
+        }
+        else
+        {
+            _ = sb.Append("        return new ITableForeignKeyMetadata<").Append(model.TypeName).AppendLine(">[]");
+            _ = sb.AppendLine("        {");
+            for (int i = 0; i < model.ForeignKeys.Length; i++)
+            {
+                _ = sb.Append("            new FkMeta_").Append(i).Append("(s_tableSchema.ForeignKeys[").Append(i).Append("])")
+                    .AppendLine(i + 1 < model.ForeignKeys.Length ? "," : string.Empty);
+            }
+            _ = sb.AppendLine("        };");
+        }
+        _ = sb.AppendLine("    }");
+        _ = sb.AppendLine();
+
+        for (int i = 0; i < model.ForeignKeys.Length; i++)
+        {
+            ForeignKeyModel fk = model.ForeignKeys[i];
+            _ = sb.Append("    private sealed class FkMeta_").Append(i).Append("(ForeignKeySchema schema) : ITableForeignKeyMetadata<").Append(model.TypeName).AppendLine(">");
+            _ = sb.AppendLine("    {");
+            _ = sb.AppendLine("        public ForeignKeySchema Schema => schema;");
+            _ = sb.Append("        public TResult Accept<TResult>(IForeignKeyBinder<").Append(model.TypeName).AppendLine(", TResult> binder)");
+            _ = sb.Append("            => binder.Bind<").Append(fk.PrincipalKeyTypeDisplay).Append(", ").Append(fk.PrincipalTypeFullName).AppendLine(">(");
+            _ = sb.AppendLine("                schema,");
+            _ = sb.Append("                static (in ").Append(model.TypeName).Append(" r) => r.").Append(fk.ColumnName).AppendLine(",");
+            _ = sb.Append("                static (ref ").Append(model.TypeName).Append(" r) => r.").Append(fk.ColumnName).AppendLine(" = default!,");
+            _ = sb.Append("                ").Append(fk.DependentIndexOrdinal).AppendLine(");");
+            _ = sb.AppendLine("    }");
+            _ = sb.AppendLine();
+        }
 
         // GetSerializedSize
         _ = sb.Append("    public static int GetSerializedSize(in ").Append(model.TypeName).AppendLine(" row)");
@@ -707,6 +900,44 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
         _ = sb.AppendLine("        if (reader.IsFailed)");
         _ = sb.AppendLine("        {");
         _ = sb.AppendLine("            throw new DatabaseCorruptionException(\"Failed to deserialize row from binary stream.\");");
+        _ = sb.AppendLine("        }");
+        _ = sb.AppendLine("        return row;");
+        _ = sb.AppendLine("    }");
+        _ = sb.AppendLine();
+
+        // ReadCompatible
+        _ = sb.Append("    public static ").Append(model.TypeName).AppendLine(" ReadCompatible(ref DataReader reader, ReadOnlySpan<ColumnSchema> sourceColumns)");
+        _ = sb.AppendLine("    {");
+        _ = sb.Append("        ").Append(model.TypeName).AppendLine(" row = default;");
+        for (int i = 0; i < model.Columns.Length; i++)
+        {
+            ColumnModel col = model.Columns[i];
+            if (!string.IsNullOrEmpty(col.DefaultLiteralExpr))
+            {
+                _ = sb.Append("        row.").Append(col.Name).Append(" = ").Append(col.DefaultLiteralExpr).AppendLine(";");
+            }
+        }
+        _ = sb.AppendLine("        for (int i = 0; i < sourceColumns.Length; i++)");
+        _ = sb.AppendLine("        {");
+        _ = sb.AppendLine("            ColumnSchema srcCol = sourceColumns[i];");
+        _ = sb.AppendLine("            switch (srcCol.Name)");
+        _ = sb.AppendLine("            {");
+        for (int i = 0; i < model.Columns.Length; i++)
+        {
+            ColumnModel col = model.Columns[i];
+            string compatMethod = GetCompatibleReaderMethod(col.Kind);
+            _ = sb.Append("                case \"").Append(Escape(col.Name)).AppendLine("\":");
+            _ = sb.Append("                    row.").Append(col.Name).Append(" = ChangeBatchFormat.").Append(compatMethod).AppendLine("(ref reader, srcCol.DataType);");
+            _ = sb.AppendLine("                    break;");
+        }
+        _ = sb.AppendLine("                default:");
+        _ = sb.AppendLine("                    ChangeBatchFormat.SkipColumnValue(ref reader, srcCol.DataType);");
+        _ = sb.AppendLine("                    break;");
+        _ = sb.AppendLine("            }");
+        _ = sb.AppendLine("        }");
+        _ = sb.AppendLine("        if (reader.IsFailed)");
+        _ = sb.AppendLine("        {");
+        _ = sb.AppendLine("            throw new DatabaseCorruptionException(\"Failed to deserialize compatible row from binary stream.\");");
         _ = sb.AppendLine("        }");
         _ = sb.AppendLine("        return row;");
         _ = sb.AppendLine("    }");
@@ -1113,6 +1344,165 @@ public sealed class DatabaseSchemaGenerator : IIncrementalGenerator
 
         _ = sb.Append(')');
         return sb.ToString();
+    }
+
+    private static string GetCompatibleReaderMethod(ColumnKind kind)
+        => kind switch
+        {
+            ColumnKind.Boolean => "ReadBooleanCompatible",
+            ColumnKind.Byte => "ReadByteCompatible",
+            ColumnKind.SByte => "ReadSByteCompatible",
+            ColumnKind.Int16 => "ReadInt16Compatible",
+            ColumnKind.UInt16 => "ReadUInt16Compatible",
+            ColumnKind.Int32 => "ReadInt32Compatible",
+            ColumnKind.UInt32 => "ReadUInt32Compatible",
+            ColumnKind.Int64 => "ReadInt64Compatible",
+            ColumnKind.UInt64 => "ReadUInt64Compatible",
+            ColumnKind.Single => "ReadSingleCompatible",
+            ColumnKind.Double => "ReadDoubleCompatible",
+            ColumnKind.Decimal => "ReadDecimalCompatible",
+            ColumnKind.Guid => "ReadGuidCompatible",
+            ColumnKind.String => "ReadStringCompatible",
+            ColumnKind.Binary => "ReadByteArrayCompatible",
+            ColumnKind.ReadOnlyBinary => "ReadMemoryCompatible",
+            _ => "ReadInt32Compatible"
+        };
+
+    private static string ExtractDefaultLiteral(ISymbol member, INamedTypeSymbol colDefaultAttr, ColumnKind kind)
+    {
+        ImmutableArray<AttributeData> attrs = member.GetAttributes();
+        for (int i = 0; i < attrs.Length; i++)
+        {
+            if (!SymbolEqualityComparer.Default.Equals(attrs[i].AttributeClass, colDefaultAttr))
+            {
+                continue;
+            }
+
+            if (attrs[i].ConstructorArguments.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            object? val = attrs[i].ConstructorArguments[0].Value;
+            return val switch
+            {
+                bool b => b ? "true" : "false",
+                byte u8 when kind == ColumnKind.Byte => $"(byte){u8}",
+                sbyte i8 when kind == ColumnKind.SByte => $"(sbyte){i8}",
+                short i16 when kind == ColumnKind.Int16 => $"(short){i16}",
+                ushort u16 when kind == ColumnKind.UInt16 => $"(ushort){u16}",
+                int i32 => i32.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                uint u32 => $"{u32.ToString(System.Globalization.CultureInfo.InvariantCulture)}U",
+                long i64 => $"{i64.ToString(System.Globalization.CultureInfo.InvariantCulture)}L",
+                ulong u64 => $"{u64.ToString(System.Globalization.CultureInfo.InvariantCulture)}UL",
+                float f32 => $"{f32.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}F",
+                double f64 => $"{f64.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}D",
+                string s => $"\"{Escape(s)}\"",
+                _ => string.Empty
+            };
+        }
+
+        return string.Empty;
+    }
+
+    private static bool TryExtractForeignKey(
+        ushort columnOrdinal,
+        string columnName,
+        ITypeSymbol memberType,
+        AttributeData fkAttr,
+        INamedTypeSymbol tableAttrSym,
+        INamedTypeSymbol keyAttr,
+        out ForeignKeyModel fkModel)
+    {
+        fkModel = default;
+        if (fkAttr.ConstructorArguments.Length == 0 ||
+            fkAttr.ConstructorArguments[0].Value is not INamedTypeSymbol principalType ||
+            principalType.TypeKind != TypeKind.Struct ||
+            !HasAttribute(principalType, tableAttrSym))
+        {
+            return false;
+        }
+
+        string principalTableName = principalType.Name;
+        ImmutableArray<AttributeData> pAttrs = principalType.GetAttributes();
+        for (int i = 0; i < pAttrs.Length; i++)
+        {
+            if (!SymbolEqualityComparer.Default.Equals(pAttrs[i].AttributeClass, tableAttrSym))
+            {
+                continue;
+            }
+
+            if (pAttrs[i].ConstructorArguments.Length > 0 &&
+                pAttrs[i].ConstructorArguments[0].Value is string ctorName &&
+                !string.IsNullOrWhiteSpace(ctorName))
+            {
+                principalTableName = ctorName;
+            }
+
+            for (int n = 0; n < pAttrs[i].NamedArguments.Length; n++)
+            {
+                if (pAttrs[i].NamedArguments[n].Key == "Name" &&
+                    pAttrs[i].NamedArguments[n].Value.Value is string explicitName &&
+                    !string.IsNullOrWhiteSpace(explicitName))
+                {
+                    principalTableName = explicitName;
+                }
+            }
+        }
+
+        ITypeSymbol? principalKeyType = null;
+        int keyCount = 0;
+        ImmutableArray<ISymbol> pMembers = principalType.GetMembers();
+        for (int i = 0; i < pMembers.Length; i++)
+        {
+            if (!TryGetColumnMember(pMembers[i], out ITypeSymbol? pt) || pt is null)
+            {
+                continue;
+            }
+
+            if (HasAttribute(pMembers[i], keyAttr))
+            {
+                principalKeyType = pt;
+                keyCount++;
+            }
+        }
+
+        if (keyCount != 1 || principalKeyType is null || !SymbolEqualityComparer.Default.Equals(principalKeyType, memberType))
+        {
+            return false;
+        }
+
+        if (!TryMapColumnKind(principalKeyType, out _, out _, out string principalKeyTypeDisplay, out bool isComp) || !isComp)
+        {
+            return false;
+        }
+
+        byte onDelete = 0;
+        bool isOptional = false;
+        for (int i = 0; i < fkAttr.NamedArguments.Length; i++)
+        {
+            KeyValuePair<string, TypedConstant> arg = fkAttr.NamedArguments[i];
+            if (arg.Key == "OnDelete" && arg.Value.Value is byte b)
+            {
+                onDelete = b;
+            }
+            else if (arg.Key == "IsOptional" && arg.Value.Value is bool opt)
+            {
+                isOptional = opt;
+            }
+        }
+
+        fkModel = new ForeignKeyModel(
+            columnOrdinal,
+            columnName,
+            principalType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            principalTableName,
+            Fnv1a32(principalTableName),
+            principalKeyTypeDisplay,
+            onDelete,
+            isOptional,
+            -1);
+        return true;
     }
 
     private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol attributeSymbol)

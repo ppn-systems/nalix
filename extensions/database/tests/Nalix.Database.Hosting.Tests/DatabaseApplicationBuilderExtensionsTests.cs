@@ -19,6 +19,12 @@ public partial struct HostedItem
     public int Quantity;
 }
 
+[DatabaseContext]
+public sealed partial class HostedTestDbContext : DatabaseContext
+{
+    public DatabaseTable<ulong, HostedItem> Items => this.Set<ulong, HostedItem>();
+}
+
 [Collection(TestCollections.Host)]
 public sealed class DatabaseApplicationBuilderExtensionsTests
 {
@@ -74,5 +80,27 @@ public sealed class DatabaseApplicationBuilderExtensionsTests
         listener.Deactivate();
         Assert.Null(ReportRegistry.Instance.Get<DatabaseDataSource>(DatabaseReportKey.DataSource));
         Assert.Null(ReportRegistry.Instance.Get<DatabasePartition>(DatabaseReportKey.Partition));
+    }
+
+    [Fact]
+    public void UseDatabaseGenericContext_RegistersContextAndTablesInInstanceManager()
+    {
+        Func<IListener>? capturedFactory = null;
+        INetworkApplicationBuilder builder = Substitute.For<INetworkApplicationBuilder>();
+        _ = builder.AddListener(Arg.Do<Func<IListener>>(f => capturedFactory = f));
+
+        _ = builder.UseDatabase<HostedTestDbContext>(static host => _ = host.UseVolatileMemory());
+
+        Assert.NotNull(capturedFactory);
+        using IListener listener = capturedFactory!();
+        listener.Activate();
+
+        HostedTestDbContext? ctx = InstanceManager.Instance.GetExistingInstance<HostedTestDbContext>();
+        Assert.NotNull(ctx);
+
+        _ = ctx.Items.Add(new HostedItem { Id = 10UL, Quantity = 3 });
+        Assert.Equal(1, ctx.Items.Count);
+
+        listener.Deactivate();
     }
 }

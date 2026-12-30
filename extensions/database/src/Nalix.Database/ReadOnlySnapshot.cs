@@ -18,6 +18,17 @@ public readonly struct ReadOnlySnapshot : IEquatable<ReadOnlySnapshot>
         => _tables = tables;
 
     /// <summary>
+    /// Gets a strongly typed <see cref="ReadTableSet{TKey, TRow}"/> handle for fluent read-only queries.
+    /// </summary>
+    /// <typeparam name="TKey">The primary key type.</typeparam>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <returns>A <see cref="ReadTableSet{TKey, TRow}"/> bound to this snapshot.</returns>
+    public ReadTableSet<TKey, TRow> Table<TKey, TRow>()
+        where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
+        where TRow : struct, IKeyedTableRow<TRow, TKey>
+        => new(this.GetTyped<TKey, TRow>());
+
+    /// <summary>
     /// Gets the live row count of the specified table.
     /// </summary>
     /// <typeparam name="TKey">The primary key type.</typeparam>

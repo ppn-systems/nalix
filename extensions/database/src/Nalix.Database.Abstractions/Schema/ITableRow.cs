@@ -29,6 +29,12 @@ public interface ITableRow<TSelf>
     static abstract ITableIndex<TSelf>[] CreateIndexes();
 
     /// <summary>
+    /// Creates the foreign key constraint metadata descriptors declared on <typeparamref name="TSelf"/>.
+    /// </summary>
+    /// <returns>An array of foreign key metadata descriptors.</returns>
+    static virtual ITableForeignKeyMetadata<TSelf>[] CreateForeignKeys() => [];
+
+    /// <summary>
     /// Computes the exact binary byte count required to serialize <paramref name="row"/>.
     /// </summary>
     /// <param name="row">The row value to measure.</param>
@@ -48,6 +54,16 @@ public interface ITableRow<TSelf>
     /// <param name="reader">The source binary reader.</param>
     /// <returns>The deserialized row struct.</returns>
     static abstract TSelf Read(ref DataReader reader);
+
+    /// <summary>
+    /// Deserializes a <typeparamref name="TSelf"/> instance from an older or evolved <paramref name="sourceColumns"/> layout,
+    /// applying <c>[ColumnDefault]</c> values for newly added columns and skipping removed columns.
+    /// </summary>
+    /// <param name="reader">The source binary reader.</param>
+    /// <param name="sourceColumns">The column schema of the persisted payload.</param>
+    /// <returns>The migrated row struct.</returns>
+    static virtual TSelf ReadCompatible(ref DataReader reader, ReadOnlySpan<ColumnSchema> sourceColumns)
+        => TSelf.Read(ref reader);
 }
 
 /// <summary>

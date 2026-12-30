@@ -242,6 +242,58 @@ public sealed class TableDeclarationAnalyzerTests
         Assert.Empty(diagnostics);
     }
 
+    [Fact]
+    public async Task Analyze_WhenForeignKeyTargetKeyTypeMismatches_ReportsNlxdb007()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct Guild
+            {
+                [Key]
+                public uint Id;
+            }
+
+            [Table]
+            public partial struct Player
+            {
+                [Key]
+                public ulong Id;
+
+                [ForeignKey(typeof(Guild))]
+                public ulong GuildId;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB007", diagnostic.Id);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenDatabaseContextNotPartial_ReportsNlxdb008()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [DatabaseContext]
+            public sealed class BadContext
+            {
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB008", diagnostic.Id);
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> RUN_ANALYZER_ASYNC(string source)
     {
         SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(source);

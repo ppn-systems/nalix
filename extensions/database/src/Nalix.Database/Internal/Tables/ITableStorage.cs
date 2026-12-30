@@ -35,6 +35,10 @@ internal interface ITableStorage : IDisposable
 
     void ReadSnapshotStream(SnapshotChunkReader reader, int rowCount, ulong nextAutoIncrementValue);
 
+    void ReadSnapshotStreamCompatible(SnapshotChunkReader reader, int rowCount, ulong nextAutoIncrementValue, ReadOnlySpan<ColumnSchema> sourceColumns);
+
+    void BindForeignKeys(Dictionary<TableId, ITableStorage> tables);
+
     void ApplyWalOperation(ChangeAction action, ReadOnlySpan<byte> rowBytes);
 
     void UndoInsert(RowAddress address);

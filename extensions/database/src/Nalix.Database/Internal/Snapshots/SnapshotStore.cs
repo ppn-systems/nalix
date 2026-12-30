@@ -4,14 +4,15 @@
 using System.Globalization;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Tables;
 
 namespace Nalix.Database.Internal.Snapshots;
 
 /// <summary>
-/// Writes and restores point-in-time checksummed database snapshots using 64 KiB streaming chunks,
-/// schema fingerprint validation, fallback recovery, and snapshot retention pruning.
+/// Writes and restores point-in-time checksummed, LZ4-compressed database snapshots using 64 KiB streaming chunks,
+/// schema evolution, fallback recovery, and snapshot retention pruning.
 /// </summary>
 internal sealed class SnapshotStore
 {
@@ -26,6 +27,7 @@ internal sealed class SnapshotStore
     public void WriteSnapshotToTempFile(
         LogSequenceNumber lsn,
         IReadOnlyCollection<ITableStorage> tables,
+        bool compress,
         out string tempName,
         out string finalName)
     {
@@ -44,7 +46,7 @@ internal sealed class SnapshotStore
         finalName = string.Format(CultureInfo.InvariantCulture, "snap_{0:D20}.dat", lsn.Value);
 
         using IStorageFile file = _device.OpenFile(tempName, writable: true, truncate: true);
-        using SnapshotChunkWriter writer = new(file, lsn, persistentCount);
+        using SnapshotChunkWriter writer = new(file, lsn, persistentCount, compress);
 
         foreach (ITableStorage table in tables)
         {
@@ -82,6 +84,7 @@ internal sealed class SnapshotStore
     public bool TryLoadLatestValidSnapshot(
         Dictionary<TableId, ITableStorage> tables,
         LogSequenceNumber minFallbackWalBaseLsn,
+        bool allowAutomaticSchemaUpgrade,
         out LogSequenceNumber snapshotLsn)
     {
         ArgumentNullException.ThrowIfNull(tables);
@@ -109,7 +112,7 @@ internal sealed class SnapshotStore
 
             try
             {
-                snapshotLsn = this.LoadSingleSnapshot(fileName, tables);
+                snapshotLsn = this.LoadSingleSnapshot(fileName, tables, allowAutomaticSchemaUpgrade);
                 return true;
             }
             catch (DatabaseCorruptionException ex) when (i == 0 && candidates.Count > 1)
@@ -121,7 +124,10 @@ internal sealed class SnapshotStore
         throw primaryFailure ?? new DatabaseCorruptionException("Failed to load any valid snapshot.");
     }
 
-    private LogSequenceNumber LoadSingleSnapshot(string fileName, Dictionary<TableId, ITableStorage> tables)
+    private LogSequenceNumber LoadSingleSnapshot(
+        string fileName,
+        Dictionary<TableId, ITableStorage> tables,
+        bool allowAutomaticSchemaUpgrade)
     {
         using IStorageFile file = _device.OpenFile(fileName, writable: false);
         using SnapshotChunkReader reader = new(file, fileName);
@@ -132,21 +138,39 @@ internal sealed class SnapshotStore
             uint schemaHash = reader.ReadUInt32();
             ulong nextAutoInc = reader.ReadUInt64();
             int rowCount = reader.ReadInt32();
+            int columnCount = reader.ReadInt32();
 
-            if (rowCount < 0)
+            if (rowCount < 0 || columnCount < 0)
             {
-                throw new DatabaseCorruptionException($"Snapshot '{fileName}' contains negative row count.");
+                throw new DatabaseCorruptionException($"Snapshot '{fileName}' contains negative table metadata counts.");
+            }
+
+            ColumnSchema[] savedColumns = new ColumnSchema[columnCount];
+            for (int c = 0; c < columnCount; c++)
+            {
+                ushort colOrdinal = reader.ReadUInt16();
+                ColumnDataType colType = (ColumnDataType)reader.ReadByte();
+                bool isKey = reader.ReadByte() != 0;
+                bool isAutoInc = reader.ReadByte() != 0;
+                string colName = reader.ReadString();
+                savedColumns[c] = new ColumnSchema(colOrdinal, colName, colType, isKey, isAutoInc);
             }
 
             if (tables.TryGetValue(tableId, out ITableStorage? container))
             {
-                if (container.Schema.SchemaHash != schemaHash)
+                if (container.Schema.SchemaHash == schemaHash)
+                {
+                    container.ReadSnapshotStream(reader, rowCount, nextAutoInc);
+                }
+                else if (allowAutomaticSchemaUpgrade)
+                {
+                    container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns);
+                }
+                else
                 {
                     throw new DatabaseSchemaMismatchException(
                         $"Snapshot '{fileName}' schema mismatch for table '{container.Schema.Name}' (expected 0x{container.Schema.SchemaHash:X8}, found 0x{schemaHash:X8}).");
                 }
-
-                container.ReadSnapshotStream(reader, rowCount, nextAutoInc);
             }
             else
             {

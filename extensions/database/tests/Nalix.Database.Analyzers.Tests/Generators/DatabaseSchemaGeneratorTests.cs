@@ -105,4 +105,60 @@ public sealed class DatabaseSchemaGeneratorTests
         Assert.Contains("IndexByZoneIdAndScore", text, StringComparison.Ordinal);
         Assert.Contains("global::System.ReadOnlyMemory<byte>", text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Execute_WithForeignKeyAndColumnDefault_GeneratesReadCompatibleAndFkMetadata()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("guilds")]
+            public partial struct Guild
+            {
+                [Key]
+                public uint Id;
+            }
+
+            [Table("members")]
+            public partial struct Member
+            {
+                [Key]
+                public ulong Id;
+
+                [Index]
+                [ForeignKey(typeof(Guild), OnDelete = ReferentialAction.Cascade)]
+                public uint GuildId;
+
+                [ColumnDefault(7)]
+                public int Level;
+            }
+            """;
+
+        SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(Source);
+        MetadataReference[] references =
+        [
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
+            MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location)
+        ];
+
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            assemblyName: "SchemaGeneratorFkDefaultTestAssembly",
+            syntaxTrees: [syntaxTree],
+            references: references,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        DatabaseSchemaGenerator generator = new();
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
+        GeneratorDriverRunResult result = driver.RunGenerators(compilation).GetRunResult();
+
+        Assert.Empty(result.Diagnostics);
+        Assert.Equal(2, result.GeneratedTrees.Length);
+        string memberText = result.GeneratedTrees[1].ToString();
+        Assert.Contains("CreateForeignKeys()", memberText, StringComparison.Ordinal);
+        Assert.Contains("ReadCompatible(", memberText, StringComparison.Ordinal);
+        Assert.Contains("row.Level = 7;", memberText, StringComparison.Ordinal);
+    }
 }

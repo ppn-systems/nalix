@@ -25,9 +25,11 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
     private readonly List<DataPage<TRow>> _pages = [];
     private readonly Stack<uint> _freePages = new();
     private ulong[] _inFreePagesBits = new ulong[4];
-    private readonly Dictionary<TKey, RowAddress> _primaryIndex = new();
+    private readonly PrimaryKeyMap<TKey> _primaryIndex = new();
     private readonly ITableIndex<TRow>[] _secondaryIndexes;
     private readonly Dictionary<string, ITableIndex<TRow>>? _indexByName;
+    private IOutboundForeignKey<TRow>[] _outboundForeignKeys = [];
+    private List<IInboundForeignKey<TKey>>? _inboundForeignKeys;
     private readonly bool _isAutoIncrement;
     private TRow[] _savedRows = new TRow[32];
     private int _savedRowCount;
@@ -61,6 +63,45 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
     }
 
     public void SetNextAutoIncrementValue(ulong value) => _nextAutoIncrementValue = value;
+
+    public void BindForeignKeys(Dictionary<TableId, ITableStorage> tables)
+    {
+        ITableForeignKeyMetadata<TRow>[] metadata = TRow.CreateForeignKeys();
+        if (metadata.Length == 0)
+        {
+            return;
+        }
+
+        ForeignKeyConstraintBinder<TKey, TRow> binder = new(this, tables);
+        _outboundForeignKeys = new IOutboundForeignKey<TRow>[metadata.Length];
+        for (int i = 0; i < metadata.Length; i++)
+        {
+            _outboundForeignKeys[i] = metadata[i].Accept(binder);
+        }
+    }
+
+    internal void RegisterInboundForeignKey(IInboundForeignKey<TKey> inbound)
+    {
+        _inboundForeignKeys ??= [];
+        _inboundForeignKeys.Add(inbound);
+    }
+
+    internal bool TryGetTypedIndexByOrdinal<TColumn>(int ordinal, out ITypedTableIndex<TRow, TColumn>? typedIndex)
+    {
+        if ((uint)ordinal < (uint)_secondaryIndexes.Length &&
+            _secondaryIndexes[ordinal] is ITypedTableIndex<TRow, TColumn> typed)
+        {
+            typedIndex = typed;
+            return true;
+        }
+
+        typedIndex = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryGetRowAtAddress(RowAddress address, out TRow row)
+        => _pages[(int)address.PageId].TryGetRow(address.SlotIndex, address.Generation, out row);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryFindByKey(TKey key, out TRow row)
@@ -201,6 +242,11 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
             throw new DuplicateKeyException($"Duplicate primary key '{key}' in table '{this.Schema.Name}'.");
         }
 
+        for (int i = 0; i < _outboundForeignKeys.Length; i++)
+        {
+            _outboundForeignKeys[i].ValidateReference(in row);
+        }
+
         for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
             _secondaryIndexes[i].ValidateInsert(in row);
@@ -230,6 +276,11 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
 
         DataPage<TRow> page = _pages[(int)address.PageId];
         ref TRow slotRef = ref page.GetRowRef(address.SlotIndex, address.Generation);
+
+        for (int i = 0; i < _outboundForeignKeys.Length; i++)
+        {
+            _outboundForeignKeys[i].ValidateReference(in row);
+        }
 
         for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
@@ -262,10 +313,21 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
     }
 
     public bool Delete(TKey key, UndoLog undoLog, ChangeLog changeLog)
+        => this.DeleteInternal(key, undoLog, changeLog, depth: 0);
+
+    internal bool DeleteInternal(TKey key, UndoLog undoLog, ChangeLog changeLog, int depth)
     {
         if (!_primaryIndex.TryGetValue(key, out RowAddress address))
         {
             return false;
+        }
+
+        if (_inboundForeignKeys is not null)
+        {
+            for (int i = 0; i < _inboundForeignKeys.Count; i++)
+            {
+                _inboundForeignKeys[i].EnforceOnPrincipalDelete(key, undoLog, changeLog, depth);
+            }
         }
 
         DataPage<TRow> page = _pages[(int)address.PageId];
@@ -397,10 +459,22 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
 
     public void WriteSnapshotStream(SnapshotChunkWriter writer)
     {
+        IReadOnlyList<ColumnSchema> cols = this.Schema.Columns;
         writer.WriteUInt32(this.Schema.Id.Value);
         writer.WriteUInt32(this.Schema.SchemaHash);
         writer.WriteUInt64(_nextAutoIncrementValue);
         writer.WriteInt32(this.Count);
+        writer.WriteInt32(cols.Count);
+
+        for (int c = 0; c < cols.Count; c++)
+        {
+            ColumnSchema col = cols[c];
+            writer.WriteUInt16(col.Ordinal);
+            writer.WriteByte((byte)col.DataType);
+            writer.WriteByte(col.IsKey ? (byte)1 : (byte)0);
+            writer.WriteByte(col.IsAutoIncrement ? (byte)1 : (byte)0);
+            writer.WriteString(col.Name);
+        }
 
         byte[] rowBuf = BufferLease.ByteArrayPool.Rent(4096);
         try
@@ -477,6 +551,56 @@ internal sealed class TableStorage<TKey, TRow> : ITableStorage
                 if (rowReader.BytesRemaining != 0)
                 {
                     throw new DatabaseSchemaMismatchException($"Snapshot row byte layout mismatch for table '{this.Schema.Name}'.");
+                }
+
+                this.ApplyUpsert(in row);
+            }
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(rowBuf);
+        }
+    }
+
+    public void ReadSnapshotStreamCompatible(
+        SnapshotChunkReader reader,
+        int rowCount,
+        ulong nextAutoIncrementValue,
+        ReadOnlySpan<ColumnSchema> sourceColumns)
+    {
+        this.ClearAll();
+        _nextAutoIncrementValue = nextAutoIncrementValue;
+
+        if (rowCount == 0)
+        {
+            return;
+        }
+
+        byte[] rowBuf = BufferLease.ByteArrayPool.Rent(4096);
+        try
+        {
+            for (int i = 0; i < rowCount; i++)
+            {
+                int rowLen = reader.ReadInt32();
+                if (rowLen < 0)
+                {
+                    throw new DatabaseCorruptionException($"Snapshot row length {rowLen} is invalid.");
+                }
+
+                if (rowLen > rowBuf.Length)
+                {
+                    BufferLease.ByteArrayPool.Return(rowBuf);
+                    rowBuf = BufferLease.ByteArrayPool.Rent(rowLen);
+                }
+
+                Span<byte> rowSpan = rowBuf.AsSpan(0, rowLen);
+                reader.ReadExact(rowSpan);
+
+                DataReader rowReader = new(rowSpan);
+                TRow row = TRow.ReadCompatible(ref rowReader, sourceColumns);
+                if (rowReader.BytesRemaining != 0)
+                {
+                    throw new DatabaseSchemaMismatchException($"Compatible snapshot row byte layout mismatch for table '{this.Schema.Name}'.");
                 }
 
                 this.ApplyUpsert(in row);

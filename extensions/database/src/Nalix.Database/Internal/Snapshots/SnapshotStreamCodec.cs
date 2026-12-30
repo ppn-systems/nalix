@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers.Binary;
+using System.Text;
+using Nalix.Codec.LZ4;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Storage;
@@ -14,24 +16,32 @@ internal sealed class SnapshotChunkWriter : IDisposable
 {
     internal const int HeaderSize = 24;
     internal const int ChunkSize = 65536;
-    private const byte SnapshotVersion = 2;
+    internal const int ChunkHeaderSize = 12;
+    private const byte SnapshotVersion = 3;
     private const byte ChecksumAlgXxHash32 = 1;
+    private const int MinCompressBytes = 128;
 
     private static ReadOnlySpan<byte> SnapshotMagic => "NLXSNP"u8;
 
     private readonly IStorageFile _file;
+    private readonly bool _compress;
     private byte[] _buffer;
+    private byte[] _compressBuffer;
     private long _fileOffset;
     private int _pos;
     private uint _chainHash;
     private bool _disposed;
 
-    public SnapshotChunkWriter(IStorageFile file, LogSequenceNumber lsn, int persistentTableCount)
+    public SnapshotChunkWriter(IStorageFile file, LogSequenceNumber lsn, int persistentTableCount, bool compress)
     {
         ArgumentNullException.ThrowIfNull(file);
 
         _file = file;
+        _compress = compress;
         _buffer = BufferLease.ByteArrayPool.Rent(ChunkSize);
+        _compressBuffer = compress
+            ? BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(ChunkSize))
+            : [];
 
         Span<byte> hdr = stackalloc byte[HeaderSize];
         SnapshotMagic.CopyTo(hdr[..6]);
@@ -44,6 +54,19 @@ internal sealed class SnapshotChunkWriter : IDisposable
         _chainHash = XxHash32.Compute(hdr);
         _file.WriteAt(0L, hdr);
         _fileOffset = HeaderSize;
+    }
+
+    public void WriteByte(byte value)
+    {
+        Span<byte> tmp = [value];
+        this.WriteBytes(tmp);
+    }
+
+    public void WriteUInt16(ushort value)
+    {
+        Span<byte> tmp = stackalloc byte[sizeof(ushort)];
+        BinaryPrimitives.WriteUInt16LittleEndian(tmp, value);
+        this.WriteBytes(tmp);
     }
 
     public void WriteUInt32(uint value)
@@ -65,6 +88,28 @@ internal sealed class SnapshotChunkWriter : IDisposable
         Span<byte> tmp = stackalloc byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64LittleEndian(tmp, value);
         this.WriteBytes(tmp);
+    }
+
+    public void WriteString(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        int byteCount = Encoding.UTF8.GetByteCount(value);
+        this.WriteInt32(byteCount);
+        if (byteCount == 0)
+        {
+            return;
+        }
+
+        byte[] rented = BufferLease.ByteArrayPool.Rent(byteCount);
+        try
+        {
+            _ = Encoding.UTF8.GetBytes(value.AsSpan(), rented.AsSpan(0, byteCount));
+            this.WriteBytes(rented.AsSpan(0, byteCount));
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(rented);
+        }
     }
 
     public void WriteBytes(ReadOnlySpan<byte> source)
@@ -91,11 +136,12 @@ internal sealed class SnapshotChunkWriter : IDisposable
 
         this.FlushChunk();
 
-        Span<byte> eof = stackalloc byte[8];
+        Span<byte> eof = stackalloc byte[ChunkHeaderSize];
         BinaryPrimitives.WriteInt32LittleEndian(eof[..4], 0);
-        BinaryPrimitives.WriteUInt32LittleEndian(eof.Slice(4, 4), _chainHash);
+        BinaryPrimitives.WriteInt32LittleEndian(eof.Slice(4, 4), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(eof.Slice(8, 4), _chainHash);
         _file.WriteAt(_fileOffset, eof);
-        _fileOffset += 8;
+        _fileOffset += ChunkHeaderSize;
         _file.Flush(flushToDisk: true);
     }
 
@@ -112,6 +158,12 @@ internal sealed class SnapshotChunkWriter : IDisposable
             BufferLease.ByteArrayPool.Return(_buffer);
             _buffer = [];
         }
+
+        if (_compressBuffer.Length > 0)
+        {
+            BufferLease.ByteArrayPool.Return(_compressBuffer);
+            _compressBuffer = [];
+        }
     }
 
     private void FlushChunk()
@@ -121,18 +173,32 @@ internal sealed class SnapshotChunkWriter : IDisposable
             return;
         }
 
-        ReadOnlySpan<byte> payload = _buffer.AsSpan(0, _pos);
-        uint chunkHash = XxHash32.Compute(payload);
-        _chainHash = XxHash32.Compute(payload, _chainHash);
+        ReadOnlySpan<byte> uncompressed = _buffer.AsSpan(0, _pos);
+        uint uncompressedHash = XxHash32.Compute(uncompressed);
+        _chainHash = XxHash32.Compute(uncompressed, _chainHash);
 
-        Span<byte> chunkHdr = stackalloc byte[8];
-        BinaryPrimitives.WriteInt32LittleEndian(chunkHdr[..4], _pos);
-        BinaryPrimitives.WriteUInt32LittleEndian(chunkHdr.Slice(4, 4), chunkHash);
+        int storedLen = _pos;
+        ReadOnlySpan<byte> storedSpan = uncompressed;
+
+        if (_compress && _pos >= MinCompressBytes)
+        {
+            int encoded = LZ4Codec.Encode(uncompressed, _compressBuffer);
+            if (encoded > 0 && encoded < _pos)
+            {
+                storedLen = encoded;
+                storedSpan = _compressBuffer.AsSpan(0, encoded);
+            }
+        }
+
+        Span<byte> chunkHdr = stackalloc byte[ChunkHeaderSize];
+        BinaryPrimitives.WriteInt32LittleEndian(chunkHdr[..4], storedLen);
+        BinaryPrimitives.WriteInt32LittleEndian(chunkHdr.Slice(4, 4), _pos);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunkHdr.Slice(8, 4), uncompressedHash);
 
         _file.WriteAt(_fileOffset, chunkHdr);
-        _fileOffset += 8;
-        _file.WriteAt(_fileOffset, payload);
-        _fileOffset += _pos;
+        _fileOffset += ChunkHeaderSize;
+        _file.WriteAt(_fileOffset, storedSpan);
+        _fileOffset += storedLen;
         _pos = 0;
     }
 }
@@ -141,7 +207,8 @@ internal sealed class SnapshotChunkReader : IDisposable
 {
     private const int HeaderSize = SnapshotChunkWriter.HeaderSize;
     private const int ChunkSize = SnapshotChunkWriter.ChunkSize;
-    private const byte SnapshotVersion = 2;
+    private const int ChunkHeaderSize = SnapshotChunkWriter.ChunkHeaderSize;
+    private const byte SnapshotVersion = 3;
     private const byte ChecksumAlgXxHash32 = 1;
 
     private static ReadOnlySpan<byte> SnapshotMagic => "NLXSNP"u8;
@@ -149,6 +216,7 @@ internal sealed class SnapshotChunkReader : IDisposable
     private readonly IStorageFile _file;
     private readonly string _fileName;
     private byte[] _buffer;
+    private byte[] _compressedBuffer;
     private long _fileOffset;
     private int _chunkLen;
     private int _chunkPos;
@@ -168,6 +236,7 @@ internal sealed class SnapshotChunkReader : IDisposable
         _file = file;
         _fileName = fileName;
         _buffer = BufferLease.ByteArrayPool.Rent(ChunkSize);
+        _compressedBuffer = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(ChunkSize));
 
         Span<byte> hdr = stackalloc byte[HeaderSize];
         int read = _file.ReadAt(0L, hdr);
@@ -177,7 +246,9 @@ internal sealed class SnapshotChunkReader : IDisposable
             hdr[7] != ChecksumAlgXxHash32)
         {
             BufferLease.ByteArrayPool.Return(_buffer);
+            BufferLease.ByteArrayPool.Return(_compressedBuffer);
             _buffer = [];
+            _compressedBuffer = [];
             throw new DatabaseCorruptionException($"Snapshot '{fileName}' has an invalid or unsupported header.");
         }
 
@@ -187,11 +258,27 @@ internal sealed class SnapshotChunkReader : IDisposable
         if (this.PersistentTableCount < 0)
         {
             BufferLease.ByteArrayPool.Return(_buffer);
+            BufferLease.ByteArrayPool.Return(_compressedBuffer);
             _buffer = [];
+            _compressedBuffer = [];
             throw new DatabaseCorruptionException($"Snapshot '{fileName}' has a negative table count.");
         }
 
         _fileOffset = HeaderSize;
+    }
+
+    public byte ReadByte()
+    {
+        Span<byte> tmp = stackalloc byte[1];
+        this.ReadExact(tmp);
+        return tmp[0];
+    }
+
+    public ushort ReadUInt16()
+    {
+        Span<byte> tmp = stackalloc byte[sizeof(ushort)];
+        this.ReadExact(tmp);
+        return BinaryPrimitives.ReadUInt16LittleEndian(tmp);
     }
 
     public uint ReadUInt32()
@@ -215,18 +302,41 @@ internal sealed class SnapshotChunkReader : IDisposable
         return BinaryPrimitives.ReadUInt64LittleEndian(tmp);
     }
 
+    public string ReadString()
+    {
+        int byteCount = this.ReadInt32();
+        if (byteCount < 0)
+        {
+            throw new DatabaseCorruptionException($"Snapshot '{_fileName}' contains negative string length.");
+        }
+
+        if (byteCount == 0)
+        {
+            return string.Empty;
+        }
+
+        byte[] rented = BufferLease.ByteArrayPool.Rent(byteCount);
+        try
+        {
+            Span<byte> span = rented.AsSpan(0, byteCount);
+            this.ReadExact(span);
+            return Encoding.UTF8.GetString(span);
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(rented);
+        }
+    }
+
     public void ReadExact(Span<byte> destination)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         while (!destination.IsEmpty)
         {
-            if (_chunkPos == _chunkLen)
+            if (_chunkPos == _chunkLen && !this.LoadNextChunk())
             {
-                if (!this.LoadNextChunk())
-                {
-                    throw new DatabaseCorruptionException($"Snapshot '{_fileName}' ended unexpectedly.");
-                }
+                throw new DatabaseCorruptionException($"Snapshot '{_fileName}' ended unexpectedly.");
             }
 
             int copyLen = Math.Min(destination.Length, _chunkLen - _chunkPos);
@@ -286,6 +396,12 @@ internal sealed class SnapshotChunkReader : IDisposable
             BufferLease.ByteArrayPool.Return(_buffer);
             _buffer = [];
         }
+
+        if (_compressedBuffer.Length > 0)
+        {
+            BufferLease.ByteArrayPool.Return(_compressedBuffer);
+            _compressedBuffer = [];
+        }
     }
 
     private bool LoadNextChunk()
@@ -295,18 +411,19 @@ internal sealed class SnapshotChunkReader : IDisposable
             return false;
         }
 
-        Span<byte> chunkHdr = stackalloc byte[8];
+        Span<byte> chunkHdr = stackalloc byte[ChunkHeaderSize];
         int hdrRead = _file.ReadAt(_fileOffset, chunkHdr);
-        if (hdrRead != 8)
+        if (hdrRead != ChunkHeaderSize)
         {
             throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has a truncated chunk header.");
         }
 
-        _fileOffset += 8;
-        int len = BinaryPrimitives.ReadInt32LittleEndian(chunkHdr[..4]);
-        uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(chunkHdr.Slice(4, 4));
+        _fileOffset += ChunkHeaderSize;
+        int storedLen = BinaryPrimitives.ReadInt32LittleEndian(chunkHdr[..4]);
+        int uncompressedLen = BinaryPrimitives.ReadInt32LittleEndian(chunkHdr.Slice(4, 4));
+        uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(chunkHdr.Slice(8, 4));
 
-        if (len == 0)
+        if (storedLen == 0 && uncompressedLen == 0)
         {
             if (expectedHash != _chainHash)
             {
@@ -319,19 +436,36 @@ internal sealed class SnapshotChunkReader : IDisposable
             return false;
         }
 
-        if (len < 0 || len > ChunkSize)
+        if (storedLen <= 0 || storedLen > _compressedBuffer.Length || uncompressedLen <= 0 || uncompressedLen > ChunkSize)
         {
-            throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has invalid chunk length {len}.");
+            throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has invalid chunk lengths ({storedLen}/{uncompressedLen}).");
         }
 
-        int read = _file.ReadAt(_fileOffset, _buffer.AsSpan(0, len));
-        if (read != len)
+        if (storedLen == uncompressedLen)
         {
-            throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has a truncated chunk payload.");
+            int read = _file.ReadAt(_fileOffset, _buffer.AsSpan(0, uncompressedLen));
+            if (read != uncompressedLen)
+            {
+                throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has a truncated chunk payload.");
+            }
+        }
+        else
+        {
+            int read = _file.ReadAt(_fileOffset, _compressedBuffer.AsSpan(0, storedLen));
+            if (read != storedLen)
+            {
+                throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has a truncated compressed chunk payload.");
+            }
+
+            if (!LZ4Codec.TryDecode(_compressedBuffer.AsSpan(0, storedLen), _buffer.AsSpan(0, uncompressedLen), out int decoded) ||
+                decoded != uncompressedLen)
+            {
+                throw new DatabaseCorruptionException($"Snapshot '{_fileName}' failed LZ4 decompression.");
+            }
         }
 
-        _fileOffset += len;
-        ReadOnlySpan<byte> payload = _buffer.AsSpan(0, len);
+        _fileOffset += storedLen;
+        ReadOnlySpan<byte> payload = _buffer.AsSpan(0, uncompressedLen);
         uint actualChunkHash = XxHash32.Compute(payload);
         if (actualChunkHash != expectedHash)
         {
@@ -339,7 +473,7 @@ internal sealed class SnapshotChunkReader : IDisposable
         }
 
         _chainHash = XxHash32.Compute(payload, _chainHash);
-        _chunkLen = len;
+        _chunkLen = uncompressedLen;
         _chunkPos = 0;
         return true;
     }

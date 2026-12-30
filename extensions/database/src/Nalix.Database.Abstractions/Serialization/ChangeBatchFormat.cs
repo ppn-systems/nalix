@@ -2,9 +2,12 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
 using Nalix.Codec.Extensions;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Schema;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Abstractions.Serialization;
@@ -173,4 +176,386 @@ public static class ChangeBatchFormat
         action = rawAction;
         return true;
     }
+
+    /// <summary>
+    /// Advances <paramref name="reader"/> past a single column value encoded as <paramref name="dataType"/>.
+    /// </summary>
+    /// <param name="reader">The source binary reader.</param>
+    /// <param name="dataType">The persisted column data type.</param>
+    public static void SkipColumnValue(ref DataReader reader, ColumnDataType dataType)
+    {
+        switch (dataType)
+        {
+            case ColumnDataType.Boolean:
+            case ColumnDataType.Byte:
+            case ColumnDataType.SByte:
+                EnsureRemaining(ref reader, 1);
+                reader.Advance(1);
+                break;
+            case ColumnDataType.Int16:
+            case ColumnDataType.UInt16:
+                EnsureRemaining(ref reader, 2);
+                reader.Advance(2);
+                break;
+            case ColumnDataType.Int32:
+            case ColumnDataType.UInt32:
+            case ColumnDataType.Single:
+                EnsureRemaining(ref reader, 4);
+                reader.Advance(4);
+                break;
+            case ColumnDataType.Int64:
+            case ColumnDataType.UInt64:
+            case ColumnDataType.Double:
+                EnsureRemaining(ref reader, 8);
+                reader.Advance(8);
+                break;
+            case ColumnDataType.Decimal:
+            case ColumnDataType.Guid:
+                EnsureRemaining(ref reader, 16);
+                reader.Advance(16);
+                break;
+            case ColumnDataType.String:
+            case ColumnDataType.Binary:
+                int len = reader.ReadInt32();
+                if (reader.IsFailed)
+                {
+                    throw new DatabaseCorruptionException("Truncated variable-length column header.");
+                }
+
+                if (len > 0)
+                {
+                    EnsureRemaining(ref reader, len);
+                    reader.Advance(len);
+                }
+
+                break;
+            default:
+                throw new DatabaseSchemaMismatchException($"Unsupported source column type '{dataType}'.");
+        }
+    }
+
+    /// <summary>Reads a <see cref="bool"/> column from <paramref name="sourceType"/>.</summary>
+    public static bool ReadBooleanCompatible(ref DataReader reader, ColumnDataType sourceType)
+        => sourceType == ColumnDataType.Boolean
+            ? reader.ReadBoolean()
+            : throw Incompatible(sourceType, ColumnDataType.Boolean);
+
+    /// <summary>Reads a <see cref="byte"/> column from <paramref name="sourceType"/>.</summary>
+    public static byte ReadByteCompatible(ref DataReader reader, ColumnDataType sourceType)
+        => sourceType == ColumnDataType.Byte
+            ? reader.ReadByte()
+            : throw Incompatible(sourceType, ColumnDataType.Byte);
+
+    /// <summary>Reads an <see cref="sbyte"/> column from <paramref name="sourceType"/>.</summary>
+    public static sbyte ReadSByteCompatible(ref DataReader reader, ColumnDataType sourceType)
+        => sourceType == ColumnDataType.SByte
+            ? reader.ReadSByte()
+            : throw Incompatible(sourceType, ColumnDataType.SByte);
+
+    /// <summary>Reads a <see cref="short"/> column from <paramref name="sourceType"/> (supports widening).</summary>
+    public static short ReadInt16Compatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType == ColumnDataType.Int16)
+        {
+            return reader.ReadInt16();
+        }
+
+        if (sourceType == ColumnDataType.SByte)
+        {
+            return reader.ReadSByte();
+        }
+
+        if (sourceType == ColumnDataType.Byte)
+        {
+            return reader.ReadByte();
+        }
+
+        throw Incompatible(sourceType, ColumnDataType.Int16);
+    }
+
+    /// <summary>Reads a <see cref="ushort"/> column from <paramref name="sourceType"/> (supports widening).</summary>
+    public static ushort ReadUInt16Compatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType == ColumnDataType.UInt16)
+        {
+            return reader.ReadUInt16();
+        }
+
+        if (sourceType == ColumnDataType.Byte)
+        {
+            return reader.ReadByte();
+        }
+
+        throw Incompatible(sourceType, ColumnDataType.UInt16);
+    }
+
+    /// <summary>Reads an <see cref="int"/> column from <paramref name="sourceType"/> (supports widening).</summary>
+    public static int ReadInt32Compatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType == ColumnDataType.Int32)
+        {
+            return reader.ReadInt32();
+        }
+
+        if (sourceType == ColumnDataType.Int16)
+        {
+            return reader.ReadInt16();
+        }
+
+        if (sourceType == ColumnDataType.UInt16)
+        {
+            return reader.ReadUInt16();
+        }
+
+        if (sourceType == ColumnDataType.SByte)
+        {
+            return reader.ReadSByte();
+        }
+
+        if (sourceType == ColumnDataType.Byte)
+        {
+            return reader.ReadByte();
+        }
+
+        throw Incompatible(sourceType, ColumnDataType.Int32);
+    }
+
+    /// <summary>Reads a <see cref="uint"/> column from <paramref name="sourceType"/> (supports widening).</summary>
+    public static uint ReadUInt32Compatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType == ColumnDataType.UInt32)
+        {
+            return reader.ReadUInt32();
+        }
+
+        if (sourceType == ColumnDataType.UInt16)
+        {
+            return reader.ReadUInt16();
+        }
+
+        if (sourceType == ColumnDataType.Byte)
+        {
+            return reader.ReadByte();
+        }
+
+        throw Incompatible(sourceType, ColumnDataType.UInt32);
+    }
+
+    /// <summary>Reads a <see cref="long"/> column from <paramref name="sourceType"/> (supports widening).</summary>
+    public static long ReadInt64Compatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType == ColumnDataType.Int64)
+        {
+            return reader.ReadInt64();
+        }
+
+        if (sourceType == ColumnDataType.Int32)
+        {
+            return reader.ReadInt32();
+        }
+
+        if (sourceType == ColumnDataType.UInt32)
+        {
+            return reader.ReadUInt32();
+        }
+
+        if (sourceType == ColumnDataType.Int16)
+        {
+            return reader.ReadInt16();
+        }
+
+        if (sourceType == ColumnDataType.UInt16)
+        {
+            return reader.ReadUInt16();
+        }
+
+        if (sourceType == ColumnDataType.SByte)
+        {
+            return reader.ReadSByte();
+        }
+
+        if (sourceType == ColumnDataType.Byte)
+        {
+            return reader.ReadByte();
+        }
+
+        throw Incompatible(sourceType, ColumnDataType.Int64);
+    }
+
+    /// <summary>Reads a <see cref="ulong"/> column from <paramref name="sourceType"/> (supports widening).</summary>
+    public static ulong ReadUInt64Compatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType == ColumnDataType.UInt64)
+        {
+            return reader.ReadUInt64();
+        }
+
+        if (sourceType == ColumnDataType.UInt32)
+        {
+            return reader.ReadUInt32();
+        }
+
+        if (sourceType == ColumnDataType.UInt16)
+        {
+            return reader.ReadUInt16();
+        }
+
+        if (sourceType == ColumnDataType.Byte)
+        {
+            return reader.ReadByte();
+        }
+
+        throw Incompatible(sourceType, ColumnDataType.UInt64);
+    }
+
+    /// <summary>Reads a <see cref="float"/> column from <paramref name="sourceType"/>.</summary>
+    public static float ReadSingleCompatible(ref DataReader reader, ColumnDataType sourceType)
+        => sourceType == ColumnDataType.Single
+            ? reader.ReadSingle()
+            : throw Incompatible(sourceType, ColumnDataType.Single);
+
+    /// <summary>Reads a <see cref="double"/> column from <paramref name="sourceType"/> (supports widening from <see cref="float"/>).</summary>
+    public static double ReadDoubleCompatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType == ColumnDataType.Double)
+        {
+            return reader.ReadDouble();
+        }
+
+        if (sourceType == ColumnDataType.Single)
+        {
+            return reader.ReadSingle();
+        }
+
+        throw Incompatible(sourceType, ColumnDataType.Double);
+    }
+
+    /// <summary>Reads a <see cref="decimal"/> column from <paramref name="sourceType"/>.</summary>
+    public static decimal ReadDecimalCompatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType != ColumnDataType.Decimal)
+        {
+            throw Incompatible(sourceType, ColumnDataType.Decimal);
+        }
+
+        Span<int> bits = [reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32()];
+        return new decimal(bits);
+    }
+
+    /// <summary>Reads a <see cref="Guid"/> column from <paramref name="sourceType"/>.</summary>
+    public static Guid ReadGuidCompatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType != ColumnDataType.Guid)
+        {
+            throw Incompatible(sourceType, ColumnDataType.Guid);
+        }
+
+        EnsureRemaining(ref reader, 16);
+        Guid value = new(MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(16), 16));
+        reader.Advance(16);
+        return value;
+    }
+
+    /// <summary>Reads a <see cref="string"/> column from <paramref name="sourceType"/>.</summary>
+    public static string ReadStringCompatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType != ColumnDataType.String)
+        {
+            throw Incompatible(sourceType, ColumnDataType.String);
+        }
+
+        int len = reader.ReadInt32();
+        if (reader.IsFailed)
+        {
+            throw new DatabaseCorruptionException("Truncated string length.");
+        }
+
+        if (len < 0)
+        {
+            return null!;
+        }
+
+        if (len == 0)
+        {
+            return string.Empty;
+        }
+
+        EnsureRemaining(ref reader, len);
+        string value = Encoding.UTF8.GetString(MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(len), len));
+        reader.Advance(len);
+        return value;
+    }
+
+    /// <summary>Reads a <c>byte[]</c> column from <paramref name="sourceType"/>.</summary>
+    public static byte[] ReadByteArrayCompatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType != ColumnDataType.Binary)
+        {
+            throw Incompatible(sourceType, ColumnDataType.Binary);
+        }
+
+        int len = reader.ReadInt32();
+        if (reader.IsFailed)
+        {
+            throw new DatabaseCorruptionException("Truncated binary length.");
+        }
+
+        if (len < 0)
+        {
+            return null!;
+        }
+
+        byte[] result = reader.ReadBytes(len);
+        if (reader.IsFailed)
+        {
+            throw new DatabaseCorruptionException("Truncated binary payload.");
+        }
+
+        return result;
+    }
+
+    /// <summary>Reads a <see cref="ReadOnlyMemory{T}"/> column from <paramref name="sourceType"/>.</summary>
+    public static ReadOnlyMemory<byte> ReadMemoryCompatible(ref DataReader reader, ColumnDataType sourceType)
+    {
+        if (sourceType != ColumnDataType.Binary)
+        {
+            throw Incompatible(sourceType, ColumnDataType.Binary);
+        }
+
+        int len = reader.ReadInt32();
+        if (reader.IsFailed)
+        {
+            throw new DatabaseCorruptionException("Truncated binary length.");
+        }
+
+        if (len < 0)
+        {
+            throw new DatabaseCorruptionException("Invalid negative ReadOnlyMemory length.");
+        }
+
+        if (len == 0)
+        {
+            return ReadOnlyMemory<byte>.Empty;
+        }
+
+        byte[] result = reader.ReadBytes(len);
+        if (reader.IsFailed)
+        {
+            throw new DatabaseCorruptionException("Truncated binary payload.");
+        }
+
+        return new ReadOnlyMemory<byte>(result);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EnsureRemaining(ref DataReader reader, int needed)
+    {
+        if (reader.BytesRemaining < needed)
+        {
+            throw new DatabaseCorruptionException("Truncated column payload.");
+        }
+    }
+
+    private static DatabaseSchemaMismatchException Incompatible(ColumnDataType source, ColumnDataType target)
+        => new($"Cannot migrate persisted column type '{source}' to '{target}'.");
 }

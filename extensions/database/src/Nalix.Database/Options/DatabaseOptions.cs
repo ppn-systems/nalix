@@ -76,6 +76,25 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public int RetainedSnapshotCount { get; set; } = 2;
 
     /// <summary>
+    /// Gets or sets a value indicating whether snapshot chunks are compressed using Nalix LZ4.
+    /// </summary>
+    [IniComment("Enable LZ4 compression for snapshot chunks (true = enabled)")]
+    public bool CompressSnapshots { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether compatible schema evolution (added columns with <c>[ColumnDefault]</c>,
+    /// dropped columns, and lossless numeric widening) is applied automatically when loading older snapshots.
+    /// </summary>
+    [IniComment("Allow automatic compatible schema evolution when loading snapshots (false = strict)")]
+    public bool AllowAutomaticSchemaUpgrade { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether pending registered migrations execute automatically when building <see cref="DatabaseDataSource"/>.
+    /// </summary>
+    [IniComment("Automatically run registered IDatabaseMigration steps on startup (true = enabled)")]
+    public bool AutoMigrateOnStartup { get; set; } = true;
+
+    /// <summary>
     /// Validates the configuration options.
     /// </summary>
     public void Validate()

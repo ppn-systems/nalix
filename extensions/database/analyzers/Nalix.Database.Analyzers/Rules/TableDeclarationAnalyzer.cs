@@ -23,7 +23,9 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
             DatabaseDiagnosticDescriptors.UnsupportedColumnOrKeyType,
             DatabaseDiagnosticDescriptors.InvalidAutoIncrementTarget,
             DatabaseDiagnosticDescriptors.IndexTargetMemberNotFound,
-            DatabaseDiagnosticDescriptors.OrderedIndexRequiresComparableColumn);
+            DatabaseDiagnosticDescriptors.OrderedIndexRequiresComparableColumn,
+            DatabaseDiagnosticDescriptors.InvalidForeignKeyTarget,
+            DatabaseDiagnosticDescriptors.InvalidDatabaseContextDeclaration);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -44,6 +46,12 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                 DatabaseKnownNames.AutoIncrementAttributeMetadataName);
             INamedTypeSymbol? indexAttribute = startContext.Compilation.GetTypeByMetadataName(
                 DatabaseKnownNames.IndexAttributeMetadataName);
+            INamedTypeSymbol? foreignKeyAttribute = startContext.Compilation.GetTypeByMetadataName(
+                DatabaseKnownNames.ForeignKeyAttributeMetadataName);
+            INamedTypeSymbol? dbContextAttribute = startContext.Compilation.GetTypeByMetadataName(
+                DatabaseKnownNames.DatabaseContextAttributeMetadataName);
+            INamedTypeSymbol? dbContextBase = startContext.Compilation.GetTypeByMetadataName(
+                DatabaseKnownNames.DatabaseContextMetadataName);
 
             startContext.RegisterSymbolAction(
                 symbolContext => AnalyzeNamedType(
@@ -51,7 +59,10 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                     tableAttribute,
                     keyAttribute,
                     autoIncAttribute,
-                    indexAttribute),
+                    indexAttribute,
+                    foreignKeyAttribute,
+                    dbContextAttribute,
+                    dbContextBase),
                 SymbolKind.NamedType);
         });
     }
@@ -61,11 +72,29 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol tableAttribute,
         INamedTypeSymbol? keyAttribute,
         INamedTypeSymbol? autoIncAttribute,
-        INamedTypeSymbol? indexAttribute)
+        INamedTypeSymbol? indexAttribute,
+        INamedTypeSymbol? foreignKeyAttribute,
+        INamedTypeSymbol? dbContextAttribute,
+        INamedTypeSymbol? dbContextBase)
     {
         if (context.Symbol is not INamedTypeSymbol namedType)
         {
             return;
+        }
+
+        if (dbContextAttribute is not null && HasAttribute(namedType, dbContextAttribute))
+        {
+            Location ctxLocation = namedType.Locations.Length > 0 ? namedType.Locations[0] : Location.None;
+            if (namedType.TypeKind != TypeKind.Class ||
+                namedType.IsGenericType ||
+                !HasPartialClassDeclaration(namedType, context.CancellationToken) ||
+                !InheritsFrom(namedType, dbContextBase))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    DatabaseDiagnosticDescriptors.InvalidDatabaseContextDeclaration,
+                    ctxLocation,
+                    namedType.Name));
+            }
         }
 
         if (!HasAttribute(namedType, tableAttribute))
@@ -141,6 +170,41 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                         context.ReportDiagnostic(Diagnostic.Create(
                             DatabaseDiagnosticDescriptors.OrderedIndexRequiresComparableColumn,
                             attrLocation,
+                            namedType.Name,
+                            member.Name,
+                            memberType.ToDisplayString()));
+                    }
+                }
+            }
+
+            if (foreignKeyAttribute is not null && keyAttribute is not null)
+            {
+                ImmutableArray<AttributeData> memberAttrs = member.GetAttributes();
+                for (int j = 0; j < memberAttrs.Length; j++)
+                {
+                    AttributeData fkAttr = memberAttrs[j];
+                    if (!SymbolEqualityComparer.Default.Equals(fkAttr.AttributeClass, foreignKeyAttribute))
+                    {
+                        continue;
+                    }
+
+                    bool validTarget = false;
+                    if (fkAttr.ConstructorArguments.Length > 0 &&
+                        fkAttr.ConstructorArguments[0].Value is INamedTypeSymbol principalType &&
+                        principalType.TypeKind == TypeKind.Struct &&
+                        HasAttribute(principalType, tableAttribute) &&
+                        TryGetSingleKeyType(principalType, keyAttribute, out ITypeSymbol? principalKeyType) &&
+                        SymbolEqualityComparer.Default.Equals(principalKeyType, memberType))
+                    {
+                        validTarget = true;
+                    }
+
+                    if (!validTarget)
+                    {
+                        Location fkLoc = fkAttr.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation() ?? typeLocation;
+                        context.ReportDiagnostic(Diagnostic.Create(
+                            DatabaseDiagnosticDescriptors.InvalidForeignKeyTarget,
+                            fkLoc,
                             namedType.Name,
                             member.Name,
                             memberType.ToDisplayString()));
@@ -313,6 +377,68 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         for (int i = 0; i < attributes.Length; i++)
         {
             if (SymbolEqualityComparer.Default.Equals(attributes[i].AttributeClass, attributeSymbol))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryGetSingleKeyType(
+        INamedTypeSymbol principalType,
+        INamedTypeSymbol keyAttribute,
+        out ITypeSymbol? keyType)
+    {
+        keyType = null;
+        int count = 0;
+        ImmutableArray<ISymbol> members = principalType.GetMembers();
+        for (int i = 0; i < members.Length; i++)
+        {
+            ISymbol member = members[i];
+            if (!IsColumnMember(member, out ITypeSymbol? memberType) || memberType is null)
+            {
+                continue;
+            }
+
+            if (HasAttribute(member, keyAttribute))
+            {
+                keyType = memberType;
+                count++;
+            }
+        }
+
+        return count == 1 && keyType is not null;
+    }
+
+    private static bool InheritsFrom(INamedTypeSymbol type, INamedTypeSymbol? baseType)
+    {
+        if (baseType is null)
+        {
+            return false;
+        }
+
+        INamedTypeSymbol? current = type.BaseType;
+        while (current is not null)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current, baseType))
+            {
+                return true;
+            }
+
+            current = current.BaseType;
+        }
+
+        return false;
+    }
+
+    private static bool HasPartialClassDeclaration(INamedTypeSymbol namedType, CancellationToken cancellationToken)
+    {
+        ImmutableArray<SyntaxReference> references = namedType.DeclaringSyntaxReferences;
+        for (int i = 0; i < references.Length; i++)
+        {
+            if (references[i].GetSyntax(cancellationToken) is ClassDeclarationSyntax classSyntax &&
+                classSyntax.Modifiers.Any(SyntaxKind.PartialKeyword))
             {
                 return true;
             }

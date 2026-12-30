@@ -3,6 +3,7 @@
 
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Migrations;
 using Nalix.Database.Options;
 
 namespace Nalix.Database.Hosting;
@@ -85,6 +86,40 @@ public sealed class DatabaseHostBuilder
     public DatabaseHostBuilder UseTimeProvider(TimeProvider timeProvider)
     {
         _ = this.DataSourceBuilder.UseTimeProvider(timeProvider);
+        return this;
+    }
+
+    /// <summary>
+    /// Enables or disables automatic compatible schema evolution when loading snapshots.
+    /// </summary>
+    /// <param name="enabled">Whether compatible schema upgrades are enabled.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseHostBuilder EnableAutomaticSchemaUpgrade(bool enabled = true)
+    {
+        _ = this.DataSourceBuilder.EnableAutomaticSchemaUpgrade(enabled);
+        return this;
+    }
+
+    /// <summary>
+    /// Registers an <see cref="IDatabaseMigration"/> step with the hosted database.
+    /// </summary>
+    /// <typeparam name="TMigration">The migration type.</typeparam>
+    /// <returns>This builder instance.</returns>
+    public DatabaseHostBuilder AddMigration<TMigration>()
+        where TMigration : IDatabaseMigration, new()
+    {
+        _ = this.DataSourceBuilder.AddMigration<TMigration>();
+        return this;
+    }
+
+    /// <summary>
+    /// Registers an <see cref="IDatabaseMigration"/> step with the hosted database.
+    /// </summary>
+    /// <param name="migration">The migration instance.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseHostBuilder AddMigration(IDatabaseMigration migration)
+    {
+        _ = this.DataSourceBuilder.AddMigration(migration);
         return this;
     }
 

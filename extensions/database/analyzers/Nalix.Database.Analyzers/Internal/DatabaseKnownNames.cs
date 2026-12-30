@@ -9,4 +9,8 @@ internal static class DatabaseKnownNames
     internal const string KeyAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.KeyAttribute";
     internal const string IndexAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.IndexAttribute";
     internal const string AutoIncrementAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.AutoIncrementAttribute";
+    internal const string ForeignKeyAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.ForeignKeyAttribute";
+    internal const string ColumnDefaultAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.ColumnDefaultAttribute";
+    internal const string DatabaseContextAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.DatabaseContextAttribute";
+    internal const string DatabaseContextMetadataName = "Nalix.Database.DatabaseContext";
 }

@@ -4,6 +4,7 @@
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Internal.Transactions;
+using Nalix.Database.Queries;
 
 namespace Nalix.Database;
 
@@ -136,6 +137,187 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         Span<TRow> destination,
         bool descending = true)
         => this.EnsureStorage().QueryTop(index, destination, descending);
+
+    /// <summary>Opens a zero-allocation fluent query scanning all live rows in the table.</summary>
+    public TableQuery<TRow> AsQuery() => new(this.EnsureStorage().Scan());
+
+    /// <summary>Opens a zero-allocation fluent query filtered by <paramref name="predicate"/>.</summary>
+    public TableQuery<TRow> Where(RowPredicate<TRow> predicate)
+        => new TableQuery<TRow>(this.EnsureStorage().Scan()).Where(predicate);
+
+    /// <summary>Opens a zero-allocation fluent query over rows matching <paramref name="value"/> in <paramref name="index"/>.</summary>
+    public IndexQuery<TRow> WhereIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
+        => new(this.EnsureStorage().QueryIndex(index, value));
+
+    /// <summary>Opens a zero-allocation fluent query over rows across an ordered index range.</summary>
+    public RangeQuery<TRow, TColumn> WhereRange<TColumn>(
+        TableIndexHandle<TRow, TColumn> index,
+        TColumn minValue,
+        TColumn maxValue,
+        bool includeMin = true,
+        bool includeMax = true)
+        => new(this.EnsureStorage().QueryRange(index, minValue, maxValue, includeMin, includeMax));
+
+    /// <summary>
+    /// Deletes all rows matching <paramref name="predicate"/> within the current transaction and returns the number of deleted rows.
+    /// </summary>
+    /// <param name="predicate">The row filter predicate.</param>
+    /// <returns>The number of rows deleted.</returns>
+    public int ExecuteDelete(RowPredicate<TRow> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        TableStorage<TKey, TRow> storage = this.EnsureStorage();
+        List<TKey>? keys = null;
+
+        foreach (TRow row in storage.Scan())
+        {
+            if (predicate(in row))
+            {
+                keys ??= [];
+                keys.Add(TRow.GetKey(in row));
+            }
+        }
+
+        if (keys is null)
+        {
+            return 0;
+        }
+
+        int deleted = 0;
+        for (int i = 0; i < keys.Count; i++)
+        {
+            if (storage.Delete(keys[i], _undoLog!, _changeLog!))
+            {
+                deleted++;
+            }
+        }
+
+        return deleted;
+    }
+
+    /// <summary>
+    /// Deletes all rows matching <paramref name="value"/> in <paramref name="index"/> within the current transaction.
+    /// </summary>
+    /// <typeparam name="TColumn">The indexed column or composite tuple type.</typeparam>
+    /// <param name="index">The source-generated index handle.</param>
+    /// <param name="value">The indexed value to match.</param>
+    /// <returns>The number of rows deleted.</returns>
+    public int ExecuteDeleteByIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
+    {
+        TableStorage<TKey, TRow> storage = this.EnsureStorage();
+        List<TKey>? keys = null;
+
+        foreach (TRow row in storage.QueryIndex(index, value))
+        {
+            keys ??= [];
+            keys.Add(TRow.GetKey(in row));
+        }
+
+        if (keys is null)
+        {
+            return 0;
+        }
+
+        int deleted = 0;
+        for (int i = 0; i < keys.Count; i++)
+        {
+            if (storage.Delete(keys[i], _undoLog!, _changeLog!))
+            {
+                deleted++;
+            }
+        }
+
+        return deleted;
+    }
+
+    /// <summary>
+    /// Updates all rows matching <paramref name="predicate"/> in-place within the current transaction.
+    /// </summary>
+    /// <param name="predicate">The row filter predicate.</param>
+    /// <param name="mutator">The mutation callback applied to each matching row.</param>
+    /// <returns>The number of rows updated.</returns>
+    public int ExecuteUpdate(RowPredicate<TRow> predicate, RowMutator<TRow> mutator)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentNullException.ThrowIfNull(mutator);
+
+        TableStorage<TKey, TRow> storage = this.EnsureStorage();
+        List<TRow>? matches = null;
+
+        foreach (TRow row in storage.Scan())
+        {
+            if (predicate(in row))
+            {
+                matches ??= [];
+                matches.Add(row);
+            }
+        }
+
+        if (matches is null)
+        {
+            return 0;
+        }
+
+        int updated = 0;
+        for (int i = 0; i < matches.Count; i++)
+        {
+            TRow row = matches[i];
+            mutator(ref row);
+            if (storage.Update(in row, _undoLog!, _changeLog!))
+            {
+                updated++;
+            }
+        }
+
+        return updated;
+    }
+
+    /// <summary>
+    /// Updates all rows matching <paramref name="predicate"/> using caller-supplied state without closure allocation.
+    /// </summary>
+    /// <typeparam name="TState">The caller state type.</typeparam>
+    /// <param name="state">The caller state forwarded to <paramref name="mutator"/>.</param>
+    /// <param name="predicate">The row filter predicate.</param>
+    /// <param name="mutator">The mutation callback applied to each matching row.</param>
+    /// <returns>The number of rows updated.</returns>
+    public int ExecuteUpdate<TState>(
+        TState state,
+        RowPredicate<TRow> predicate,
+        StatefulRowMutator<TRow, TState> mutator)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentNullException.ThrowIfNull(mutator);
+
+        TableStorage<TKey, TRow> storage = this.EnsureStorage();
+        List<TRow>? matches = null;
+
+        foreach (TRow row in storage.Scan())
+        {
+            if (predicate(in row))
+            {
+                matches ??= [];
+                matches.Add(row);
+            }
+        }
+
+        if (matches is null)
+        {
+            return 0;
+        }
+
+        int updated = 0;
+        for (int i = 0; i < matches.Count; i++)
+        {
+            TRow row = matches[i];
+            mutator(ref row, state);
+            if (storage.Update(in row, _undoLog!, _changeLog!))
+            {
+                updated++;
+            }
+        }
+
+        return updated;
+    }
 
     /// <summary>
     /// Determines whether a row with the specified primary key exists.

@@ -62,4 +62,22 @@ internal static class DatabaseDiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: "Ordered indexes require comparable column types and cannot target byte[] or ReadOnlyMemory<byte> columns.");
+
+    internal static readonly DiagnosticDescriptor InvalidForeignKeyTarget = new(
+        id: "NLXDB007",
+        title: "Invalid [ForeignKey] target",
+        messageFormat: "[ForeignKey] on '{0}.{1}' must reference a [Table] struct whose [Key] type matches '{2}'",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Foreign key columns must reference a [Table] struct with a single [Key] column of the same type.");
+
+    internal static readonly DiagnosticDescriptor InvalidDatabaseContextDeclaration = new(
+        id: "NLXDB008",
+        title: "Invalid [DatabaseContext] declaration",
+        messageFormat: "Type '{0}' annotated with [DatabaseContext] must be a partial class inheriting from DatabaseContext",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Database contexts annotated with [DatabaseContext] must be non-generic partial classes deriving from Nalix.Database.DatabaseContext.");
 }

@@ -1,0 +1,139 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.ComponentModel;
+using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Concurrency;
+
+namespace Nalix.Database;
+
+/// <summary>
+/// Entity Framework-style base class representing a typed database session bound to a <see cref="DatabaseDataSource"/>
+/// and optional <see cref="DatabasePartition"/>.
+/// </summary>
+public abstract class DatabaseContext : IDisposable, IAsyncDisposable
+{
+    private readonly bool _ownsDataSource;
+    private int _disposed;
+
+    /// <summary>Gets the underlying <see cref="DatabaseDataSource"/>.</summary>
+    public DatabaseDataSource DataSource { get; }
+
+    /// <summary>Gets the optional <see cref="DatabasePartition"/> used for asynchronous writes.</summary>
+    public DatabasePartition? Partition { get; }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DatabaseContext"/> class.
+    /// </summary>
+    /// <param name="dataSource">The backing database data source.</param>
+    /// <param name="partition">The optional partition serializer.</param>
+    /// <param name="ownsDataSource">Whether disposing this context disposes <paramref name="dataSource"/>.</param>
+    protected DatabaseContext(DatabaseDataSource dataSource, DatabasePartition? partition = null, bool ownsDataSource = false)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        this.DataSource = dataSource;
+        this.Partition = partition;
+        _ownsDataSource = ownsDataSource;
+    }
+
+    /// <summary>
+    /// Creates, configures, seeds, and migrates a standalone <typeparamref name="TContext"/> instance.
+    /// </summary>
+    /// <typeparam name="TContext">The source-generated <see cref="DatabaseContext"/> type.</typeparam>
+    /// <param name="configure">Optional builder configuration callback.</param>
+    /// <returns>An initialized <typeparamref name="TContext"/> instance owning its <see cref="DatabaseDataSource"/>.</returns>
+    public static TContext Create<TContext>(Action<DatabaseDataSourceBuilder>? configure = null)
+        where TContext : DatabaseContext, IDatabaseContext<TContext>
+    {
+        DatabaseDataSourceBuilder builder = new();
+        TContext.ConfigureTables(builder);
+        configure?.Invoke(builder);
+
+        DatabaseDataSource? dataSource = builder.Build();
+        try
+        {
+            TContext context = TContext.CreateInstance(dataSource, partition: null, ownsDataSource: true);
+            context.InitializeModel();
+            dataSource = null;
+            return context;
+        }
+        finally
+        {
+            dataSource?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Applies any pending registered migrations atomically.
+    /// </summary>
+    /// <returns>The number of migrations applied.</returns>
+    public int Migrate() => this.DataSource.Migrate();
+
+    /// <summary>Returns the ordered list of applied migration identifiers.</summary>
+    public IReadOnlyList<string> GetAppliedMigrations() => this.DataSource.GetAppliedMigrations();
+
+    /// <summary>Returns the ordered list of pending migration identifiers.</summary>
+    public IReadOnlyList<string> GetPendingMigrations() => this.DataSource.GetPendingMigrations();
+
+    /// <summary>Captures a streaming checkpoint snapshot at the current LSN.</summary>
+    public LogSequenceNumber CreateSnapshot(bool pruneWalSegments = true)
+        => this.DataSource.CreateSnapshot(pruneWalSegments);
+
+    /// <summary>Flushes any buffered WAL frames to the storage device.</summary>
+    public void FlushWal() => this.DataSource.FlushWal();
+
+    /// <summary>
+    /// Applies <see cref="OnModelCreating"/> seed data and migrations against <see cref="DataSource"/>.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void InitializeModel()
+    {
+        DatabaseModelBuilder modelBuilder = new();
+        this.OnModelCreating(modelBuilder);
+        modelBuilder.ApplyTo(this.DataSource);
+    }
+
+    /// <summary>
+    /// Returns a zero-allocation <see cref="DatabaseTable{TKey, TRow}"/> handle bound to this context.
+    /// </summary>
+    /// <typeparam name="TKey">The primary key type.</typeparam>
+    /// <typeparam name="TRow">The source-generated table row struct type.</typeparam>
+    /// <returns>A bound <see cref="DatabaseTable{TKey, TRow}"/> handle.</returns>
+    protected DatabaseTable<TKey, TRow> Set<TKey, TRow>()
+        where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
+        where TRow : struct, IKeyedTableRow<TRow, TKey>
+        => new(this.DataSource, this.Partition);
+
+    /// <summary>
+    /// Override to configure seed data and migrations via <paramref name="modelBuilder"/>.
+    /// </summary>
+    /// <param name="modelBuilder">The model builder.</param>
+    protected virtual void OnModelCreating(DatabaseModelBuilder modelBuilder)
+    {
+    }
+
+    /// <summary>Releases resources owned by this context.</summary>
+    protected virtual void Dispose(bool disposing)
+    {
+        if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0 && _ownsDataSource)
+        {
+            this.DataSource.Dispose();
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        this.Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask DisposeAsync()
+    {
+        this.Dispose();
+        GC.SuppressFinalize(this);
+        return ValueTask.CompletedTask;
+    }
+}

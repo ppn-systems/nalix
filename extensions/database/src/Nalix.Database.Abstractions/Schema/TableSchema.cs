@@ -46,6 +46,11 @@ public sealed class TableSchema
     public IReadOnlyList<IndexSchema> Indexes { get; }
 
     /// <summary>
+    /// Gets the foreign key constraints declared on this table.
+    /// </summary>
+    public IReadOnlyList<ForeignKeySchema> ForeignKeys { get; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="TableSchema"/> class.
     /// </summary>
     /// <param name="id">The table identifier.</param>
@@ -75,10 +80,33 @@ public sealed class TableSchema
         int keyColumnOrdinal,
         IReadOnlyList<ColumnSchema> columns,
         IReadOnlyList<IndexSchema> indexes)
+        : this(id, name, isEphemeral, keyColumnOrdinal, columns, indexes, foreignKeys: [])
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TableSchema"/> class with full column, index, and foreign key metadata.
+    /// </summary>
+    /// <param name="id">The table identifier.</param>
+    /// <param name="name">The canonical table name.</param>
+    /// <param name="isEphemeral">Whether this table is a transient event stream.</param>
+    /// <param name="keyColumnOrdinal">The zero-based ordinal of the primary key column, or <c>-1</c>.</param>
+    /// <param name="columns">The ordered column definitions.</param>
+    /// <param name="indexes">The secondary and unique index definitions.</param>
+    /// <param name="foreignKeys">The foreign key definitions.</param>
+    public TableSchema(
+        TableId id,
+        string name,
+        bool isEphemeral,
+        int keyColumnOrdinal,
+        IReadOnlyList<ColumnSchema> columns,
+        IReadOnlyList<IndexSchema> indexes,
+        IReadOnlyList<ForeignKeySchema> foreignKeys)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(columns);
         ArgumentNullException.ThrowIfNull(indexes);
+        ArgumentNullException.ThrowIfNull(foreignKeys);
 
         this.Id = id;
         this.Name = name;
@@ -86,6 +114,7 @@ public sealed class TableSchema
         this.KeyColumnOrdinal = keyColumnOrdinal;
         this.Columns = columns;
         this.Indexes = indexes;
+        this.ForeignKeys = foreignKeys;
         this.SchemaHash = ComputeSchemaHash(name, isEphemeral, keyColumnOrdinal, columns);
     }
 

@@ -4,6 +4,7 @@
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Tables;
+using Nalix.Database.Migrations;
 using Nalix.Database.Options;
 using Nalix.Database.Storage;
 using Nalix.Environment.IO;
@@ -19,6 +20,7 @@ public sealed class DatabaseDataSourceBuilder
     private readonly DatabaseOptions _options = new();
     private readonly List<Func<ushort, int, ITableStorage>> _tableFactories = [];
     private readonly HashSet<Type> _registeredRowTypes = [];
+    private readonly List<IDatabaseMigration> _migrations = [];
     private IStorageDevice? _storageDevice;
     private string? _directoryPath;
     private bool _useDefaultDirectory;
@@ -117,6 +119,40 @@ public sealed class DatabaseDataSourceBuilder
     }
 
     /// <summary>
+    /// Enables or disables automatic compatible schema evolution (added <c>[ColumnDefault]</c> columns, dropped columns, and lossless numeric widening).
+    /// </summary>
+    /// <param name="enabled">Whether compatible schema upgrades are enabled.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder EnableAutomaticSchemaUpgrade(bool enabled = true)
+    {
+        _options.AllowAutomaticSchemaUpgrade = enabled;
+        return this;
+    }
+
+    /// <summary>
+    /// Registers an <see cref="IDatabaseMigration"/> step and enables automatic schema evolution and <see cref="MigrationHistoryRow"/> tracking.
+    /// </summary>
+    /// <typeparam name="TMigration">The migration type.</typeparam>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder AddMigration<TMigration>()
+        where TMigration : IDatabaseMigration, new()
+        => this.AddMigration(new TMigration());
+
+    /// <summary>
+    /// Registers an <see cref="IDatabaseMigration"/> step and enables automatic schema evolution and <see cref="MigrationHistoryRow"/> tracking.
+    /// </summary>
+    /// <param name="migration">The migration instance.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder AddMigration(IDatabaseMigration migration)
+    {
+        ArgumentNullException.ThrowIfNull(migration);
+        _ = this.RegisterTable<string, MigrationHistoryRow>();
+        _options.AllowAutomaticSchemaUpgrade = true;
+        _migrations.Add(migration);
+        return this;
+    }
+
+    /// <summary>
     /// Registers a source-generated table row type with the database engine.
     /// </summary>
     /// <typeparam name="TKey">The primary key type.</typeparam>
@@ -174,6 +210,6 @@ public sealed class DatabaseDataSourceBuilder
             ownsDevice = true;
         }
 
-        return new DatabaseDataSource(_options, device, ownsDevice, _timeProvider, _tableFactories);
+        return new DatabaseDataSource(_options, device, ownsDevice, _timeProvider, _tableFactories, _migrations);
     }
 }
