@@ -7,21 +7,34 @@ using System.Runtime.CompilerServices;
 
 namespace Nalix.Database.Internal.Storage;
 
+internal delegate void TieredPageEvictor<TRow>(uint pageId, TRow[] slots, ulong[] occupiedBits, int liveRowCount)
+    where TRow : struct;
+
 /// <summary>
 /// Stores typed <typeparamref name="TRow"/> values inside pooled <see cref="ArrayPool{T}.Shared"/> arrays
-/// with a bitset occupancy mask and ABA generation counters.
+/// with a bitset occupancy mask, ABA generation counters, and optional transparent cold-page eviction.
 /// </summary>
 /// <typeparam name="TRow">The table row struct type.</typeparam>
 internal sealed class DataPage<TRow> : IDisposable
     where TRow : struct
 {
-    private readonly TRow[] _slots;
+    private static long s_accessClock;
+
+    private readonly Lock? _pageGate;
+    private readonly Func<uint, TRow[]>? _faultLoader;
+    private readonly TieredPageEvictor<TRow>? _evictor;
+    private readonly Action<long>? _residentBytesDelta;
+    private readonly long _residentBytes;
+    private TRow[]? _slots;
     private readonly ulong[] _occupiedBits;
     private readonly ushort[] _generations;
     private readonly ushort[] _freeStack;
     private readonly ushort[] _freePos;
     private int _freeTop;
     private int _liveRowCount;
+    private long _lastAccessSequence;
+    private bool _dirtySwap;
+    private bool _hasSwapFile;
     private bool _disposed;
 
     public uint PageId { get; }
@@ -32,7 +45,18 @@ internal sealed class DataPage<TRow> : IDisposable
 
     public bool HasFreeSlot => _freeTop > 0;
 
-    public DataPage(uint pageId, int capacitySlots)
+    public bool IsResident => Volatile.Read(ref _slots) is not null;
+
+    public long LastAccessSequence => Volatile.Read(ref _lastAccessSequence);
+
+    public long ResidentBytes => _residentBytes;
+
+    public DataPage(
+        uint pageId,
+        int capacitySlots,
+        Func<uint, TRow[]>? faultLoader = null,
+        TieredPageEvictor<TRow>? evictor = null,
+        Action<long>? residentBytesDelta = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacitySlots, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(capacitySlots, ushort.MaxValue);
@@ -44,6 +68,18 @@ internal sealed class DataPage<TRow> : IDisposable
         _generations = new ushort[capacitySlots];
         _freeStack = new ushort[capacitySlots];
         _freePos = new ushort[capacitySlots];
+
+        if (faultLoader is not null && evictor is not null)
+        {
+            _pageGate = new Lock();
+            _faultLoader = faultLoader;
+            _evictor = evictor;
+            _residentBytesDelta = residentBytesDelta;
+            _residentBytes = (long)capacitySlots * Math.Max(16, Unsafe.SizeOf<TRow>());
+            _dirtySwap = true;
+            _lastAccessSequence = Interlocked.Increment(ref s_accessClock);
+            _residentBytesDelta?.Invoke(_residentBytes);
+        }
 
         for (int i = 0; i < capacitySlots; i++)
         {
@@ -77,7 +113,14 @@ internal sealed class DataPage<TRow> : IDisposable
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetRowUnchecked(ushort slotIndex, in TRow row)
-        => _slots[slotIndex] = row;
+    {
+        TRow[] slots = this.EnsureSlots();
+        slots[slotIndex] = row;
+        if (_pageGate is not null)
+        {
+            _dirtySwap = true;
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetRow(ushort slotIndex, ushort expectedGeneration, out TRow row)
@@ -90,7 +133,8 @@ internal sealed class DataPage<TRow> : IDisposable
             return false;
         }
 
-        row = _slots[slotIndex];
+        TRow[] slots = this.EnsureSlots();
+        row = slots[slotIndex];
         return true;
     }
 
@@ -104,7 +148,13 @@ internal sealed class DataPage<TRow> : IDisposable
             throw new InvalidOperationException("Attempted to access an invalid or stale row slot.");
         }
 
-        return ref _slots[slotIndex];
+        TRow[] slots = this.EnsureSlots();
+        if (_pageGate is not null)
+        {
+            _dirtySwap = true;
+        }
+
+        return ref slots[slotIndex];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -118,9 +168,15 @@ internal sealed class DataPage<TRow> : IDisposable
         }
 
         this.ClearBit(slotIndex);
-        if (RuntimeHelpers.IsReferenceOrContainsReferences<TRow>())
+        TRow[]? slots = Volatile.Read(ref _slots);
+        if (slots is not null && RuntimeHelpers.IsReferenceOrContainsReferences<TRow>())
         {
-            _slots[slotIndex] = default;
+            slots[slotIndex] = default;
+        }
+
+        if (_pageGate is not null)
+        {
+            _dirtySwap = true;
         }
 
         ushort nextGen = unchecked((ushort)(expectedGeneration + 1));
@@ -144,6 +200,8 @@ internal sealed class DataPage<TRow> : IDisposable
             throw new InvalidOperationException($"Slot {slotIndex} is already occupied.");
         }
 
+        TRow[] slots = this.EnsureSlots();
+
         int pos = _freePos[slotIndex];
         int lastIdx = --_freeTop;
         if (pos != lastIdx)
@@ -156,7 +214,87 @@ internal sealed class DataPage<TRow> : IDisposable
         _generations[slotIndex] = generation == 0 ? (ushort)1 : generation;
         this.SetBit(slotIndex);
         _liveRowCount++;
-        _slots[slotIndex] = row;
+        slots[slotIndex] = row;
+        if (_pageGate is not null)
+        {
+            _dirtySwap = true;
+        }
+    }
+
+    public bool TryEvict()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (_pageGate is null || _slots is null || _liveRowCount == 0)
+        {
+            return false;
+        }
+
+        if (_dirtySwap || !_hasSwapFile)
+        {
+            _evictor!(this.PageId, _slots, _occupiedBits, _liveRowCount);
+            _hasSwapFile = true;
+            _dirtySwap = false;
+        }
+
+        TRow[] evicted = _slots;
+        Volatile.Write(ref _slots, null);
+        ArrayPool<TRow>.Shared.Return(evicted, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+        _residentBytesDelta?.Invoke(-_residentBytes);
+        return true;
+    }
+
+    public bool ReleaseCleanSwap()
+    {
+        if (_pageGate is null || _dirtySwap || !_hasSwapFile || _slots is null)
+        {
+            return false;
+        }
+
+        TRow[] evicted = _slots;
+        Volatile.Write(ref _slots, null);
+        ArrayPool<TRow>.Shared.Return(evicted, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+        _residentBytesDelta?.Invoke(-_residentBytes);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private TRow[] EnsureSlots()
+    {
+        TRow[]? slots = Volatile.Read(ref _slots);
+        if (slots is not null)
+        {
+            if (_pageGate is not null)
+            {
+                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+            }
+
+            return slots;
+        }
+
+        return this.FaultInSlotsSlow();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private TRow[] FaultInSlotsSlow()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_pageGate!)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_slots is not null)
+            {
+                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+                return _slots;
+            }
+
+            TRow[] hydrated = _faultLoader!(this.PageId);
+            _dirtySwap = false;
+            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+            Volatile.Write(ref _slots, hydrated);
+            _residentBytesDelta?.Invoke(_residentBytes);
+            return hydrated;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -199,7 +337,16 @@ internal sealed class DataPage<TRow> : IDisposable
         }
 
         _disposed = true;
-        ArrayPool<TRow>.Shared.Return(_slots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+        TRow[]? slots = Interlocked.Exchange(ref _slots, null);
+        if (slots is not null)
+        {
+            if (_pageGate is not null)
+            {
+                _residentBytesDelta?.Invoke(-_residentBytes);
+            }
+
+            ArrayPool<TRow>.Shared.Return(slots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Database.Internal.Collections;
+
 namespace Nalix.Database.Queries;
 
 /// <summary>
@@ -50,20 +52,7 @@ public ref struct RangeQuery<TRow, TColumn>
     {
         ArgumentNullException.ThrowIfNull(predicate);
         RangeQuery<TRow, TColumn> copy = this;
-        if (copy._predicate0 is null)
-        {
-            copy._predicate0 = predicate;
-        }
-        else if (copy._predicate1 is null)
-        {
-            copy._predicate1 = predicate;
-        }
-        else
-        {
-            RowPredicate<TRow> existing = copy._predicate1;
-            copy._predicate1 = (in r) => existing(in r) && predicate(in r);
-        }
-
+        QueryPredicateHelper.AppendRowPredicate(ref copy._predicate0, ref copy._predicate1, predicate);
         return copy;
     }
 
@@ -113,8 +102,7 @@ public ref struct RangeQuery<TRow, TColumn>
         while (_cursor.MoveNext())
         {
             TRow candidate = _cursor.Current;
-            if ((_predicate0 is not null && !_predicate0(in candidate)) ||
-                (_predicate1 is not null && !_predicate1(in candidate)))
+            if (!QueryPredicateHelper.Matches(in candidate, _predicate0, _predicate1))
             {
                 continue;
             }
@@ -209,5 +197,21 @@ public ref struct RangeQuery<TRow, TColumn>
     }
 
     /// <summary>Materializes all matching rows into a newly allocated array.</summary>
-    public TRow[] ToArray() => this.ToList().ToArray();
+    public TRow[] ToArray()
+    {
+        PooledValueBuffer<TRow> buffer = new(0);
+        try
+        {
+            while (this.MoveNext())
+            {
+                buffer.Add(in _current);
+            }
+
+            return buffer.ToArray();
+        }
+        finally
+        {
+            buffer.Dispose();
+        }
+    }
 }

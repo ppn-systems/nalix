@@ -6,6 +6,7 @@ using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Analyzers.Rules;
 
@@ -28,7 +29,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB001", diagnostic.Id);
@@ -49,7 +50,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB001", diagnostic.Id);
@@ -71,7 +72,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Assert.Empty(diagnostics);
     }
@@ -91,7 +92,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB002", diagnostic.Id);
@@ -115,7 +116,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB003", diagnostic.Id);
@@ -138,7 +139,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB004", diagnostic.Id);
@@ -161,7 +162,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB005", diagnostic.Id);
@@ -185,7 +186,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB005", diagnostic.Id);
@@ -210,7 +211,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB006", diagnostic.Id);
@@ -237,7 +238,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Assert.Empty(diagnostics);
     }
@@ -268,7 +269,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB007", diagnostic.Id);
@@ -288,7 +289,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB008", diagnostic.Id);
@@ -333,7 +334,7 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Diagnostic diagnostic = Assert.Single(diagnostics);
         Assert.Equal("NLXDB009", diagnostic.Id);
@@ -368,18 +369,99 @@ public sealed class TableDeclarationAnalyzerTests
             }
             """;
 
-        ImmutableArray<Diagnostic> diagnostics = await RUN_ANALYZER_ASYNC(Source);
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
 
         Assert.Empty(diagnostics);
     }
 
-    private static async Task<ImmutableArray<Diagnostic>> RUN_ANALYZER_ASYNC(string source)
+    [Fact]
+    public async Task Analyze_WhenBlobIdAndNullableBlobIdColumnsUsed_ReportsNoDiagnostics()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+            using Nalix.Database.Abstractions.Primitives;
+
+            namespace Sample;
+
+            [Table(EvictionPolicy = TableEvictionPolicy.Tiered)]
+            public partial struct ReplayRecord
+            {
+                [Key]
+                public ulong Id;
+
+                [Index(IsOrdered = true)]
+                public BlobId ReplayId;
+
+                public BlobId? ThumbnailId;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenBytes32ColumnsAndHashIndexUsed_ReportsNoDiagnostics()
+    {
+        const string Source = """
+            using Nalix.Abstractions.Primitives;
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct AccountToken
+            {
+                [Key]
+                public ulong Id;
+
+                [Index(IsUnique = true)]
+                public Bytes32 TokenHash;
+
+                public Bytes32? BackupHash;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task Analyze_WhenBytes32UsedAsKeyOrOrderedIndex_ReportsErrors()
+    {
+        const string Source = """
+            using Nalix.Abstractions.Primitives;
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct InvalidBytes32Table
+            {
+                [Key]
+                public Bytes32 Id;
+
+                [Index(IsOrdered = true)]
+                public Bytes32 Digest;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Assert.Contains(diagnostics, static d => d.Id == "NLXDB003");
+        Assert.Contains(diagnostics, static d => d.Id == "NLXDB006");
+    }
+
+    private static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(string source)
     {
         SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(source);
         MetadataReference[] references =
         [
             MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
             MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
+            MetadataReference.CreateFromFile(typeof(Bytes32).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location)
         ];
 

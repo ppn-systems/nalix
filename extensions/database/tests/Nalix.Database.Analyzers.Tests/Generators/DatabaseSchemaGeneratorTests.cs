@@ -4,6 +4,7 @@
 using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Generators;
 
@@ -27,23 +28,7 @@ public sealed class DatabaseSchemaGeneratorTests
             }
             """;
 
-        SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(Source);
-        MetadataReference[] references =
-        [
-            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-            MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
-            MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location)
-        ];
-
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            assemblyName: "SchemaGeneratorTestAssembly",
-            syntaxTrees: [syntaxTree],
-            references: references,
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-        DatabaseSchemaGenerator generator = new();
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
-        GeneratorDriverRunResult result = driver.RunGenerators(compilation).GetRunResult();
+        GeneratorDriverRunResult result = RunGenerator(Source);
 
         Assert.Empty(result.Diagnostics);
         SyntaxTree generated = Assert.Single(result.GeneratedTrees);
@@ -78,23 +63,7 @@ public sealed class DatabaseSchemaGeneratorTests
             }
             """;
 
-        SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(Source);
-        MetadataReference[] references =
-        [
-            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-            MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
-            MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location)
-        ];
-
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            assemblyName: "SchemaGeneratorOrderedTestAssembly",
-            syntaxTrees: [syntaxTree],
-            references: references,
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-        DatabaseSchemaGenerator generator = new();
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
-        GeneratorDriverRunResult result = driver.RunGenerators(compilation).GetRunResult();
+        GeneratorDriverRunResult result = RunGenerator(Source);
 
         Assert.Empty(result.Diagnostics);
         SyntaxTree generated = Assert.Single(result.GeneratedTrees);
@@ -136,23 +105,7 @@ public sealed class DatabaseSchemaGeneratorTests
             }
             """;
 
-        SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(Source);
-        MetadataReference[] references =
-        [
-            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-            MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
-            MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location)
-        ];
-
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            assemblyName: "SchemaGeneratorFkDefaultTestAssembly",
-            syntaxTrees: [syntaxTree],
-            references: references,
-            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-        DatabaseSchemaGenerator generator = new();
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
-        GeneratorDriverRunResult result = driver.RunGenerators(compilation).GetRunResult();
+        GeneratorDriverRunResult result = RunGenerator(Source);
 
         Assert.Empty(result.Diagnostics);
         Assert.Equal(2, result.GeneratedTrees.Length);
@@ -160,5 +113,67 @@ public sealed class DatabaseSchemaGeneratorTests
         Assert.Contains("CreateForeignKeys()", memberText, StringComparison.Ordinal);
         Assert.Contains("ReadCompatible(", memberText, StringComparison.Ordinal);
         Assert.Contains("row.Level = 7;", memberText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Execute_WithBytes32AndBlobId_GeneratesCodecAndCollectsOnlyBlobIds()
+    {
+        const string Source = """
+            using Nalix.Abstractions.Primitives;
+            using Nalix.Database.Abstractions.Attributes;
+            using Nalix.Database.Abstractions.Primitives;
+
+            namespace Sample;
+
+            [Table("assets")]
+            public partial struct AssetRow
+            {
+                [Key]
+                public ulong Id;
+
+                [Index(IsUnique = true)]
+                public Bytes32 Digest;
+
+                public Bytes32? OptionalDigest;
+
+                public BlobId FileId;
+
+                public BlobId? ThumbId;
+            }
+            """;
+
+        GeneratorDriverRunResult result = RunGenerator(Source);
+
+        Assert.Empty(result.Diagnostics);
+        SyntaxTree generated = Assert.Single(result.GeneratedTrees);
+        string text = generated.ToString();
+        Assert.Contains("ColumnDataType.Bytes32", text, StringComparison.Ordinal);
+        Assert.Contains("ReadBytes32Compatible", text, StringComparison.Ordinal);
+        Assert.Contains("ReadNullableBytes32Compatible", text, StringComparison.Ordinal);
+        Assert.Contains("liveBlobs.Add(row.FileId)", text, StringComparison.Ordinal);
+        Assert.Contains("liveBlobs.Add(row.ThumbId.Value)", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("liveBlobs.Add(row.Digest)", text, StringComparison.Ordinal);
+    }
+
+    private static GeneratorDriverRunResult RunGenerator(string source)
+    {
+        SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(source);
+        MetadataReference[] references =
+        [
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(Assembly.Load("System.Runtime").Location),
+            MetadataReference.CreateFromFile(typeof(Bytes32).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location)
+        ];
+
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            assemblyName: "SchemaGeneratorTestAssembly",
+            syntaxTrees: [syntaxTree],
+            references: references,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        DatabaseSchemaGenerator generator = new();
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
+        return driver.RunGenerators(compilation).GetRunResult();
     }
 }

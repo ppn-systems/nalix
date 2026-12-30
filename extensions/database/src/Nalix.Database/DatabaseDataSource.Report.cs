@@ -1,0 +1,136 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.Globalization;
+using System.Text.Json;
+using Nalix.Database.Options;
+
+namespace Nalix.Database;
+
+public sealed partial class DatabaseDataSource
+{
+    /// <inheritdoc/>
+    public string GenerateReport()
+    {
+        _stateLock.EnterReadLock();
+        try
+        {
+            long totalRows = 0L;
+            for (int i = 0; i < _orderedTables.Length; i++)
+            {
+                totalRows += _orderedTables[i].Count;
+            }
+
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "DatabaseDataSource: lsn={0}, tables={1}, rows={2}, commits={3}, rollbacks={4}, walBuffered={5}B, sync={6}",
+                _currentLsn.Value,
+                _orderedTables.Length,
+                totalRows,
+                Volatile.Read(ref _committedTransactionCount),
+                Volatile.Read(ref _rolledBackTransactionCount),
+                _wal.BufferedBytes,
+                this.Options.SyncMode);
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+    }
+
+    /// <inheritdoc/>
+    public void WriteReportData(Utf8JsonWriter writer)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+
+        _stateLock.EnterReadLock();
+        try
+        {
+            long totalRows = 0L;
+            for (int i = 0; i < _orderedTables.Length; i++)
+            {
+                totalRows += _orderedTables[i].Count;
+            }
+
+            writer.WriteStartObject();
+            writer.WriteNumber("currentLsn", _currentLsn.Value);
+            writer.WriteNumber("tableCount", _orderedTables.Length);
+            writer.WriteNumber("totalRows", totalRows);
+            writer.WriteNumber("committedTransactions", Volatile.Read(ref _committedTransactionCount));
+            writer.WriteNumber("rolledBackTransactions", Volatile.Read(ref _rolledBackTransactionCount));
+            writer.WriteNumber("walBufferedBytes", _wal.BufferedBytes);
+            writer.WriteString("syncMode", this.Options.SyncMode.ToString());
+            writer.WriteEndObject();
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        lock (_ioGate)
+        {
+            if (_initialized &&
+                this.Options.CheckpointOnDispose &&
+                this.Options.SyncMode != WalSyncMode.Disabled &&
+                _currentLsn.Value > 0UL)
+            {
+                try
+                {
+                    _wal.Flush(flushToDisk: true);
+                    _snapshots.WriteSnapshotToTempFile(
+                        _currentLsn,
+                        _orderedTables,
+                        this.Options.CompressSnapshots,
+                        out string tempName,
+                        out string finalName);
+                    _snapshots.CommitTempSnapshot(tempName, finalName, this.Options.RetainedSnapshotCount);
+                    _ = _wal.PruneSegmentsBefore(_currentLsn);
+                }
+                catch (IOException)
+                {
+                    // Best-effort checkpoint on Dispose.
+                }
+            }
+
+            _stateLock.EnterWriteLock();
+            try
+            {
+                for (int i = 0; i < _orderedTables.Length; i++)
+                {
+                    _orderedTables[i].Dispose();
+                }
+
+                _tables.Clear();
+                _wal.Dispose();
+                _tieredManager.PurgeSwapFiles();
+                this.Files.CleanTempSpools();
+                if (_ownsStorageDevice)
+                {
+                    _storageDevice.Dispose();
+                }
+            }
+            finally
+            {
+                _stateLock.ExitWriteLock();
+            }
+        }
+
+        _stateLock.Dispose();
+    }
+
+    /// <inheritdoc/>
+    public ValueTask DisposeAsync()
+    {
+        this.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

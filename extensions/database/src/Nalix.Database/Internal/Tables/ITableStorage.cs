@@ -3,7 +3,10 @@
 
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Collections;
 using Nalix.Database.Internal.Snapshots;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Transactions;
 using Nalix.Environment.Memory;
 
@@ -56,6 +59,14 @@ internal interface ITableStorage : IDisposable
     void ResetTransactionScratch();
 
     void ClearAll();
+
+    void BindTieredStorage(IStorageDevice device, TieredStorageManager manager, bool compressSwap);
+
+    void CollectTieredEvictionCandidates(ref PooledValueBuffer<TieredPageCandidate> candidates, int minResidentPagesToKeep);
+
+    bool TryEvictPage(uint pageId);
+
+    void CollectReferencedBlobs(HashSet<BlobId> liveBlobs);
 }
 
 /// <summary>

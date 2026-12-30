@@ -4,6 +4,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using Nalix.Abstractions.Primitives;
 using Nalix.Codec.Extensions;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
@@ -224,6 +225,11 @@ public static class ChangeBatchFormat
             case ColumnDataType.Guid:
                 EnsureRemaining(ref reader, 16);
                 reader.Advance(16);
+                break;
+            case ColumnDataType.BlobId:
+            case ColumnDataType.Bytes32:
+                EnsureRemaining(ref reader, Bytes32.Size);
+                reader.Advance(Bytes32.Size);
                 break;
             case ColumnDataType.String:
             case ColumnDataType.Binary:
@@ -539,6 +545,44 @@ public static class ChangeBatchFormat
     /// <summary>Reads a nullable <see cref="Guid"/> column from <paramref name="sourceType"/>.</summary>
     public static Guid? ReadNullableGuidCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
         => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadGuidCompatible(ref reader, sourceType, sourceIsNullable: false);
+
+    /// <summary>Reads a <see cref="BlobId"/> column from <paramref name="sourceType"/>.</summary>
+    public static BlobId ReadBlobIdCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+    {
+        ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
+        if (sourceType is not ColumnDataType.BlobId and not ColumnDataType.Bytes32)
+        {
+            throw Incompatible(sourceType, ColumnDataType.BlobId);
+        }
+
+        EnsureRemaining(ref reader, Bytes32.Size);
+        BlobId value = new(new Bytes32(MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(Bytes32.Size), Bytes32.Size)));
+        reader.Advance(Bytes32.Size);
+        return value;
+    }
+
+    /// <summary>Reads a nullable <see cref="BlobId"/> column from <paramref name="sourceType"/>.</summary>
+    public static BlobId? ReadNullableBlobIdCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadBlobIdCompatible(ref reader, sourceType, sourceIsNullable: false);
+
+    /// <summary>Reads a <see cref="Bytes32"/> column from <paramref name="sourceType"/>.</summary>
+    public static Bytes32 ReadBytes32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+    {
+        ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
+        if (sourceType is not ColumnDataType.Bytes32 and not ColumnDataType.BlobId)
+        {
+            throw Incompatible(sourceType, ColumnDataType.Bytes32);
+        }
+
+        EnsureRemaining(ref reader, Bytes32.Size);
+        Bytes32 value = new(MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(Bytes32.Size), Bytes32.Size));
+        reader.Advance(Bytes32.Size);
+        return value;
+    }
+
+    /// <summary>Reads a nullable <see cref="Bytes32"/> column from <paramref name="sourceType"/>.</summary>
+    public static Bytes32? ReadNullableBytes32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadBytes32Compatible(ref reader, sourceType, sourceIsNullable: false);
 
     private static bool TryConsumeNull(ref DataReader reader, bool sourceIsNullable)
     {

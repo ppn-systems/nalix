@@ -4,6 +4,7 @@
 using System.ComponentModel;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Files;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Migrations;
 using Nalix.Database.Options;
@@ -233,6 +234,7 @@ public sealed class DatabaseDataSourceBuilder
     private DatabaseDataSource BuildCore(bool deferInitialization)
     {
         _ = this.RegisterTable<string, MigrationHistoryRow>();
+        _ = this.RegisterTable<Abstractions.Primitives.BlobId, StoredFileRow>();
 
         DatabaseOptions resolved = new();
         if (_fallbackDefaults is { } fb)
@@ -251,6 +253,8 @@ public sealed class DatabaseDataSourceBuilder
             resolved.AllowAutomaticSchemaUpgrade = fb.AllowAutomaticSchemaUpgrade;
             resolved.AutoMigrateOnStartup = fb.AutoMigrateOnStartup;
             resolved.CheckpointOnDispose = fb.CheckpointOnDispose;
+            resolved.TieredMemoryBudgetBytes = fb.TieredMemoryBudgetBytes;
+            resolved.MinResidentPagesPerTieredTable = fb.MinResidentPagesPerTieredTable;
         }
 
         for (int i = 0; i < _configureCallbacks.Count; i++)

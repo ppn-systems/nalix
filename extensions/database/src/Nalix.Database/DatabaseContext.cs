@@ -5,6 +5,7 @@ using System.ComponentModel;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Concurrency;
+using Nalix.Database.Files;
 
 namespace Nalix.Database;
 
@@ -22,6 +23,15 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
 
     /// <summary>Gets the optional <see cref="DatabasePartition"/> used for asynchronous writes.</summary>
     public DatabasePartition? Partition { get; }
+
+    /// <summary>Gets the content-addressed external file store (<see cref="DatabaseFileStore"/>).</summary>
+    public DatabaseFileStore Files => this.DataSource.Files;
+
+    /// <summary>Gets the approximate RAM in bytes currently held by resident tiered data pages.</summary>
+    public long TieredResidentBytes => this.DataSource.TieredResidentBytes;
+
+    /// <summary>Gets the number of cold tiered data pages currently evicted to disk.</summary>
+    public int EvictedPageCount => this.DataSource.EvictedPageCount;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DatabaseContext"/> class.
@@ -82,6 +92,13 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
 
     /// <summary>Flushes any buffered WAL frames to the storage device.</summary>
     public void FlushWal() => this.DataSource.FlushWal();
+
+    /// <summary>
+    /// Evicts cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages in LRU order
+    /// until resident tiered memory is at or below <paramref name="targetResidentBytes"/>.
+    /// </summary>
+    public int EvictColdPages(long targetResidentBytes = 0L)
+        => this.DataSource.EvictColdPages(targetResidentBytes);
 
     /// <summary>
     /// Builds <paramref name="builder"/>, creates an attached <see cref="DatabasePartition"/>, applies <see cref="OnModelCreating"/>

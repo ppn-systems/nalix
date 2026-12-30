@@ -1,9 +1,8 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers;
-using System.Runtime.CompilerServices;
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Internal.Collections;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Internal.Transactions;
 using Nalix.Database.Queries;
@@ -173,41 +172,23 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     {
         ArgumentNullException.ThrowIfNull(predicate);
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        TKey[]? keys = null;
-        int count = 0;
-
+        PooledValueBuffer<TKey> keys = new(0);
         try
         {
             foreach (TRow row in storage.Scan())
             {
                 if (predicate(in row))
                 {
-                    AppendPooled(ref keys, ref count, TRow.GetKey(in row));
+                    TKey key = TRow.GetKey(in row);
+                    keys.Add(in key);
                 }
             }
 
-            if (keys is null || count == 0)
-            {
-                return 0;
-            }
-
-            int deleted = 0;
-            for (int i = 0; i < count; i++)
-            {
-                if (storage.Delete(keys[i], _undoLog!, _changeLog!))
-                {
-                    deleted++;
-                }
-            }
-
-            return deleted;
+            return this.DeletePooledKeys(storage, keys.Span);
         }
         finally
         {
-            if (keys is not null)
-            {
-                ArrayPool<TKey>.Shared.Return(keys, RuntimeHelpers.IsReferenceOrContainsReferences<TKey>());
-            }
+            keys.Dispose();
         }
     }
 
@@ -222,41 +203,23 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     {
         ArgumentNullException.ThrowIfNull(predicate);
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        TKey[]? keys = null;
-        int count = 0;
-
+        PooledValueBuffer<TKey> keys = new(0);
         try
         {
             foreach (TRow row in storage.Scan())
             {
                 if (predicate(in row, state))
                 {
-                    AppendPooled(ref keys, ref count, TRow.GetKey(in row));
+                    TKey key = TRow.GetKey(in row);
+                    keys.Add(in key);
                 }
             }
 
-            if (keys is null || count == 0)
-            {
-                return 0;
-            }
-
-            int deleted = 0;
-            for (int i = 0; i < count; i++)
-            {
-                if (storage.Delete(keys[i], _undoLog!, _changeLog!))
-                {
-                    deleted++;
-                }
-            }
-
-            return deleted;
+            return this.DeletePooledKeys(storage, keys.Span);
         }
         finally
         {
-            if (keys is not null)
-            {
-                ArrayPool<TKey>.Shared.Return(keys, RuntimeHelpers.IsReferenceOrContainsReferences<TKey>());
-            }
+            keys.Dispose();
         }
     }
 
@@ -270,38 +233,20 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     public int ExecuteDeleteByIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
     {
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        TKey[]? keys = null;
-        int count = 0;
-
+        PooledValueBuffer<TKey> keys = new(0);
         try
         {
             foreach (TRow row in storage.QueryIndex(index, value))
             {
-                AppendPooled(ref keys, ref count, TRow.GetKey(in row));
+                TKey key = TRow.GetKey(in row);
+                keys.Add(in key);
             }
 
-            if (keys is null || count == 0)
-            {
-                return 0;
-            }
-
-            int deleted = 0;
-            for (int i = 0; i < count; i++)
-            {
-                if (storage.Delete(keys[i], _undoLog!, _changeLog!))
-                {
-                    deleted++;
-                }
-            }
-
-            return deleted;
+            return this.DeletePooledKeys(storage, keys.Span);
         }
         finally
         {
-            if (keys is not null)
-            {
-                ArrayPool<TKey>.Shared.Return(keys, RuntimeHelpers.IsReferenceOrContainsReferences<TKey>());
-            }
+            keys.Dispose();
         }
     }
 
@@ -317,45 +262,22 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         ArgumentNullException.ThrowIfNull(mutator);
 
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        TRow[]? matches = null;
-        int count = 0;
-
+        PooledValueBuffer<TRow> matches = new(0);
         try
         {
             foreach (TRow row in storage.Scan())
             {
                 if (predicate(in row))
                 {
-                    AppendPooled(ref matches, ref count, row);
+                    matches.Add(in row);
                 }
             }
 
-            if (matches is null || count == 0)
-            {
-                return 0;
-            }
-
-            int updated = 0;
-            for (int i = 0; i < count; i++)
-            {
-                TRow row = matches[i];
-                TKey originalKey = TRow.GetKey(in row);
-                mutator(ref row);
-                EnsurePrimaryKeyUnchanged(originalKey, TRow.GetKey(in row));
-                if (storage.Update(in row, _undoLog!, _changeLog!))
-                {
-                    updated++;
-                }
-            }
-
-            return updated;
+            return this.ApplyPooledUpdates(storage, matches.Span, mutator, static (ref r, cb) => cb(ref r));
         }
         finally
         {
-            if (matches is not null)
-            {
-                ArrayPool<TRow>.Shared.Return(matches, RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
-            }
+            matches.Dispose();
         }
     }
 
@@ -376,45 +298,22 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         ArgumentNullException.ThrowIfNull(mutator);
 
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        TRow[]? matches = null;
-        int count = 0;
-
+        PooledValueBuffer<TRow> matches = new(0);
         try
         {
             foreach (TRow row in storage.Scan())
             {
                 if (predicate(in row))
                 {
-                    AppendPooled(ref matches, ref count, row);
+                    matches.Add(in row);
                 }
             }
 
-            if (matches is null || count == 0)
-            {
-                return 0;
-            }
-
-            int updated = 0;
-            for (int i = 0; i < count; i++)
-            {
-                TRow row = matches[i];
-                TKey originalKey = TRow.GetKey(in row);
-                mutator(ref row, state);
-                EnsurePrimaryKeyUnchanged(originalKey, TRow.GetKey(in row));
-                if (storage.Update(in row, _undoLog!, _changeLog!))
-                {
-                    updated++;
-                }
-            }
-
-            return updated;
+            return this.ApplyPooledUpdates(storage, matches.Span, state, mutator);
         }
         finally
         {
-            if (matches is not null)
-            {
-                ArrayPool<TRow>.Shared.Return(matches, RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
-            }
+            matches.Dispose();
         }
     }
 
@@ -435,45 +334,22 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         ArgumentNullException.ThrowIfNull(mutator);
 
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        TRow[]? matches = null;
-        int count = 0;
-
+        PooledValueBuffer<TRow> matches = new(0);
         try
         {
             foreach (TRow row in storage.Scan())
             {
                 if (predicate(in row, state))
                 {
-                    AppendPooled(ref matches, ref count, row);
+                    matches.Add(in row);
                 }
             }
 
-            if (matches is null || count == 0)
-            {
-                return 0;
-            }
-
-            int updated = 0;
-            for (int i = 0; i < count; i++)
-            {
-                TRow row = matches[i];
-                TKey originalKey = TRow.GetKey(in row);
-                mutator(ref row, state);
-                EnsurePrimaryKeyUnchanged(originalKey, TRow.GetKey(in row));
-                if (storage.Update(in row, _undoLog!, _changeLog!))
-                {
-                    updated++;
-                }
-            }
-
-            return updated;
+            return this.ApplyPooledUpdates(storage, matches.Span, state, mutator);
         }
         finally
         {
-            if (matches is not null)
-            {
-                ArrayPool<TRow>.Shared.Return(matches, RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
-            }
+            matches.Dispose();
         }
     }
 
@@ -567,21 +443,40 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     private TableStorage<TKey, TRow> EnsureStorage()
         => _storage ?? throw new InvalidOperationException("TableSet is not initialized.");
 
-    private static void AppendPooled<TItem>(ref TItem[]? buffer, ref int count, in TItem item)
+    private int DeletePooledKeys(TableStorage<TKey, TRow> storage, ReadOnlySpan<TKey> keys)
     {
-        if (buffer is null)
+        int deleted = 0;
+        for (int i = 0; i < keys.Length; i++)
         {
-            buffer = ArrayPool<TItem>.Shared.Rent(16);
-        }
-        else if (count == buffer.Length)
-        {
-            TItem[] grown = ArrayPool<TItem>.Shared.Rent(buffer.Length * 2);
-            Array.Copy(buffer, grown, count);
-            ArrayPool<TItem>.Shared.Return(buffer, RuntimeHelpers.IsReferenceOrContainsReferences<TItem>());
-            buffer = grown;
+            if (storage.Delete(keys[i], _undoLog!, _changeLog!))
+            {
+                deleted++;
+            }
         }
 
-        buffer[count++] = item;
+        return deleted;
+    }
+
+    private int ApplyPooledUpdates<TState>(
+        TableStorage<TKey, TRow> storage,
+        ReadOnlySpan<TRow> matches,
+        TState state,
+        StatefulRowMutator<TRow, TState> mutator)
+    {
+        int updated = 0;
+        for (int i = 0; i < matches.Length; i++)
+        {
+            TRow row = matches[i];
+            TKey originalKey = TRow.GetKey(in row);
+            mutator(ref row, state);
+            EnsurePrimaryKeyUnchanged(originalKey, TRow.GetKey(in row));
+            if (storage.Update(in row, _undoLog!, _changeLog!))
+            {
+                updated++;
+            }
+        }
+
+        return updated;
     }
 
     private static void EnsurePrimaryKeyUnchanged(TKey originalKey, TKey updatedKey)

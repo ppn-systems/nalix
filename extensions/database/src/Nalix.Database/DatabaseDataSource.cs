@@ -1,13 +1,13 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Globalization;
-using System.Text.Json;
 using Nalix.Abstractions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Files;
 using Nalix.Database.Internal.Snapshots;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Internal.Transactions;
 using Nalix.Database.Internal.Wal;
@@ -33,6 +33,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     private readonly List<IDatabaseMigration> _migrations;
     private readonly WriteAheadLog _wal;
     private readonly SnapshotStore _snapshots;
+    private readonly TieredStorageManager _tieredManager;
     private readonly UndoLog _undoLog = new();
     private readonly ChangeLog _changeLog = new();
     private Action<LogSequenceNumber, ReadOnlySpan<byte>>? _commitObserver;
@@ -62,6 +63,21 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// Gets the total number of rolled-back write transactions observed by this instance.
     /// </summary>
     public long RolledBackTransactionCount => Volatile.Read(ref _rolledBackTransactionCount);
+
+    /// <summary>
+    /// Gets the content-addressed external file store (<see cref="DatabaseFileStore"/>) bound to this data source.
+    /// </summary>
+    public DatabaseFileStore Files { get; }
+
+    /// <summary>
+    /// Gets the approximate RAM in bytes currently held by resident <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages.
+    /// </summary>
+    public long TieredResidentBytes => _tieredManager.ResidentBytes;
+
+    /// <summary>
+    /// Gets the number of cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages currently evicted to disk.
+    /// </summary>
+    public int EvictedPageCount => _tieredManager.EvictedPageCount;
 
     /// <summary>
     /// Gets a value indicating whether this data source has been disposed.
@@ -104,24 +120,17 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
         _snapshots = new SnapshotStore(_storageDevice);
         _wal = new WriteAheadLog(_storageDevice, options.MaxWalSegmentBytes, options.WalBufferBytes, options.SyncMode, _orderedTables);
+        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables);
+        this.Files = new DatabaseFileStore(this, _storageDevice, _timeProvider);
+
+        for (int i = 0; i < _orderedTables.Length; i++)
+        {
+            _orderedTables[i].BindTieredStorage(_storageDevice, _tieredManager, options.CompressSnapshots);
+        }
 
         if (!deferInitialization)
         {
             this.Initialize();
-        }
-    }
-
-    internal void ConfigurePreRecoveryMigrations(IReadOnlyList<IDatabaseMigration> migrations, bool enableAutomaticSchemaUpgrade)
-    {
-        if (migrations.Count == 0)
-        {
-            return;
-        }
-
-        this.RegisterAdditionalMigrations(migrations);
-        if (enableAutomaticSchemaUpgrade)
-        {
-            this.Options.AllowAutomaticSchemaUpgrade = true;
         }
     }
 
@@ -133,6 +142,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         }
 
         _initialized = true;
+        _tieredManager.PurgeSwapFiles();
+        this.Files.CleanTempSpools();
         this.RecoverState();
 
         if (this.Options.AutoMigrateOnStartup && _migrations.Count > 0)
@@ -141,41 +152,13 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         }
     }
 
-    internal void RegisterAdditionalMigrations(IReadOnlyList<IDatabaseMigration> migrations)
-    {
-        if (migrations.Count == 0)
-        {
-            return;
-        }
-
-        lock (_ioGate)
-        {
-            for (int i = 0; i < migrations.Count; i++)
-            {
-                IDatabaseMigration m = migrations[i];
-                bool exists = false;
-                for (int j = 0; j < _migrations.Count; j++)
-                {
-                    if (string.Equals(_migrations[j].MigrationId, m.MigrationId, StringComparison.Ordinal))
-                    {
-                        exists = true;
-                        break;
-                    }
-                }
-
-                if (!exists)
-                {
-                    _migrations.Add(m);
-                }
-            }
-        }
-    }
-
     /// <summary>
-    /// Applies any pending registered <see cref="IDatabaseMigration"/> steps atomically and records them in <see cref="MigrationHistoryRow"/>.
+    /// Evicts cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages in LRU order
+    /// until resident tiered memory is at or below <paramref name="targetResidentBytes"/>.
     /// </summary>
-    /// <returns>The number of migrations applied.</returns>
-    public int Migrate()
+    /// <param name="targetResidentBytes">The target maximum resident bytes (<c>0</c> evicts all eligible cold pages).</param>
+    /// <returns>The number of pages evicted to disk.</returns>
+    public int EvictColdPages(long targetResidentBytes = 0L)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
 
@@ -184,114 +167,11 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             _stateLock.EnterWriteLock();
             try
             {
-                if (_migrations.Count == 0)
-                {
-                    return 0;
-                }
-
-                if (!_tables.ContainsKey(MigrationHistoryRow.Schema.Id))
-                {
-                    throw new InvalidOperationException("MigrationHistoryRow must be registered to execute migrations.");
-                }
-
-                int appliedCount = 0;
-                for (int i = 0; i < _migrations.Count; i++)
-                {
-                    IDatabaseMigration migration = _migrations[i];
-                    bool applied = this.ExecuteTransactionCore((migration, _timeProvider), static (tx, state) =>
-                    {
-                        TableSet<string, MigrationHistoryRow> history = tx.Table<string, MigrationHistoryRow>();
-                        if (history.ContainsKey(state.migration.MigrationId))
-                        {
-                            return false;
-                        }
-
-                        state.migration.Up(tx);
-                        _ = history.Insert(new MigrationHistoryRow
-                        {
-                            MigrationId = state.migration.MigrationId,
-                            AppliedAtUnixMs = state._timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
-                            Description = state.migration.Description
-                        });
-                        return true;
-                    }, deferDiskFlush: false, out _);
-
-                    if (applied)
-                    {
-                        appliedCount++;
-                    }
-                }
-
-                return appliedCount;
+                return _tieredManager.EvictToTarget(targetResidentBytes, this.Options.MinResidentPagesPerTieredTable);
             }
             finally
             {
                 _stateLock.ExitWriteLock();
-            }
-        }
-    }
-
-    /// <summary>
-    /// Returns the ordered list of migration identifiers that have already been applied to this database.
-    /// </summary>
-    /// <returns>The applied migration identifiers.</returns>
-    public IReadOnlyList<string> GetAppliedMigrations()
-    {
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-
-        return this.Read(static snap =>
-        {
-            List<MigrationHistoryRow> rows = [];
-            foreach (MigrationHistoryRow row in snap.Scan<string, MigrationHistoryRow>())
-            {
-                rows.Add(row);
-            }
-
-            rows.Sort(static (a, b) => a.AppliedAtUnixMs.CompareTo(b.AppliedAtUnixMs));
-            string[] ids = new string[rows.Count];
-            for (int i = 0; i < rows.Count; i++)
-            {
-                ids[i] = rows[i].MigrationId;
-            }
-
-            return ids;
-        });
-    }
-
-    /// <summary>
-    /// Returns the ordered list of registered migration identifiers that have not yet been applied.
-    /// </summary>
-    /// <returns>The pending migration identifiers.</returns>
-    public IReadOnlyList<string> GetPendingMigrations()
-    {
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-
-        lock (_ioGate)
-        {
-            _stateLock.EnterReadLock();
-            try
-            {
-                if (_migrations.Count == 0)
-                {
-                    return [];
-                }
-
-                ReadOnlySnapshot snap = new(_tables);
-                List<string> pending = [];
-                for (int i = 0; i < _migrations.Count; i++)
-                {
-                    string id = _migrations[i].MigrationId;
-                    if (!snap.TryFindByKey<string, MigrationHistoryRow>(id, out _))
-                    {
-                        pending.Add(id);
-                    }
-                }
-
-                return [.. pending];
-            }
-            finally
-            {
-                _stateLock.ExitReadLock();
             }
         }
     }
@@ -443,63 +323,6 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         }
     }
 
-    /// <inheritdoc/>
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-        {
-            return;
-        }
-
-        lock (_ioGate)
-        {
-            if (_initialized &&
-                this.Options.CheckpointOnDispose &&
-                this.Options.SyncMode != WalSyncMode.Disabled &&
-                _currentLsn.Value > 0UL)
-            {
-                try
-                {
-                    _wal.Flush(flushToDisk: true);
-                    _snapshots.WriteSnapshotToTempFile(
-                        _currentLsn,
-                        _orderedTables,
-                        this.Options.CompressSnapshots,
-                        out string tempName,
-                        out string finalName);
-                    _snapshots.CommitTempSnapshot(tempName, finalName, this.Options.RetainedSnapshotCount);
-                    _ = _wal.PruneSegmentsBefore(_currentLsn);
-                }
-                catch (IOException)
-                {
-                    // Best-effort checkpoint on Dispose.
-                }
-            }
-
-            _stateLock.EnterWriteLock();
-            try
-            {
-                for (int i = 0; i < _orderedTables.Length; i++)
-                {
-                    _orderedTables[i].Dispose();
-                }
-
-                _tables.Clear();
-                _wal.Dispose();
-                if (_ownsStorageDevice)
-                {
-                    _storageDevice.Dispose();
-                }
-            }
-            finally
-            {
-                _stateLock.ExitWriteLock();
-            }
-        }
-
-        _stateLock.Dispose();
-    }
-
     /// <summary>
     /// Executes a concurrent read-only point-in-time query against the current committed state.
     /// </summary>
@@ -630,205 +453,5 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
             return snapLsn;
         }
-    }
-
-    /// <inheritdoc/>
-    public string GenerateReport()
-    {
-        _stateLock.EnterReadLock();
-        try
-        {
-            long totalRows = 0L;
-            for (int i = 0; i < _orderedTables.Length; i++)
-            {
-                totalRows += _orderedTables[i].Count;
-            }
-
-            return string.Format(
-                CultureInfo.InvariantCulture,
-                "DatabaseDataSource: lsn={0}, tables={1}, rows={2}, commits={3}, rollbacks={4}, walBuffered={5}B, sync={6}",
-                _currentLsn.Value,
-                _orderedTables.Length,
-                totalRows,
-                Volatile.Read(ref _committedTransactionCount),
-                Volatile.Read(ref _rolledBackTransactionCount),
-                _wal.BufferedBytes,
-                this.Options.SyncMode);
-        }
-        finally
-        {
-            _stateLock.ExitReadLock();
-        }
-    }
-
-    /// <inheritdoc/>
-    public void WriteReportData(Utf8JsonWriter writer)
-    {
-        ArgumentNullException.ThrowIfNull(writer);
-
-        _stateLock.EnterReadLock();
-        try
-        {
-            long totalRows = 0L;
-            for (int i = 0; i < _orderedTables.Length; i++)
-            {
-                totalRows += _orderedTables[i].Count;
-            }
-
-            writer.WriteStartObject();
-            writer.WriteNumber("currentLsn", _currentLsn.Value);
-            writer.WriteNumber("tableCount", _orderedTables.Length);
-            writer.WriteNumber("totalRows", totalRows);
-            writer.WriteNumber("committedTransactions", Volatile.Read(ref _committedTransactionCount));
-            writer.WriteNumber("rolledBackTransactions", Volatile.Read(ref _rolledBackTransactionCount));
-            writer.WriteNumber("walBufferedBytes", _wal.BufferedBytes);
-            writer.WriteString("syncMode", this.Options.SyncMode.ToString());
-            writer.WriteEndObject();
-        }
-        finally
-        {
-            _stateLock.ExitReadLock();
-        }
-    }
-
-    /// <inheritdoc/>
-    public ValueTask DisposeAsync()
-    {
-        this.Dispose();
-        return ValueTask.CompletedTask;
-    }
-
-    private TResult ExecuteTransactionCore<TState, TResult>(
-        TState state,
-        Func<DatabaseTransaction, TState, TResult> command,
-        bool deferDiskFlush,
-        out LogSequenceNumber committedLsn)
-    {
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-
-        _undoLog.Clear();
-        _changeLog.Clear();
-
-        DatabaseTransaction tx = new(_tables, _undoLog, _changeLog);
-        TResult result;
-
-        try
-        {
-            result = command(tx, state);
-        }
-        catch
-        {
-            _undoLog.RollbackAll();
-            _changeLog.Clear();
-            this.ResetTableScratch();
-            _ = Interlocked.Increment(ref _rolledBackTransactionCount);
-            throw;
-        }
-
-        if (_changeLog.EffectiveCount == 0)
-        {
-            _undoLog.Clear();
-            _changeLog.Clear();
-            this.ResetTableScratch();
-            committedLsn = _currentLsn;
-            return result;
-        }
-
-        ReadOnlySpan<ChangeLog.ChangeRecord> records = _changeLog.Records;
-        Action<LogSequenceNumber, ReadOnlySpan<byte>>? observer = Volatile.Read(ref _commitObserver);
-        bool writeWal = this.Options.SyncMode != WalSyncMode.Disabled;
-        int walOps = 0;
-        int walPayloadBytes = 0;
-        int obsPayloadBytes = 0;
-
-        if (writeWal || observer is not null)
-        {
-            for (int i = 0; i < records.Length; i++)
-            {
-                ChangeLog.ChangeRecord rec = records[i];
-                if (rec.Action == ChangeAction.None)
-                {
-                    continue;
-                }
-
-                int entryBytes = ChangeBatchFormat.EntryHeaderSize +
-                                 rec.Table.GetCommittedRowSize(rec.Address, rec.DeletedSavedRowIndex);
-
-                if (writeWal && !rec.Table.Schema.IsEphemeral)
-                {
-                    walOps++;
-                    walPayloadBytes += entryBytes;
-                }
-
-                if (observer is not null)
-                {
-                    obsPayloadBytes += entryBytes;
-                }
-            }
-        }
-
-        LogSequenceNumber nextLsn = _currentLsn.Next();
-        if (writeWal && walOps > 0)
-        {
-            try
-            {
-                long tsUnixMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-                _wal.AppendCommit(nextLsn, tsUnixMs, records, walOps, walPayloadBytes, deferDiskFlush);
-            }
-            catch
-            {
-                _undoLog.RollbackAll();
-                _changeLog.Clear();
-                this.ResetTableScratch();
-                _ = Interlocked.Increment(ref _rolledBackTransactionCount);
-                throw;
-            }
-        }
-
-        _currentLsn = nextLsn;
-        Volatile.Write(ref _currentLsnValue, nextLsn.Value);
-        committedLsn = nextLsn;
-        _ = Interlocked.Increment(ref _committedTransactionCount);
-
-        if (observer is not null && obsPayloadBytes > 0)
-        {
-            byte[] obsBuffer = BufferLease.ByteArrayPool.Rent(obsPayloadBytes);
-            try
-            {
-                DataWriter obsWriter = new(obsBuffer.AsSpan(0, obsPayloadBytes));
-                for (int i = 0; i < records.Length; i++)
-                {
-                    ChangeLog.ChangeRecord rec = records[i];
-                    if (rec.Action == ChangeAction.None)
-                    {
-                        continue;
-                    }
-
-                    int rowBytes = rec.Table.GetCommittedRowSize(rec.Address, rec.DeletedSavedRowIndex);
-                    ChangeBatchFormat.WriteEntryHeader(ref obsWriter, rec.Table.Schema.Id, rec.Action, rowBytes);
-                    rec.Table.WriteCommittedRow(ref obsWriter, rec.Address, rec.DeletedSavedRowIndex);
-                }
-
-                observer(nextLsn, obsBuffer.AsSpan(0, obsWriter.WrittenCount));
-            }
-            finally
-            {
-                BufferLease.ByteArrayPool.Return(obsBuffer);
-            }
-        }
-
-        _undoLog.Clear();
-        _changeLog.Clear();
-        this.ResetTableScratch();
-
-        for (int i = 0; i < _orderedTables.Length; i++)
-        {
-            if (_orderedTables[i].Schema.IsEphemeral && _orderedTables[i].Count > 0)
-            {
-                _orderedTables[i].ClearAll();
-            }
-        }
-
-        return result;
     }
 }

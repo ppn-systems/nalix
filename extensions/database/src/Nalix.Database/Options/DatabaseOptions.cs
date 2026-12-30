@@ -102,6 +102,20 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public bool CheckpointOnDispose { get; set; }
 
     /// <summary>
+    /// Gets or sets the maximum RAM budget in bytes for <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> tables
+    /// before cold data pages evict to disk (<c>0</c> disables automatic budget eviction).
+    /// </summary>
+    [IniComment("Maximum RAM budget in bytes for Tiered tables before cold pages evict to disk (0 = manual only)")]
+    public long TieredMemoryBudgetBytes { get; set; }
+
+    /// <summary>
+    /// Gets or sets the minimum number of hottest data pages kept resident in RAM per <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/>
+    /// table during automatic budget eviction.
+    /// </summary>
+    [IniComment("Minimum hottest data pages retained in RAM per Tiered table during budget eviction (minimum 1)")]
+    public int MinResidentPagesPerTieredTable { get; set; } = 2;
+
+    /// <summary>
     /// Validates the configuration options.
     /// </summary>
     public void Validate()
@@ -168,6 +182,22 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
                 nameof(this.RetainedSnapshotCount),
                 this.RetainedSnapshotCount,
                 "RetainedSnapshotCount must be at least 1.");
+        }
+
+        if (this.TieredMemoryBudgetBytes < 0L)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.TieredMemoryBudgetBytes),
+                this.TieredMemoryBudgetBytes,
+                "TieredMemoryBudgetBytes cannot be negative.");
+        }
+
+        if (this.MinResidentPagesPerTieredTable < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.MinResidentPagesPerTieredTable),
+                this.MinResidentPagesPerTieredTable,
+                "MinResidentPagesPerTieredTable must be at least 1.");
         }
     }
 }

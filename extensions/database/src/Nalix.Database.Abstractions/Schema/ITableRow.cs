@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Database.Abstractions.Primitives;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Abstractions.Schema;
@@ -89,6 +90,13 @@ public interface ITableRow<TSelf>
     /// <param name="binder">The row binder.</param>
     /// <returns>The bound result.</returns>
     static abstract TResult AcceptRowBinder<TResult>(ITableRowBinder<TResult> binder);
+
+    /// <summary>
+    /// Adds any non-empty <see cref="BlobId"/> values referenced by <paramref name="row"/> into <paramref name="liveBlobs"/>.
+    /// </summary>
+    /// <param name="row">The row instance to inspect.</param>
+    /// <param name="liveBlobs">The destination set of live referenced blob identifiers.</param>
+    static abstract void CollectReferencedBlobs(in TSelf row, HashSet<BlobId> liveBlobs);
 }
 
 /// <summary>

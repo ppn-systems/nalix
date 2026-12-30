@@ -35,4 +35,9 @@ public sealed class TableAttribute : Attribute
     /// Gets or sets a value indicating whether this table is a transient event stream rather than persisted state.
     /// </summary>
     public bool IsEphemeral { get; set; }
+
+    /// <summary>
+    /// Gets or sets the memory eviction policy for this table's data pages (defaults to <see cref="TableEvictionPolicy.Pinned"/>).
+    /// </summary>
+    public TableEvictionPolicy EvictionPolicy { get; set; } = TableEvictionPolicy.Pinned;
 }

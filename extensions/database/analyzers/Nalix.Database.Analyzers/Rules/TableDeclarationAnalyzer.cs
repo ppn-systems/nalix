@@ -56,6 +56,14 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                 DatabaseKnownNames.DatabaseContextMetadataName);
             INamedTypeSymbol? dbTableOpen = startContext.Compilation.GetTypeByMetadataName(
                 DatabaseKnownNames.DatabaseTableMetadataName);
+            INamedTypeSymbol? guidSymbol = startContext.Compilation.GetTypeByMetadataName(
+                DatabaseKnownNames.GuidMetadataName);
+            INamedTypeSymbol? readOnlyMemoryOpen = startContext.Compilation.GetTypeByMetadataName(
+                DatabaseKnownNames.ReadOnlyMemoryMetadataName);
+            INamedTypeSymbol? bytes32Symbol = startContext.Compilation.GetTypeByMetadataName(
+                DatabaseKnownNames.Bytes32MetadataName);
+            INamedTypeSymbol? blobIdSymbol = startContext.Compilation.GetTypeByMetadataName(
+                DatabaseKnownNames.BlobIdMetadataName);
 
             startContext.RegisterSymbolAction(
                 symbolContext => AnalyzeNamedType(
@@ -67,7 +75,11 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                     foreignKeyAttribute,
                     dbContextAttribute,
                     dbContextBase,
-                    dbTableOpen),
+                    dbTableOpen,
+                    guidSymbol,
+                    readOnlyMemoryOpen,
+                    bytes32Symbol,
+                    blobIdSymbol),
                 SymbolKind.NamedType);
         });
     }
@@ -81,7 +93,11 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol? foreignKeyAttribute,
         INamedTypeSymbol? dbContextAttribute,
         INamedTypeSymbol? dbContextBase,
-        INamedTypeSymbol? dbTableOpen)
+        INamedTypeSymbol? dbTableOpen,
+        INamedTypeSymbol? guidSymbol,
+        INamedTypeSymbol? readOnlyMemoryOpen,
+        INamedTypeSymbol? bytes32Symbol,
+        INamedTypeSymbol? blobIdSymbol)
     {
         if (context.Symbol is not INamedTypeSymbol namedType)
         {
@@ -144,7 +160,15 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
                 keyCount++;
             }
 
-            bool supportedType = IsSupportedColumnType(memberType, out bool isComparable, out bool isAutoIncType, out bool isNullable);
+            bool supportedType = IsSupportedColumnType(
+                memberType,
+                guidSymbol,
+                readOnlyMemoryOpen,
+                bytes32Symbol,
+                blobIdSymbol,
+                out bool isComparable,
+                out bool isAutoIncType,
+                out bool isNullable);
             columnByName[member.Name] = (memberType, isComparable && !isNullable);
 
             if (!supportedType || (isKey && (!isComparable || isNullable)))
@@ -313,7 +337,15 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool IsSupportedColumnType(ITypeSymbol type, out bool isComparable, out bool isAutoIncType, out bool isNullable)
+    private static bool IsSupportedColumnType(
+        ITypeSymbol type,
+        INamedTypeSymbol? guidSymbol,
+        INamedTypeSymbol? readOnlyMemoryOpen,
+        INamedTypeSymbol? bytes32Symbol,
+        INamedTypeSymbol? blobIdSymbol,
+        out bool isComparable,
+        out bool isAutoIncType,
+        out bool isNullable)
     {
         isNullable = false;
         if (type is INamedTypeSymbol nullableType &&
@@ -363,20 +395,35 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
         }
 
         if (!isNullable &&
+            readOnlyMemoryOpen is not null &&
             type is INamedTypeSymbol romType &&
             romType.IsGenericType &&
             romType.TypeArguments.Length == 1 &&
             romType.TypeArguments[0].SpecialType == SpecialType.System_Byte &&
-            romType.OriginalDefinition.ToDisplayString() == "System.ReadOnlyMemory<T>")
+            SymbolEqualityComparer.Default.Equals(romType.OriginalDefinition, readOnlyMemoryOpen))
         {
             isComparable = false;
             isAutoIncType = false;
             return true;
         }
 
-        if (type.ToDisplayString() == "System.Guid")
+        if (guidSymbol is not null && SymbolEqualityComparer.Default.Equals(type, guidSymbol))
         {
             isComparable = true;
+            isAutoIncType = false;
+            return true;
+        }
+
+        if (blobIdSymbol is not null && SymbolEqualityComparer.Default.Equals(type, blobIdSymbol))
+        {
+            isComparable = true;
+            isAutoIncType = false;
+            return true;
+        }
+
+        if (bytes32Symbol is not null && SymbolEqualityComparer.Default.Equals(type, bytes32Symbol))
+        {
+            isComparable = false;
             isAutoIncType = false;
             return true;
         }
@@ -498,7 +545,7 @@ public sealed class TableDeclarationAnalyzer : DiagnosticAnalyzer
     {
         for (int i = 0; i < attr.NamedArguments.Length; i++)
         {
-            if (attr.NamedArguments[i].Key == "IsOrdered" &&
+            if (attr.NamedArguments[i].Key == DatabaseKnownNames.ArgIsOrdered &&
                 attr.NamedArguments[i].Value.Value is bool ordered)
             {
                 return ordered;

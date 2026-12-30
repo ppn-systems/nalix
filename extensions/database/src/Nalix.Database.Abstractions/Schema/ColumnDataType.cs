@@ -54,5 +54,11 @@ public enum ColumnDataType : byte
     String = 14,
 
     /// <summary>Variable-length binary byte array stored in the blob arena.</summary>
-    Binary = 15
+    Binary = 15,
+
+    /// <summary>256-bit content-addressed file store identifier (<see cref="Primitives.BlobId"/>).</summary>
+    BlobId = 16,
+
+    /// <summary>256-bit fixed buffer (<see cref="Nalix.Abstractions.Primitives.Bytes32"/>).</summary>
+    Bytes32 = 17
 }

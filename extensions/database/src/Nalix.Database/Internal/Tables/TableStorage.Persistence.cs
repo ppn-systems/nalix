@@ -5,6 +5,8 @@ using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
+using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Collections;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
 using Nalix.Environment.Memory;
@@ -102,6 +104,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             for (int p = 0; p < _pages.Count; p++)
             {
                 DataPage<TRow> page = _pages[p];
+                bool wasEvicted = !page.IsResident;
                 page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
                 while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
                 {
@@ -127,6 +130,11 @@ internal sealed partial class TableStorage<TKey, TRow>
                     DataWriter rowWriter = new(rowBuf.AsSpan(0, rowBytes));
                     TRow.Write(ref rowWriter, in row);
                     writer.WriteBytes(rowBuf.AsSpan(0, rowWriter.WrittenCount));
+                }
+
+                if (wasEvicted && page.ReleaseCleanSwap())
+                {
+                    _tieredManager?.IncrementEvictedPageCount(1);
                 }
             }
         }
@@ -367,12 +375,114 @@ internal sealed partial class TableStorage<TKey, TRow>
             return;
         }
 
+        int pagesBefore = _pages.Count;
         RowAddress addr = this.AllocateSlot(out DataPage<TRow> newPage);
         newPage.SetRowUnchecked(addr.SlotIndex, in row);
         _ = _primaryIndex.TryAdd(key, addr);
         for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
             _secondaryIndexes[i].Insert(addr, in row);
+        }
+
+        if (_pages.Count > pagesBefore)
+        {
+            _tieredManager?.EvictIfOverBudget();
+        }
+    }
+
+    public void BindTieredStorage(IStorageDevice device, TieredStorageManager manager, bool compressSwap)
+    {
+        if (this.Schema.EvictionPolicy != Abstractions.Attributes.TableEvictionPolicy.Tiered || this.Schema.IsEphemeral)
+        {
+            return;
+        }
+
+        _tieredDevice = device;
+        _tieredManager = manager;
+        _compressTieredSwap = compressSwap;
+        _tieredFaultLoader = pageId =>
+        {
+            manager.IncrementEvictedPageCount(-1);
+            return TieredPageCodec.ReadPage<TRow>(device, this.Schema.Id, pageId, _pageSlotCapacity);
+        };
+        _tieredEvictor = (pageId, slots, occupiedBits, liveCount)
+            => TieredPageCodec.WritePage(device, this.Schema.Id, pageId, _pageSlotCapacity, slots, occupiedBits, liveCount, compressSwap);
+        _tieredBytesDelta = manager.AddResidentBytes;
+    }
+
+    public void CollectTieredEvictionCandidates(ref PooledValueBuffer<TieredPageCandidate> candidates, int minResidentPagesToKeep)
+    {
+        if (_tieredManager is null || _pages.Count == 0)
+        {
+            return;
+        }
+
+        PooledValueBuffer<TieredPageCandidate> local = new(16);
+        try
+        {
+            for (int i = 0; i < _pages.Count; i++)
+            {
+                DataPage<TRow> page = _pages[i];
+                if (page.IsResident && page.LiveRowCount > 0)
+                {
+                    local.Add(new TieredPageCandidate(this, page.PageId, page.LastAccessSequence, page.ResidentBytes));
+                }
+            }
+
+            if (local.Count <= minResidentPagesToKeep)
+            {
+                return;
+            }
+
+            Span<TieredPageCandidate> sorted = local.MutableSpan;
+            sorted.Sort(static (a, b) => a.LastAccessSequence.CompareTo(b.LastAccessSequence));
+            int evictable = sorted.Length - minResidentPagesToKeep;
+            for (int i = 0; i < evictable; i++)
+            {
+                candidates.Add(in sorted[i]);
+            }
+        }
+        finally
+        {
+            local.Dispose();
+        }
+    }
+
+    public bool TryEvictPage(uint pageId)
+    {
+        if ((int)pageId >= _pages.Count)
+        {
+            return false;
+        }
+
+        if (_pages[(int)pageId].TryEvict())
+        {
+            _tieredManager?.IncrementEvictedPageCount(1);
+            return true;
+        }
+
+        return false;
+    }
+
+    public void CollectReferencedBlobs(HashSet<BlobId> liveBlobs)
+    {
+        for (int p = 0; p < _pages.Count; p++)
+        {
+            DataPage<TRow> page = _pages[p];
+            bool wasEvicted = !page.IsResident;
+            page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+            while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
+            {
+                if (page.TryGetRow(slotIndex, generation, out TRow row))
+                {
+                    TRow.CollectReferencedBlobs(in row, liveBlobs);
+                }
+            }
+
+            if (wasEvicted && page.ReleaseCleanSwap())
+            {
+                _tieredManager?.IncrementEvictedPageCount(1);
+            }
         }
     }
 }

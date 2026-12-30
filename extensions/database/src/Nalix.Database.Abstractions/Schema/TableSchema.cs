@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Abstractions.Primitives;
 
 namespace Nalix.Database.Abstractions.Schema;
@@ -24,6 +25,11 @@ public sealed class TableSchema
     /// Gets a value indicating whether this table is a transient event stream.
     /// </summary>
     public bool IsEphemeral { get; }
+
+    /// <summary>
+    /// Gets the memory eviction policy for this table's data pages.
+    /// </summary>
+    public TableEvictionPolicy EvictionPolicy { get; }
 
     /// <summary>
     /// Gets the deterministic 32-bit schema fingerprint computed from table and column metadata.
@@ -74,6 +80,7 @@ public sealed class TableSchema
     /// <param name="columns">The ordered column definitions.</param>
     /// <param name="indexes">The secondary and unique index definitions.</param>
     /// <param name="foreignKeys">The foreign key definitions.</param>
+    /// <param name="evictionPolicy">The memory eviction policy for data pages.</param>
     public TableSchema(
         TableId id,
         string name,
@@ -81,7 +88,8 @@ public sealed class TableSchema
         int keyColumnOrdinal,
         IReadOnlyList<ColumnSchema> columns,
         IReadOnlyList<IndexSchema> indexes,
-        IReadOnlyList<ForeignKeySchema> foreignKeys)
+        IReadOnlyList<ForeignKeySchema> foreignKeys,
+        TableEvictionPolicy evictionPolicy = TableEvictionPolicy.Pinned)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(columns);
@@ -91,6 +99,7 @@ public sealed class TableSchema
         this.Id = id;
         this.Name = name;
         this.IsEphemeral = isEphemeral;
+        this.EvictionPolicy = isEphemeral ? TableEvictionPolicy.Pinned : evictionPolicy;
         this.KeyColumnOrdinal = keyColumnOrdinal;
         this.Columns = columns;
         this.Indexes = indexes;

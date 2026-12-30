@@ -1,12 +1,11 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers;
-using System.Runtime.CompilerServices;
 using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Internal.Collections;
 using Nalix.Database.Internal.Transactions;
 
 namespace Nalix.Database.Internal.Tables;
@@ -121,35 +120,33 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
                 throw new ForeignKeyConstraintException($"Exceeded maximum foreign key cascade depth ({MaxCascadeDepth}).");
             }
 
-            TChildKey[]? rented = CollectDependentKeys(
+            PooledValueBuffer<TChildKey> keys = CollectDependentKeys(
                 childStorage,
                 selector,
                 dependentIndexOrdinal,
-                principalKey,
-                out int count);
-
-            if (rented is null || count == 0)
-            {
-                return;
-            }
+                principalKey);
 
             try
             {
+                if (keys.Count == 0)
+                {
+                    return;
+                }
+
                 ApplyReferentialAction(
                     schema,
                     childStorage,
                     principalStorage,
                     principalKey,
                     resetter,
-                    rented,
-                    count,
+                    keys.Span,
                     undoLog,
                     changeLog,
                     depth);
             }
             finally
             {
-                ArrayPool<TChildKey>.Shared.Return(rented, RuntimeHelpers.IsReferenceOrContainsReferences<TChildKey>());
+                keys.Dispose();
             }
         }
     }
@@ -190,49 +187,45 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
                 throw new ForeignKeyConstraintException($"Exceeded maximum foreign key cascade depth ({MaxCascadeDepth}).");
             }
 
-            TChildKey[]? rented = CollectNullableDependentKeys(
+            PooledValueBuffer<TChildKey> keys = CollectNullableDependentKeys(
                 childStorage,
                 selector,
                 dependentIndexOrdinal,
-                principalKey,
-                out int count);
-
-            if (rented is null || count == 0)
-            {
-                return;
-            }
+                principalKey);
 
             try
             {
+                if (keys.Count == 0)
+                {
+                    return;
+                }
+
                 ApplyReferentialAction(
                     schema,
                     childStorage,
                     principalStorage,
                     principalKey,
                     resetter,
-                    rented,
-                    count,
+                    keys.Span,
                     undoLog,
                     changeLog,
                     depth);
             }
             finally
             {
-                ArrayPool<TChildKey>.Shared.Return(rented, RuntimeHelpers.IsReferenceOrContainsReferences<TChildKey>());
+                keys.Dispose();
             }
         }
     }
 
-    private static TChildKey[]? CollectDependentKeys<TPrincipalKey>(
+    private static PooledValueBuffer<TChildKey> CollectDependentKeys<TPrincipalKey>(
         TableStorage<TChildKey, TChildRow> storage,
         ColumnValueSelector<TChildRow, TPrincipalKey> selector,
         int dependentIndexOrdinal,
-        TPrincipalKey principalKey,
-        out int count)
+        TPrincipalKey principalKey)
         where TPrincipalKey : notnull, IEquatable<TPrincipalKey>, IComparable<TPrincipalKey>
     {
-        TChildKey[]? keys = null;
-        count = 0;
+        PooledValueBuffer<TChildKey> keys = new(0);
 
         if (dependentIndexOrdinal >= 0 &&
             storage.TryGetTypedIndexByOrdinal(dependentIndexOrdinal, out ITypedTableIndex<TChildRow, TPrincipalKey>? typedIndex) &&
@@ -243,7 +236,8 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
             {
                 if (storage.TryGetRowAtAddress(addr, out TChildRow row))
                 {
-                    AppendPooledKey(ref keys, ref count, TChildRow.GetKey(in row));
+                    TChildKey key = TChildRow.GetKey(in row);
+                    keys.Add(in key);
                 }
             }
 
@@ -255,23 +249,22 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
             TPrincipalKey fk = selector(in row);
             if (EqualityComparer<TPrincipalKey>.Default.Equals(fk, principalKey))
             {
-                AppendPooledKey(ref keys, ref count, TChildRow.GetKey(in row));
+                TChildKey key = TChildRow.GetKey(in row);
+                keys.Add(in key);
             }
         }
 
         return keys;
     }
 
-    private static TChildKey[]? CollectNullableDependentKeys<TPrincipalKey>(
+    private static PooledValueBuffer<TChildKey> CollectNullableDependentKeys<TPrincipalKey>(
         TableStorage<TChildKey, TChildRow> storage,
         ColumnValueSelector<TChildRow, TPrincipalKey?> selector,
         int dependentIndexOrdinal,
-        TPrincipalKey principalKey,
-        out int count)
+        TPrincipalKey principalKey)
         where TPrincipalKey : struct, IEquatable<TPrincipalKey>, IComparable<TPrincipalKey>
     {
-        TChildKey[]? keys = null;
-        count = 0;
+        PooledValueBuffer<TChildKey> keys = new(0);
 
         if (dependentIndexOrdinal >= 0 &&
             storage.TryGetTypedIndexByOrdinal(dependentIndexOrdinal, out ITypedTableIndex<TChildRow, TPrincipalKey?>? typedIndex) &&
@@ -282,7 +275,8 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
             {
                 if (storage.TryGetRowAtAddress(addr, out TChildRow row))
                 {
-                    AppendPooledKey(ref keys, ref count, TChildRow.GetKey(in row));
+                    TChildKey key = TChildRow.GetKey(in row);
+                    keys.Add(in key);
                 }
             }
 
@@ -294,28 +288,12 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
             TPrincipalKey? fk = selector(in row);
             if (fk.HasValue && EqualityComparer<TPrincipalKey>.Default.Equals(fk.Value, principalKey))
             {
-                AppendPooledKey(ref keys, ref count, TChildRow.GetKey(in row));
+                TChildKey key = TChildRow.GetKey(in row);
+                keys.Add(in key);
             }
         }
 
         return keys;
-    }
-
-    private static void AppendPooledKey(ref TChildKey[]? buffer, ref int count, TChildKey key)
-    {
-        if (buffer is null)
-        {
-            buffer = ArrayPool<TChildKey>.Shared.Rent(8);
-        }
-        else if (count == buffer.Length)
-        {
-            TChildKey[] grown = ArrayPool<TChildKey>.Shared.Rent(buffer.Length * 2);
-            Array.Copy(buffer, grown, count);
-            ArrayPool<TChildKey>.Shared.Return(buffer, RuntimeHelpers.IsReferenceOrContainsReferences<TChildKey>());
-            buffer = grown;
-        }
-
-        buffer[count++] = key;
     }
 
     private static void ApplyReferentialAction<TPrincipalKey, TPrincipalRow>(
@@ -324,8 +302,7 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
         TableStorage<TPrincipalKey, TPrincipalRow> principalStorage,
         TPrincipalKey principalKey,
         ColumnValueResetter<TChildRow> resetter,
-        TChildKey[] matchingKeys,
-        int count,
+        ReadOnlySpan<TChildKey> matchingKeys,
         UndoLog undoLog,
         ChangeLog changeLog,
         int depth)
@@ -339,7 +316,7 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
                     $"Cannot delete principal '{principalStorage.Schema.Name}' key '{principalKey}' while '{storage.Schema.Name}.{schema.ColumnName}' references it.");
 
             case ReferentialAction.Cascade:
-                for (int i = 0; i < count; i++)
+                for (int i = 0; i < matchingKeys.Length; i++)
                 {
                     _ = storage.DeleteInternal(matchingKeys[i], undoLog, changeLog, depth + 1);
                 }
@@ -347,7 +324,7 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
                 break;
 
             case ReferentialAction.SetDefault:
-                for (int i = 0; i < count; i++)
+                for (int i = 0; i < matchingKeys.Length; i++)
                 {
                     if (storage.TryFindByKey(matchingKeys[i], out TChildRow childRow))
                     {

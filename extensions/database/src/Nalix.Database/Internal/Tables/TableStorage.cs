@@ -1,10 +1,12 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Transactions;
 
@@ -28,6 +30,12 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     private IOutboundForeignKey<TRow>[] _outboundForeignKeys = [];
     private List<IInboundForeignKey<TKey>>? _inboundForeignKeys;
     private HashSet<TKey>? _deletingKeys;
+    private IStorageDevice? _tieredDevice;
+    private TieredStorageManager? _tieredManager;
+    private bool _compressTieredSwap;
+    private Func<uint, TRow[]>? _tieredFaultLoader;
+    private TieredPageEvictor<TRow>? _tieredEvictor;
+    private Action<long>? _tieredBytesDelta;
     private readonly bool _isAutoIncrement;
     private TRow[] _savedRows = new TRow[32];
     private int _savedRowCount;
@@ -197,22 +205,33 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         OrderedTableIndex<TRow, TColumn> ordered = this.GetOrderedIndexByHandle(index);
-        Span<RowAddress> addresses = destination.Length <= 64
-            ? stackalloc RowAddress[destination.Length]
-            : new RowAddress[destination.Length];
-
-        int count = ordered.CopyTop(addresses, descending);
-        int written = 0;
-        for (int i = 0; i < count; i++)
+        RowAddress[]? rented = destination.Length > 64 ? ArrayPool<RowAddress>.Shared.Rent(destination.Length) : null;
+        try
         {
-            RowAddress addr = addresses[i];
-            if (_pages[(int)addr.PageId].TryGetRow(addr.SlotIndex, addr.Generation, out TRow row))
+            Span<RowAddress> addresses = rented is not null
+                ? rented.AsSpan(0, destination.Length)
+                : stackalloc RowAddress[destination.Length];
+
+            int count = ordered.CopyTop(addresses, descending);
+            int written = 0;
+            for (int i = 0; i < count; i++)
             {
-                destination[written++] = row;
+                RowAddress addr = addresses[i];
+                if (_pages[(int)addr.PageId].TryGetRow(addr.SlotIndex, addr.Generation, out TRow row))
+                {
+                    destination[written++] = row;
+                }
+            }
+
+            return written;
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<RowAddress>.Shared.Return(rented);
             }
         }
-
-        return written;
     }
 
     public TRow Insert(TRow row, UndoLog undoLog, ChangeLog changeLog)
@@ -471,22 +490,33 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
     private int CopyRowsForIndex<TColumn>(ITypedTableIndex<TRow, TColumn> typedIndex, TColumn value, Span<TRow> destination)
     {
-        Span<RowAddress> addresses = destination.Length <= 64
-            ? stackalloc RowAddress[destination.Length]
-            : new RowAddress[destination.Length];
-
-        int count = typedIndex.CopyMatches(value, addresses);
-        int written = 0;
-        for (int i = 0; i < count; i++)
+        RowAddress[]? rented = destination.Length > 64 ? ArrayPool<RowAddress>.Shared.Rent(destination.Length) : null;
+        try
         {
-            RowAddress addr = addresses[i];
-            if (_pages[(int)addr.PageId].TryGetRow(addr.SlotIndex, addr.Generation, out TRow row))
+            Span<RowAddress> addresses = rented is not null
+                ? rented.AsSpan(0, destination.Length)
+                : stackalloc RowAddress[destination.Length];
+
+            int count = typedIndex.CopyMatches(value, addresses);
+            int written = 0;
+            for (int i = 0; i < count; i++)
             {
-                destination[written++] = row;
+                RowAddress addr = addresses[i];
+                if (_pages[(int)addr.PageId].TryGetRow(addr.SlotIndex, addr.Generation, out TRow row))
+                {
+                    destination[written++] = row;
+                }
+            }
+
+            return written;
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<RowAddress>.Shared.Return(rented);
             }
         }
-
-        return written;
     }
 
     private ITypedTableIndex<TRow, TColumn> GetTypedIndex<TColumn>(string indexName)
@@ -552,7 +582,9 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         uint newPageId = (uint)_pages.Count;
-        DataPage<TRow> newPage = new(newPageId, _pageSlotCapacity);
+        DataPage<TRow> newPage = _tieredManager is not null
+            ? new(newPageId, _pageSlotCapacity, _tieredFaultLoader, _tieredEvictor, _tieredBytesDelta)
+            : new(newPageId, _pageSlotCapacity);
         _pages.Add(newPage);
         _ = newPage.TryAllocateSlot(out ushort newSlot, out ushort newGen);
         if (newPage.HasFreeSlot)

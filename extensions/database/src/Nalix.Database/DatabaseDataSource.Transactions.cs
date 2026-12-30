@@ -2,15 +2,14 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Concurrency;
-using Nalix.Database.Internal.Tables;
 using Nalix.Database.Internal.Transactions;
 using Nalix.Database.Internal.Wal;
 using Nalix.Database.Options;
 using Nalix.Environment.Memory;
+using Nalix.Framework.Memory.Pools;
 
 namespace Nalix.Database;
 
@@ -29,7 +28,9 @@ public sealed partial class DatabaseDataSource
 
         Exception? flushFailure = null;
         Action<LogSequenceNumber, ReadOnlySpan<byte>>? observer = Volatile.Read(ref _commitObserver);
-        List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads = observer is not null ? [] : null;
+        List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads = observer is not null
+            ? ListPool<(LogSequenceNumber Lsn, BufferLease Payload)>.Instance.Rent(batch.Length)
+            : null;
 
         lock (_ioGate)
         {
@@ -110,6 +111,7 @@ public sealed partial class DatabaseDataSource
                         _undoLog.Clear();
                         _changeLog.Clear();
                         this.ResetTableScratch();
+                        _tieredManager.EvictIfOverBudget();
                     }
                 }
                 finally
@@ -120,6 +122,8 @@ public sealed partial class DatabaseDataSource
                         {
                             observerPayloads[i].Payload.Dispose();
                         }
+
+                        ListPool<(LogSequenceNumber Lsn, BufferLease Payload)>.Instance.Return(observerPayloads);
                     }
                 }
             }
@@ -182,35 +186,13 @@ public sealed partial class DatabaseDataSource
 
         ReadOnlySpan<ChangeLog.ChangeRecord> records = _changeLog.Records;
         bool writeWal = this.Options.SyncMode != WalSyncMode.Disabled;
-        int walOps = 0;
-        int walPayloadBytes = 0;
-        int obsPayloadBytes = 0;
-
-        if (writeWal || observerPayloads is not null)
-        {
-            for (int i = 0; i < records.Length; i++)
-            {
-                ChangeLog.ChangeRecord rec = records[i];
-                if (rec.Action == ChangeAction.None)
-                {
-                    continue;
-                }
-
-                int entryBytes = ChangeBatchFormat.EntryHeaderSize +
-                                 rec.Table.GetCommittedRowSize(rec.Address, rec.DeletedSavedRowIndex);
-
-                if (writeWal && !rec.Table.Schema.IsEphemeral)
-                {
-                    walOps++;
-                    walPayloadBytes += entryBytes;
-                }
-
-                if (observerPayloads is not null)
-                {
-                    obsPayloadBytes += entryBytes;
-                }
-            }
-        }
+        MeasureCommittedChanges(
+            records,
+            writeWal,
+            observerPayloads is not null,
+            out int walOps,
+            out int walPayloadBytes,
+            out int obsPayloadBytes);
 
         LogSequenceNumber nextLsn = workingLsn.Next();
         if (writeWal && walOps > 0)
@@ -233,21 +215,8 @@ public sealed partial class DatabaseDataSource
             BufferLease obsLease = BufferLease.Rent(obsPayloadBytes);
             try
             {
-                DataWriter obsWriter = new(obsLease.SpanFull);
-                for (int i = 0; i < records.Length; i++)
-                {
-                    ChangeLog.ChangeRecord rec = records[i];
-                    if (rec.Action == ChangeAction.None)
-                    {
-                        continue;
-                    }
-
-                    int rowBytes = rec.Table.GetCommittedRowSize(rec.Address, rec.DeletedSavedRowIndex);
-                    ChangeBatchFormat.WriteEntryHeader(ref obsWriter, rec.Table.Schema.Id, rec.Action, rowBytes);
-                    rec.Table.WriteCommittedRow(ref obsWriter, rec.Address, rec.DeletedSavedRowIndex);
-                }
-
-                obsLease.CommitLength(obsWriter.WrittenCount);
+                int written = WriteObserverBatch(records, obsLease.SpanFull);
+                obsLease.CommitLength(written);
                 observerPayloads.Add((nextLsn, obsLease));
             }
             catch
@@ -263,6 +232,159 @@ public sealed partial class DatabaseDataSource
         _changeLog.Clear();
         this.ClearEphemeralTables();
         return result;
+    }
+
+    private TResult ExecuteTransactionCore<TState, TResult>(
+        TState state,
+        Func<DatabaseTransaction, TState, TResult> command,
+        bool deferDiskFlush,
+        out LogSequenceNumber committedLsn)
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        _undoLog.Clear();
+        _changeLog.Clear();
+
+        DatabaseTransaction tx = new(_tables, _undoLog, _changeLog);
+        TResult result;
+
+        try
+        {
+            result = command(tx, state);
+        }
+        catch
+        {
+            _undoLog.RollbackAll();
+            _changeLog.Clear();
+            this.ResetTableScratch();
+            _ = Interlocked.Increment(ref _rolledBackTransactionCount);
+            throw;
+        }
+
+        if (_changeLog.EffectiveCount == 0)
+        {
+            _undoLog.Clear();
+            _changeLog.Clear();
+            this.ResetTableScratch();
+            committedLsn = _currentLsn;
+            return result;
+        }
+
+        ReadOnlySpan<ChangeLog.ChangeRecord> records = _changeLog.Records;
+        Action<LogSequenceNumber, ReadOnlySpan<byte>>? observer = Volatile.Read(ref _commitObserver);
+        bool writeWal = this.Options.SyncMode != WalSyncMode.Disabled;
+        MeasureCommittedChanges(
+            records,
+            writeWal,
+            observer is not null,
+            out int walOps,
+            out int walPayloadBytes,
+            out int obsPayloadBytes);
+
+        LogSequenceNumber nextLsn = _currentLsn.Next();
+        if (writeWal && walOps > 0)
+        {
+            try
+            {
+                long tsUnixMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+                _wal.AppendCommit(nextLsn, tsUnixMs, records, walOps, walPayloadBytes, deferDiskFlush);
+            }
+            catch
+            {
+                _undoLog.RollbackAll();
+                _changeLog.Clear();
+                this.ResetTableScratch();
+                _ = Interlocked.Increment(ref _rolledBackTransactionCount);
+                throw;
+            }
+        }
+
+        _currentLsn = nextLsn;
+        Volatile.Write(ref _currentLsnValue, nextLsn.Value);
+        committedLsn = nextLsn;
+        _ = Interlocked.Increment(ref _committedTransactionCount);
+
+        if (observer is not null && obsPayloadBytes > 0)
+        {
+            byte[] obsBuffer = BufferLease.ByteArrayPool.Rent(obsPayloadBytes);
+            try
+            {
+                int written = WriteObserverBatch(records, obsBuffer.AsSpan(0, obsPayloadBytes));
+                observer(nextLsn, obsBuffer.AsSpan(0, written));
+            }
+            finally
+            {
+                BufferLease.ByteArrayPool.Return(obsBuffer);
+            }
+        }
+
+        _undoLog.Clear();
+        _changeLog.Clear();
+        this.ResetTableScratch();
+        this.ClearEphemeralTables();
+        _tieredManager.EvictIfOverBudget();
+
+        return result;
+    }
+
+    private static void MeasureCommittedChanges(
+        ReadOnlySpan<ChangeLog.ChangeRecord> records,
+        bool writeWal,
+        bool collectObserver,
+        out int walOps,
+        out int walPayloadBytes,
+        out int obsPayloadBytes)
+    {
+        walOps = 0;
+        walPayloadBytes = 0;
+        obsPayloadBytes = 0;
+
+        if (!writeWal && !collectObserver)
+        {
+            return;
+        }
+
+        for (int i = 0; i < records.Length; i++)
+        {
+            ChangeLog.ChangeRecord rec = records[i];
+            if (rec.Action == ChangeAction.None)
+            {
+                continue;
+            }
+
+            int entryBytes = ChangeBatchFormat.EntryHeaderSize +
+                             rec.Table.GetCommittedRowSize(rec.Address, rec.DeletedSavedRowIndex);
+
+            if (writeWal && !rec.Table.Schema.IsEphemeral)
+            {
+                walOps++;
+                walPayloadBytes += entryBytes;
+            }
+
+            if (collectObserver)
+            {
+                obsPayloadBytes += entryBytes;
+            }
+        }
+    }
+
+    private static int WriteObserverBatch(ReadOnlySpan<ChangeLog.ChangeRecord> records, Span<byte> destination)
+    {
+        DataWriter obsWriter = new(destination);
+        for (int i = 0; i < records.Length; i++)
+        {
+            ChangeLog.ChangeRecord rec = records[i];
+            if (rec.Action == ChangeAction.None)
+            {
+                continue;
+            }
+
+            int rowBytes = rec.Table.GetCommittedRowSize(rec.Address, rec.DeletedSavedRowIndex);
+            ChangeBatchFormat.WriteEntryHeader(ref obsWriter, rec.Table.Schema.Id, rec.Action, rowBytes);
+            rec.Table.WriteCommittedRow(ref obsWriter, rec.Address, rec.DeletedSavedRowIndex);
+        }
+
+        return obsWriter.WrittenCount;
     }
 
     private void ClearEphemeralTables()
@@ -282,63 +404,5 @@ public sealed partial class DatabaseDataSource
         {
             _orderedTables[i].ResetTransactionScratch();
         }
-    }
-
-    private void RecoverState()
-    {
-        if (this.Options.SyncMode == WalSyncMode.Disabled)
-        {
-            return;
-        }
-
-        LogSequenceNumber earliestWalLsn = LogSequenceNumber.Zero;
-        IReadOnlyList<string> files = _storageDevice.ListFiles();
-        for (int i = 0; i < files.Count; i++)
-        {
-            string name = files[i];
-            if (name.StartsWith("wal_", StringComparison.Ordinal) &&
-                name.EndsWith(".seg", StringComparison.Ordinal) &&
-                name.Length == 28 &&
-                ulong.TryParse(name.AsSpan(4, 20), NumberStyles.None, CultureInfo.InvariantCulture, out ulong segLsn))
-            {
-                LogSequenceNumber candidate = new(segLsn);
-                if (earliestWalLsn == LogSequenceNumber.Zero || candidate < earliestWalLsn)
-                {
-                    earliestWalLsn = candidate;
-                }
-            }
-        }
-
-        LogSequenceNumber afterLsn = LogSequenceNumber.Zero;
-        if (_snapshots.TryLoadLatestValidSnapshot(
-            _tables,
-            earliestWalLsn,
-            this.Options.AllowAutomaticSchemaUpgrade,
-            out LogSequenceNumber snapshotLsn))
-        {
-            afterLsn = snapshotLsn;
-            _currentLsn = snapshotLsn;
-            Volatile.Write(ref _currentLsnValue, snapshotLsn.Value);
-        }
-
-        _wal.ReplayFrom(
-            afterLsn,
-            commitLsn =>
-            {
-                _currentLsn = commitLsn;
-                Volatile.Write(ref _currentLsnValue, commitLsn.Value);
-            },
-            (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
-            {
-                if (_tables.TryGetValue(tableId, out ITableStorage? storage) && !storage.Schema.IsEphemeral)
-                {
-                    storage.ApplyWalOperation(
-                        action,
-                        rowBytes,
-                        writerSchemaHash,
-                        writerColumns,
-                        this.Options.AllowAutomaticSchemaUpgrade);
-                }
-            });
     }
 }

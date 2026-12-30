@@ -14,4 +14,17 @@ internal static class GeneratorKnownNames
     internal const string DatabaseContextAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.DatabaseContextAttribute";
     internal const string DatabaseContextMetadataName = "Nalix.Database.DatabaseContext";
     internal const string DatabaseTableMetadataName = "Nalix.Database.DatabaseTable`2";
+
+    internal const string GuidMetadataName = "System.Guid";
+    internal const string ReadOnlyMemoryMetadataName = "System.ReadOnlyMemory`1";
+    internal const string Bytes32MetadataName = "Nalix.Abstractions.Primitives.Bytes32";
+    internal const string BlobIdMetadataName = "Nalix.Database.Abstractions.Primitives.BlobId";
+
+    internal const string ArgName = "Name";
+    internal const string ArgIsEphemeral = "IsEphemeral";
+    internal const string ArgEvictionPolicy = "EvictionPolicy";
+    internal const string ArgIsUnique = "IsUnique";
+    internal const string ArgIsOrdered = "IsOrdered";
+    internal const string ArgOnDelete = "OnDelete";
+    internal const string ArgIsOptional = "IsOptional";
 }
