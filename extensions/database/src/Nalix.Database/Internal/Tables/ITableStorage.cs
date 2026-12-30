@@ -44,7 +44,7 @@ internal interface ITableStorage : IDisposable
         ChangeAction action,
         ReadOnlySpan<byte> rowBytes,
         uint writerSchemaHash,
-        ColumnSchema[]? writerColumns,
+        ColumnSchema[] writerColumns,
         bool allowAutomaticSchemaUpgrade);
 
     void UndoInsert(RowAddress address);

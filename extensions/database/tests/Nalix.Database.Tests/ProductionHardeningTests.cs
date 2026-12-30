@@ -177,6 +177,19 @@ public sealed class ProductionHardeningTests
 
         await using DatabasePartition partition = new(db, taskManager);
 
+        using ManualResetEventSlim blockerEntered = new(false);
+        using ManualResetEventSlim releaseBlocker = new(false);
+
+        Task<LogSequenceNumber> blockerTask = partition.ExecuteAsync(
+            (blockerEntered, releaseBlocker),
+            static (_, gates) =>
+            {
+                gates.blockerEntered.Set();
+                gates.releaseBlocker.Wait();
+            }).AsTask();
+
+        Assert.True(blockerEntered.Wait(TimeSpan.FromSeconds(5)));
+
         device.ArmFlushFailure();
         Task<LogSequenceNumber>[] batch =
         [
@@ -189,6 +202,9 @@ public sealed class ProductionHardeningTests
                 _ = tx.Insert(new HardeningFaction { Id = 3U, Name = "Batch3" });
             }).AsTask()
         ];
+
+        releaseBlocker.Set();
+        _ = await blockerTask;
 
         for (int i = 0; i < batch.Length; i++)
         {
@@ -227,8 +243,9 @@ public sealed class ProductionHardeningTests
             _ = tx.Insert(new HardeningFaction { Id = 1U, Name = "Alpha" });
             _ = tx.Insert(new HardeningNode { Id = 10U, ParentId = null, FactionId = 1U, BonusScore = 42 });
             _ = tx.Insert(new HardeningNode { Id = 11U, ParentId = 10U, FactionId = 1U, BonusScore = null });
-            // Self-referential node
-            _ = tx.Insert(new HardeningNode { Id = 20U, ParentId = 20U, FactionId = 1U, BonusScore = 7 });
+            // Self-referential node (insert principal first, then link ParentId -> Id)
+            _ = tx.Insert(new HardeningNode { Id = 20U, ParentId = null, FactionId = 1U, BonusScore = 7 });
+            _ = tx.Update(new HardeningNode { Id = 20U, ParentId = 20U, FactionId = 1U, BonusScore = 7 });
         });
 
         // SetDefault without explicit IsOptional=true resets FactionId to 0 without throwing

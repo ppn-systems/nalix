@@ -50,7 +50,7 @@ public interface ITableRow<TSelf>
     /// Creates the foreign key constraint metadata descriptors declared on <typeparamref name="TSelf"/>.
     /// </summary>
     /// <returns>An array of foreign key metadata descriptors.</returns>
-    static virtual ITableForeignKeyMetadata<TSelf>[] CreateForeignKeys() => [];
+    static abstract ITableForeignKeyMetadata<TSelf>[] CreateForeignKeys();
 
     /// <summary>
     /// Computes the exact binary byte count required to serialize <paramref name="row"/>.
@@ -80,8 +80,7 @@ public interface ITableRow<TSelf>
     /// <param name="reader">The source binary reader.</param>
     /// <param name="sourceColumns">The column schema of the persisted payload.</param>
     /// <returns>The migrated row struct.</returns>
-    static virtual TSelf ReadCompatible(ref DataReader reader, ReadOnlySpan<ColumnSchema> sourceColumns)
-        => TSelf.Read(ref reader);
+    static abstract TSelf ReadCompatible(ref DataReader reader, ReadOnlySpan<ColumnSchema> sourceColumns);
 
     /// <summary>
     /// Dispatches the compile-time <c>TKey</c> and <typeparamref name="TSelf"/> types to <paramref name="binder"/>.
@@ -89,8 +88,7 @@ public interface ITableRow<TSelf>
     /// <typeparam name="TResult">The bound result type.</typeparam>
     /// <param name="binder">The row binder.</param>
     /// <returns>The bound result.</returns>
-    static virtual TResult AcceptRowBinder<TResult>(ITableRowBinder<TResult> binder)
-        => throw new NotSupportedException($"'{typeof(TSelf).Name}' does not implement AcceptRowBinder.");
+    static abstract TResult AcceptRowBinder<TResult>(ITableRowBinder<TResult> binder);
 }
 
 /// <summary>

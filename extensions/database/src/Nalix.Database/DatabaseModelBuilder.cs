@@ -76,20 +76,6 @@ public sealed class DatabaseModelBuilder
         return this;
     }
 
-    internal void ApplyTo(DatabaseDataSource dataSource)
-    {
-        if (_migrations.Count > 0)
-        {
-            dataSource.ConfigurePreRecoveryMigrations(_migrations, enableAutomaticSchemaUpgrade: false);
-            if (dataSource.Options.AutoMigrateOnStartup)
-            {
-                _ = dataSource.Migrate();
-            }
-        }
-
-        this.ApplySeeds(dataSource);
-    }
-
     internal void ApplySeeds(DatabaseDataSource dataSource)
     {
         if (_seedActions.Count > 0)

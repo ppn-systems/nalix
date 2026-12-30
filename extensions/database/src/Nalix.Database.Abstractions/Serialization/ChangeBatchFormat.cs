@@ -179,7 +179,7 @@ public static class ChangeBatchFormat
 
     /// <summary>
     /// Advances <paramref name="reader"/> past a single column value encoded as <paramref name="dataType"/>,
-    /// handling optional nullable value-type prefixes.
+    /// handling nullable value-type prefixes.
     /// </summary>
     /// <param name="reader">The source binary reader.</param>
     /// <param name="dataType">The persisted column data type.</param>
@@ -195,16 +195,6 @@ public static class ChangeBatchFormat
             }
         }
 
-        SkipColumnValue(ref reader, dataType);
-    }
-
-    /// <summary>
-    /// Advances <paramref name="reader"/> past a single column value encoded as <paramref name="dataType"/>.
-    /// </summary>
-    /// <param name="reader">The source binary reader.</param>
-    /// <param name="dataType">The persisted column data type.</param>
-    public static void SkipColumnValue(ref DataReader reader, ColumnDataType dataType)
-    {
         switch (dataType)
         {
             case ColumnDataType.Boolean:
@@ -256,7 +246,7 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a <see cref="bool"/> column from <paramref name="sourceType"/>.</summary>
-    public static bool ReadBooleanCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static bool ReadBooleanCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         return sourceType == ColumnDataType.Boolean
@@ -265,11 +255,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="bool"/> column from <paramref name="sourceType"/>.</summary>
-    public static bool? ReadNullableBooleanCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadBooleanCompatible(ref reader, sourceType);
+    public static bool? ReadNullableBooleanCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadBooleanCompatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="byte"/> column from <paramref name="sourceType"/>.</summary>
-    public static byte ReadByteCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static byte ReadByteCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         return sourceType == ColumnDataType.Byte
@@ -278,11 +268,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="byte"/> column from <paramref name="sourceType"/>.</summary>
-    public static byte? ReadNullableByteCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadByteCompatible(ref reader, sourceType);
+    public static byte? ReadNullableByteCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadByteCompatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads an <see cref="sbyte"/> column from <paramref name="sourceType"/>.</summary>
-    public static sbyte ReadSByteCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static sbyte ReadSByteCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         return sourceType == ColumnDataType.SByte
@@ -291,11 +281,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="sbyte"/> column from <paramref name="sourceType"/>.</summary>
-    public static sbyte? ReadNullableSByteCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadSByteCompatible(ref reader, sourceType);
+    public static sbyte? ReadNullableSByteCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadSByteCompatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="short"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static short ReadInt16Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static short ReadInt16Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         if (sourceType == ColumnDataType.Int16)
@@ -317,11 +307,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="short"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static short? ReadNullableInt16Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadInt16Compatible(ref reader, sourceType);
+    public static short? ReadNullableInt16Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadInt16Compatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="ushort"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static ushort ReadUInt16Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static ushort ReadUInt16Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         if (sourceType == ColumnDataType.UInt16)
@@ -338,11 +328,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="ushort"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static ushort? ReadNullableUInt16Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadUInt16Compatible(ref reader, sourceType);
+    public static ushort? ReadNullableUInt16Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadUInt16Compatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads an <see cref="int"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static int ReadInt32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static int ReadInt32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         if (sourceType == ColumnDataType.Int32)
@@ -374,11 +364,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="int"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static int? ReadNullableInt32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadInt32Compatible(ref reader, sourceType);
+    public static int? ReadNullableInt32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadInt32Compatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="uint"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static uint ReadUInt32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static uint ReadUInt32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         if (sourceType == ColumnDataType.UInt32)
@@ -400,11 +390,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="uint"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static uint? ReadNullableUInt32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadUInt32Compatible(ref reader, sourceType);
+    public static uint? ReadNullableUInt32Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadUInt32Compatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="long"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static long ReadInt64Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static long ReadInt64Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         if (sourceType == ColumnDataType.Int64)
@@ -446,11 +436,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="long"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static long? ReadNullableInt64Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadInt64Compatible(ref reader, sourceType);
+    public static long? ReadNullableInt64Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadInt64Compatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="ulong"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static ulong ReadUInt64Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static ulong ReadUInt64Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         if (sourceType == ColumnDataType.UInt64)
@@ -477,11 +467,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="ulong"/> column from <paramref name="sourceType"/> (supports widening).</summary>
-    public static ulong? ReadNullableUInt64Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadUInt64Compatible(ref reader, sourceType);
+    public static ulong? ReadNullableUInt64Compatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadUInt64Compatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="float"/> column from <paramref name="sourceType"/>.</summary>
-    public static float ReadSingleCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static float ReadSingleCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         return sourceType == ColumnDataType.Single
@@ -490,11 +480,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="float"/> column from <paramref name="sourceType"/>.</summary>
-    public static float? ReadNullableSingleCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadSingleCompatible(ref reader, sourceType);
+    public static float? ReadNullableSingleCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadSingleCompatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="double"/> column from <paramref name="sourceType"/> (supports widening from <see cref="float"/>).</summary>
-    public static double ReadDoubleCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static double ReadDoubleCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         if (sourceType == ColumnDataType.Double)
@@ -511,11 +501,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="double"/> column from <paramref name="sourceType"/> (supports widening from <see cref="float"/>).</summary>
-    public static double? ReadNullableDoubleCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadDoubleCompatible(ref reader, sourceType);
+    public static double? ReadNullableDoubleCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadDoubleCompatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="decimal"/> column from <paramref name="sourceType"/>.</summary>
-    public static decimal ReadDecimalCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static decimal ReadDecimalCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         if (sourceType != ColumnDataType.Decimal)
@@ -528,11 +518,11 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="decimal"/> column from <paramref name="sourceType"/>.</summary>
-    public static decimal? ReadNullableDecimalCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadDecimalCompatible(ref reader, sourceType);
+    public static decimal? ReadNullableDecimalCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadDecimalCompatible(ref reader, sourceType, sourceIsNullable: false);
 
     /// <summary>Reads a <see cref="Guid"/> column from <paramref name="sourceType"/>.</summary>
-    public static Guid ReadGuidCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
+    public static Guid ReadGuidCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
     {
         ConsumeNullableTagForNonNullable(ref reader, sourceIsNullable);
         if (sourceType != ColumnDataType.Guid)
@@ -547,8 +537,8 @@ public static class ChangeBatchFormat
     }
 
     /// <summary>Reads a nullable <see cref="Guid"/> column from <paramref name="sourceType"/>.</summary>
-    public static Guid? ReadNullableGuidCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable = false)
-        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadGuidCompatible(ref reader, sourceType);
+    public static Guid? ReadNullableGuidCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
+        => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadGuidCompatible(ref reader, sourceType, sourceIsNullable: false);
 
     private static bool TryConsumeNull(ref DataReader reader, bool sourceIsNullable)
     {

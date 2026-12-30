@@ -60,27 +60,7 @@ public sealed class TableSchema
         TableId id,
         string name,
         bool isEphemeral = false)
-        : this(id, name, isEphemeral, keyColumnOrdinal: -1, columns: [], indexes: [])
-    {
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="TableSchema"/> class with full column and index metadata.
-    /// </summary>
-    /// <param name="id">The table identifier.</param>
-    /// <param name="name">The canonical table name.</param>
-    /// <param name="isEphemeral">Whether this table is a transient event stream.</param>
-    /// <param name="keyColumnOrdinal">The zero-based ordinal of the primary key column, or <c>-1</c>.</param>
-    /// <param name="columns">The ordered column definitions.</param>
-    /// <param name="indexes">The secondary and unique index definitions.</param>
-    public TableSchema(
-        TableId id,
-        string name,
-        bool isEphemeral,
-        int keyColumnOrdinal,
-        IReadOnlyList<ColumnSchema> columns,
-        IReadOnlyList<IndexSchema> indexes)
-        : this(id, name, isEphemeral, keyColumnOrdinal, columns, indexes, foreignKeys: [])
+        : this(id, name, isEphemeral, keyColumnOrdinal: -1, columns: [], indexes: [], foreignKeys: [])
     {
     }
 
@@ -138,10 +118,7 @@ public sealed class TableSchema
             hash = HashByte(hash, (byte)col.DataType);
             hash = HashByte(hash, col.IsKey ? (byte)1 : (byte)0);
             hash = HashByte(hash, col.IsAutoIncrement ? (byte)1 : (byte)0);
-            if (col.IsNullable)
-            {
-                hash = HashByte(hash, 1);
-            }
+            hash = HashByte(hash, col.IsNullable ? (byte)1 : (byte)0);
         }
 
         return hash;

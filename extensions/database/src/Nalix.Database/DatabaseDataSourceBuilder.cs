@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.ComponentModel;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Tables;
@@ -56,8 +57,18 @@ public sealed class DatabaseDataSourceBuilder
         return this;
     }
 
-    internal void ApplyFallbackDefaults(DatabaseOptions defaults)
-        => _fallbackDefaults = defaults;
+    /// <summary>
+    /// Seeds fallback <see cref="DatabaseOptions"/> defaults from external configuration before user callbacks are applied.
+    /// </summary>
+    /// <param name="defaults">The fallback configuration defaults.</param>
+    /// <returns>This builder instance.</returns>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public DatabaseDataSourceBuilder ApplyFallbackDefaults(DatabaseOptions defaults)
+    {
+        ArgumentNullException.ThrowIfNull(defaults);
+        _fallbackDefaults = defaults;
+        return this;
+    }
 
     /// <summary>
     /// Configures WAL segments and snapshots to persist inside Nalix's standard <see cref="Directories.DatabaseDirectory"/>.

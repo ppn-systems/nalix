@@ -27,8 +27,8 @@ public static class DatabaseApplicationBuilderExtensions
         IDisposable? context = null,
         Action? unregisterContext = null) : IDisposable
     {
-        public readonly DatabaseDataSource DataSource = dataSource;
-        public readonly DatabasePartition Partition = partition;
+        public DatabaseDataSource DataSource { get; } = dataSource;
+        public DatabasePartition Partition { get; } = partition;
         private readonly IDisposable? _context = context;
         private readonly Action? _unregisterContext = unregisterContext;
 
@@ -37,9 +37,9 @@ public static class DatabaseApplicationBuilderExtensions
             _ = ReportRegistry.Instance.Unregister<DatabasePartition>(DatabaseReportKey.Partition);
             _ = ReportRegistry.Instance.Unregister<DatabaseDataSource>(DatabaseReportKey.DataSource);
 
-            TryRemoveRegisteredInstance(Partition);
-            TryRemoveRegisteredInstance(DataSource);
-            TryRemoveRegisteredInstance(DataSource.Options);
+            TryRemoveRegisteredInstance(this.Partition);
+            TryRemoveRegisteredInstance(this.DataSource);
+            TryRemoveRegisteredInstance(this.DataSource.Options);
             if (_unregisterContext is not null)
             {
                 try
@@ -52,8 +52,8 @@ public static class DatabaseApplicationBuilderExtensions
             }
 
             _context?.Dispose();
-            Partition.Dispose();
-            DataSource.Dispose();
+            this.Partition.Dispose();
+            this.DataSource.Dispose();
         }
 
         private static void TryRemoveRegisteredInstance<T>(T expected)
@@ -126,17 +126,13 @@ public static class DatabaseApplicationBuilderExtensions
 
         Lazy<HostedDatabaseRuntime> lazyRuntime = new(() =>
         {
-            DatabaseDataSource? dataSource = BuildConfiguredDataSource(hostBuilder, deferInitialization: true);
-            DatabasePartition? partition = null;
-            TContext? context = null;
+            ApplyIniFallbackDefaults(hostBuilder);
+            TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
+            (TContext context, DatabaseDataSource dataSource, DatabasePartition partition) =
+                DatabaseContext.CreateHosted<TContext>(hostBuilder.DataSourceBuilder, ds => new DatabasePartition(ds, taskManager));
 
             try
             {
-                TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
-                partition = new DatabasePartition(dataSource, taskManager);
-                context = TContext.CreateInstance(dataSource, partition, ownsDataSource: false);
-                context.ConfigureAndInitializeDataSource(!hostBuilder.DataSourceBuilder.HasExplicitSchemaUpgrade);
-
                 InstanceManager.Instance.Register(dataSource.Options);
                 InstanceManager.Instance.Register(dataSource);
                 InstanceManager.Instance.Register(partition);
@@ -146,7 +142,7 @@ public static class DatabaseApplicationBuilderExtensions
                 ReportRegistry.Instance.Register(DatabaseReportKey.Partition, partition);
 
                 TContext capturedContext = context;
-                HostedDatabaseRuntime runtime = new(
+                return new HostedDatabaseRuntime(
                     dataSource,
                     partition,
                     context,
@@ -157,17 +153,13 @@ public static class DatabaseApplicationBuilderExtensions
                             _ = InstanceManager.Instance.RemoveInstance(typeof(TContext));
                         }
                     });
-
-                dataSource = null;
-                partition = null;
-                context = null;
-                return runtime;
             }
-            finally
+            catch
             {
-                context?.Dispose();
-                partition?.Dispose();
-                dataSource?.Dispose();
+                context.Dispose();
+                partition.Dispose();
+                dataSource.Dispose();
+                throw;
             }
         }, LazyThreadSafetyMode.ExecutionAndPublication);
 
@@ -177,17 +169,17 @@ public static class DatabaseApplicationBuilderExtensions
         return builder;
     }
 
-    private static DatabaseDataSource BuildConfiguredDataSource(
-        DatabaseHostBuilder hostBuilder,
-        bool deferInitialization)
+    private static void ApplyIniFallbackDefaults(DatabaseHostBuilder hostBuilder)
     {
         DatabaseOptions iniOptions = ConfigurationManager.Instance.Get<DatabaseOptions>();
         iniOptions.Validate();
-        hostBuilder.DataSourceBuilder.ApplyFallbackDefaults(iniOptions);
+        _ = hostBuilder.DataSourceBuilder.ApplyFallbackDefaults(iniOptions);
+    }
 
-        return deferInitialization
-            ? hostBuilder.DataSourceBuilder.BuildDeferred()
-            : hostBuilder.DataSourceBuilder.Build();
+    private static DatabaseDataSource BuildConfiguredDataSource(DatabaseHostBuilder hostBuilder)
+    {
+        ApplyIniFallbackDefaults(hostBuilder);
+        return hostBuilder.DataSourceBuilder.Build();
     }
 
     /// <summary>
@@ -215,7 +207,7 @@ public static class DatabaseApplicationBuilderExtensions
 
         Lazy<HostedDatabaseRuntime> lazyRuntime = new(() =>
         {
-            DatabaseDataSource dataSource = BuildConfiguredDataSource(hostBuilder, deferInitialization: false);
+            DatabaseDataSource dataSource = BuildConfiguredDataSource(hostBuilder);
             TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
             DatabasePartition partition = new(dataSource, taskManager);
 

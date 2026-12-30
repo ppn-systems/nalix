@@ -84,14 +84,44 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
     public void FlushWal() => this.DataSource.FlushWal();
 
     /// <summary>
-    /// Applies <see cref="OnModelCreating"/> seed data and migrations against <see cref="DataSource"/>.
+    /// Builds <paramref name="builder"/>, creates an attached <see cref="DatabasePartition"/>, applies <see cref="OnModelCreating"/>
+    /// migrations prior to state recovery, and returns the initialized hosted runtime tuple.
     /// </summary>
+    /// <typeparam name="TContext">The source-generated <see cref="DatabaseContext"/> type.</typeparam>
+    /// <param name="builder">The configured data source builder.</param>
+    /// <param name="partitionFactory">Creates the <see cref="DatabasePartition"/> bound to the data source.</param>
+    /// <returns>The initialized context, data source, and partition instances.</returns>
     [EditorBrowsable(EditorBrowsableState.Never)]
-    public void InitializeModel()
+    public static (TContext Context, DatabaseDataSource DataSource, DatabasePartition Partition) CreateHosted<TContext>(
+        DatabaseDataSourceBuilder builder,
+        Func<DatabaseDataSource, DatabasePartition> partitionFactory)
+        where TContext : DatabaseContext, IDatabaseContext<TContext>
     {
-        DatabaseModelBuilder modelBuilder = new();
-        this.OnModelCreating(modelBuilder);
-        modelBuilder.ApplyTo(this.DataSource);
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(partitionFactory);
+
+        DatabaseDataSource? dataSource = builder.BuildDeferred();
+        DatabasePartition? partition = null;
+        TContext? context = null;
+
+        try
+        {
+            partition = partitionFactory(dataSource);
+            context = TContext.CreateInstance(dataSource, partition, ownsDataSource: false);
+            context.ConfigureAndInitializeDataSource(!builder.HasExplicitSchemaUpgrade);
+
+            (TContext, DatabaseDataSource, DatabasePartition) result = (context, dataSource, partition);
+            context = null;
+            partition = null;
+            dataSource = null;
+            return result;
+        }
+        finally
+        {
+            context?.Dispose();
+            partition?.Dispose();
+            dataSource?.Dispose();
+        }
     }
 
     internal void ConfigureAndInitializeDataSource(bool allowImplicitSchemaUpgrade)

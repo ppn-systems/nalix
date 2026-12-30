@@ -17,7 +17,7 @@ internal sealed class SnapshotChunkWriter : IDisposable
     internal const int HeaderSize = 24;
     internal const int ChunkSize = 65536;
     internal const int ChunkHeaderSize = 12;
-    private const byte SnapshotVersion = 3;
+    internal const byte SnapshotVersion = 1;
     private const byte ChecksumAlgXxHash32 = 1;
     private const int MinCompressBytes = 128;
 
@@ -208,7 +208,6 @@ internal sealed class SnapshotChunkReader : IDisposable
     private const int HeaderSize = SnapshotChunkWriter.HeaderSize;
     private const int ChunkSize = SnapshotChunkWriter.ChunkSize;
     private const int ChunkHeaderSize = SnapshotChunkWriter.ChunkHeaderSize;
-    private const byte SnapshotVersion = 3;
     private const byte ChecksumAlgXxHash32 = 1;
 
     private static ReadOnlySpan<byte> SnapshotMagic => "NLXSNP"u8;
@@ -242,7 +241,7 @@ internal sealed class SnapshotChunkReader : IDisposable
         int read = _file.ReadAt(0L, hdr);
         if (read != HeaderSize ||
             !hdr[..6].SequenceEqual(SnapshotMagic) ||
-            hdr[6] != SnapshotVersion ||
+            hdr[6] != SnapshotChunkWriter.SnapshotVersion ||
             hdr[7] != ChecksumAlgXxHash32)
         {
             BufferLease.ByteArrayPool.Return(_buffer);

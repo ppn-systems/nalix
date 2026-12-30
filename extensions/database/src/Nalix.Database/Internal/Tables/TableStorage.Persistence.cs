@@ -236,12 +236,12 @@ internal sealed partial class TableStorage<TKey, TRow>
         ChangeAction action,
         ReadOnlySpan<byte> rowBytes,
         uint writerSchemaHash,
-        ColumnSchema[]? writerColumns,
+        ColumnSchema[] writerColumns,
         bool allowAutomaticSchemaUpgrade)
     {
         DataReader reader = new(rowBytes);
         TRow row;
-        if (writerColumns is not null && writerSchemaHash != this.Schema.SchemaHash)
+        if (writerSchemaHash != this.Schema.SchemaHash)
         {
             if (!allowAutomaticSchemaUpgrade)
             {
