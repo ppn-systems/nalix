@@ -9,18 +9,6 @@ using Nalix.Database.Options;
 
 namespace Nalix.Database.Internal.Storage;
 
-internal readonly struct TieredPageCandidate(
-    ITableStorage table,
-    uint pageId,
-    long lastAccessSequence,
-    long residentBytes)
-{
-    public readonly ITableStorage Table = table;
-    public readonly uint PageId = pageId;
-    public readonly long LastAccessSequence = lastAccessSequence;
-    public readonly long ResidentBytes = residentBytes;
-}
-
 /// <summary>
 /// Tracks resident memory usage across <see cref="TableEvictionPolicy.Tiered"/> tables and evicts cold pages
 /// in LRU order to <see cref="IStorageDevice"/> when exceeding <see cref="DatabaseOptions.TieredMemoryBudgetBytes"/>.

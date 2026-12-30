@@ -109,8 +109,8 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public long TieredMemoryBudgetBytes { get; set; }
 
     /// <summary>
-    /// Gets or sets the minimum number of hottest data pages kept resident in RAM per <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/>
-    /// table during automatic budget eviction.
+    /// Gets or sets the minimum number of hottest data pages kept resident in RAM per
+    /// <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> table during automatic budget eviction.
     /// </summary>
     [IniComment("Minimum hottest data pages retained in RAM per Tiered table during budget eviction (minimum 1)")]
     public int MinResidentPagesPerTieredTable { get; set; } = 2;

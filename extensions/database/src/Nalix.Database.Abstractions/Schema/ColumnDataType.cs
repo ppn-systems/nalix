@@ -8,7 +8,10 @@ namespace Nalix.Database.Abstractions.Schema;
 /// <summary>
 /// Enumerates the supported column primitive types for <c>Nalix.Database</c> table schemas.
 /// </summary>
-[SuppressMessage("Naming", "CA1720:Identifier contains type name", Justification = "Enum intentionally mirrors .NET primitive type names for column schemas.")]
+[SuppressMessage(
+    "Naming",
+    "CA1720:Identifier contains type name",
+    Justification = "Enum intentionally mirrors .NET primitive type names for column schemas.")]
 public enum ColumnDataType : byte
 {
     /// <summary>8-bit boolean value.</summary>

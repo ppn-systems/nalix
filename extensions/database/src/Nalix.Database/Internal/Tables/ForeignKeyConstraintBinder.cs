@@ -10,19 +10,6 @@ using Nalix.Database.Internal.Transactions;
 
 namespace Nalix.Database.Internal.Tables;
 
-internal interface IOutboundForeignKey<TRow>
-    where TRow : struct
-{
-    void ValidateReference(in TRow row);
-}
-
-internal interface IInboundForeignKey<in TPrincipalKey>
-{
-    bool IsRestrict { get; }
-
-    void EnforceOnPrincipalDelete(TPrincipalKey principalKey, UndoLog undoLog, ChangeLog changeLog, int depth);
-}
-
 internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
     TableStorage<TChildKey, TChildRow> childStorage,
     Dictionary<TableId, ITableStorage> tables) : IForeignKeyBinder<TChildRow, IOutboundForeignKey<TChildRow>>
@@ -41,7 +28,8 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
             target is not TableStorage<TPrincipalKey, TPrincipalRow> principalStorage)
         {
             throw new InvalidOperationException(
-                $"Table '{childStorage.Schema.Name}' declares [ForeignKey] on column '{schema.ColumnName}' referencing '{schema.PrincipalTableName}', which is not registered.");
+                $"Table '{childStorage.Schema.Name}' declares [ForeignKey] on column '{schema.ColumnName}' " +
+                $"referencing '{schema.PrincipalTableName}', which is not registered.");
         }
 
         BoundForeignKey<TPrincipalKey, TPrincipalRow> bound = new(
@@ -68,7 +56,8 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
             target is not TableStorage<TPrincipalKey, TPrincipalRow> principalStorage)
         {
             throw new InvalidOperationException(
-                $"Table '{childStorage.Schema.Name}' declares [ForeignKey] on column '{schema.ColumnName}' referencing '{schema.PrincipalTableName}', which is not registered.");
+                $"Table '{childStorage.Schema.Name}' declares [ForeignKey] on column '{schema.ColumnName}' " +
+                $"referencing '{schema.PrincipalTableName}', which is not registered.");
         }
 
         BoundNullableForeignKey<TPrincipalKey, TPrincipalRow> bound = new(
@@ -109,7 +98,8 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
             if (fkValue is null || !principalStorage.ContainsKey(fkValue))
             {
                 throw new ForeignKeyConstraintException(
-                    $"Foreign key constraint failed on '{childStorage.Schema.Name}.{schema.ColumnName}': principal '{principalStorage.Schema.Name}' key '{fkValue}' does not exist.");
+                    $"Foreign key constraint failed on '{childStorage.Schema.Name}.{schema.ColumnName}': " +
+                    $"principal '{principalStorage.Schema.Name}' key '{fkValue}' does not exist.");
             }
         }
 
@@ -176,7 +166,8 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
             if (!principalStorage.ContainsKey(fkValue.Value))
             {
                 throw new ForeignKeyConstraintException(
-                    $"Foreign key constraint failed on '{childStorage.Schema.Name}.{schema.ColumnName}': principal '{principalStorage.Schema.Name}' key '{fkValue.Value}' does not exist.");
+                    $"Foreign key constraint failed on '{childStorage.Schema.Name}.{schema.ColumnName}': " +
+                    $"principal '{principalStorage.Schema.Name}' key '{fkValue.Value}' does not exist.");
             }
         }
 
@@ -313,7 +304,8 @@ internal sealed class ForeignKeyConstraintBinder<TChildKey, TChildRow>(
         {
             case ReferentialAction.Restrict:
                 throw new ForeignKeyConstraintException(
-                    $"Cannot delete principal '{principalStorage.Schema.Name}' key '{principalKey}' while '{storage.Schema.Name}.{schema.ColumnName}' references it.");
+                    $"Cannot delete principal '{principalStorage.Schema.Name}' key '{principalKey}' " +
+                    $"while '{storage.Schema.Name}.{schema.ColumnName}' references it.");
 
             case ReferentialAction.Cascade:
                 for (int i = 0; i < matchingKeys.Length; i++)

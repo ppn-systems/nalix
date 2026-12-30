@@ -16,7 +16,8 @@ internal static class DatabaseDiagnosticDescriptors
         category: SchemaCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Tables in Nalix.Database must be partial structs so source-generated row layouts stay zero-allocation and Native AOT compatible.");
+        description: "Tables in Nalix.Database must be partial structs so source-generated row layouts stay " +
+            "zero-allocation and Native AOT compatible.");
 
     internal static readonly DiagnosticDescriptor TableMustHaveSingleKey = new(
         id: "NLXDB002",
@@ -34,7 +35,8 @@ internal static class DatabaseDiagnosticDescriptors
         category: SchemaCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Table columns must use supported primitive, Guid, string, or byte[] types, and [Key] columns must be comparable.");
+        description: "Table columns must use supported primitive, Guid, string, byte[], ReadOnlyMemory<byte>, " +
+            "BlobId, or Bytes32 types, and [Key] columns must be comparable.");
 
     internal static readonly DiagnosticDescriptor InvalidAutoIncrementTarget = new(
         id: "NLXDB004",
@@ -61,7 +63,8 @@ internal static class DatabaseDiagnosticDescriptors
         category: SchemaCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Ordered indexes require comparable column types and cannot target byte[] or ReadOnlyMemory<byte> columns.");
+        description: "Ordered indexes require comparable column types and cannot target byte[], " +
+            "ReadOnlyMemory<byte>, or Bytes32 columns.");
 
     internal static readonly DiagnosticDescriptor InvalidForeignKeyTarget = new(
         id: "NLXDB007",
@@ -79,14 +82,17 @@ internal static class DatabaseDiagnosticDescriptors
         category: SchemaCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Database contexts annotated with [DatabaseContext] must be non-generic partial classes deriving from Nalix.Database.DatabaseContext.");
+        description: "Database contexts annotated with [DatabaseContext] must be non-generic partial classes " +
+            "deriving from Nalix.Database.DatabaseContext.");
 
     internal static readonly DiagnosticDescriptor UninitializedDatabaseTableProperty = new(
         id: "NLXDB009",
         title: "Uninitialized DatabaseTable property on [DatabaseContext]",
-        messageFormat: "Property '{0}' on [DatabaseContext] '{1}' is a getter-only auto-property but '{1}' declares a custom constructor that does not initialize it; use '=> this.Set<...>()' or assign 'this.{0} = this.Set<...>()' in the constructor",
+        messageFormat: "Property '{0}' on [DatabaseContext] '{1}' is a getter-only auto-property but '{1}' declares " +
+            "a custom constructor that does not initialize it; use '=> this.Set<...>()' or assign 'this.{0} = this.Set<...>()' in the constructor",
         category: SchemaCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Getter-only DatabaseTable<TKey, TRow> auto-properties are auto-initialized only when the [DatabaseContext] does not declare a custom constructor.");
+        description: "Getter-only DatabaseTable<TKey, TRow> auto-properties are auto-initialized only when the " +
+            "[DatabaseContext] does not declare a custom constructor.");
 }

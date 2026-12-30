@@ -124,7 +124,7 @@ public static class DatabaseApplicationBuilderExtensions
         TContext.ConfigureTables(hostBuilder.DataSourceBuilder);
         configureHost?.Invoke(hostBuilder);
 
-        Lazy<HostedDatabaseRuntime> lazyRuntime = new(() =>
+        return RegisterRuntime(builder, () =>
         {
             ApplyIniFallbackDefaults(hostBuilder);
             TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
@@ -133,13 +133,8 @@ public static class DatabaseApplicationBuilderExtensions
 
             try
             {
-                InstanceManager.Instance.Register(dataSource.Options);
-                InstanceManager.Instance.Register(dataSource);
-                InstanceManager.Instance.Register(partition);
+                RegisterCoreServices(dataSource, partition);
                 InstanceManager.Instance.Register(context);
-
-                ReportRegistry.Instance.Register(DatabaseReportKey.DataSource, dataSource);
-                ReportRegistry.Instance.Register(DatabaseReportKey.Partition, partition);
 
                 TContext capturedContext = context;
                 return new HostedDatabaseRuntime(
@@ -161,12 +156,7 @@ public static class DatabaseApplicationBuilderExtensions
                 dataSource.Dispose();
                 throw;
             }
-        }, LazyThreadSafetyMode.ExecutionAndPublication);
-
-        s_registrations.Add(builder, lazyRuntime);
-        _ = builder.AddListener(() => new DatabaseLifecycleListener(lazyRuntime));
-
-        return builder;
+        });
     }
 
     private static void ApplyIniFallbackDefaults(DatabaseHostBuilder hostBuilder)
@@ -180,6 +170,26 @@ public static class DatabaseApplicationBuilderExtensions
     {
         ApplyIniFallbackDefaults(hostBuilder);
         return hostBuilder.DataSourceBuilder.Build();
+    }
+
+    private static void RegisterCoreServices(DatabaseDataSource dataSource, DatabasePartition partition)
+    {
+        InstanceManager.Instance.Register(dataSource.Options);
+        InstanceManager.Instance.Register(dataSource);
+        InstanceManager.Instance.Register(partition);
+
+        ReportRegistry.Instance.Register(DatabaseReportKey.DataSource, dataSource);
+        ReportRegistry.Instance.Register(DatabaseReportKey.Partition, partition);
+    }
+
+    private static INetworkApplicationBuilder RegisterRuntime(
+        INetworkApplicationBuilder builder,
+        Func<HostedDatabaseRuntime> factory)
+    {
+        Lazy<HostedDatabaseRuntime> lazyRuntime = new(factory, LazyThreadSafetyMode.ExecutionAndPublication);
+        s_registrations.Add(builder, lazyRuntime);
+        _ = builder.AddListener(() => new DatabaseLifecycleListener(lazyRuntime));
+        return builder;
     }
 
     /// <summary>
@@ -205,26 +215,24 @@ public static class DatabaseApplicationBuilderExtensions
         DatabaseHostBuilder hostBuilder = new();
         configureHost(hostBuilder);
 
-        Lazy<HostedDatabaseRuntime> lazyRuntime = new(() =>
+        return RegisterRuntime(builder, () =>
         {
             DatabaseDataSource dataSource = BuildConfiguredDataSource(hostBuilder);
             TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
             DatabasePartition partition = new(dataSource, taskManager);
 
-            InstanceManager.Instance.Register(dataSource.Options);
-            InstanceManager.Instance.Register(dataSource);
-            InstanceManager.Instance.Register(partition);
-
-            ReportRegistry.Instance.Register(DatabaseReportKey.DataSource, dataSource);
-            ReportRegistry.Instance.Register(DatabaseReportKey.Partition, partition);
-
-            return new HostedDatabaseRuntime(dataSource, partition);
-        }, LazyThreadSafetyMode.ExecutionAndPublication);
-
-        s_registrations.Add(builder, lazyRuntime);
-        _ = builder.AddListener(() => new DatabaseLifecycleListener(lazyRuntime));
-
-        return builder;
+            try
+            {
+                RegisterCoreServices(dataSource, partition);
+                return new HostedDatabaseRuntime(dataSource, partition);
+            }
+            catch
+            {
+                partition.Dispose();
+                dataSource.Dispose();
+                throw;
+            }
+        });
     }
 
     private sealed class DatabaseLifecycleListener(Lazy<HostedDatabaseRuntime> lazyRuntime) : IListener

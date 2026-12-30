@@ -389,9 +389,15 @@ public sealed class InMemoryStorageDevice : IStorageDevice
         SimulatedFileBuffer buffer,
         bool writable) : IStorageFile
     {
-        [SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "File handle does not own the parent InMemoryStorageDevice.")]
+        [SuppressMessage(
+            "Reliability",
+            "CA2213:Disposable fields should be disposed",
+            Justification = "File handle does not own the parent InMemoryStorageDevice.")]
         private readonly InMemoryStorageDevice _owner = owner;
-        [SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "File handle does not own the parent SimulatedFileBuffer.")]
+        [SuppressMessage(
+            "Reliability",
+            "CA2213:Disposable fields should be disposed",
+            Justification = "File handle does not own the parent SimulatedFileBuffer.")]
         private readonly SimulatedFileBuffer _buffer = buffer;
         private readonly bool _writable = writable;
 

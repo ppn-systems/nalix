@@ -3,12 +3,10 @@
 
 namespace Nalix.Database.Hosting.Tests;
 
-internal static class TestCollections
+public static class TestCollections
 {
-    public const string Host = "DatabaseHost";
+    public const string DatabaseHost = "DatabaseHost";
 }
 
-[CollectionDefinition(TestCollections.Host, DisableParallelization = true)]
-public sealed class DatabaseHostCollection
-{
-}
+[CollectionDefinition(TestCollections.DatabaseHost, DisableParallelization = true)]
+public sealed class DatabaseHostCollection;

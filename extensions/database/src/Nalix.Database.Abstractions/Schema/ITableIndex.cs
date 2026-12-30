@@ -6,16 +6,6 @@ using Nalix.Database.Abstractions.Primitives;
 namespace Nalix.Database.Abstractions.Schema;
 
 /// <summary>
-/// Extracts a strongly typed column value from a row struct by reference.
-/// </summary>
-/// <typeparam name="TRow">The row struct type.</typeparam>
-/// <typeparam name="TColumn">The indexed column type.</typeparam>
-/// <param name="row">The source row.</param>
-/// <returns>The extracted column value.</returns>
-public delegate TColumn ColumnValueSelector<TRow, out TColumn>(in TRow row)
-    where TRow : struct;
-
-/// <summary>
 /// Defines non-boxing maintenance hooks for a secondary or unique index on <typeparamref name="TRow"/>.
 /// </summary>
 /// <typeparam name="TRow">The row struct type.</typeparam>

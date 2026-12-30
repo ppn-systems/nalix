@@ -242,8 +242,17 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         for (int i = 0; i < model.Tables.Length; i++)
         {
             ContextTableModel t = model.Tables[i];
-            _ = sb.Append("    public ReadTableSet<").Append(t.KeyTypeFullName).Append(", ").Append(t.RowTypeFullName).Append("> ")
-                .Append(t.PropertyName).Append(" => _snapshot.Table<").Append(t.KeyTypeFullName).Append(", ").Append(t.RowTypeFullName).AppendLine(">();");
+            _ = sb.Append("    public ReadTableSet<")
+                .Append(t.KeyTypeFullName)
+                .Append(", ")
+                .Append(t.RowTypeFullName)
+                .Append("> ")
+                .Append(t.PropertyName)
+                .Append(" => _snapshot.Table<")
+                .Append(t.KeyTypeFullName)
+                .Append(", ")
+                .Append(t.RowTypeFullName)
+                .AppendLine(">();");
         }
         _ = sb.AppendLine("}");
         _ = sb.AppendLine();
@@ -257,8 +266,17 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         for (int i = 0; i < model.Tables.Length; i++)
         {
             ContextTableModel t = model.Tables[i];
-            _ = sb.Append("    public TableSet<").Append(t.KeyTypeFullName).Append(", ").Append(t.RowTypeFullName).Append("> ")
-                .Append(t.PropertyName).Append(" => _transaction.Table<").Append(t.KeyTypeFullName).Append(", ").Append(t.RowTypeFullName).AppendLine(">();");
+            _ = sb.Append("    public TableSet<")
+                .Append(t.KeyTypeFullName)
+                .Append(", ")
+                .Append(t.RowTypeFullName)
+                .Append("> ")
+                .Append(t.PropertyName)
+                .Append(" => _transaction.Table<")
+                .Append(t.KeyTypeFullName)
+                .Append(", ")
+                .Append(t.RowTypeFullName)
+                .AppendLine(">();");
         }
         _ = sb.AppendLine("}");
         _ = sb.AppendLine();
@@ -293,7 +311,11 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         for (int i = 0; i < model.Tables.Length; i++)
         {
             ContextTableModel t = model.Tables[i];
-            _ = sb.Append("        _ = builder.RegisterTable<").Append(t.KeyTypeFullName).Append(", ").Append(t.RowTypeFullName).AppendLine(">();");
+            _ = sb.Append("        _ = builder.RegisterTable<")
+                .Append(t.KeyTypeFullName)
+                .Append(", ")
+                .Append(t.RowTypeFullName)
+                .AppendLine(">();");
         }
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
@@ -312,21 +334,27 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         _ = sb.Append("    public void Read(Action<").Append(readScopeName).AppendLine("> reader)");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(reader);");
-        _ = sb.Append("        this.DataSource.Read(reader, static (snap, cb) => { cb(new ").Append(readScopeName).AppendLine("(snap)); return 0; });");
+        _ = sb.Append("        this.DataSource.Read(reader, static (snap, cb) => { cb(new ")
+            .Append(readScopeName)
+            .AppendLine("(snap)); return 0; });");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
         _ = sb.Append("    public TResult Read<TResult>(Func<").Append(readScopeName).AppendLine(", TResult> reader)");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(reader);");
-        _ = sb.Append("        return this.DataSource.Read(reader, static (snap, cb) => cb(new ").Append(readScopeName).AppendLine("(snap)));");
+        _ = sb.Append("        return this.DataSource.Read(reader, static (snap, cb) => cb(new ")
+            .Append(readScopeName)
+            .AppendLine("(snap)));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
         _ = sb.Append("    public TResult Read<TState, TResult>(TState state, Func<").Append(readScopeName).AppendLine(", TState, TResult> reader)");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(reader);");
-        _ = sb.Append("        return this.DataSource.Read((state, reader), static (snap, s) => s.reader(new ").Append(readScopeName).AppendLine("(snap), s.state));");
+        _ = sb.Append("        return this.DataSource.Read((state, reader), static (snap, s) => s.reader(new ")
+            .Append(readScopeName)
+            .AppendLine("(snap), s.state));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
@@ -334,51 +362,75 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         _ = sb.Append("    public LogSequenceNumber SaveChanges(Action<").Append(writeScopeName).AppendLine("> work)");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
-        _ = sb.Append("        return this.DataSource.ExecuteTransaction(work, static (tx, cb) => cb(new ").Append(writeScopeName).AppendLine("(tx)));");
+        _ = sb.Append("        return this.DataSource.ExecuteTransaction(work, static (tx, cb) => cb(new ")
+            .Append(writeScopeName)
+            .AppendLine("(tx)));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public LogSequenceNumber SaveChanges<TState>(TState state, Action<").Append(writeScopeName).AppendLine(", TState> work)");
+        _ = sb.Append("    public LogSequenceNumber SaveChanges<TState>(TState state, Action<")
+            .Append(writeScopeName)
+            .AppendLine(", TState> work)");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
-        _ = sb.Append("        return this.DataSource.ExecuteTransaction((state, work), static (tx, s) => s.work(new ").Append(writeScopeName).AppendLine("(tx), s.state));");
+        _ = sb.Append("        return this.DataSource.ExecuteTransaction((state, work), static (tx, s) => s.work(new ")
+            .Append(writeScopeName)
+            .AppendLine("(tx), s.state));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public TResult SaveChanges<TResult>(Func<").Append(writeScopeName).AppendLine(", TResult> work, out LogSequenceNumber committedLsn)");
+        _ = sb.Append("    public TResult SaveChanges<TResult>(Func<")
+            .Append(writeScopeName)
+            .AppendLine(", TResult> work, out LogSequenceNumber committedLsn)");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
-        _ = sb.Append("        return this.DataSource.ExecuteTransaction(work, static (tx, cb) => cb(new ").Append(writeScopeName).AppendLine("(tx)), out committedLsn);");
+        _ = sb.Append("        return this.DataSource.ExecuteTransaction(work, static (tx, cb) => cb(new ")
+            .Append(writeScopeName)
+            .AppendLine("(tx)), out committedLsn);");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
         // SaveChangesAsync overloads
-        _ = sb.Append("    public ValueTask<LogSequenceNumber> SaveChangesAsync(Action<").Append(writeScopeName).AppendLine("> work, CancellationToken cancellationToken = default)");
+        _ = sb.Append("    public ValueTask<LogSequenceNumber> SaveChangesAsync(Action<")
+            .Append(writeScopeName)
+            .AppendLine("> work, CancellationToken cancellationToken = default)");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
         _ = sb.AppendLine("        return this.Partition is { } part");
-        _ = sb.Append("            ? part.ExecuteAsync(work, static (tx, cb) => cb(new ").Append(writeScopeName).AppendLine("(tx)), cancellationToken)");
+        _ = sb.Append("            ? part.ExecuteAsync(work, static (tx, cb) => cb(new ")
+            .Append(writeScopeName)
+            .AppendLine("(tx)), cancellationToken)");
         _ = sb.AppendLine("            : ValueTask.FromResult(this.SaveChanges(work));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public ValueTask<LogSequenceNumber> SaveChangesAsync<TState>(TState state, Action<").Append(writeScopeName).AppendLine(", TState> work, CancellationToken cancellationToken = default)");
+        _ = sb.Append("    public ValueTask<LogSequenceNumber> SaveChangesAsync<TState>(TState state, Action<")
+            .Append(writeScopeName)
+            .AppendLine(", TState> work, CancellationToken cancellationToken = default)");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
         _ = sb.AppendLine("        return this.Partition is { } part");
-        _ = sb.Append("            ? part.ExecuteAsync((state, work), static (tx, s) => s.work(new ").Append(writeScopeName).AppendLine("(tx), s.state), cancellationToken)");
+        _ = sb.Append("            ? part.ExecuteAsync((state, work), static (tx, s) => s.work(new ")
+            .Append(writeScopeName)
+            .AppendLine("(tx), s.state), cancellationToken)");
         _ = sb.AppendLine("            : ValueTask.FromResult(this.SaveChanges(state, work));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
-        _ = sb.Append("    public ValueTask<(LogSequenceNumber Lsn, TResult Result)> SaveChangesAsync<TState, TResult>(TState state, Func<").Append(writeScopeName).AppendLine(", TState, TResult> work, CancellationToken cancellationToken = default)");
+        _ = sb.Append("    public ValueTask<(LogSequenceNumber Lsn, TResult Result)> SaveChangesAsync<TState, TResult>(TState state, Func<")
+            .Append(writeScopeName)
+            .AppendLine(", TState, TResult> work, CancellationToken cancellationToken = default)");
         _ = sb.AppendLine("    {");
         _ = sb.AppendLine("        ArgumentNullException.ThrowIfNull(work);");
         _ = sb.AppendLine("        if (this.Partition is { } part)");
         _ = sb.AppendLine("        {");
-        _ = sb.Append("            return part.ExecuteAsync((state, work), static (tx, s) => s.work(new ").Append(writeScopeName).AppendLine("(tx), s.state), cancellationToken);");
+        _ = sb.Append("            return part.ExecuteAsync((state, work), static (tx, s) => s.work(new ")
+            .Append(writeScopeName)
+            .AppendLine("(tx), s.state), cancellationToken);");
         _ = sb.AppendLine("        }");
-        _ = sb.Append("        TResult res = this.DataSource.ExecuteTransaction((state, work), static (tx, s) => s.work(new ").Append(writeScopeName).AppendLine("(tx), s.state), out LogSequenceNumber lsn);");
+        _ = sb.Append("        TResult res = this.DataSource.ExecuteTransaction((state, work), static (tx, s) => s.work(new ")
+            .Append(writeScopeName)
+            .AppendLine("(tx), s.state), out LogSequenceNumber lsn);");
         _ = sb.AppendLine("        return ValueTask.FromResult((lsn, res));");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine("}");

@@ -3,7 +3,7 @@
 	<PropertyGroup>
 		<AssemblyName>Nalix.Database.Generators</AssemblyName>
 		<RootNamespace>Nalix.Database.Generators</RootNamespace>
-		<Description>Incremental source generators for Nalix.Database schemas, reducers, and views.</Description>
+		<Description>Incremental source generators for Nalix.Database table schemas and contexts.</Description>
 	</PropertyGroup>
 
 	<ItemGroup>

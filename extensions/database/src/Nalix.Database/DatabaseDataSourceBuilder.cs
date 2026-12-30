@@ -150,7 +150,8 @@ public sealed class DatabaseDataSourceBuilder
     }
 
     /// <summary>
-    /// Enables or disables automatic compatible schema evolution (added <c>[ColumnDefault]</c> columns, dropped columns, and lossless numeric widening).
+    /// Enables or disables automatic compatible schema evolution (added <c>[ColumnDefault]</c> columns,
+    /// dropped columns, and lossless numeric widening).
     /// </summary>
     /// <param name="enabled">Whether compatible schema upgrades are enabled.</param>
     /// <returns>This builder instance.</returns>

@@ -4,35 +4,6 @@
 namespace Nalix.Database.Abstractions.Schema;
 
 /// <summary>
-/// Resets a column value on a row struct to <c>default</c> during a <c>SetDefault</c> referential action.
-/// </summary>
-/// <typeparam name="TRow">The dependent row struct type.</typeparam>
-/// <param name="row">The row to mutate.</param>
-public delegate void ColumnValueResetter<TRow>(ref TRow row)
-    where TRow : struct;
-
-/// <summary>
-/// Binds compile-time foreign key metadata to typed storage constraint evaluators without reflection.
-/// </summary>
-/// <typeparam name="TRow">The dependent row struct type.</typeparam>
-public interface ITableForeignKeyMetadata<TRow>
-    where TRow : struct
-{
-    /// <summary>
-    /// Gets the immutable foreign key schema descriptor.
-    /// </summary>
-    ForeignKeySchema Schema { get; }
-
-    /// <summary>
-    /// Dispatches strongly typed principal key/row type arguments to <paramref name="binder"/>.
-    /// </summary>
-    /// <typeparam name="TResult">The bound evaluator result type.</typeparam>
-    /// <param name="binder">The constraint binder.</param>
-    /// <returns>The bound constraint evaluator.</returns>
-    TResult Accept<TResult>(IForeignKeyBinder<TRow, TResult> binder);
-}
-
-/// <summary>
 /// Receives compile-time typed principal key and principal row types from <see cref="ITableForeignKeyMetadata{TRow}"/>.
 /// </summary>
 /// <typeparam name="TRow">The dependent row struct type.</typeparam>
@@ -59,7 +30,8 @@ public interface IForeignKeyBinder<TRow, out TResult>
         where TPrincipalRow : struct, IKeyedTableRow<TPrincipalRow, TPrincipalKey>;
 
     /// <summary>
-    /// Creates a typed foreign key constraint evaluator for a nullable value-type foreign key column referencing <typeparamref name="TPrincipalRow"/>.
+    /// Creates a typed foreign key constraint evaluator for a nullable value-type foreign key column
+    /// referencing <typeparamref name="TPrincipalRow"/>.
     /// </summary>
     /// <typeparam name="TPrincipalKey">The principal table primary key value type.</typeparam>
     /// <typeparam name="TPrincipalRow">The principal table row struct type.</typeparam>

@@ -1,38 +1,14 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Abstractions.Exceptions;
-using Nalix.Database.Abstractions.Primitives;
-using Nalix.Database.Options;
 using Nalix.Database.Storage;
+using Nalix.Database.Tests.TestSupport;
 
-namespace Nalix.Database.Tests.Simulation;
+namespace Nalix.Database.Tests.Internal.Wal;
 
-[Table("dst_accounts")]
-public partial struct DstAccount
+public sealed class WriteAheadLogTests
 {
-    [Key]
-    [AutoIncrement]
-    public ulong Id;
-
-    [Index(IsUnique = true)]
-    public string Handle;
-
-    public long Balance;
-}
-
-public sealed class DeterministicCrashRecoveryTests
-{
-    private sealed class SteppingTimeProvider(DateTimeOffset initial) : TimeProvider
-    {
-        private DateTimeOffset _now = initial;
-
-        public void AdvanceMilliseconds(long ms) => _now = _now.AddMilliseconds(ms);
-
-        public override DateTimeOffset GetUtcNow() => _now;
-    }
-
     [Fact]
     public void Recovery_AfterMultiSegmentRolloverAndTornWrite_PreservesCommittedState()
     {
@@ -126,69 +102,5 @@ public sealed class DeterministicCrashRecoveryTests
                 .RegisterTable<ulong, DstAccount>()
                 .Build();
         });
-    }
-
-    [Fact]
-    public void CreateSnapshot_WithWalPruningAndBufferedSync_RecoversExactState()
-    {
-        using InMemoryStorageDevice device = new();
-
-        using (DatabaseDataSource db = new DatabaseDataSourceBuilder()
-            .Configure(static opts =>
-            {
-                opts.MaxWalSegmentBytes = 4096L;
-                opts.SyncMode = WalSyncMode.Buffered;
-            })
-            .UseStorageDevice(device)
-            .RegisterTable<ulong, DstAccount>()
-            .Build())
-        {
-            for (int i = 1; i <= 120; i++)
-            {
-                int idx = i;
-                _ = db.ExecuteTransaction(idx, static (tx, state) =>
-                {
-                    _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount
-                    {
-                        Handle = $"snap_{state}",
-                        Balance = state
-                    });
-                });
-            }
-
-            LogSequenceNumber snapLsn = db.CreateSnapshot(pruneWalSegments: true);
-            Assert.Equal(120UL, snapLsn.Value);
-
-            _ = db.ExecuteTransaction(static tx =>
-            {
-                _ = tx.Table<ulong, DstAccount>().Update(new DstAccount
-                {
-                    Id = 1UL,
-                    Handle = "snap_1_updated",
-                    Balance = 9999L
-                });
-            });
-
-            db.FlushWal();
-        }
-
-        using (DatabaseDataSource recovered = new DatabaseDataSourceBuilder()
-            .Configure(static opts =>
-            {
-                opts.MaxWalSegmentBytes = 4096L;
-            })
-            .UseStorageDevice(device)
-            .RegisterTable<ulong, DstAccount>()
-            .Build())
-        {
-            Assert.Equal(121UL, recovered.CurrentLsn.Value);
-            recovered.Read(static snap =>
-            {
-                Assert.Equal(120, snap.Count<ulong, DstAccount>());
-                Assert.True(snap.TryFindByKey<ulong, DstAccount>(1UL, out DstAccount updated));
-                Assert.Equal("snap_1_updated", updated.Handle);
-                Assert.Equal(9999L, updated.Balance);
-            });
-        }
     }
 }

@@ -7,9 +7,6 @@ using System.Runtime.CompilerServices;
 
 namespace Nalix.Database.Internal.Storage;
 
-internal delegate void TieredPageEvictor<TRow>(uint pageId, TRow[] slots, ulong[] occupiedBits, int liveRowCount)
-    where TRow : struct;
-
 /// <summary>
 /// Stores typed <typeparamref name="TRow"/> values inside pooled <see cref="ArrayPool{T}.Shared"/> arrays
 /// with a bitset occupancy mask, ABA generation counters, and optional transparent cold-page eviction.

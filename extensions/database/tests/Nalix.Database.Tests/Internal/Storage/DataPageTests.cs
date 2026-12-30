@@ -7,10 +7,10 @@ namespace Nalix.Database.Tests.Internal.Storage;
 
 public sealed class DataPageTests
 {
-    private struct SampleSlot
+    private readonly struct SampleSlot
     {
-        public ulong Id;
-        public int Value;
+        public ulong Id { get; init; }
+        public int Value { get; init; }
     }
 
     [Fact]

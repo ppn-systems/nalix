@@ -10,7 +10,7 @@ namespace Nalix.Database.Abstractions.Tests.Primitives;
 public sealed class BlobIdTests
 {
     [Fact]
-    public void Bytes32Conversion_RoundTripsSpanHexAndComparison()
+    public void Ctor_WithBytes32_RoundTripsSpanHexAndComparison()
     {
         byte[] raw = new byte[Bytes32.Size];
         for (int i = 0; i < raw.Length; i++)
@@ -48,7 +48,7 @@ public sealed class BlobIdTests
     }
 
     [Fact]
-    public void LiteSerializer_RoundTripsBlobIdWireFormat()
+    public void Serialize_WithLiteSerializer_RoundTripsExactBytes()
     {
         byte[] raw = new byte[Bytes32.Size];
         for (int i = 0; i < raw.Length; i++)

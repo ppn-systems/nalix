@@ -526,7 +526,9 @@ public static class ChangeBatchFormat
         throw Incompatible(sourceType, ColumnDataType.Double);
     }
 
-    /// <summary>Reads a nullable <see cref="double"/> column from <paramref name="sourceType"/> (supports widening from <see cref="float"/>).</summary>
+    /// <summary>
+    /// Reads a nullable <see cref="double"/> column from <paramref name="sourceType"/> (supports widening from <see cref="float"/>).
+    /// </summary>
     public static double? ReadNullableDoubleCompatible(ref DataReader reader, ColumnDataType sourceType, bool sourceIsNullable)
         => TryConsumeNull(ref reader, sourceIsNullable) ? null : ReadDoubleCompatible(ref reader, sourceType, sourceIsNullable: false);
 

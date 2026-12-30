@@ -7,24 +7,6 @@ using Nalix.Environment.Memory;
 namespace Nalix.Database.Abstractions.Schema;
 
 /// <summary>
-/// Receives compile-time <c>TKey</c> and <c>TRow</c> type arguments from <see cref="ITableRow{TSelf}"/>
-/// without reflection for Native AOT table registration and typed operations.
-/// </summary>
-/// <typeparam name="TResult">The bound result type.</typeparam>
-public interface ITableRowBinder<out TResult>
-{
-    /// <summary>
-    /// Executes an operation with the row's primary key type <typeparamref name="TKey"/> and row type <typeparamref name="TRow"/>.
-    /// </summary>
-    /// <typeparam name="TKey">The primary key type.</typeparam>
-    /// <typeparam name="TRow">The table row struct type.</typeparam>
-    /// <returns>The bound result.</returns>
-    TResult Bind<TKey, TRow>()
-        where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
-        where TRow : struct, IKeyedTableRow<TRow, TKey>;
-}
-
-/// <summary>
 /// Defines the compile-time contract implemented by source-generated table row structs.
 /// </summary>
 /// <typeparam name="TSelf">The concrete row struct type.</typeparam>
@@ -97,28 +79,4 @@ public interface ITableRow<TSelf>
     /// <param name="row">The row instance to inspect.</param>
     /// <param name="liveBlobs">The destination set of live referenced blob identifiers.</param>
     static abstract void CollectReferencedBlobs(in TSelf row, HashSet<BlobId> liveBlobs);
-}
-
-/// <summary>
-/// Extends <see cref="ITableRow{TSelf}"/> with strongly typed primary key accessors.
-/// </summary>
-/// <typeparam name="TSelf">The concrete row struct type.</typeparam>
-/// <typeparam name="TKey">The primary key type.</typeparam>
-public interface IKeyedTableRow<TSelf, TKey> : ITableRow<TSelf>
-    where TSelf : struct, IKeyedTableRow<TSelf, TKey>
-    where TKey : notnull, IEquatable<TKey>, IComparable<TKey>
-{
-    /// <summary>
-    /// Extracts the primary key from <paramref name="row"/>.
-    /// </summary>
-    /// <param name="row">The source row.</param>
-    /// <returns>The primary key value.</returns>
-    static abstract TKey GetKey(in TSelf row);
-
-    /// <summary>
-    /// Assigns the primary key on <paramref name="row"/>.
-    /// </summary>
-    /// <param name="row">The target row.</param>
-    /// <param name="key">The primary key value to assign.</param>
-    static abstract void SetKey(ref TSelf row, TKey key);
 }

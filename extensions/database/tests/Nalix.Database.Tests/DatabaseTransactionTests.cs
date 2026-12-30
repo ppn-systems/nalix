@@ -1,35 +1,10 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Abstractions.Exceptions;
+using Nalix.Database.Tests.TestSupport;
 
-namespace Nalix.Database.Tests.Transactions;
-
-[Table("tx_players")]
-[Index(nameof(GuildId))]
-public partial struct TxPlayer
-{
-    [Key]
-    [AutoIncrement]
-    public ulong Id;
-
-    [Index(IsUnique = true)]
-    public string Name;
-
-    public uint GuildId;
-    public int Score;
-}
-
-[Table("tx_events", IsEphemeral = true)]
-public partial struct TxEvent
-{
-    [Key]
-    [AutoIncrement]
-    public ulong Id;
-
-    public string Kind;
-}
+namespace Nalix.Database.Tests;
 
 public sealed class DatabaseTransactionTests
 {
@@ -123,5 +98,78 @@ public sealed class DatabaseTransactionTests
         });
 
         db.Read(static snap => Assert.Equal(0, snap.Count<ulong, TxEvent>()));
+    }
+
+    [Fact]
+    public void ExecuteTransaction_WithSetDefaultCyclicCascadeAndPkGuard_PreservesInvariants()
+    {
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .UseVolatileMemory()
+            .RegisterTable<HardeningFaction>()
+            .RegisterTable<HardeningNode>()
+            .Build();
+
+        _ = db.ExecuteTransaction(static tx =>
+        {
+            _ = tx.Insert(new HardeningFaction { Id = 1U, Name = "Alpha" });
+            _ = tx.Insert(new HardeningNode { Id = 10U, ParentId = null, FactionId = 1U, BonusScore = 42 });
+            _ = tx.Insert(new HardeningNode { Id = 11U, ParentId = 10U, FactionId = 1U, BonusScore = null });
+            _ = tx.Insert(new HardeningNode { Id = 20U, ParentId = null, FactionId = 1U, BonusScore = 7 });
+            _ = tx.Update(new HardeningNode { Id = 20U, ParentId = 20U, FactionId = 1U, BonusScore = 7 });
+        });
+
+        _ = db.ExecuteTransaction(static tx =>
+        {
+            Assert.True(tx.Table<uint, HardeningFaction>().Delete(1U));
+        });
+
+        db.Read(static snap =>
+        {
+            Assert.True(snap.TryFindByKey<uint, HardeningNode>(10U, out HardeningNode n10));
+            Assert.Equal(0U, n10.FactionId);
+            Assert.Equal(42, n10.BonusScore);
+        });
+
+        _ = db.ExecuteTransaction(static tx =>
+        {
+            Assert.True(tx.Table<uint, HardeningNode>().Delete(20U));
+        });
+        Assert.Equal(2, db.Read(static s => s.Count<HardeningNode>()));
+
+        _ = Assert.Throws<InvalidOperationException>(() =>
+            db.ExecuteTransaction(static tx =>
+            {
+                _ = tx.Table<uint, HardeningNode>().ExecuteUpdate(
+                    static (in HardeningNode n) => n.Id == 10U,
+                    static (ref HardeningNode n) => n.Id = 999U);
+            }));
+
+        Assert.True(db.Read(static s => s.TryFindByKey<uint, HardeningNode>(10U, out _)));
+    }
+
+    [Fact]
+    public void Insert_WhenConstraintFailsAndIsCaught_DoesNotConsumeAutoIncrementId()
+    {
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .UseVolatileMemory()
+            .RegisterTable<RegParentRow>()
+            .RegisterTable<RegChildRow>()
+            .Build();
+
+        _ = db.ExecuteTransaction(static tx =>
+        {
+            _ = tx.Insert(new RegParentRow { Id = 1U });
+            RegChildRow first = tx.Insert(new RegChildRow { Code = "DUP", ParentId = 1U });
+            Assert.Equal(1UL, first.Id);
+
+            _ = Assert.Throws<DuplicateKeyException>(() =>
+                tx.Insert(new RegChildRow { Code = "DUP", ParentId = 1U }));
+
+            _ = Assert.Throws<ForeignKeyConstraintException>(() =>
+                tx.Insert(new RegChildRow { Code = "BAD_FK", ParentId = 999U }));
+
+            RegChildRow second = tx.Insert(new RegChildRow { Code = "NEXT", ParentId = 1U });
+            Assert.Equal(2UL, second.Id);
+        });
     }
 }

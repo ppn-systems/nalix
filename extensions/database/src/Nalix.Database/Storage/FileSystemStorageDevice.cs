@@ -67,7 +67,10 @@ public sealed class FileSystemStorageDevice : IStorageDevice
     }
 
     /// <inheritdoc/>
-    [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "SafeFileHandle ownership is transferred to FileSystemStorageFile.")]
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "SafeFileHandle ownership is transferred to FileSystemStorageFile.")]
     public IStorageFile OpenFile(string relativePath, bool writable, bool truncate = false)
     {
         string path = this.ResolvePath(relativePath);

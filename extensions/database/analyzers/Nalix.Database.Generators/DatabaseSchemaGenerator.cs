@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -128,12 +127,12 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
         for (int i = 0; i < members.Length; i++)
         {
             ISymbol member = members[i];
-            if (!TryGetColumnMember(member, out ITypeSymbol? memberType) || memberType is null)
+            if (!SchemaModelHelpers.TryGetColumnMember(member, out ITypeSymbol? memberType) || memberType is null)
             {
                 continue;
             }
 
-            if (!TryMapColumnKind(
+            if (!SchemaModelHelpers.TryMapColumnKind(
                 memberType,
                 guidSymbol,
                 readOnlyMemoryOpen,
@@ -148,7 +147,7 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
                 return default;
             }
 
-            bool isKey = HasAttribute(member, keyAttr);
+            bool isKey = SchemaModelHelpers.HasAttribute(member, keyAttr);
             if (isKey)
             {
                 if (!isComparable || isNullable)
@@ -160,14 +159,14 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
                 keyCount++;
             }
 
-            bool isAutoInc = autoIncAttr is not null && HasAttribute(member, autoIncAttr);
+            bool isAutoInc = autoIncAttr is not null && SchemaModelHelpers.HasAttribute(member, autoIncAttr);
             if (isAutoInc && isNullable)
             {
                 return default;
             }
 
             string defaultLiteral = colDefaultAttr is not null
-                ? ExtractDefaultLiteral(member, colDefaultAttr, kind)
+                ? SchemaModelHelpers.ExtractDefaultLiteral(member, colDefaultAttr, kind)
                 : string.Empty;
             ushort ordinal = (ushort)columnsBuilder.Count;
             columnsBuilder.Add(new ColumnModel(
@@ -330,7 +329,7 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
             symbol.Name,
             accessibility,
             tableName,
-            Fnv1a32(tableName),
+            SchemaModelHelpers.Fnv1a32(tableName),
             isEphemeral,
             evictionPolicyByte,
             keyColumnOrdinal,
@@ -385,258 +384,12 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
 
         return new IndexModel(
             indexOrdinal,
-            Fnv1a32($"{tableName}:{idxName}"),
+            SchemaModelHelpers.Fnv1a32($"{tableName}:{idxName}"),
             idxName,
             columnOrdinals,
             isUnique,
             isOrdered,
             handleName);
-    }
-
-    private static bool TryGetColumnMember(ISymbol member, out ITypeSymbol? memberType)
-    {
-        if (member.DeclaredAccessibility != Accessibility.Public || member.IsStatic)
-        {
-            memberType = null;
-            return false;
-        }
-
-        if (member is IFieldSymbol field)
-        {
-            if (field.IsConst || field.IsImplicitlyDeclared)
-            {
-                memberType = null;
-                return false;
-            }
-
-            memberType = field.Type;
-            return true;
-        }
-
-        if (member is IPropertySymbol property)
-        {
-            if (property.IsIndexer || property.GetMethod is null || property.SetMethod is null)
-            {
-                memberType = null;
-                return false;
-            }
-
-            memberType = property.Type;
-            return true;
-        }
-
-        memberType = null;
-        return false;
-    }
-
-    private static bool TryMapColumnKind(
-        ITypeSymbol type,
-        INamedTypeSymbol? guidSymbol,
-        INamedTypeSymbol? readOnlyMemoryOpen,
-        INamedTypeSymbol? bytes32Symbol,
-        INamedTypeSymbol? blobIdSymbol,
-        out ColumnKind kind,
-        out int fixedSize,
-        out string typeDisplay,
-        out bool isComparable,
-        out bool isNullable)
-    {
-        isNullable = false;
-        if (type is INamedTypeSymbol nullableType &&
-            nullableType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
-            nullableType.TypeArguments.Length == 1)
-        {
-            isNullable = true;
-            type = nullableType.TypeArguments[0];
-        }
-
-        switch (type.SpecialType)
-        {
-            case SpecialType.System_Boolean:
-                kind = ColumnKind.Boolean;
-                fixedSize = 1;
-                typeDisplay = isNullable ? "bool?" : "bool";
-                isComparable = true;
-                return true;
-            case SpecialType.System_Byte:
-                kind = ColumnKind.Byte;
-                fixedSize = 1;
-                typeDisplay = isNullable ? "byte?" : "byte";
-                isComparable = true;
-                return true;
-            case SpecialType.System_SByte:
-                kind = ColumnKind.SByte;
-                fixedSize = 1;
-                typeDisplay = isNullable ? "sbyte?" : "sbyte";
-                isComparable = true;
-                return true;
-            case SpecialType.System_Int16:
-                kind = ColumnKind.Int16;
-                fixedSize = 2;
-                typeDisplay = isNullable ? "short?" : "short";
-                isComparable = true;
-                return true;
-            case SpecialType.System_UInt16:
-                kind = ColumnKind.UInt16;
-                fixedSize = 2;
-                typeDisplay = isNullable ? "ushort?" : "ushort";
-                isComparable = true;
-                return true;
-            case SpecialType.System_Int32:
-                kind = ColumnKind.Int32;
-                fixedSize = 4;
-                typeDisplay = isNullable ? "int?" : "int";
-                isComparable = true;
-                return true;
-            case SpecialType.System_UInt32:
-                kind = ColumnKind.UInt32;
-                fixedSize = 4;
-                typeDisplay = isNullable ? "uint?" : "uint";
-                isComparable = true;
-                return true;
-            case SpecialType.System_Int64:
-                kind = ColumnKind.Int64;
-                fixedSize = 8;
-                typeDisplay = isNullable ? "long?" : "long";
-                isComparable = true;
-                return true;
-            case SpecialType.System_UInt64:
-                kind = ColumnKind.UInt64;
-                fixedSize = 8;
-                typeDisplay = isNullable ? "ulong?" : "ulong";
-                isComparable = true;
-                return true;
-            case SpecialType.System_Single:
-                kind = ColumnKind.Single;
-                fixedSize = 4;
-                typeDisplay = isNullable ? "float?" : "float";
-                isComparable = true;
-                return true;
-            case SpecialType.System_Double:
-                kind = ColumnKind.Double;
-                fixedSize = 8;
-                typeDisplay = isNullable ? "double?" : "double";
-                isComparable = true;
-                return true;
-            case SpecialType.System_Decimal:
-                kind = ColumnKind.Decimal;
-                fixedSize = 16;
-                typeDisplay = isNullable ? "decimal?" : "decimal";
-                isComparable = true;
-                return true;
-            case SpecialType.System_String:
-                if (isNullable)
-                {
-                    break;
-                }
-
-                kind = ColumnKind.String;
-                fixedSize = 4;
-                typeDisplay = "string";
-                isComparable = true;
-                return true;
-        }
-
-        if (!isNullable &&
-            type is IArrayTypeSymbol arrayType &&
-            arrayType.Rank == 1 &&
-            arrayType.ElementType.SpecialType == SpecialType.System_Byte)
-        {
-            kind = ColumnKind.Binary;
-            fixedSize = 4;
-            typeDisplay = "byte[]";
-            isComparable = false;
-            return true;
-        }
-
-        if (!isNullable &&
-            readOnlyMemoryOpen is not null &&
-            type is INamedTypeSymbol romType &&
-            romType.IsGenericType &&
-            romType.TypeArguments.Length == 1 &&
-            romType.TypeArguments[0].SpecialType == SpecialType.System_Byte &&
-            SymbolEqualityComparer.Default.Equals(romType.OriginalDefinition, readOnlyMemoryOpen))
-        {
-            kind = ColumnKind.ReadOnlyBinary;
-            fixedSize = 4;
-            typeDisplay = "global::System.ReadOnlyMemory<byte>";
-            isComparable = false;
-            return true;
-        }
-
-        if (guidSymbol is not null && SymbolEqualityComparer.Default.Equals(type, guidSymbol))
-        {
-            kind = ColumnKind.Guid;
-            fixedSize = 16;
-            typeDisplay = isNullable ? "global::System.Guid?" : "global::System.Guid";
-            isComparable = true;
-            return true;
-        }
-
-        if (blobIdSymbol is not null && SymbolEqualityComparer.Default.Equals(type, blobIdSymbol))
-        {
-            kind = ColumnKind.BlobId;
-            fixedSize = 32;
-            typeDisplay = isNullable
-                ? "global::Nalix.Database.Abstractions.Primitives.BlobId?"
-                : "global::Nalix.Database.Abstractions.Primitives.BlobId";
-            isComparable = true;
-            return true;
-        }
-
-        if (bytes32Symbol is not null && SymbolEqualityComparer.Default.Equals(type, bytes32Symbol))
-        {
-            kind = ColumnKind.Bytes32;
-            fixedSize = 32;
-            typeDisplay = isNullable
-                ? "global::Nalix.Abstractions.Primitives.Bytes32?"
-                : "global::Nalix.Abstractions.Primitives.Bytes32";
-            isComparable = false;
-            return true;
-        }
-
-        kind = default;
-        fixedSize = 0;
-        typeDisplay = string.Empty;
-        isComparable = false;
-        return false;
-    }
-
-    private static string ExtractDefaultLiteral(ISymbol member, INamedTypeSymbol colDefaultAttr, ColumnKind kind)
-    {
-        ImmutableArray<AttributeData> attrs = member.GetAttributes();
-        for (int i = 0; i < attrs.Length; i++)
-        {
-            if (!SymbolEqualityComparer.Default.Equals(attrs[i].AttributeClass, colDefaultAttr))
-            {
-                continue;
-            }
-
-            if (attrs[i].ConstructorArguments.Length == 0)
-            {
-                return string.Empty;
-            }
-
-            object? val = attrs[i].ConstructorArguments[0].Value;
-            return val switch
-            {
-                bool b => b ? "true" : "false",
-                byte u8 when kind == ColumnKind.Byte => $"(byte){u8}",
-                sbyte i8 when kind == ColumnKind.SByte => $"(sbyte){i8}",
-                short i16 when kind == ColumnKind.Int16 => $"(short){i16}",
-                ushort u16 when kind == ColumnKind.UInt16 => $"(ushort){u16}",
-                int i32 => i32.ToString(CultureInfo.InvariantCulture),
-                uint u32 => $"{u32.ToString(CultureInfo.InvariantCulture)}U",
-                long i64 => $"{i64.ToString(CultureInfo.InvariantCulture)}L",
-                ulong u64 => $"{u64.ToString(CultureInfo.InvariantCulture)}UL",
-                float f32 => $"{f32.ToString("R", CultureInfo.InvariantCulture)}F",
-                double f64 => $"{f64.ToString("R", CultureInfo.InvariantCulture)}D",
-                string s => $"\"{Escape(s)}\"",
-                _ => string.Empty
-            };
-        }
-
-        return string.Empty;
     }
 
     private static bool TryExtractForeignKey(
@@ -657,7 +410,7 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
         if (fkAttr.ConstructorArguments.Length == 0 ||
             fkAttr.ConstructorArguments[0].Value is not INamedTypeSymbol principalType ||
             principalType.TypeKind != TypeKind.Struct ||
-            !HasAttribute(principalType, tableAttrSym))
+            !SchemaModelHelpers.HasAttribute(principalType, tableAttrSym))
         {
             return false;
         }
@@ -700,12 +453,12 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
         ImmutableArray<ISymbol> pMembers = principalType.GetMembers();
         for (int i = 0; i < pMembers.Length; i++)
         {
-            if (!TryGetColumnMember(pMembers[i], out ITypeSymbol? pt) || pt is null)
+            if (!SchemaModelHelpers.TryGetColumnMember(pMembers[i], out ITypeSymbol? pt) || pt is null)
             {
                 continue;
             }
 
-            if (HasAttribute(pMembers[i], keyAttr))
+            if (SchemaModelHelpers.HasAttribute(pMembers[i], keyAttr))
             {
                 principalKeyType = pt;
                 keyCount++;
@@ -717,7 +470,7 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
             return false;
         }
 
-        if (!TryMapColumnKind(
+        if (!SchemaModelHelpers.TryMapColumnKind(
             principalKeyType,
             guidSymbol,
             readOnlyMemoryOpen,
@@ -754,7 +507,7 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
             columnName,
             principalType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             principalTableName,
-            Fnv1a32(principalTableName),
+            SchemaModelHelpers.Fnv1a32(principalTableName),
             principalKeyTypeDisplay,
             onDelete,
             isOptional,
@@ -762,33 +515,4 @@ public sealed partial class DatabaseSchemaGenerator : IIncrementalGenerator
             -1);
         return true;
     }
-
-    private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol attributeSymbol)
-    {
-        ImmutableArray<AttributeData> attributes = symbol.GetAttributes();
-        for (int i = 0; i < attributes.Length; i++)
-        {
-            if (SymbolEqualityComparer.Default.Equals(attributes[i].AttributeClass, attributeSymbol))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static uint Fnv1a32(string text)
-    {
-        uint hash = 2166136261U;
-        for (int i = 0; i < text.Length; i++)
-        {
-            hash ^= text[i];
-            hash *= 16777619U;
-        }
-
-        return hash;
-    }
-
-    private static string Escape(string value)
-        => value.Replace("\\", "\\\\").Replace("\"", "\\\"");
 }

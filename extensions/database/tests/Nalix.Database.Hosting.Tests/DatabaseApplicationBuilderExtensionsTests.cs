@@ -2,8 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Nalix.Abstractions.Networking;
-using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Concurrency;
+using Nalix.Database.Hosting.Tests.TestSupport;
 using Nalix.Framework;
 using Nalix.Framework.Injection;
 using Nalix.Hosting;
@@ -11,21 +11,7 @@ using NSubstitute;
 
 namespace Nalix.Database.Hosting.Tests;
 
-[Table("hosted_items")]
-public partial struct HostedItem
-{
-    [Key]
-    public ulong Id;
-    public int Quantity;
-}
-
-[DatabaseContext]
-public sealed partial class HostedTestDbContext : DatabaseContext
-{
-    public DatabaseTable<ulong, HostedItem> Items => this.Set<ulong, HostedItem>();
-}
-
-[Collection(TestCollections.Host)]
+[Collection(TestCollections.DatabaseHost)]
 public sealed class DatabaseApplicationBuilderExtensionsTests
 {
     [Fact]
@@ -85,7 +71,7 @@ public sealed class DatabaseApplicationBuilderExtensionsTests
     }
 
     [Fact]
-    public void UseDatabaseGenericContext_RegistersContextAndTablesInInstanceManager()
+    public void UseDatabase_WithTypedContext_RegistersAndCleansUpContext()
     {
         Func<IListener>? capturedFactory = null;
         INetworkApplicationBuilder builder = Substitute.For<INetworkApplicationBuilder>();

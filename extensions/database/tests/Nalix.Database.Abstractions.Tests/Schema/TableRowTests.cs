@@ -1,33 +1,15 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
-using Nalix.Database.Abstractions.Serialization;
+using Nalix.Database.Abstractions.Tests.TestSupport;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Abstractions.Tests.Schema;
 
-[Table("players")]
-[Index(nameof(ZoneId))]
-public partial struct TestPlayerRow
-{
-    [Key]
-    [AutoIncrement]
-    public ulong Id;
-
-    [Index(IsUnique = true)]
-    public string Username;
-
-    public uint ZoneId;
-    public int Health;
-    public Guid SessionToken;
-    public byte[] AvatarHash;
-}
-
-public sealed class GeneratedTableRowTests
+public sealed class TableRowTests
 {
     [Fact]
     public void Schema_WithAttributes_GeneratesExpectedMetadata()
@@ -44,7 +26,7 @@ public sealed class GeneratedTableRowTests
     }
 
     [Fact]
-    public void DataWriterAndDataReader_RoundTrip_PreservesAllColumnsIncludingNulls()
+    public void Write_WithDataReaderRoundTrip_PreservesColumnsAndNulls()
     {
         Guid token = Guid.NewGuid();
         byte[] hash = [1, 2, 3, 4];
@@ -113,7 +95,7 @@ public sealed class GeneratedTableRowTests
         usernameIdx.Insert(a1, in r1);
         zoneIdx.Insert(a1, in r1);
 
-        Assert.Throws<DuplicateKeyException>(() => usernameIdx.ValidateInsert(in r1));
+        _ = Assert.Throws<DuplicateKeyException>(() => usernameIdx.ValidateInsert(in r1));
 
         usernameIdx.Insert(a2, in r2);
         zoneIdx.Insert(a2, in r2);
@@ -126,35 +108,5 @@ public sealed class GeneratedTableRowTests
         Span<RowAddress> zoneMatches = stackalloc RowAddress[4];
         int matchCount = zoneIdx.CopyMatches(7U, zoneMatches);
         Assert.Equal(2, matchCount);
-    }
-
-    [Fact]
-    public void ChangeBatchFormat_WriteAndReadSpan_RoundTripsEntries()
-    {
-        TestPlayerRow row = new() { Id = 5UL, Username = "charlie", ZoneId = 3U };
-        int rowLen = TestPlayerRow.GetSerializedSize(in row);
-        byte[] buffer = new byte[ChangeBatchFormat.EntryHeaderSize + rowLen];
-
-        DataWriter writer = new(buffer);
-        ChangeBatchFormat.WriteEntryHeader(ref writer, TestPlayerRow.Schema.Id, ChangeAction.Insert, rowLen);
-        TestPlayerRow.Write(ref writer, in row);
-
-        DataReader reader = new(buffer);
-        Assert.True(ChangeBatchFormat.TryReadEntrySpan(
-            ref reader,
-            buffer,
-            out TableId tableId,
-            out ChangeAction action,
-            out ReadOnlySpan<byte> rowBytes));
-
-        Assert.Equal(TestPlayerRow.Schema.Id, tableId);
-        Assert.Equal(ChangeAction.Insert, action);
-
-        DataReader rowReader = new(rowBytes);
-        TestPlayerRow decoded = TestPlayerRow.Read(ref rowReader);
-        Assert.Equal(row.Id, decoded.Id);
-        Assert.Equal(row.Username, decoded.Username);
-
-        Assert.False(ChangeBatchFormat.TryReadEntrySpan(ref reader, buffer, out _, out _, out _));
     }
 }

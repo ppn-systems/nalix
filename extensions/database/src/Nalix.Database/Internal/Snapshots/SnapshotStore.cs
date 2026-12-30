@@ -171,7 +171,8 @@ internal sealed class SnapshotStore
                 else
                 {
                     throw new DatabaseSchemaMismatchException(
-                        $"Snapshot '{fileName}' schema mismatch for table '{container.Schema.Name}' (expected 0x{container.Schema.SchemaHash:X8}, found 0x{schemaHash:X8}).");
+                        $"Snapshot '{fileName}' schema mismatch for table '{container.Schema.Name}' " +
+                        $"(expected 0x{container.Schema.SchemaHash:X8}, found 0x{schemaHash:X8}).");
                 }
             }
             else

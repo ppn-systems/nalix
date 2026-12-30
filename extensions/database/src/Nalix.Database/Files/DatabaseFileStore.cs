@@ -200,7 +200,9 @@ public sealed class DatabaseFileStore
         using BufferLease lease = this.ReadLease(id);
         if (lease.Length > destination.Length)
         {
-            throw new ArgumentException($"Destination span ({destination.Length} B) is smaller than blob length ({lease.Length} B).", nameof(destination));
+            throw new ArgumentException(
+                $"Destination span ({destination.Length} B) is smaller than blob length ({lease.Length} B).",
+                nameof(destination));
         }
 
         lease.Span.CopyTo(destination);

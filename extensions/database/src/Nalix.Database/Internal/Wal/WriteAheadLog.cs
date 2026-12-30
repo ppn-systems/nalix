@@ -3,12 +3,8 @@
 
 using System.Buffers.Binary;
 using System.Globalization;
-using System.Runtime.InteropServices;
-using System.Text;
-using Nalix.Codec.Extensions;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
-using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Tables;
@@ -18,25 +14,6 @@ using Nalix.Environment.Hashing;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Internal.Wal;
-
-internal delegate void WalOperationCallback(
-    TableId tableId,
-    ChangeAction action,
-    ReadOnlySpan<byte> rowBytes,
-    uint writerSchemaHash,
-    ColumnSchema[] writerColumns);
-
-internal readonly struct WalSavepoint(
-    int segmentCount,
-    long activeWriteOffset,
-    int bufferedCount,
-    LogSequenceNumber activeMaxLsn)
-{
-    public readonly int SegmentCount = segmentCount;
-    public readonly long ActiveWriteOffset = activeWriteOffset;
-    public readonly int BufferedCount = bufferedCount;
-    public readonly LogSequenceNumber ActiveMaxLsn = activeMaxLsn;
-}
 
 /// <summary>
 /// Segmented, checksummed Write-Ahead Log (WAL) reusing Nalix's <see cref="BufferLease.ByteArrayPool"/>,
@@ -70,12 +47,6 @@ internal sealed class WriteAheadLog : IDisposable
         public readonly string FileName = fileName;
         public readonly LogSequenceNumber BaseLsn = baseLsn;
         public LogSequenceNumber MaxLsn = maxLsn;
-    }
-
-    private readonly struct WalTableSchemaEntry(uint schemaHash, ColumnSchema[] columns)
-    {
-        public readonly uint SchemaHash = schemaHash;
-        public readonly ColumnSchema[] Columns = columns;
     }
 
     public int BufferedBytes => _bufferedCount;
@@ -254,7 +225,7 @@ internal sealed class WriteAheadLog : IDisposable
                                 throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' schema directory checksum mismatch.");
                             }
 
-                            segmentSchemas = ParseSchemaDirectory(schemaBuf.AsSpan(0, schemaPayloadLen), seg.FileName);
+                            segmentSchemas = WalSchemaDirectoryCodec.Parse(schemaBuf.AsSpan(0, schemaPayloadLen), seg.FileName);
                         }
                         finally
                         {
@@ -345,7 +316,8 @@ internal sealed class WriteAheadLog : IDisposable
                                     if (segmentSchemas is null ||
                                         !segmentSchemas.TryGetValue(tableId, out WalTableSchemaEntry entry))
                                     {
-                                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' references unknown table {tableId.Value} at LSN {lsnVal}.");
+                                        throw new DatabaseCorruptionException(
+                                            $"WAL segment '{seg.FileName}' references unknown table {tableId.Value} at LSN {lsnVal}.");
                                     }
 
                                     onOperation(tableId, action, rowBytes, entry.SchemaHash, entry.Columns);
@@ -538,7 +510,7 @@ internal sealed class WriteAheadLog : IDisposable
         _activeFile = null;
 
         string fileName = string.Format(CultureInfo.InvariantCulture, "wal_{0:D20}.seg", lsn.Value);
-        byte[] schemaPayload = BuildSchemaDirectoryPayload(_orderedTables);
+        byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables);
         int preambleBytes = SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayload.Length;
 
         IStorageFile file = _device.OpenFile(fileName, writable: true, truncate: true);
@@ -578,139 +550,6 @@ internal sealed class WriteAheadLog : IDisposable
         _activeWriteOffset = preambleBytes;
         _activeMaxLsn = lsn;
         _segments.Add(new SegmentRecord(fileName, lsn, lsn));
-    }
-
-    private static byte[] BuildSchemaDirectoryPayload(IReadOnlyList<ITableStorage> orderedTables)
-    {
-        int persistentCount = 0;
-        int totalBytes = sizeof(int);
-        for (int i = 0; i < orderedTables.Count; i++)
-        {
-            TableSchema schema = orderedTables[i].Schema;
-            if (schema.IsEphemeral)
-            {
-                continue;
-            }
-
-            persistentCount++;
-            totalBytes += sizeof(uint) + sizeof(uint) + sizeof(int);
-            IReadOnlyList<ColumnSchema> cols = schema.Columns;
-            for (int c = 0; c < cols.Count; c++)
-            {
-                totalBytes += sizeof(ushort) + 3 + sizeof(int) + Encoding.UTF8.GetByteCount(cols[c].Name);
-            }
-        }
-
-        byte[] buffer = new byte[totalBytes];
-        DataWriter writer = new(buffer);
-        try
-        {
-            writer.Write(persistentCount);
-
-            for (int i = 0; i < orderedTables.Count; i++)
-            {
-                TableSchema schema = orderedTables[i].Schema;
-                if (schema.IsEphemeral)
-                {
-                    continue;
-                }
-
-                IReadOnlyList<ColumnSchema> cols = schema.Columns;
-                writer.Write(schema.Id.Value);
-                writer.Write(schema.SchemaHash);
-                writer.Write(cols.Count);
-
-                for (int c = 0; c < cols.Count; c++)
-                {
-                    ColumnSchema col = cols[c];
-                    writer.Write(col.Ordinal);
-                    writer.Write((byte)col.DataType);
-                    writer.Write(col.IsKey ? (byte)1 : (byte)0);
-                    writer.Write((byte)((col.IsAutoIncrement ? 1 : 0) | (col.IsNullable ? 2 : 0)));
-
-                    int nameBytes = Encoding.UTF8.GetByteCount(col.Name);
-                    writer.Write(nameBytes);
-                    if (nameBytes > 0)
-                    {
-                        writer.Expand(nameBytes);
-                        _ = Encoding.UTF8.GetBytes(col.Name.AsSpan(), writer.FreeBuffer[..nameBytes]);
-                        writer.Advance(nameBytes);
-                    }
-                }
-            }
-        }
-        finally
-        {
-            writer.Dispose();
-        }
-
-        return buffer;
-    }
-
-    private static Dictionary<TableId, WalTableSchemaEntry> ParseSchemaDirectory(ReadOnlySpan<byte> payload, string fileName)
-    {
-        DataReader reader = new(payload);
-        try
-        {
-            int tableCount = reader.ReadInt32();
-            if (reader.IsFailed || tableCount < 0)
-            {
-                throw new DatabaseCorruptionException($"WAL segment '{fileName}' has an invalid schema table count.");
-            }
-
-            Dictionary<TableId, WalTableSchemaEntry> map = new(tableCount);
-            for (int t = 0; t < tableCount; t++)
-            {
-                TableId tableId = new(reader.ReadUInt32());
-                uint schemaHash = reader.ReadUInt32();
-                int colCount = reader.ReadInt32();
-                if (reader.IsFailed || colCount < 0)
-                {
-                    throw new DatabaseCorruptionException($"WAL segment '{fileName}' has invalid table schema metadata.");
-                }
-
-                ColumnSchema[] cols = new ColumnSchema[colCount];
-                for (int c = 0; c < colCount; c++)
-                {
-                    ushort ordinal = reader.ReadUInt16();
-                    ColumnDataType dataType = (ColumnDataType)reader.ReadByte();
-                    bool isKey = reader.ReadByte() != 0;
-                    byte flags = reader.ReadByte();
-                    bool isAutoInc = (flags & 1) != 0;
-                    bool isNullable = (flags & 2) != 0;
-                    int nameLen = reader.ReadInt32();
-                    if (reader.IsFailed || nameLen < 0 || nameLen > reader.BytesRemaining)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{fileName}' has invalid column name length.");
-                    }
-
-                    string colName;
-                    if (nameLen == 0)
-                    {
-                        colName = string.Empty;
-                    }
-                    else
-                    {
-                        colName = Encoding.UTF8.GetString(MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(nameLen), nameLen));
-                        reader.Advance(nameLen);
-                    }
-                    cols[c] = new ColumnSchema(ordinal, colName, dataType, isKey, isAutoInc, isNullable);
-                }
-
-                map[tableId] = new WalTableSchemaEntry(schemaHash, cols);
-            }
-
-            if (reader.IsFailed || reader.BytesRemaining != 0)
-            {
-                throw new DatabaseCorruptionException($"WAL segment '{fileName}' schema directory contains trailing or truncated bytes.");
-            }
-
-            return map;
-        }
-        finally
-        {
-            reader.Dispose();
-        }
     }
 
     private static void WriteFrame(

@@ -2,36 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 using BenchmarkDotNet.Attributes;
-using BenchmarkDotNet.Columns;
-using BenchmarkDotNet.Configs;
-using BenchmarkDotNet.Diagnosers;
-using Nalix.Database.Abstractions.Attributes;
 
 namespace Nalix.Database.Benchmarks;
-
-internal sealed class DatabaseBenchmarkConfig : ManualConfig
-{
-    public DatabaseBenchmarkConfig()
-    {
-        _ = this.AddDiagnoser(MemoryDiagnoser.Default);
-        _ = this.AddColumn(StatisticColumn.P95);
-    }
-}
-
-[Table("bench_accounts")]
-public partial struct BenchAccount
-{
-    [Key]
-    public ulong Id { get; set; }
-
-    [Index(IsUnique = true)]
-    public string Handle { get; set; }
-
-    [Index(IsOrdered = true)]
-    public long Balance { get; set; }
-
-    public uint ShardId { get; set; }
-}
 
 [Config(typeof(DatabaseBenchmarkConfig))]
 public class DatabaseLookupBenchmarks : IDisposable

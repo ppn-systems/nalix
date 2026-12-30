@@ -8,10 +8,10 @@ namespace Nalix.Database.Abstractions.Tests.Schema;
 
 public sealed class OrderedTableIndexTests
 {
-    private struct SampleScoreRow
+    private readonly struct SampleScoreRow
     {
-        public int Score;
-        public uint Group;
+        public int Score { get; init; }
+        public uint Group { get; init; }
     }
 
     [Fact]
@@ -68,34 +68,5 @@ public sealed class OrderedTableIndexTests
         Span<RowAddress> bottom3 = stackalloc RowAddress[3];
         int bottomCount = index.CopyTop(bottom3, descending: false);
         Assert.Equal(3, bottomCount);
-    }
-
-    [Fact]
-    public void TableIndex_DuplicateKeys_PromotesInlineBucketToOverflowCleanly()
-    {
-        IndexSchema schema = new(new IndexId(11U), "group_idx", [1], isUnique: false, isOrdered: false);
-        TableIndex<SampleScoreRow, uint> index = new(schema, static (in SampleScoreRow r) => r.Group);
-
-        for (int i = 0; i < 5; i++)
-        {
-            SampleScoreRow row = new() { Score = i, Group = 42U };
-            index.Insert(new RowAddress(0U, (ushort)(i + 1), 1), in row);
-        }
-
-        IndexAddressCursor seek = index.Seek(42U);
-        int count = 0;
-        while (seek.TryGetNext(out _))
-        {
-            count++;
-        }
-
-        Assert.Equal(5, count);
-
-        SampleScoreRow rem = new() { Score = 0, Group = 42U };
-        index.Remove(new RowAddress(0U, 1, 1), in rem);
-        index.Remove(new RowAddress(0U, 2, 1), in rem);
-
-        Span<RowAddress> remaining = stackalloc RowAddress[5];
-        Assert.Equal(3, index.CopyMatches(42U, remaining));
     }
 }
