@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nalix.Abstractions.Diagnostics;
@@ -377,6 +378,10 @@ public sealed partial class PacketDispatchOptions<TPacket>
     /// exactly once when the pooled context is returned (or immediately if the context cannot be initialized).
     /// Callers must not dispose the packet again, because a pooled packet that is disposed twice can be handed to
     /// a second renter while the first one is still using it.
+    /// <para>
+    /// An exception that leaves the pipeline, for example from a middleware, is rethrown to the caller after the client
+    /// was told with a FAIL directive that its request failed.
+    /// </para>
     /// </remarks>
     /// <param name="descriptor">Resolved handler descriptor.</param>
     /// <param name="packet">Incoming packet.</param>
@@ -424,7 +429,14 @@ public sealed partial class PacketDispatchOptions<TPacket>
         catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
         {
             // With no middleware the terminal handler runs inline, so a cancelled token or a handler that throws
-            // before returning escapes synchronously. The context owns the packet by now: release both here.
+            // before returning escapes synchronously. The context owns the packet by now: release both here, once the
+            // client got its answer through the context.
+            ValueTask answer = this.AnswerEscapedExceptionAsync(descriptor.OpCode, context, ex, token);
+            if (!answer.IsCompletedSuccessfully)
+            {
+                return AwaitAnswerAndRethrowAsync(answer, context, ExceptionDispatchInfo.Capture(ex));
+            }
+
 #pragma warning disable CA1849 // Synchronous rollback path
             context.Dispose();
 #pragma warning restore CA1849
@@ -451,15 +463,21 @@ public sealed partial class PacketDispatchOptions<TPacket>
             return ValueTask.CompletedTask;
         }
 
-        return AwaitAndDisposeAsync(pending, context);
+        return AwaitAndDisposeAsync(this, pending, descriptor.OpCode, context, token);
 
-        static async ValueTask AwaitAndDisposeAsync(ValueTask operation, PacketContext<TPacket> pooledContext)
+        static async ValueTask AwaitAndDisposeAsync(
+            PacketDispatchOptions<TPacket> owner, ValueTask operation, ushort opCode, PacketContext<TPacket> pooledContext, CancellationToken token)
         {
             await using (pooledContext.ConfigureAwait(false))
             {
                 try
                 {
                     await operation.ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+                {
+                    await owner.AnswerEscapedExceptionAsync(opCode, pooledContext, ex, token).ConfigureAwait(false);
+                    throw;
                 }
                 finally
                 {
@@ -473,6 +491,16 @@ public sealed partial class PacketDispatchOptions<TPacket>
                     }
                 }
             }
+        }
+
+        static async ValueTask AwaitAnswerAndRethrowAsync(ValueTask answer, PacketContext<TPacket> pooledContext, ExceptionDispatchInfo failure)
+        {
+            await using (pooledContext.ConfigureAwait(false))
+            {
+                await answer.ConfigureAwait(false);
+            }
+
+            failure.Throw();
         }
 
         static async ValueTask ObserveAbandonedHandlerAsync(Task handler)

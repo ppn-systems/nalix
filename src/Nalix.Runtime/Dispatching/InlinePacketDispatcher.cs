@@ -34,6 +34,9 @@ public sealed class InlinePacketDispatcher
     : PacketDispatcherBase<IPacket>, IPacketDispatch, IActivatable
 {
     private static readonly Internal.Diagnostics.ThrottleKey s_keyExecute = new("dispatch.execute");
+
+    // Of its own: a peer that sends an opcode without a handler must not hide the errors of its other packets.
+    private static readonly Internal.Diagnostics.ThrottleKey s_keyNoHandler = new("dispatch.no_handler");
     private static readonly Internal.Diagnostics.ThrottleKey s_keyExecutePrep = new("dispatch.execute_prep");
 
     private static readonly ObjectPoolManager s_pool = ObjectPoolManager.Shared;
@@ -126,7 +129,7 @@ public sealed class InlinePacketDispatcher
         {
             connection.ThrottledDiagnosticWarning(
                 DiagnosticsEvents.Internal.Warning,
-                s_keyExecute,
+                s_keyNoHandler,
                 "RT.InlinePacketDispatcher:ExecutePacketAsync",
                 $"no-handler opcode={opcode}");
 

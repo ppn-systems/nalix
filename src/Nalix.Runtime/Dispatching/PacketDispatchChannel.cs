@@ -44,6 +44,9 @@ public sealed class PacketDispatchChannel
     #region Fields
 
     private static readonly Internal.Diagnostics.ThrottleKey s_keyExecute = new("dispatch.execute");
+
+    // Of its own: a peer that sends an opcode without a handler must not hide the errors of its other packets.
+    private static readonly Internal.Diagnostics.ThrottleKey s_keyNoHandler = new("dispatch.no_handler");
     private static readonly Internal.Diagnostics.ThrottleKey s_keyExecutePrep = new("dispatch.execute_prep");
 
     private readonly DispatchChannel<IPacket> _dispatch;
@@ -654,7 +657,7 @@ public sealed class PacketDispatchChannel
             {
                 connection.ThrottledDiagnosticWarning(
                     DiagnosticsEvents.Internal.Warning,
-                    s_keyExecute,
+                    s_keyNoHandler,
                     "RT.PacketDispatchChannel:ExecutePacketAsync",
                     $"no-handler opcode={opcode}");
 
