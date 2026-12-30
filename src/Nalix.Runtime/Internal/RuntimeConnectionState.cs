@@ -22,20 +22,19 @@ internal sealed class RuntimeConnectionState
     public bool HandshakeEstablished;
 
     /// <summary>
-    /// Stores the last monotonic timestamp (ms) when a TIMEOUT directive was sent.
+    /// The TIMEOUT directives sent within the current cooldown.
     /// </summary>
-    public long InboundDirectiveTimeoutLastSentAtMs;
+    public DirectiveWindow TimeoutDirectives;
 
     /// <summary>
-    /// Stores the last monotonic timestamp (ms) when a RATE_LIMITED directive was sent.
-    /// Shared by rate-limit and concurrency middleware to avoid duplicate bursts.
+    /// The RATE_LIMITED directives sent within the current cooldown.
     /// </summary>
-    public long InboundDirectiveRateLimitedLastSentAtMs;
+    public DirectiveWindow RateLimitedDirectives;
 
     /// <summary>
-    /// Stores the last monotonic timestamp (ms) when an UNAUTHORIZED directive was sent.
+    /// The UNAUTHORIZED directives sent within the current cooldown.
     /// </summary>
-    public long InboundDirectiveUnauthorizedLastSentAtMs;
+    public DirectiveWindow UnauthorizedDirectives;
 
     /// <summary>
     /// Stores the last monotonic timestamp (ms) when a control log entry was emitted.
@@ -63,6 +62,18 @@ internal sealed class RuntimeConnectionState
     /// Synchronization lock used to coordinate anti-spam directive send guards per connection.
     /// </summary>
     public Lock DirectiveGuardLock { get; } = new();
+}
+
+/// <summary>
+/// The directives of one category that a connection was sent within one cooldown.
+/// </summary>
+internal struct DirectiveWindow
+{
+    /// <summary>The monotonic timestamp (ms) of the first directive of the window; 0 before the first one.</summary>
+    public long StartedAtMs;
+
+    /// <summary>How many directives were sent since.</summary>
+    public int Count;
 }
 
 /// <summary>

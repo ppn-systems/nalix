@@ -15,9 +15,11 @@ public sealed partial class DirectiveGuardOptions : ConfigurationLoader, IValida
 {
     /// <summary>
     /// Minimum interval (milliseconds) between repeated directives of the same category per connection.
+    /// A refused packet that carries a sequence id is answered within it too, up to 1024 of them per interval and
+    /// category, because its sender may be waiting for that answer.
     /// Set to 0 to disable suppression.
     /// </summary>
-    [IniComment("Minimum cooldown in milliseconds for repeated inbound directives (0 = disabled, default 1000)")]
+    [IniComment("Minimum cooldown in milliseconds for repeated inbound directives; refused requests are answered regardless, up to 1024 per cooldown (0 = disabled, default 1000)")]
     [ValueRange(0, 60000)]
     public int DefaultCooldownMs { get; set; } = 1_000;
 

@@ -91,9 +91,8 @@ public sealed class TimeoutMiddleware : IPacketMiddleware<IPacket>
         {
             (context as PacketContext<IPacket>)?.Statistics?.RecordTimeout();
 
-            if (!DirectiveGuard.TryAcquire(context.Connection,
-                state => state.InboundDirectiveTimeoutLastSentAtMs,
-                (state, val) => state.InboundDirectiveTimeoutLastSentAtMs = val))
+            if (!DirectiveGuard.TryAcquireRefusal(
+                context.Connection, context.Packet.Header.SequenceId, static state => ref state.TimeoutDirectives))
             {
                 return;
             }
