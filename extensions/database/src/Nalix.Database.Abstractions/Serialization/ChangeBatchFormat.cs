@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Nalix.Abstractions.Primitives;
 using Nalix.Codec.Extensions;
 using Nalix.Database.Abstractions.Exceptions;
@@ -23,6 +24,8 @@ public static partial class ChangeBatchFormat
     /// Fixed byte header size of each encoded <see cref="ChangeEntry"/> (<c>TableId</c> 4B + <c>Action</c> 1B + <c>RowLength</c> 4B).
     /// </summary>
     public const int EntryHeaderSize = 9;
+
+    private static readonly UTF8Encoding s_strictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>
     /// Writes a single change entry header to <paramref name="writer"/>; the caller immediately writes <paramref name="rowByteLength"/> bytes next.
@@ -336,5 +339,46 @@ public static partial class ChangeBatchFormat
         MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(length), length).CopyTo(result);
         reader.Advance(length);
         return result;
+    }
+
+    /// <summary>
+    /// Returns the strict UTF-8 byte count of a string column value.
+    /// </summary>
+    /// <param name="value">The string value.</param>
+    /// <returns>The number of UTF-8 bytes.</returns>
+    /// <exception cref="EncoderFallbackException"><paramref name="value"/> is not valid UTF-16 (for example it holds an unpaired surrogate).</exception>
+    /// <remarks>Infrastructure API invoked by source-generated row codecs; not intended for direct use.</remarks>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static int GetUtf8ByteCount(string value) => s_strictUtf8.GetByteCount(value);
+
+    /// <summary>
+    /// Encodes a string column value as strict UTF-8 into <paramref name="destination"/>.
+    /// </summary>
+    /// <param name="value">The characters to encode.</param>
+    /// <param name="destination">The destination buffer.</param>
+    /// <returns>The number of bytes written.</returns>
+    /// <exception cref="EncoderFallbackException"><paramref name="value"/> is not valid UTF-16 (for example it holds an unpaired surrogate).</exception>
+    /// <remarks>Infrastructure API invoked by source-generated row codecs; not intended for direct use.</remarks>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static int EncodeUtf8(ReadOnlySpan<char> value, Span<byte> destination) => s_strictUtf8.GetBytes(value, destination);
+
+    /// <summary>
+    /// Decodes a persisted string column payload as strict UTF-8.
+    /// </summary>
+    /// <param name="bytes">The UTF-8 payload.</param>
+    /// <returns>The decoded string.</returns>
+    /// <exception cref="DatabaseCorruptionException">The payload is not valid UTF-8.</exception>
+    /// <remarks>Infrastructure API invoked by source-generated row codecs; not intended for direct use.</remarks>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static string DecodeUtf8String(ReadOnlySpan<byte> bytes)
+    {
+        try
+        {
+            return s_strictUtf8.GetString(bytes);
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new DatabaseCorruptionException("Invalid UTF-8 string payload.", ex);
+        }
     }
 }

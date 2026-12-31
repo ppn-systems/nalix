@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
@@ -40,6 +41,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     private Action<uint>? _tieredSwapDeleter;
     private Action<int>? _tieredEvictedDelta;
     private readonly bool _isAutoIncrement;
+    private readonly bool _hasStringColumns;
     private TRow[] _savedRows = new TRow[32];
     private int _savedRowCount;
     private ulong _nextAutoIncrementValue;
@@ -67,6 +69,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         _secondaryIndexes = TRow.CreateIndexes();
         _isAutoIncrement = this.Schema.KeyColumnOrdinal >= 0 &&
                            this.Schema.Columns[this.Schema.KeyColumnOrdinal].IsAutoIncrement;
+        _hasStringColumns = HasStringColumn(this.Schema);
 
         if (_secondaryIndexes.Length > 0)
         {
@@ -273,6 +276,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     {
         TKey key = TRow.GetKey(in row);
         ArgumentNullException.ThrowIfNull(key);
+        this.EnsureEncodable(in row);
 
         bool assignAutoInc = false;
         ulong previousAutoInc = _nextAutoIncrementValue;
@@ -365,6 +369,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
             return false;
         }
 
+        this.EnsureEncodable(in row);
         DataPage<TRow> page = _pages[(int)address.PageId];
         ref TRow slotRef = ref page.GetRowRef(address.SlotIndex, address.Generation);
 
@@ -418,6 +423,43 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
             undoLog.RollbackTo(undoSavepoint);
             changeLog.RollbackTo(changeSavepoint);
             throw;
+        }
+    }
+
+    private static bool HasStringColumn(TableSchema schema)
+    {
+        for (int i = 0; i < schema.Columns.Count; i++)
+        {
+            if (schema.Columns[i].DataType == ColumnDataType.String)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Rejects a row whose string columns cannot be encoded as strict UTF-8 (for example an unpaired surrogate) before any state
+    /// is mutated, so the transaction fails cleanly instead of persisting a lossy U+FFFD substitute.
+    /// </summary>
+    private void EnsureEncodable(in TRow row)
+    {
+        if (!_hasStringColumns)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = TRow.GetSerializedSize(in row);
+        }
+        catch (EncoderFallbackException ex)
+        {
+            throw new ArgumentException(
+                $"A string column of table '{this.Schema.Name}' contains invalid UTF-16 (an unpaired surrogate) and cannot be stored.",
+                nameof(row),
+                ex);
         }
     }
 

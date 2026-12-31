@@ -16,6 +16,80 @@ namespace Nalix.Database.Analyzers.Rules;
 
 public sealed partial class TableDeclarationAnalyzer
 {
+    private static void ReportReservedMemberNames(SymbolAnalysisContext context, INamedTypeSymbol namedType, Location typeLocation)
+    {
+        if (IsReservedTableMemberName(namedType.Name))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                DatabaseDiagnosticDescriptors.ReservedTableMemberName,
+                typeLocation,
+                namedType.Name,
+                namedType.Name));
+        }
+
+        ImmutableArray<ISymbol> members = namedType.GetMembers();
+        for (int i = 0; i < members.Length; i++)
+        {
+            ISymbol member = members[i];
+            if (member.IsImplicitlyDeclared ||
+                member is not (IFieldSymbol or IPropertySymbol or IEventSymbol or INamedTypeSymbol) ||
+                !IsReservedTableMemberName(member.Name) ||
+                !IsDeclaredOutsideGeneratedCode(member))
+            {
+                continue;
+            }
+
+            context.ReportDiagnostic(Diagnostic.Create(
+                DatabaseDiagnosticDescriptors.ReservedTableMemberName,
+                member.Locations.Length > 0 ? member.Locations[0] : typeLocation,
+                member.Name,
+                namedType.Name));
+        }
+    }
+
+    private static bool IsReservedTableMemberName(string name)
+    {
+        if (DatabaseKnownNames.GeneratedTableMemberNames.Contains(name))
+        {
+            return true;
+        }
+
+        foreach (string prefix in DatabaseKnownNames.GeneratedTableNestedTypePrefixes)
+        {
+            if (name.Length > prefix.Length && name.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                bool allDigits = true;
+                for (int i = prefix.Length; i < name.Length; i++)
+                {
+                    allDigits &= name[i] is >= '0' and <= '9';
+                }
+
+                if (allDigits)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // The analyzer also sees the members the schema generator added (its *.g.cs output); only user-written ones count.
+    private static bool IsDeclaredOutsideGeneratedCode(ISymbol member)
+    {
+        ImmutableArray<Location> locations = member.Locations;
+        for (int i = 0; i < locations.Length; i++)
+        {
+            if (locations[i].IsInSource &&
+                !(locations[i].SourceTree?.FilePath.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase) ?? false))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool CheckInvalidColumnDeclaration(
         SymbolAnalysisContext context,
         INamedTypeSymbol namedType,
@@ -141,12 +215,18 @@ public sealed partial class TableDeclarationAnalyzer
             SpecialType.System_UInt32 => TryToInt64(val, out long u32) && u32 >= uint.MinValue && u32 <= uint.MaxValue,
             SpecialType.System_Int64 => TryToInt64(val, out _),
             SpecialType.System_UInt64 => val is ulong || (TryToInt64(val, out long nonNeg) && nonNeg >= 0),
-            SpecialType.System_Single or SpecialType.System_Double => val is float or double or ulong || TryToInt64(val, out _),
+            SpecialType.System_Single => val is float or ulong || TryToInt64(val, out _) || (val is double d && !OverflowsSingle(d)),
+            SpecialType.System_Double => val is float or double or ulong || TryToInt64(val, out _),
             SpecialType.System_Decimal => val is decimal or ulong || TryToInt64(val, out _),
             SpecialType.System_String => val is string,
             _ => false
         };
     }
+
+    // A finite double outside float's range would be emitted as float.PositiveInfinity/NegativeInfinity;
+    // explicit infinities and NaN stay valid.
+    private static bool OverflowsSingle(double value)
+        => !double.IsInfinity(value) && !double.IsNaN(value) && float.IsInfinity((float)value);
 
     private static bool TryToInt64(object val, out long result)
     {

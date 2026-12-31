@@ -740,9 +740,10 @@ internal sealed class CipherAppendLogFile : IStorageFile
                                         out int written,
                                         out _) && written == plainLen)
                                     {
+                                        // Records sealed in the same sync window share an older watermark, so keep
+                                        // scanning: any later record may prove the damaged region was synced.
                                         foundLaterRecord = true;
-                                        laterSyncedLogicalOffset = syncedOffset;
-                                        return true;
+                                        laterSyncedLogicalOffset = Math.Max(laterSyncedLogicalOffset, syncedOffset);
                                     }
                                 }
                             }
@@ -761,7 +762,7 @@ internal sealed class CipherAppendLogFile : IStorageFile
                 cursor += Math.Max(1, read - 3);
             }
 
-            return false;
+            return foundLaterRecord;
         }
         finally
         {

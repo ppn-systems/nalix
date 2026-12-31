@@ -201,4 +201,55 @@ public sealed class DatabaseFileStoreTests
             Assert.Equal(payload, readBack);
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReclaimOrphanedFiles_WhileUploadIsOpen_KeepsActiveSpoolAndRemovesStaleOnes(bool useDirectory)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"nalix_reclaim_spool_{Guid.NewGuid():N}");
+        using InMemoryStorageDevice memory = new();
+        try
+        {
+            DatabaseDataSourceBuilder builder = new DatabaseDataSourceBuilder().RegisterTable<RegParentRow>();
+            builder = useDirectory ? builder.UseDirectory(dir) : builder.UseStorageDevice(memory);
+            using DatabaseDataSource db = builder.Build();
+
+            const string staleSpool = "spool_00000000DEADBEEF.tmp";
+            if (useDirectory)
+            {
+                File.WriteAllBytes(Path.Combine(dir, staleSpool), [1, 2, 3]);
+            }
+            else
+            {
+                using Nalix.Database.Abstractions.Storage.IStorageFile stale = memory.OpenFile(staleSpool, writable: true);
+                stale.WriteAt(0L, [1, 2, 3]);
+            }
+
+            byte[] payload = new byte[2000];
+            Array.Fill(payload, (byte)'Q');
+            BlobId id;
+            using (DatabaseFileSpool spool = db.Files.BeginUpload("in-flight.bin"))
+            {
+                spool.Write(payload.AsSpan(0, 1000));
+                Assert.Equal(1, db.Files.ReclaimOrphanedFiles());
+                spool.Write(payload.AsSpan(1000));
+                id = spool.Commit();
+            }
+
+            Assert.True(db.Files.Exists(id));
+            using BufferLease lease = db.Files.ReadLease(id);
+            Assert.True(lease.Span.SequenceEqual(payload));
+            Assert.False(useDirectory
+                ? File.Exists(Path.Combine(dir, staleSpool))
+                : memory.FileExists(staleSpool));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
 }

@@ -355,7 +355,7 @@ internal static class RowCodecEmitter
                     .Append(valueExpr).AppendLine(".Length * 3)");
                 _ = sb.Append(indent).AppendLine("    {");
                 _ = sb.Append(indent).Append("        int strBytes_").Append(col.Ordinal)
-                    .Append(" = global::System.Text.Encoding.UTF8.GetBytes(global::System.MemoryExtensions.AsSpan(")
+                    .Append(" = global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.EncodeUtf8(global::System.MemoryExtensions.AsSpan(")
                     .Append(valueExpr).Append("), free_").Append(col.Ordinal).AppendLine(".Slice(4));");
                 _ = sb.Append(indent).Append("        global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(free_")
                     .Append(col.Ordinal).Append(".Slice(0, 4), strBytes_").Append(col.Ordinal).AppendLine(");");
@@ -364,10 +364,10 @@ internal static class RowCodecEmitter
                 _ = sb.Append(indent).AppendLine("    else");
                 _ = sb.Append(indent).AppendLine("    {");
                 _ = sb.Append(indent).Append("        int strBytes_").Append(col.Ordinal)
-                    .Append(" = global::System.Text.Encoding.UTF8.GetByteCount(").Append(valueExpr).AppendLine(");");
+                    .Append(" = global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.GetUtf8ByteCount(").Append(valueExpr).AppendLine(");");
                 _ = sb.Append(indent).Append("        writer.Write(strBytes_").Append(col.Ordinal).AppendLine(");");
                 _ = sb.Append(indent).Append("        writer.Expand(strBytes_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.Append(indent).Append("        _ = global::System.Text.Encoding.UTF8.GetBytes(global::System.MemoryExtensions.AsSpan(")
+                _ = sb.Append(indent).Append("        _ = global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.EncodeUtf8(global::System.MemoryExtensions.AsSpan(")
                     .Append(valueExpr).Append("), writer.FreeBuffer.Slice(0, strBytes_").Append(col.Ordinal).AppendLine("));");
                 _ = sb.Append(indent).Append("        writer.Advance(strBytes_").Append(col.Ordinal).AppendLine(");");
                 _ = sb.Append(indent).AppendLine("    }");
@@ -486,7 +486,7 @@ internal static class RowCodecEmitter
                     .AppendLine(") { throw new global::Nalix.Database.Abstractions." +
                         "Exceptions.DatabaseCorruptionException(\"Truncated string payload.\"); }");
                 _ = sb.Append(indent).Append("    row.").Append(colIdent)
-                    .Append(" = global::System.Text.Encoding.UTF8.GetString(global::System.Runtime.InteropServices.MemoryMarshal." +
+                    .Append(" = global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.DecodeUtf8String(global::System.Runtime.InteropServices.MemoryMarshal." +
                         "CreateReadOnlySpan(ref reader.GetSpanReference(strLen_")
                     .Append(col.Ordinal).Append("), strLen_").Append(col.Ordinal).AppendLine("));");
                 _ = sb.Append(indent).Append("    reader.Advance(strLen_").Append(col.Ordinal).AppendLine(");");

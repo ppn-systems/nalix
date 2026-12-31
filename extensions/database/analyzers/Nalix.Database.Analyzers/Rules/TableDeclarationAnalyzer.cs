@@ -26,7 +26,8 @@ public sealed partial class TableDeclarationAnalyzer : DiagnosticAnalyzer
             DatabaseDiagnosticDescriptors.InvalidDatabaseContextDeclaration,
             DatabaseDiagnosticDescriptors.UninitializedDatabaseTableProperty,
             DatabaseDiagnosticDescriptors.InvalidColumnDeclarationOrDefault,
-            DatabaseDiagnosticDescriptors.InvalidIndexDeclaration);
+            DatabaseDiagnosticDescriptors.InvalidIndexDeclaration,
+            DatabaseDiagnosticDescriptors.ReservedTableMemberName);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -156,6 +157,8 @@ public sealed partial class TableDeclarationAnalyzer : DiagnosticAnalyzer
                 namedType.Name));
             return;
         }
+
+        ReportReservedMemberNames(context, namedType, typeLocation);
 
         string tableName = ExtractTableName(namedType, tableAttribute);
         Dictionary<string, (ITypeSymbol Type, bool IsComparable)> columnByName = new(StringComparer.Ordinal);

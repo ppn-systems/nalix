@@ -412,6 +412,60 @@ public sealed class WalHardeningTests
         Assert.False(accounts.TryFindByKey(2UL, out _));
     }
 
+    [Fact]
+    public void Recovery_BufferedFrameCorruptedBeforeFrameProvingLaterSync_ThrowsInsteadOfTruncating()
+    {
+        const string walName = "wal_00000000000000000001.seg";
+        using InMemoryStorageDevice device = new();
+        using (DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .Configure(static opts =>
+            {
+                opts.SyncMode = WalSyncMode.Buffered;
+                opts.WalFlushIntervalMs = 0;
+            })
+            .UseStorageDevice(device)
+            .RegisterTable<ulong, DstAccount>()
+            .Build())
+        {
+            _ = db.ExecuteTransaction(static tx => tx.Insert(new DstAccount { Handle = "lsn_1", Balance = 1L }));
+            db.FlushWal();
+
+            // LSN 2 and 3 are buffered in the same sync window, so both frames carry synced LSN 1.
+            _ = db.ExecuteTransaction(static tx => tx.Insert(new DstAccount { Handle = "lsn_2", Balance = 2L }));
+            _ = db.ExecuteTransaction(static tx => tx.Insert(new DstAccount { Handle = "lsn_3", Balance = 3L }));
+            db.FlushWal();
+
+            // LSN 4 carries synced LSN 3, proving LSN 2 was fsynced.
+            _ = db.ExecuteTransaction(static tx => tx.Insert(new DstAccount { Handle = "lsn_4", Balance = 4L }));
+        }
+
+        byte[] raw;
+        using (IStorageFile walFile = device.OpenFile(walName, writable: false))
+        {
+            raw = new byte[walFile.Length];
+            Assert.Equal(raw.Length, walFile.ReadAt(0L, raw));
+        }
+
+        int frame1 = raw.AsSpan().IndexOf("NLXC"u8);
+        Assert.True(frame1 >= 0);
+        int frame2 = frame1 + 1 + raw.AsSpan(frame1 + 1).IndexOf("NLXC"u8);
+        Assert.True(frame2 > frame1);
+        Assert.Equal(2UL, BinaryPrimitives.ReadUInt64LittleEndian(raw.AsSpan(frame2 + 4, 8)));
+
+        // Damage the payload of LSN 2 (frame header is 40 bytes).
+        device.CorruptFileByte(walName, frame2 + 40L + 1L);
+
+        DatabaseCorruptionException ex = Assert.Throws<DatabaseCorruptionException>(() =>
+        {
+            using DatabaseDataSource reopened = new DatabaseDataSourceBuilder()
+                .Configure(static opts => opts.SyncMode = WalSyncMode.Buffered)
+                .UseStorageDevice(device)
+                .RegisterTable<ulong, DstAccount>()
+                .Build();
+        });
+        Assert.Contains("later synced commits", ex.Message, StringComparison.Ordinal);
+    }
+
     private static string FindSingleIdxFile(InMemoryStorageDevice device)
     {
         IReadOnlyList<string> files = device.ListFiles();

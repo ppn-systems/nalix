@@ -197,4 +197,47 @@ public sealed class DatabaseDataSourceTests
             });
         }
     }
+
+    [Fact]
+    public void Dispose_WhenCheckpointThrowsNonIoException_ReleasesDirectoryForReopen()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"nalix_dispose_ckpt_{Guid.NewGuid():N}");
+        Span<byte> raw = stackalloc byte[Bytes32.Size];
+        for (int i = 0; i < raw.Length; i++)
+        {
+            raw[i] = (byte)(i + 7);
+        }
+
+        Bytes32 key = new(raw);
+        try
+        {
+            FileSystemStorageDevice inner = new(dir);
+            CipherStorageDevice device = new(inner, key);
+            DatabaseDataSource db = new DatabaseDataSourceBuilder()
+                .UseStorageDevice(device)
+                .RegisterTable<uint, HardeningFaction>()
+                .Build();
+            _ = db.ExecuteTransaction(static tx => tx.Insert(new HardeningFaction { Id = 1U, Name = "kept" }));
+
+            // The caller-owned device going away first makes the checkpoint-on-dispose throw ObjectDisposedException.
+            device.Dispose();
+            Exception? disposeError = Record.Exception(db.Dispose);
+            Assert.NotNull(disposeError);
+            Assert.IsNotType<IOException>(disposeError, exactMatch: false);
+
+            using DatabaseDataSource reopened = new DatabaseDataSourceBuilder()
+                .UseDirectory(dir)
+                .UseEncryption(key)
+                .RegisterTable<uint, HardeningFaction>()
+                .Build();
+            Assert.True(reopened.Read(static snap => snap.TryFindByKey<uint, HardeningFaction>(1U, out _)));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
 }

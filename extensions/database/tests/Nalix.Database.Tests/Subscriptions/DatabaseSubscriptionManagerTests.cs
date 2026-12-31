@@ -177,4 +177,105 @@ public sealed class DatabaseSubscriptionManagerTests
         EfGuild decoded = EfGuild.Read(ref rowReader);
         Assert.Equal("Committed", decoded.Name);
     }
+
+    [Fact]
+    public void SubscribeByColumn_WhenTopicColumnIsNull_CommitSucceedsAndLaterChangesAreDelivered()
+    {
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .UseVolatileMemory()
+            .RegisterTable<uint, HardeningFaction>()
+            .Build();
+
+        List<(ChangeAction Action, uint Id)> events = [];
+        using IDisposable sub = db.Subscriptions.SubscribeByColumn<HardeningFaction, string>(
+            static (in HardeningFaction f) => f.Name,
+            "x",
+            (_, changes) =>
+            {
+                for (int i = 0; i < changes.Length; i++)
+                {
+                    events.Add((changes[i].Action, changes[i].Row.Id));
+                }
+            });
+
+        Exception? ex = Record.Exception(() => db.ExecuteTransaction(static tx =>
+            tx.Insert(new HardeningFaction { Id = 1U, Name = null! })));
+
+        Assert.Null(ex);
+        Assert.True(db.Read(static s => s.TryFindByKey<uint, HardeningFaction>(1U, out _)));
+        Assert.Empty(events);
+
+        _ = db.ExecuteTransaction(static tx => tx.Update(new HardeningFaction { Id = 1U, Name = "x" }));
+        _ = db.ExecuteTransaction(static tx => tx.Insert(new HardeningFaction { Id = 2U, Name = "x" }));
+        _ = db.ExecuteTransaction(static tx => tx.Update(new HardeningFaction { Id = 2U, Name = null! }));
+
+        Assert.Equal(
+            [(ChangeAction.Insert, 1U), (ChangeAction.Insert, 2U), (ChangeAction.Delete, 2U)],
+            events);
+    }
+
+    [Fact]
+    public void Subscribe_WhenFilterOrSelectorThrows_CommitSucceedsAndOtherSubscribersStillReceiveChanges()
+    {
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .UseVolatileMemory()
+            .RegisterTable<uint, HardeningFaction>()
+            .Build();
+
+        List<uint> faulty = [];
+        List<uint> healthy = [];
+        List<uint> topic = [];
+        using IDisposable faultySub = db.Subscriptions.Subscribe<HardeningFaction>(
+            (_, changes) =>
+            {
+                for (int i = 0; i < changes.Length; i++)
+                {
+                    faulty.Add(changes[i].Row.Id);
+                }
+            },
+            filter: static (in HardeningFaction f) => f.Name == "bad"
+                ? throw new InvalidOperationException("Filter failure.")
+                : true);
+        using IDisposable faultyTopic = db.Subscriptions.SubscribeByColumn<HardeningFaction, int>(
+            static (in HardeningFaction f) => f.Name == "bad"
+                ? throw new InvalidOperationException("Selector failure.")
+                : 0,
+            0,
+            static (_, _) => { });
+        using IDisposable healthySub = db.Subscriptions.Subscribe<HardeningFaction>((_, changes) =>
+        {
+            for (int i = 0; i < changes.Length; i++)
+            {
+                healthy.Add(changes[i].Row.Id);
+            }
+        });
+        using IDisposable topicSub = db.Subscriptions.SubscribeByColumn<HardeningFaction, string>(
+            static (in HardeningFaction f) => f.Name,
+            "ok",
+            (_, changes) =>
+            {
+                for (int i = 0; i < changes.Length; i++)
+                {
+                    topic.Add(changes[i].Row.Id);
+                }
+            });
+
+        Exception? ex = Record.Exception(() => db.ExecuteTransaction(static tx =>
+        {
+            _ = tx.Insert(new HardeningFaction { Id = 1U, Name = "bad" });
+            _ = tx.Insert(new HardeningFaction { Id = 2U, Name = "ok" });
+        }));
+
+        Assert.Null(ex);
+        Assert.True(db.Read(static s => s.TryFindByKey<uint, HardeningFaction>(1U, out _)));
+        Assert.Equal([1U, 2U], healthy);
+        Assert.Equal([2U], topic);
+        Assert.Equal([2U], faulty);
+
+        _ = db.ExecuteTransaction(static tx => tx.Insert(new HardeningFaction { Id = 3U, Name = "ok" }));
+
+        Assert.Equal([1U, 2U, 3U], healthy);
+        Assert.Equal([2U, 3U], topic);
+        Assert.Equal([2U, 3U], faulty);
+    }
 }

@@ -1274,4 +1274,43 @@ public sealed class DatabaseIssueRegressionTests
             }
         }
     }
+
+    [Fact]
+    public void Recovery_MultiRowWalUpdateOfTieredRows_KeepsTieredResidentBytesInSync()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"nalix_walbatchresident_{Guid.NewGuid():N}");
+        try
+        {
+            static void Configure(DatabaseOptions opts) => opts.TieredMemoryBudgetBytes = 1L << 30;
+
+            long live;
+            using (DatabaseDataSource db = OpenTestDb(dir, encrypted: false, Configure))
+            {
+                _ = db.ExecuteTransaction(static tx =>
+                {
+                    _ = tx.Insert(new IssueCold { Id = 1UL, Body = string.Empty });
+                    _ = tx.Insert(new IssueCold { Id = 2UL, Body = string.Empty });
+                });
+
+                _ = db.ExecuteTransaction(static tx =>
+                {
+                    _ = tx.Update(new IssueCold { Id = 1UL, Body = new string('x', 200_000) });
+                    _ = tx.Update(new IssueCold { Id = 2UL, Body = new string('x', 200_000) });
+                });
+
+                live = db.TieredResidentBytes;
+            }
+
+            using DatabaseDataSource reopened = OpenTestDb(dir, encrypted: false, Configure);
+            Assert.Equal(0L, reopened.EvictedPageCount);
+            Assert.Equal(live, reopened.TieredResidentBytes);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
 }
