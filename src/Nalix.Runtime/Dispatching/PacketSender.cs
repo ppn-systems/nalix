@@ -41,6 +41,13 @@ public sealed class PacketSender : IPacketSender
 
     #endregion Fields
 
+    #region Properties
+
+    /// <summary>Gets whether a packet with the sequence id of the request was handed to the transport.</summary>
+    internal bool HasAnswered { get; private set; }
+
+    #endregion Properties
+
     #region Constructor
 
     /// <summary>
@@ -62,6 +69,7 @@ public sealed class PacketSender : IPacketSender
         _attributes = context.Attributes;
         _token = context.CancellationToken;
         _requestSequenceId = context.Packet.Header.SequenceId;
+        this.HasAnswered = false;
     }
 
     /// <inheritdoc/>
@@ -71,6 +79,7 @@ public sealed class PacketSender : IPacketSender
         _connection = null;
         _attributes = default;
         _requestSequenceId = 0;
+        this.HasAnswered = false;
     }
 
     /// <inheritdoc/>
@@ -84,7 +93,7 @@ public sealed class PacketSender : IPacketSender
         bool needEncrypt = NeedsEncryption(connection, _attributes.Encryption?.IsEncrypted ?? false);
         CancellationToken safeToken = ct == default ? _token : ct;
 
-        return SEND_CORE_ASYNC(connection, transport, packet, needEncrypt, safeToken);
+        return this.SEND_AND_NOTE_ASYNC(connection, transport, packet, needEncrypt, safeToken);
     }
 
     /// <inheritdoc/>
@@ -101,7 +110,7 @@ public sealed class PacketSender : IPacketSender
 
         CancellationToken safeToken = ct == default ? _token : ct;
 
-        return SEND_CORE_ASYNC(connection, transport, packet, NeedsEncryption(connection, forceEncrypt), safeToken);
+        return this.SEND_AND_NOTE_ASYNC(connection, transport, packet, NeedsEncryption(connection, forceEncrypt), safeToken);
     }
 
     /// <inheritdoc/>
@@ -125,7 +134,15 @@ public sealed class PacketSender : IPacketSender
         bool needEncrypt = NeedsEncryption(connection, _attributes.Encryption?.IsEncrypted ?? false);
         CancellationToken safeToken = ct == default ? _token : ct;
 
-        return SEND_BATCH_CORE_ASYNC(connection, transport, packets, needEncrypt, safeToken);
+        bool answers = false;
+        foreach (TPacket packet in packets)
+        {
+            answers |= packet is not null && packet.Header.SequenceId == _requestSequenceId;
+        }
+
+        ValueTask sending = SEND_BATCH_CORE_ASYNC(connection, transport, packets, needEncrypt, safeToken);
+        this.HasAnswered |= answers;
+        return sending;
     }
 
     /// <inheritdoc/>
@@ -147,6 +164,17 @@ public sealed class PacketSender : IPacketSender
     #endregion APIs
 
     #region Private Methods
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ValueTask SEND_AND_NOTE_ASYNC(IConnection connection, IConnection.ITransport transport, IPacket packet, bool needEncrypt, CancellationToken ct)
+    {
+        bool answers = packet.Header.SequenceId == _requestSequenceId;
+        ValueTask sending = SEND_CORE_ASYNC(connection, transport, packet, needEncrypt, ct);
+
+        // Not when the call above throws: then nothing was handed to the transport.
+        this.HasAnswered |= answers;
+        return sending;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static ValueTask SEND_CORE_ASYNC(IConnection connection, IConnection.ITransport transport, IPacket packet, bool needEncrypt, CancellationToken ct)

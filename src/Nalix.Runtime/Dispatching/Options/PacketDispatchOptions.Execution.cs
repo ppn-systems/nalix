@@ -578,6 +578,52 @@ public sealed partial class PacketDispatchOptions<TPacket>
                 Arg0: descriptor.OpCode)).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Tells the client that its request failed with an exception that left the whole pipeline; nothing else answers it
+    /// then. Does nothing when the dispatch was cancelled, the connection is gone or the request already got an answer
+    /// (for example when an outbound middleware throws after the response was sent). Never throws: the caller goes on to
+    /// report <paramref name="exception"/>.
+    /// </summary>
+    [StackTraceHidden]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private async ValueTask AnswerEscapedExceptionAsync(ushort opCode, PacketContext<TPacket> context, Exception exception, CancellationToken token)
+    {
+        if ((exception is OperationCanceledException && token.IsCancellationRequested)
+            || context.Connection.IsDisposed
+            || context.Sender is PacketSender { HasAnswered: true })
+        {
+            return;
+        }
+
+        try
+        {
+            (ProtocolReason reason, ProtocolAdvice action, ControlFlags flags) = MapExceptionToProtocol(exception);
+
+            await this.TrySendControlAsync(
+                context,
+                opCode,
+                controlType: ControlType.FAIL,
+                reason: reason,
+                action: action,
+                options: new ControlDirectiveOptions(
+                    Flags: flags,
+                    SequenceId: context.Packet.Header.SequenceId,
+                    Arg0: opCode)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ExceptionClassifier.IsNonFatal(ex))
+        {
+            if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Debug))
+            {
+                DiagnosticsEvents.Write(
+                    DiagnosticsEvents.Internal.Debug,
+                    new DiagnosticLog(
+                        "RT.PacketDispatchOptions:AnswerEscapedExceptionAsync",
+                        $"failure-answer-not-sent opcode={opCode}",
+                        ex));
+            }
+        }
+    }
+
     [Pure]
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     private static bool HasNoOutboundResult(Type returnType)
