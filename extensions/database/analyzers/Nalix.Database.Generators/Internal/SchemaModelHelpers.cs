@@ -559,6 +559,16 @@ internal static class SchemaModelHelpers
     }
 
     /// <summary>
+    /// Builds a generated-file hint name prefix for a type. Roslyn compares hint names case-insensitively, so the prefix ends with
+    /// a hash of the exact (case-sensitive) name to keep types whose names differ only in case apart.
+    /// </summary>
+    public static string CreateHintPrefix(string namespaceName, string typeName)
+    {
+        string name = (string.IsNullOrEmpty(namespaceName) ? typeName : $"{namespaceName}.{typeName}").Replace("@", string.Empty);
+        return $"{name}.{Fnv1a32(name).ToString("X8", CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>
     /// Escapes <paramref name="value"/> for use between the quotes of a regular C# string literal
     /// (backslashes, quotes, newlines and other control characters).
     /// </summary>

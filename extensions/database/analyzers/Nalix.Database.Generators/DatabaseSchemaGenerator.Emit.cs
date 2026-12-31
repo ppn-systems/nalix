@@ -386,9 +386,7 @@ public sealed partial class DatabaseSchemaGenerator
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine("}");
 
-        string hintPrefix = (string.IsNullOrEmpty(model.NamespaceName)
-            ? model.TypeName
-            : $"{model.NamespaceName}.{model.TypeName}").Replace("@", string.Empty);
+        string hintPrefix = SchemaModelHelpers.CreateHintPrefix(model.NamespaceName, model.TypeName);
         context.AddSource($"{hintPrefix}.TableRow.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
 }

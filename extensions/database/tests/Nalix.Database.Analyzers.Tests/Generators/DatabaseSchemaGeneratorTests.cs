@@ -234,8 +234,8 @@ public sealed class DatabaseSchemaGeneratorTests
 
         Assert.Empty(result.Diagnostics);
         Assert.Equal(2, result.GeneratedTrees.Length);
-        Assert.Contains(result.GeneratedTrees, static t => t.FilePath.EndsWith("FullRow.TableRow.g.cs", StringComparison.Ordinal));
-        Assert.Contains(result.GeneratedTrees, static t => t.FilePath.EndsWith("FullDbContext.DatabaseContext.g.cs", StringComparison.Ordinal));
+        Assert.Contains(result.GeneratedTrees, static t => t.FilePath.Contains(".FullRow.", StringComparison.Ordinal) && t.FilePath.EndsWith(".TableRow.g.cs", StringComparison.Ordinal));
+        Assert.Contains(result.GeneratedTrees, static t => t.FilePath.Contains(".FullDbContext.", StringComparison.Ordinal) && t.FilePath.EndsWith(".DatabaseContext.g.cs", StringComparison.Ordinal));
     }
 
     private static GeneratorDriverRunResult RunGenerator(string source)
@@ -557,5 +557,42 @@ public sealed class DatabaseSchemaGeneratorTests
             syntaxTrees: syntaxTrees,
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+    }
+
+    [Fact]
+    public void Execute_WithTypeNamesDifferingOnlyInCase_GeneratesBothTables()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("players_upper")]
+            public partial struct Player
+            {
+                [Key]
+                public ulong Id;
+            }
+
+            [Table("players_lower")]
+            public partial struct player
+            {
+                [Key]
+                public ulong Id;
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation(Source);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseSchemaGenerator());
+        GeneratorDriver runDriver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+
+        Assert.Empty(generatorDiagnostics);
+        Assert.Equal(2, runDriver.GetRunResult().GeneratedTrees.Length);
+        Assert.DoesNotContain(
+            outputCompilation.GetDiagnostics(),
+            static d => d.Severity == DiagnosticSeverity.Error);
     }
 }
