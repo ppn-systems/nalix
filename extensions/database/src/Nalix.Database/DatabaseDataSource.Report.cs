@@ -82,48 +82,77 @@ public sealed partial class DatabaseDataSource
             return;
         }
 
-        lock (_ioGate)
+        try
         {
-            if (_initialized &&
-                this.Options.CheckpointOnDispose &&
-                this.Options.SyncMode != WalSyncMode.Disabled &&
-                _currentLsn.Value > 0UL)
+            lock (_ioGate)
             {
                 try
                 {
-                    _wal.Flush(flushToDisk: true);
-                    string tempName;
-                    string finalName;
-                    _stateLock.EnterReadLock();
-                    try
-                    {
-                        _snapshots.WriteSnapshotToTempFile(
-                            _currentLsn,
-                            _orderedTables,
-                            this.Options.CompressSnapshots,
-                            out tempName,
-                            out finalName,
-                            this.Options.SchemaVersion);
-                    }
-                    finally
-                    {
-                        _stateLock.ExitReadLock();
-                    }
-
-                    LogSequenceNumber oldestRetainedLsn = _snapshots.CommitTempSnapshot(
-                        tempName,
-                        finalName,
-                        this.Options.RetainedSnapshotCount);
-                    _wal.SealActiveSegmentIfAtOrBefore(_currentLsn);
-                    _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
+                    this.WriteCheckpointOnDispose();
                 }
-                catch (IOException)
+                finally
                 {
-                    // Best-effort checkpoint on Dispose.
+                    // Any checkpoint failure still surfaces to the caller, but the tables, WAL, device and
+                    // directory lock are always released so the directory can be opened again.
+                    this.ReleaseResourcesOnDispose();
                 }
             }
+        }
+        finally
+        {
+            _stateLock.Dispose();
+        }
+    }
 
-            _stateLock.EnterWriteLock();
+    private void WriteCheckpointOnDispose()
+    {
+        if (!_initialized ||
+            !this.Options.CheckpointOnDispose ||
+            this.Options.SyncMode == WalSyncMode.Disabled ||
+            _currentLsn.Value == 0UL)
+        {
+            return;
+        }
+
+        try
+        {
+            _wal.Flush(flushToDisk: true);
+            string tempName;
+            string finalName;
+            _stateLock.EnterReadLock();
+            try
+            {
+                _snapshots.WriteSnapshotToTempFile(
+                    _currentLsn,
+                    _orderedTables,
+                    this.Options.CompressSnapshots,
+                    out tempName,
+                    out finalName,
+                    this.Options.SchemaVersion);
+            }
+            finally
+            {
+                _stateLock.ExitReadLock();
+            }
+
+            LogSequenceNumber oldestRetainedLsn = _snapshots.CommitTempSnapshot(
+                tempName,
+                finalName,
+                this.Options.RetainedSnapshotCount);
+            _wal.SealActiveSegmentIfAtOrBefore(_currentLsn);
+            _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
+        }
+        catch (IOException)
+        {
+            // Best-effort checkpoint on Dispose.
+        }
+    }
+
+    private void ReleaseResourcesOnDispose()
+    {
+        _stateLock.EnterWriteLock();
+        try
+        {
             try
             {
                 for (int i = 0; i < _orderedTables.Length; i++)
@@ -135,20 +164,26 @@ public sealed partial class DatabaseDataSource
                 _wal.Dispose();
                 _tieredManager.PurgeSwapFiles();
                 this.Files.CleanTempSpools();
-                if (_ownsStorageDevice)
-                {
-                    _storageDevice.Dispose();
-                }
-
-                _directoryLock?.Dispose();
             }
             finally
             {
-                _stateLock.ExitWriteLock();
+                try
+                {
+                    if (_ownsStorageDevice)
+                    {
+                        _storageDevice.Dispose();
+                    }
+                }
+                finally
+                {
+                    _directoryLock?.Dispose();
+                }
             }
         }
-
-        _stateLock.Dispose();
+        finally
+        {
+            _stateLock.ExitWriteLock();
+        }
     }
 
     /// <inheritdoc/>
