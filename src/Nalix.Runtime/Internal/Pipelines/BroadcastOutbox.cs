@@ -48,7 +48,9 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
     private readonly Queue<Entry> _pending = new();
 
     private TaskCompletionSource? _room;
-    private long _behindSinceMs;
+
+    /// <summary>When the queue last became full. Only read while it is full, so it needs no reset once there is room.</summary>
+    private long _fullSinceTimestamp;
     private long _overlapTimestamp;
     private bool _draining;
     private bool _closed;
@@ -62,6 +64,9 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
 
     /// <summary>Gets how long after two broadcasts overlapped the next ones are expected to overlap as well.</summary>
     internal TimeSpan OverlapWindow { get; init; } = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>Gets the clock that <see cref="BroadcastOptions.SlowConsumerGraceMs"/> is measured with.</summary>
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
     /// <summary>Gets the number of packets waiting, without the batch being written.</summary>
     internal int PendingCount
@@ -136,8 +141,8 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
 
             if (_pending.Count >= _options.MaxPendingPackets)
             {
-                long behindMs = System.Environment.TickCount64 - _behindSinceMs;
-                if (behindMs >= _options.SlowConsumerGraceMs)
+                long fullMs = (long)this.Clock.GetElapsedTime(_fullSinceTimestamp).TotalMilliseconds;
+                if (fullMs >= _options.SlowConsumerGraceMs)
                 {
                     _closed = true;
                     return false;
@@ -145,18 +150,23 @@ internal sealed class BroadcastOutbox(IConnection connection, BroadcastOptions o
 
                 _room ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 room = _room.Task;
-                remainingMs = (int)(_options.SlowConsumerGraceMs - behindMs);
+                remainingMs = (int)(_options.SlowConsumerGraceMs - fullMs);
                 return false;
             }
 
             entry.Lease.Retain();
             _pending.Enqueue(entry);
+            if (_pending.Count >= _options.MaxPendingPackets)
+            {
+                // The grace period starts here, not when the connection last had an empty queue: one that is never
+                // quite empty but keeps reading is not behind.
+                _fullSinceTimestamp = this.Clock.GetTimestamp();
+            }
 
             startDrain = !_draining;
             if (startDrain)
             {
                 _draining = true;
-                _behindSinceMs = System.Environment.TickCount64;
                 deferred = _overlapTimestamp != 0 && Stopwatch.GetElapsedTime(_overlapTimestamp) < this.OverlapWindow;
             }
             else
