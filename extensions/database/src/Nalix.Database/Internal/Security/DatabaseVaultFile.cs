@@ -31,7 +31,7 @@ internal static class DatabaseVaultFile
     private static ReadOnlySpan<byte> VaultCanary => "NLXVAULT"u8;
     private static ReadOnlySpan<byte> KekInfo => "nalix-db/vault/v1/kek"u8;
 
-    public readonly struct VaultState(Bytes32 dek, ulong keyGeneration, CipherSuiteType cipherSuite, int pageSize)
+    internal readonly struct VaultState(Bytes32 dek, ulong keyGeneration, CipherSuiteType cipherSuite, int pageSize)
     {
         public Bytes32 Dek { get; } = dek;
 

@@ -10,7 +10,7 @@ namespace Nalix.Database.Abstractions.Schema;
 /// </summary>
 /// <typeparam name="TRow">The row struct type.</typeparam>
 /// <typeparam name="TColumn">The indexed column or composite tuple type.</typeparam>
-public interface ITypedTableIndex<TRow, TColumn> : ITableIndex<TRow>
+internal interface ITypedTableIndex<TRow, TColumn> : ITableIndex<TRow>
     where TRow : struct
 {
     /// <summary>

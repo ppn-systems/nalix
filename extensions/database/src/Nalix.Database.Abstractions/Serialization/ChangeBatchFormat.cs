@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nalix.Abstractions.Primitives;
@@ -317,6 +318,8 @@ public static partial class ChangeBatchFormat
     /// <param name="reader">The source binary reader.</param>
     /// <param name="length">The exact non-negative byte length to read.</param>
     /// <returns>The decoded byte array.</returns>
+    /// <remarks>Infrastructure API invoked by source-generated row codecs; not intended for direct use.</remarks>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public static byte[] ReadRawBytes(ref DataReader reader, int length)
     {
         if (length < 0 || length > reader.BytesRemaining)
