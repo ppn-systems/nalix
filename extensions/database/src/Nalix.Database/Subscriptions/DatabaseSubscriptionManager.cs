@@ -56,7 +56,7 @@ public sealed class DatabaseSubscriptionManager
             try
             {
                 TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                handle = hub.AddPredicate(filter, callback, this.DecrementActiveCount);
+                handle = hub.AddPredicate(initialLsn, filter, callback, this.DecrementActiveCount);
                 _ = Interlocked.Increment(ref _activeCount);
 
                 if (sendInitialSnapshot)
@@ -108,7 +108,7 @@ public sealed class DatabaseSubscriptionManager
             try
             {
                 TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                handle = hub.AddStatefulPredicate(state, filter, callback, this.DecrementActiveCount);
+                handle = hub.AddStatefulPredicate(initialLsn, state, filter, callback, this.DecrementActiveCount);
                 _ = Interlocked.Increment(ref _activeCount);
 
                 if (sendInitialSnapshot)
@@ -169,7 +169,7 @@ public sealed class DatabaseSubscriptionManager
             try
             {
                 TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                handle = hub.AddByColumn(selector, value, callback, this.DecrementActiveCount);
+                handle = hub.AddByColumn(initialLsn, selector, value, callback, this.DecrementActiveCount);
                 _ = Interlocked.Increment(ref _activeCount);
 
                 if (sendInitialSnapshot)
@@ -224,7 +224,7 @@ public sealed class DatabaseSubscriptionManager
             try
             {
                 TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                handle = hub.AddBinaryPredicate(filter, callback, this.DecrementActiveCount);
+                handle = hub.AddBinaryPredicate(initialLsn, filter, callback, this.DecrementActiveCount);
                 _ = Interlocked.Increment(ref _activeCount);
 
                 if (sendInitialSnapshot)
