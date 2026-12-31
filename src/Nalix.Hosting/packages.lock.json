@@ -34,36 +34,36 @@
       "nalix.codec": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Environment": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Environment": "[14.4.7, )"
         }
       },
       "nalix.environment": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )"
         }
       },
       "nalix.framework": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Environment": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Environment": "[14.4.7, )"
         }
       },
       "nalix.network": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Framework": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Framework": "[14.4.7, )"
         }
       },
       "nalix.runtime": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Codec": "[14.4.5, )",
-          "Nalix.Framework": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Codec": "[14.4.7, )",
+          "Nalix.Framework": "[14.4.7, )"
         }
       }
     },
@@ -94,36 +94,36 @@
       "nalix.codec": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Environment": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Environment": "[14.4.7, )"
         }
       },
       "nalix.environment": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )"
         }
       },
       "nalix.framework": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Environment": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Environment": "[14.4.7, )"
         }
       },
       "nalix.network": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Framework": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Framework": "[14.4.7, )"
         }
       },
       "nalix.runtime": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Codec": "[14.4.5, )",
-          "Nalix.Framework": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Codec": "[14.4.7, )",
+          "Nalix.Framework": "[14.4.7, )"
         }
       }
     },
