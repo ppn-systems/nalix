@@ -408,6 +408,19 @@ internal sealed partial class WriteAheadLog : IDisposable
         catch
         {
             file.Dispose();
+
+            // The new segment is not tracked in _segments, so a savepoint rollback would not remove it.
+            // Left on disk, its partial preamble would later sit between valid segments and fail recovery.
+            try
+            {
+                _device.DeleteFile(fileName);
+                _device.DeleteFile(WalSegmentIndex.GetIndexFileName(fileName));
+            }
+            catch (IOException)
+            {
+                // Best effort; keep the original failure.
+            }
+
             throw;
         }
         finally
