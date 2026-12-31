@@ -401,7 +401,8 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
 
         private void EmitToBucket(TColumn key, LogSequenceNumber lsn, ChangeAction action, in TRow row)
         {
-            if (!_buckets.TryGetValue(key, out TopicSubscriber[]? list))
+            // A row whose topic column is null belongs to no topic (keys can never be null).
+            if (key is null || !_buckets.TryGetValue(key, out TopicSubscriber[]? list))
             {
                 return;
             }
@@ -586,12 +587,12 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
                 TRow newRow = m.NewRow;
                 for (int i = 0; i < entries.Length; i++)
                 {
-                    entries[i].Stage(m.Lsn, m.Action, m.HadOld, in oldRow, m.HasNew, in newRow);
+                    StageEntry(entries[i], in m, in oldRow, in newRow);
                 }
 
                 for (int i = 0; i < topicGroups.Length; i++)
                 {
-                    topicGroups[i].Stage(m.Lsn, m.Action, m.HadOld, in oldRow, m.HasNew, in newRow);
+                    StageTopicGroup(topicGroups[i], in m, in oldRow, in newRow);
                 }
             }
 
@@ -606,6 +607,38 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
             }
 
             index = end;
+        }
+    }
+
+    // Filters and column selectors are user code that runs after the commit is durable, so a throwing
+    // one is treated like a throwing callback: that subscriber misses the change and nobody else is affected.
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Faulty subscriber filters must not block other subscribers or fail committed transactions.")]
+    private static void StageEntry(ISubscriptionEntry entry, in StagedRowMutation m, in TRow oldRow, in TRow newRow)
+    {
+        try
+        {
+            entry.Stage(m.Lsn, m.Action, m.HadOld, in oldRow, m.HasNew, in newRow);
+        }
+        catch
+        {
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Faulty column selectors must not block other subscribers or fail committed transactions.")]
+    private static void StageTopicGroup(IColumnTopicGroup group, in StagedRowMutation m, in TRow oldRow, in TRow newRow)
+    {
+        try
+        {
+            group.Stage(m.Lsn, m.Action, m.HadOld, in oldRow, m.HasNew, in newRow);
+        }
+        catch
+        {
         }
     }
 
