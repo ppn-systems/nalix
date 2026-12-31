@@ -48,34 +48,44 @@ public sealed class DatabaseSubscriptionManager
 
         List<RowChange<TRow>>? initial = null;
         LogSequenceNumber initialLsn = LogSequenceNumber.Zero;
-        IDisposable handle;
 
         lock (_dispatchGate)
         {
-            _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
+            IDisposable? pending = null;
             try
             {
-                TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                handle = hub.AddPredicate(filter, callback, this.DecrementActiveCount);
-                _ = Interlocked.Increment(ref _activeCount);
-
-                if (sendInitialSnapshot)
+                _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
+                try
                 {
-                    initial = CollectMatchingRows(table, filter);
+                    TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
+                    pending = hub.AddPredicate(filter, callback, this.DecrementActiveCount);
+                    _ = Interlocked.Increment(ref _activeCount);
+
+                    if (sendInitialSnapshot)
+                    {
+                        initial = CollectMatchingRows(table, filter);
+                    }
                 }
+                finally
+                {
+                    _dataSource.ExitSubscriptionRegistration();
+                }
+
+                if (initial is { Count: > 0 })
+                {
+                    callback(initialLsn, CollectionsMarshal.AsSpan(initial));
+                }
+
+                IDisposable handle = pending;
+                pending = null;
+                return handle;
             }
             finally
             {
-                _dataSource.ExitSubscriptionRegistration();
-            }
-
-            if (initial is { Count: > 0 })
-            {
-                callback(initialLsn, CollectionsMarshal.AsSpan(initial));
+                // A failed initial snapshot must not leave a live subscription without a handle.
+                pending?.Dispose();
             }
         }
-
-        return handle;
     }
 
     /// <summary>
@@ -100,41 +110,51 @@ public sealed class DatabaseSubscriptionManager
 
         List<RowChange<TRow>>? initial = null;
         LogSequenceNumber initialLsn = LogSequenceNumber.Zero;
-        IDisposable handle;
 
         lock (_dispatchGate)
         {
-            _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
+            IDisposable? pending = null;
             try
             {
-                TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                handle = hub.AddStatefulPredicate(state, filter, callback, this.DecrementActiveCount);
-                _ = Interlocked.Increment(ref _activeCount);
-
-                if (sendInitialSnapshot)
+                _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
+                try
                 {
-                    initial = [];
-                    foreach (TRow row in table.Scan())
+                    TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
+                    pending = hub.AddStatefulPredicate(state, filter, callback, this.DecrementActiveCount);
+                    _ = Interlocked.Increment(ref _activeCount);
+
+                    if (sendInitialSnapshot)
                     {
-                        if (filter(in row, state))
+                        initial = [];
+                        foreach (TRow row in table.Scan())
                         {
-                            initial.Add(new RowChange<TRow>(ChangeAction.Insert, row));
+                            if (filter(in row, state))
+                            {
+                                initial.Add(new RowChange<TRow>(ChangeAction.Insert, row));
+                            }
                         }
                     }
                 }
+                finally
+                {
+                    _dataSource.ExitSubscriptionRegistration();
+                }
+
+                if (initial is { Count: > 0 })
+                {
+                    callback(initialLsn, CollectionsMarshal.AsSpan(initial));
+                }
+
+                IDisposable handle = pending;
+                pending = null;
+                return handle;
             }
             finally
             {
-                _dataSource.ExitSubscriptionRegistration();
-            }
-
-            if (initial is { Count: > 0 })
-            {
-                callback(initialLsn, CollectionsMarshal.AsSpan(initial));
+                // A failed initial snapshot must not leave a live subscription without a handle.
+                pending?.Dispose();
             }
         }
-
-        return handle;
     }
 
     /// <summary>
@@ -161,41 +181,51 @@ public sealed class DatabaseSubscriptionManager
 
         List<RowChange<TRow>>? initial = null;
         LogSequenceNumber initialLsn = LogSequenceNumber.Zero;
-        IDisposable handle;
 
         lock (_dispatchGate)
         {
-            _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
+            IDisposable? pending = null;
             try
             {
-                TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                handle = hub.AddByColumn(selector, value, callback, this.DecrementActiveCount);
-                _ = Interlocked.Increment(ref _activeCount);
-
-                if (sendInitialSnapshot)
+                _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
+                try
                 {
-                    initial = [];
-                    foreach (TRow row in table.Scan())
+                    TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
+                    pending = hub.AddByColumn(selector, value, callback, this.DecrementActiveCount);
+                    _ = Interlocked.Increment(ref _activeCount);
+
+                    if (sendInitialSnapshot)
                     {
-                        if (EqualityComparer<TColumn>.Default.Equals(selector(in row), value))
+                        initial = [];
+                        foreach (TRow row in table.Scan())
                         {
-                            initial.Add(new RowChange<TRow>(ChangeAction.Insert, row));
+                            if (EqualityComparer<TColumn>.Default.Equals(selector(in row), value))
+                            {
+                                initial.Add(new RowChange<TRow>(ChangeAction.Insert, row));
+                            }
                         }
                     }
                 }
+                finally
+                {
+                    _dataSource.ExitSubscriptionRegistration();
+                }
+
+                if (initial is { Count: > 0 })
+                {
+                    callback(initialLsn, CollectionsMarshal.AsSpan(initial));
+                }
+
+                IDisposable handle = pending;
+                pending = null;
+                return handle;
             }
             finally
             {
-                _dataSource.ExitSubscriptionRegistration();
-            }
-
-            if (initial is { Count: > 0 })
-            {
-                callback(initialLsn, CollectionsMarshal.AsSpan(initial));
+                // A failed initial snapshot must not leave a live subscription without a handle.
+                pending?.Dispose();
             }
         }
-
-        return handle;
     }
 
     /// <summary>
@@ -216,58 +246,68 @@ public sealed class DatabaseSubscriptionManager
 
         List<RowChange<TRow>>? initial = null;
         LogSequenceNumber initialLsn = LogSequenceNumber.Zero;
-        IDisposable handle;
 
         lock (_dispatchGate)
         {
-            _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
+            IDisposable? pending = null;
             try
             {
-                TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                handle = hub.AddBinaryPredicate(filter, callback, this.DecrementActiveCount);
-                _ = Interlocked.Increment(ref _activeCount);
-
-                if (sendInitialSnapshot)
-                {
-                    initial = CollectMatchingRows(table, filter);
-                }
-            }
-            finally
-            {
-                _dataSource.ExitSubscriptionRegistration();
-            }
-
-            if (initial is { Count: > 0 })
-            {
-                int totalBytes = 0;
-                for (int i = 0; i < initial.Count; i++)
-                {
-                    TRow row = initial[i].Row;
-                    totalBytes = checked(totalBytes + ChangeBatchFormat.EntryHeaderSize + TRow.GetSerializedSize(in row));
-                }
-
-                using BufferLease lease = BufferLease.Rent(totalBytes);
-                DataWriter writer = new(lease.SpanFull);
+                _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
                 try
                 {
-                    for (int i = 0; i < initial.Count; i++)
-                    {
-                        TRow row = initial[i].Row;
-                        int rowSize = TRow.GetSerializedSize(in row);
-                        ChangeBatchFormat.WriteEntryHeader(ref writer, TRow.Schema.Id, ChangeAction.Insert, rowSize);
-                        TRow.Write(ref writer, in row);
-                    }
+                    TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
+                    pending = hub.AddBinaryPredicate(filter, callback, this.DecrementActiveCount);
+                    _ = Interlocked.Increment(ref _activeCount);
 
-                    callback(initialLsn, lease.SpanFull[..writer.WrittenCount]);
+                    if (sendInitialSnapshot)
+                    {
+                        initial = CollectMatchingRows(table, filter);
+                    }
                 }
                 finally
                 {
-                    writer.Dispose();
+                    _dataSource.ExitSubscriptionRegistration();
                 }
+
+                if (initial is { Count: > 0 })
+                {
+                    int totalBytes = 0;
+                    for (int i = 0; i < initial.Count; i++)
+                    {
+                        TRow row = initial[i].Row;
+                        totalBytes = checked(totalBytes + ChangeBatchFormat.EntryHeaderSize + TRow.GetSerializedSize(in row));
+                    }
+
+                    using BufferLease lease = BufferLease.Rent(totalBytes);
+                    DataWriter writer = new(lease.SpanFull);
+                    try
+                    {
+                        for (int i = 0; i < initial.Count; i++)
+                        {
+                            TRow row = initial[i].Row;
+                            int rowSize = TRow.GetSerializedSize(in row);
+                            ChangeBatchFormat.WriteEntryHeader(ref writer, TRow.Schema.Id, ChangeAction.Insert, rowSize);
+                            TRow.Write(ref writer, in row);
+                        }
+
+                        callback(initialLsn, lease.SpanFull[..writer.WrittenCount]);
+                    }
+                    finally
+                    {
+                        writer.Dispose();
+                    }
+                }
+
+                IDisposable handle = pending;
+                pending = null;
+                return handle;
+            }
+            finally
+            {
+                // A failed initial snapshot must not leave a live subscription without a handle.
+                pending?.Dispose();
             }
         }
-
-        return handle;
     }
 
     internal void FlushCommittedDeltas(ITableStorage[] orderedTables)
