@@ -14,17 +14,38 @@ namespace Nalix.Database.Storage;
 public sealed class FileSystemStorageDevice : IStorageDevice
 {
     private readonly string _rootFullPath;
+    private readonly bool _restrictFilePermissions;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FileSystemStorageDevice"/> class.
     /// </summary>
     /// <param name="rootDirectory">The directory path where database files are stored.</param>
     public FileSystemStorageDevice(string rootDirectory)
+        : this(rootDirectory, restrictFilePermissions: false)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="FileSystemStorageDevice"/> class.
+    /// </summary>
+    /// <param name="rootDirectory">The directory path where database files are stored.</param>
+    /// <param name="restrictFilePermissions">
+    /// Whether to restrict directory (<c>0700</c>) and newly opened writable file (<c>0600</c>) permissions to the current user on Unix platforms.
+    /// </param>
+    public FileSystemStorageDevice(string rootDirectory, bool restrictFilePermissions)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
 
         _rootFullPath = Path.GetFullPath(rootDirectory);
+        _restrictFilePermissions = restrictFilePermissions;
         _ = Directory.CreateDirectory(_rootFullPath);
+
+        if (_restrictFilePermissions && !OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                _rootFullPath,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     /// <inheritdoc/>
@@ -83,6 +104,11 @@ public sealed class FileSystemStorageDevice : IStorageDevice
             : (FileShare.ReadWrite | FileShare.Delete);
 
         SafeFileHandle handle = File.OpenHandle(path, mode, access, share, FileOptions.RandomAccess);
+        if (writable && _restrictFilePermissions && !OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(handle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
         return new FileSystemStorageFile(handle);
     }
 
