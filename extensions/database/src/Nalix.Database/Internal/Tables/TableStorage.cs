@@ -161,6 +161,17 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool ContainsKey(TKey key) => _primaryIndex.ContainsKey(key);
 
+    public long EstimateIndexResidentBytes()
+    {
+        long bytes = _primaryIndex.EstimateResidentBytes();
+        for (int i = 0; i < _secondaryIndexes.Length; i++)
+        {
+            bytes += _secondaryIndexes[i].EstimateResidentBytes();
+        }
+
+        return bytes;
+    }
+
     public bool TryFindByUniqueIndex<TColumn>(string indexName, TColumn value, out TRow row)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(indexName);

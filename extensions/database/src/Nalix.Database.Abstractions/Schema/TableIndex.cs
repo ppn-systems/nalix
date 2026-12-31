@@ -124,6 +124,28 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
         => this.RemoveValue(address, _selector(in row));
 
     /// <inheritdoc/>
+    public long EstimateResidentBytes()
+    {
+        long bytes = 0L;
+        if (_uniqueMap is not null)
+        {
+            bytes += _uniqueMap.EstimateResidentBytes();
+        }
+
+        if (_multiMap is not null)
+        {
+            bytes += IndexMemoryEstimate.Dictionary(_multiMap.Count, Unsafe.SizeOf<TColumn>(), Unsafe.SizeOf<AddressBucket>());
+            foreach (KeyValuePair<TColumn, AddressBucket> entry in _multiMap)
+            {
+                bytes += IndexMemoryEstimate.KeyPayload(entry.Key);
+                bytes += IndexMemoryEstimate.BucketOverflow(entry.Value);
+            }
+        }
+
+        return bytes + IndexMemoryEstimate.BucketOverflow(_nullBucket);
+    }
+
+    /// <inheritdoc/>
     public void Clear()
     {
         _uniqueMap?.Clear();

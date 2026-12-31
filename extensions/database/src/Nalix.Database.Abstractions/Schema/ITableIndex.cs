@@ -56,4 +56,11 @@ public interface ITableIndex<TRow>
     /// Clears all entries in this index.
     /// </summary>
     void Clear();
+
+    /// <summary>
+    /// Estimates the managed heap held by this index. The value is a model-based estimate (entry counts times entry
+    /// sizes), not an exact measurement; it ignores memory owned by composite key components other than strings.
+    /// </summary>
+    /// <returns>The estimated size in bytes.</returns>
+    long EstimateResidentBytes();
 }
