@@ -43,6 +43,7 @@ internal sealed partial class WriteAheadLog : IDisposable
     private LogSequenceNumber _activeMaxLsn;
     private ulong _lastSyncedLsn;
     private ulong _lastKnownDurableLsn;
+    private bool _readOnly;
     private bool _disposed;
 
     private sealed class SegmentRecord(string fileName, LogSequenceNumber baseLsn, LogSequenceNumber maxLsn)
@@ -334,6 +335,12 @@ internal sealed partial class WriteAheadLog : IDisposable
 
     private void FlushBufferInternal(bool flushToDisk)
     {
+        if (_readOnly)
+        {
+            // A rescue replay never opens an active file; the in-memory indexes it built must not be persisted.
+            return;
+        }
+
         int buffered = Volatile.Read(ref _bufferedCount);
         if (buffered > 0 && _activeFile is not null)
         {

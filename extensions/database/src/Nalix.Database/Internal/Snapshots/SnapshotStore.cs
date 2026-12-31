@@ -6,6 +6,7 @@ using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Tables;
 
 namespace Nalix.Database.Internal.Snapshots;
@@ -98,11 +99,12 @@ internal sealed class SnapshotStore
         LogSequenceNumber minFallbackWalBaseLsn,
         bool allowAutomaticSchemaUpgrade,
         int currentSchemaVersion,
-        out LogSequenceNumber snapshotLsn)
+        out LogSequenceNumber snapshotLsn,
+        RescueRecorder? rescue = null)
     {
         ArgumentNullException.ThrowIfNull(tables);
 
-        List<(ulong Lsn, string FileName)> candidates = this.DiscoverSnapshots(deleteTemps: true);
+        List<(ulong Lsn, string FileName)> candidates = this.DiscoverSnapshots(deleteTemps: rescue is null);
         if (candidates.Count == 0)
         {
             snapshotLsn = LogSequenceNumber.Zero;
@@ -110,6 +112,7 @@ internal sealed class SnapshotStore
         }
 
         DatabaseException? primaryFailure = null;
+        List<(string FileName, string Reason)> skipped = [];
         for (int i = 0; i < candidates.Count; i++)
         {
             (ulong candidateLsn, string fileName) = candidates[i];
@@ -119,6 +122,11 @@ internal sealed class SnapshotStore
                                           minFallbackWalBaseLsn.Value <= candidateLsn + 1UL;
                 if (!walCoversCandidate)
                 {
+                    if (rescue is not null)
+                    {
+                        break;
+                    }
+
                     throw primaryFailure!;
                 }
             }
@@ -126,33 +134,96 @@ internal sealed class SnapshotStore
             try
             {
                 snapshotLsn = this.LoadSingleSnapshot(fileName, tables, allowAutomaticSchemaUpgrade, currentSchemaVersion);
+                if (rescue is not null)
+                {
+                    rescue.UseSnapshot(fileName, snapshotLsn);
+                    RecordSkippedSnapshots(rescue, skipped);
+                }
+
                 return true;
             }
-            catch (DatabaseCorruptionException ex) when (i < candidates.Count - 1)
+            catch (DatabaseException ex) when (RescueRecorder.IsDamage(ex) && (i < candidates.Count - 1 || rescue is not null))
             {
                 primaryFailure ??= ex;
-            }
-            catch (DatabaseEncryptionException ex)
-                when (i < candidates.Count - 1 &&
-                      ex.ErrorCode is DatabaseEncryptionErrorCode.AuthenticationFailed or DatabaseEncryptionErrorCode.CorruptedFileHeader)
-            {
-                primaryFailure ??= ex;
+                skipped.Add((fileName, ex.Message));
             }
         }
 
+        if (rescue is not null)
+        {
+            return this.TryRescueDamagedSnapshot(
+                candidates[0].FileName,
+                skipped,
+                tables,
+                minFallbackWalBaseLsn,
+                allowAutomaticSchemaUpgrade,
+                currentSchemaVersion,
+                rescue,
+                out snapshotLsn);
+        }
+
         throw primaryFailure ?? new DatabaseCorruptionException("Failed to load any valid snapshot.");
+    }
+
+    private static void RecordSkippedSnapshots(RescueRecorder rescue, List<(string FileName, string Reason)> skipped)
+    {
+        for (int i = 0; i < skipped.Count; i++)
+        {
+            rescue.RecordSnapshotDamage(skipped[i].FileName, 0L, null, skipped[i].Reason);
+        }
+    }
+
+    private bool TryRescueDamagedSnapshot(
+        string newestFileName,
+        List<(string FileName, string Reason)> skipped,
+        Dictionary<TableId, ITableStorage> tables,
+        LogSequenceNumber minFallbackWalBaseLsn,
+        bool allowAutomaticSchemaUpgrade,
+        int currentSchemaVersion,
+        RescueRecorder rescue,
+        out LogSequenceNumber snapshotLsn)
+    {
+        snapshotLsn = LogSequenceNumber.Zero;
+        if (minFallbackWalBaseLsn.Value == 1UL)
+        {
+            // The log still covers the whole history, so it rebuilds everything the damaged snapshot held.
+            foreach (ITableStorage table in tables.Values)
+            {
+                table.ClearAll();
+            }
+
+            RecordSkippedSnapshots(rescue, skipped);
+            return false;
+        }
+
+        try
+        {
+            snapshotLsn = this.LoadSingleSnapshot(newestFileName, tables, allowAutomaticSchemaUpgrade, currentSchemaVersion, rescue);
+            rescue.UseSnapshot(newestFileName, snapshotLsn);
+            return true;
+        }
+        catch (DatabaseException ex) when (RescueRecorder.IsDamage(ex))
+        {
+            // Not even the header is readable: nothing can be taken from this snapshot.
+            rescue.RecordSnapshotDamage(newestFileName, 0L, null, ex.Message);
+            snapshotLsn = LogSequenceNumber.Zero;
+            return false;
+        }
     }
 
     private LogSequenceNumber LoadSingleSnapshot(
         string fileName,
         Dictionary<TableId, ITableStorage> tables,
         bool allowAutomaticSchemaUpgrade,
-        int currentSchemaVersion)
+        int currentSchemaVersion,
+        RescueRecorder? partialRescue = null)
     {
         foreach (ITableStorage table in tables.Values)
         {
             table.ClearAll();
         }
+
+        partialRescue?.ResetSnapshotProgress();
 
         try
         {
@@ -165,57 +236,80 @@ internal sealed class SnapshotStore
                     $"Snapshot '{fileName}' was written by schema version {reader.SchemaVersion}, which is newer than the current application schema version {currentSchemaVersion}.");
             }
 
-            for (int t = 0; t < reader.PersistentTableCount; t++)
+            ITableStorage? current = null;
+            try
             {
-                TableId tableId = new(reader.ReadUInt32());
-                uint schemaHash = reader.ReadUInt32();
-                ulong nextAutoInc = reader.ReadUInt64();
-                int rowCount = reader.ReadInt32();
-                int columnCount = reader.ReadInt32();
-
-                if (rowCount < 0 || columnCount < 0)
+                for (int t = 0; t < reader.PersistentTableCount; t++)
                 {
-                    throw new DatabaseCorruptionException($"Snapshot '{fileName}' contains negative table metadata counts.");
-                }
+                    TableId tableId = new(reader.ReadUInt32());
+                    uint schemaHash = reader.ReadUInt32();
+                    ulong nextAutoInc = reader.ReadUInt64();
+                    int rowCount = reader.ReadInt32();
+                    int columnCount = reader.ReadInt32();
 
-                ColumnSchema[] savedColumns = new ColumnSchema[columnCount];
-                for (int c = 0; c < columnCount; c++)
-                {
-                    ushort colOrdinal = reader.ReadUInt16();
-                    ColumnDataType colType = (ColumnDataType)reader.ReadByte();
-                    bool isKey = reader.ReadByte() != 0;
-                    byte flags = reader.ReadByte();
-                    bool isAutoInc = (flags & 1) != 0;
-                    bool isNullable = (flags & 2) != 0;
-                    string colName = reader.ReadString();
-                    savedColumns[c] = new ColumnSchema(colOrdinal, colName, colType, isKey, isAutoInc, isNullable);
-                }
-
-                if (tables.TryGetValue(tableId, out ITableStorage? container))
-                {
-                    if (container.Schema.SchemaHash == schemaHash)
+                    if (rowCount < 0 || columnCount < 0)
                     {
-                        container.ReadSnapshotStream(reader, rowCount, nextAutoInc);
+                        throw new DatabaseCorruptionException($"Snapshot '{fileName}' contains negative table metadata counts.");
                     }
-                    else if (allowAutomaticSchemaUpgrade)
+
+                    ColumnSchema[] savedColumns = new ColumnSchema[columnCount];
+                    for (int c = 0; c < columnCount; c++)
                     {
-                        container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns);
+                        ushort colOrdinal = reader.ReadUInt16();
+                        ColumnDataType colType = (ColumnDataType)reader.ReadByte();
+                        bool isKey = reader.ReadByte() != 0;
+                        byte flags = reader.ReadByte();
+                        bool isAutoInc = (flags & 1) != 0;
+                        bool isNullable = (flags & 2) != 0;
+                        string colName = reader.ReadString();
+                        savedColumns[c] = new ColumnSchema(colOrdinal, colName, colType, isKey, isAutoInc, isNullable);
+                    }
+
+                    if (tables.TryGetValue(tableId, out ITableStorage? container))
+                    {
+                        current = container;
+                        partialRescue?.NoteSnapshotTableExpected(tableId, rowCount);
+                        if (container.Schema.SchemaHash == schemaHash)
+                        {
+                            container.ReadSnapshotStream(reader, rowCount, nextAutoInc);
+                        }
+                        else if (allowAutomaticSchemaUpgrade)
+                        {
+                            container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns);
+                        }
+                        else
+                        {
+                            throw new DatabaseSchemaMismatchException(
+                                $"Snapshot '{fileName}' schema mismatch for table '{container.Schema.Name}' " +
+                                $"(expected 0x{container.Schema.SchemaHash:X8}, found 0x{schemaHash:X8}).");
+                        }
+
+                        partialRescue?.NoteSnapshotTableLoaded(tableId, container.Count);
                     }
                     else
                     {
                         throw new DatabaseSchemaMismatchException(
-                            $"Snapshot '{fileName}' schema mismatch for table '{container.Schema.Name}' " +
-                            $"(expected 0x{container.Schema.SchemaHash:X8}, found 0x{schemaHash:X8}).");
+                            $"Snapshot '{fileName}' contains unregistered table 0x{tableId.Value:X8}.");
                     }
                 }
-                else
+
+                reader.VerifyEof();
+            }
+            catch (Exception ex) when (partialRescue is not null && RescueRecorder.IsDamage(ex))
+            {
+                // Rows read from the intact chunks before the damage stay; nothing behind it can be framed again.
+                if (current is not null)
                 {
-                    throw new DatabaseSchemaMismatchException(
-                        $"Snapshot '{fileName}' contains unregistered table 0x{tableId.Value:X8}.");
+                    partialRescue.NoteSnapshotTableLoaded(current.Schema.Id, current.Count);
                 }
+
+                partialRescue.RecordSnapshotDamage(
+                    fileName,
+                    reader.CurrentChunkOffset,
+                    Math.Max(0L, file.Length - reader.CurrentChunkOffset),
+                    ex.Message);
             }
 
-            reader.VerifyEof();
             return reader.Lsn;
         }
         catch

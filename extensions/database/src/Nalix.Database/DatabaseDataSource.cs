@@ -10,6 +10,7 @@ using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Files;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Security;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
@@ -42,6 +43,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     private readonly ITableStorage[] _ephemeralTables;
     private readonly List<IDatabaseMigration> _migrations;
     private readonly WriteAheadLog _wal;
+    private readonly RescueRecorder? _rescue;
     private readonly SnapshotStore _snapshots;
     private readonly TieredStorageManager _tieredManager;
     private readonly UndoLog _undoLog = new();
@@ -121,6 +123,12 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public bool IsEncrypted => _storageDevice is CipherStorageDevice;
 
     /// <summary>
+    /// Gets a value indicating whether this data source is a read-only view produced by 
+    /// <see cref="DatabaseDataSourceBuilder.OpenRescue"/>. Writes, snapshots and checkpoints are rejected.
+    /// </summary>
+    public bool IsReadOnly => _rescue is not null;
+
+    /// <summary>
     /// Gets a value indicating whether this data source has been disposed.
     /// </summary>
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
@@ -133,7 +141,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         IReadOnlyList<Func<ushort, int, ITableStorage>> tableFactories,
         IReadOnlyList<IDatabaseMigration>? migrations = null,
         bool deferInitialization = false,
-        IDisposable? preAcquiredDirectoryLock = null)
+        IDisposable? preAcquiredDirectoryLock = null,
+        RescueRecorder? rescue = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(storageDevice);
@@ -141,6 +150,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         ArgumentNullException.ThrowIfNull(tableFactories);
 
         this.Options = options;
+        _rescue = rescue;
         _storageDevice = storageDevice;
         _ownsStorageDevice = ownsStorageDevice;
         _timeProvider = timeProvider;
@@ -199,7 +209,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             _orderedTables[i].BindTieredStorage(_tieredManager, options.CompressSnapshots);
         }
 
-        _directoryLock = preAcquiredDirectoryLock ?? TryAcquireDirectoryLock(_storageDevice);
+        _directoryLock = rescue is not null ? null : preAcquiredDirectoryLock ?? TryAcquireDirectoryLock(_storageDevice);
         try
         {
             if (!deferInitialization)
@@ -247,8 +257,12 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
                 _initialized = true;
                 long openStart = Stopwatch.GetTimestamp();
-                _tieredManager.PurgeSwapFiles();
-                this.Files.CleanTempSpools();
+                if (_rescue is null)
+                {
+                    _tieredManager.PurgeSwapFiles();
+                    this.Files.CleanTempSpools();
+                }
+
                 this.RecoverState();
                 _openTotalTime = Stopwatch.GetElapsedTime(openStart);
             }
@@ -258,7 +272,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             }
         }
 
-        if (this.Options.AutoMigrateOnStartup && _migrations.Count > 0)
+        if (_rescue is null && this.Options.AutoMigrateOnStartup && _migrations.Count > 0)
         {
             _ = this.Migrate();
         }
@@ -275,6 +289,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public void RotateEncryptionKey(Bytes32 newMasterKey, bool reencryptFiles = false)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfReadOnly();
         this.ThrowIfStateLockHeld();
         EncryptionKeyGuards.ValidateMasterKey(newMasterKey);
 
@@ -324,6 +339,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public int EvictColdPages(long targetResidentBytes = 0L)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfReadOnly();
         this.ThrowIfStateLockHeld();
 
         lock (_ioGate)
@@ -480,6 +496,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     {
         ArgumentNullException.ThrowIfNull(command);
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfReadOnly();
         this.ThrowIfStateLockHeld();
 
         TResult result;
@@ -575,7 +592,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public void FlushWal()
     {
         this.ThrowIfStateLockHeld();
-        if (this.IsDisposed || this.Options.SyncMode == WalSyncMode.Disabled)
+        if (this.IsDisposed || _rescue is not null || this.Options.SyncMode == WalSyncMode.Disabled)
         {
             return;
         }
@@ -610,6 +627,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public LogSequenceNumber CreateSnapshot(bool pruneWalSegments, bool purgeRetainedSnapshots)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfReadOnly();
         this.ThrowIfStateLockHeld();
 
         lock (_ioGate)
@@ -649,6 +667,15 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             }
 
             return snapLsn;
+        }
+    }
+
+    private void ThrowIfReadOnly()
+    {
+        if (_rescue is not null)
+        {
+            throw new InvalidOperationException(
+                "This data source is a read-only view from a rescue open; copy its rows into a new store to modify them.");
         }
     }
 

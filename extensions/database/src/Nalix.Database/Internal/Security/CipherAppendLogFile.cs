@@ -8,6 +8,7 @@ using Nalix.Codec.Security;
 using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Storage;
 using Nalix.Environment.Memory;
@@ -58,6 +59,8 @@ internal sealed class CipherAppendLogFile : IStorageFile
     private uint _recordSeq;
     private int _cachedRecordIndex = -1;
     private byte[]? _cachedPlainBuf;
+    private readonly RescueRecorder? _rescue;
+    private readonly string _fileName;
     private int _disposed;
 
     public CipherAppendLogFile(
@@ -67,8 +70,12 @@ internal sealed class CipherAppendLogFile : IStorageFile
         Bytes32 dek,
         CipherSuiteType defaultSuite,
         bool forceInitializeNew,
-        bool ownsInnerFile = true)
+        bool ownsInnerFile = true,
+        RescueRecorder? rescue = null,
+        string? fileName = null)
     {
+        _rescue = rescue;
+        _fileName = fileName ?? string.Empty;
         _inner = inner;
         _owner = owner;
         _writable = writable;
@@ -640,6 +647,16 @@ internal sealed class CipherAppendLogFile : IStorageFile
 
     private void HandleDamagedRecord(long physOffset, long lastGoodLogicalOffset, long physFileLen)
     {
+        if (_rescue is not null)
+        {
+            // Rescue open: expose only the records before the damage and report it instead of failing.
+            _rescue.RecordStorageDamage(
+                _fileName,
+                physOffset,
+                $"Encrypted WAL record {_records.Count} at offset {physOffset} is corrupted.");
+            return;
+        }
+
         if (!_writable)
         {
             throw new DatabaseEncryptionException(

@@ -21,6 +21,7 @@ public sealed partial class DatabaseDataSource
         Justification = "Group-commit batch rolls back RAM and WAL state and forwards any flush exception to every queued transaction node exactly once.")]
     internal void ExecutePartitionBatch(ReadOnlySpan<DatabasePartition.IPartitionWorkNode> batch)
     {
+        this.ThrowIfReadOnly();
         this.ThrowIfStateLockHeld();
         if (batch.IsEmpty)
         {

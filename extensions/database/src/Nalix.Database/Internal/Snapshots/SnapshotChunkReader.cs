@@ -32,6 +32,11 @@ internal sealed class SnapshotChunkReader : IDisposable
 
     public int SchemaVersion { get; }
 
+    /// <summary>
+    /// Gets the file offset of the chunk that was being read when the last read was attempted.
+    /// </summary>
+    public long CurrentChunkOffset { get; private set; }
+
     public SnapshotChunkReader(IStorageFile file, string fileName)
     {
         ArgumentNullException.ThrowIfNull(file);
@@ -220,6 +225,8 @@ internal sealed class SnapshotChunkReader : IDisposable
         {
             return false;
         }
+
+        this.CurrentChunkOffset = _fileOffset;
 
         if (!Lz4ChunkCodec.TryReadChunkHeader(
             _file,

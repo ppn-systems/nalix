@@ -7,6 +7,7 @@ using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Options;
@@ -22,12 +23,14 @@ internal sealed partial class WriteAheadLog
         Action<LogSequenceNumber> onCommitLsn,
         WalOperationCallback onOperation,
         WalOperationCallback? onPrepareBatchOperation = null,
-        WalOperationCallback? onCommitBatchOperation = null)
+        WalOperationCallback? onCommitBatchOperation = null,
+        RescueRecorder? rescue = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(onCommitLsn);
         ArgumentNullException.ThrowIfNull(onOperation);
 
+        _readOnly = rescue is not null;
         _segments.Clear();
         _activeFile?.Dispose();
         _activeFile = null;
@@ -60,8 +63,9 @@ internal sealed partial class WriteAheadLog
             long fileLength;
             bool deleteEmptyTornSegment = false;
 
-            using (IStorageFile file = _device.OpenFile(seg.FileName, writable: isLastSegment))
+            try
             {
+                using IStorageFile file = _device.OpenFile(seg.FileName, writable: isLastSegment && rescue is null);
                 fileLength = file.Length;
                 long cursor = SegmentHeaderSize;
                 if (fileLength < SegmentHeaderSize)
@@ -184,7 +188,8 @@ internal sealed partial class WriteAheadLog
                             $"Missing WAL segment or snapshot covering LSNs {expectedContinuityLsn + 1UL}..{segmentPrevMaxLsn} before '{seg.FileName}'.");
                     }
 
-                    if (WalSegmentIndex.TryLoad(_device, seg.FileName, seg.BaseLsn, cursor, fileLength, out WalSegmentIndex? loadedIdx) &&
+                    if (rescue is null &&
+                        WalSegmentIndex.TryLoad(_device, seg.FileName, seg.BaseLsn, cursor, fileLength, out WalSegmentIndex? loadedIdx) &&
                         loadedIdx is not null &&
                         this.IsIndexCompleteForSegment(file, loadedIdx, cursor, fileLength, frameHdr))
                     {
@@ -248,7 +253,8 @@ internal sealed partial class WriteAheadLog
                                 cursor,
                                 lastGoodLsn,
                                 ref fileLength,
-                                "contains a truncated commit header");
+                                "contains a truncated commit header",
+                                rescue);
                             break;
                         }
 
@@ -267,7 +273,8 @@ internal sealed partial class WriteAheadLog
                                 cursor,
                                 lastGoodLsn,
                                 ref fileLength,
-                                "has an invalid commit frame magic");
+                                "has an invalid commit frame magic",
+                                rescue);
                             break;
                         }
 
@@ -287,7 +294,8 @@ internal sealed partial class WriteAheadLog
                                 cursor,
                                 lastGoodLsn,
                                 ref fileLength,
-                                "contains a truncated commit payload");
+                                "contains a truncated commit payload",
+                                rescue);
                             break;
                         }
 
@@ -312,7 +320,8 @@ internal sealed partial class WriteAheadLog
                                     cursor,
                                     lastGoodLsn,
                                     ref fileLength,
-                                    $"checksum mismatch at LSN {lsnVal}");
+                                    $"checksum mismatch at LSN {lsnVal}",
+                                    rescue);
                                 break;
                             }
 
@@ -383,7 +392,7 @@ internal sealed partial class WriteAheadLog
                         }
                     }
 
-                    if (fileLength < scannedFileLength)
+                    if (rescue is null && fileLength < scannedFileLength)
                     {
                         // A torn tail was cut off; an index loaded from the .idx file may still list the
                         // frames that were dropped, so trim it back to the surviving frames.
@@ -397,15 +406,41 @@ internal sealed partial class WriteAheadLog
                     }
                 }
             }
+            catch (Exception ex) when (rescue is not null && RescueRecorder.IsDamage(ex))
+            {
+                rescue.RecordWalDamage(
+                    seg.FileName,
+                    0L,
+                    null,
+                    new LogSequenceNumber(expectedContinuityLsn + 1UL),
+                    ex.Message,
+                    0);
+            }
+
+            if (rescue is not null &&
+                (rescue.WalReplayStopped || rescue.IsWalSegmentDamaged(seg.FileName)))
+            {
+                rescue.StopWalReplay();
+                for (int later = s + 1; later < discovered.Count; later++)
+                {
+                    rescue.AddLostCommits(this.CountIntactCommits(discovered[later].FileName));
+                }
+
+                break;
+            }
 
             if (deleteEmptyTornSegment)
             {
-                _device.DeleteFile(seg.FileName);
-                _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
+                if (rescue is null)
+                {
+                    _device.DeleteFile(seg.FileName);
+                    _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
+                }
+
                 continue;
             }
 
-            if (seg.Index.Count > 0)
+            if (rescue is null && seg.Index.Count > 0)
             {
                 seg.Index.FlushToDevice(_device, seg.FileName, flushToDisk: false);
             }
@@ -422,6 +457,12 @@ internal sealed partial class WriteAheadLog
 
         _lastKnownDurableLsn = Math.Max(afterLsn.Value, expectedContinuityLsn);
         _lastSyncedLsn = _lastKnownDurableLsn;
+
+        if (rescue is not null)
+        {
+            // A rescue open is read-only: never reopen the last segment for appending.
+            return;
+        }
 
         if (_segments.Count > 0)
         {
@@ -606,14 +647,40 @@ internal sealed partial class WriteAheadLog
         long cursor,
         ulong lastGoodLsn,
         ref long fileLength,
-        string detail)
+        string detail,
+        RescueRecorder? rescue)
     {
+        if (rescue is not null)
+        {
+            // Read-only rescue: classify exactly like a normal open, but record instead of throwing/truncating.
+            _ = ScanForwardForValidPlainFrame(
+                file,
+                cursor + 1L,
+                fileLength,
+                out bool laterFrameFound,
+                out ulong laterFrameSyncedLsn,
+                out int laterFrameCount);
+            rescue.StopWalReplay();
+            if (!isLastSegment || (laterFrameFound && laterFrameSyncedLsn > lastGoodLsn))
+            {
+                rescue.RecordWalDamage(
+                    fileName,
+                    cursor,
+                    fileLength - cursor,
+                    new LogSequenceNumber(lastGoodLsn + 1UL),
+                    $"WAL segment '{fileName}' {detail}.",
+                    1 + laterFrameCount);
+            }
+
+            return;
+        }
+
         if (!isLastSegment)
         {
             throw new DatabaseCorruptionException($"WAL segment '{fileName}' {detail}.");
         }
 
-        if (ScanForwardForValidPlainFrame(file, cursor + 1L, fileLength, out bool foundLater, out ulong laterSyncedLsn) &&
+        if (ScanForwardForValidPlainFrame(file, cursor + 1L, fileLength, out bool foundLater, out ulong laterSyncedLsn, out _) &&
             foundLater &&
             laterSyncedLsn > lastGoodLsn)
         {
@@ -623,6 +690,20 @@ internal sealed partial class WriteAheadLog
         file.SetLength(cursor);
         file.Flush(flushToDisk: true);
         fileLength = cursor;
+    }
+
+    private int CountIntactCommits(string fileName)
+    {
+        try
+        {
+            using IStorageFile file = _device.OpenFile(fileName, writable: false);
+            _ = ScanForwardForValidPlainFrame(file, SegmentHeaderSize, file.Length, out _, out _, out int count);
+            return count;
+        }
+        catch (Exception ex) when (ex is DatabaseException or IOException)
+        {
+            return 0;
+        }
     }
 
     private bool MatchesCurrentSchema(
@@ -725,10 +806,12 @@ internal sealed partial class WriteAheadLog
         long startOffset,
         long fileLength,
         out bool foundLater,
-        out ulong laterSyncedLsn)
+        out ulong laterSyncedLsn,
+        out int validFrameCount)
     {
         foundLater = false;
         laterSyncedLsn = 0UL;
+        validFrameCount = 0;
 
         if (fileLength - startOffset < CommitHeaderSize)
         {
@@ -786,6 +869,7 @@ internal sealed partial class WriteAheadLog
                                         // Frames buffered in the same sync window share an older synced LSN, so keep
                                         // scanning: any later frame may prove the damaged region was synced.
                                         foundLater = true;
+                                        validFrameCount++;
                                         laterSyncedLsn = Math.Max(laterSyncedLsn, syncedLsn);
                                     }
                                 }

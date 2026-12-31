@@ -7,7 +7,9 @@ using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Files;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Security;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Migrations;
 using Nalix.Database.Options;
@@ -302,12 +304,40 @@ public sealed class DatabaseDataSourceBuilder
     /// </summary>
     /// <returns>An initialized <see cref="DatabaseDataSource"/>.</returns>
     public DatabaseDataSource Build()
-        => this.BuildCore(deferInitialization: false);
+        => this.BuildCore(deferInitialization: false, rescue: null);
 
+    /// <summary>
+    /// Opens a damaged store read-only and returns every row that is still readable together with a report of what was lost.
+    /// <para>
+    /// This is an explicit, separate recovery path: <see cref="Build"/> still refuses damaged stores. A rescue open never
+    /// writes, truncates, renames or deletes a file and does not take the directory lock, so run it on a closed store
+    /// (or a copy). A damaged snapshot yields the rows stored in its intact chunks before the damage; damage in the
+    /// write-ahead log yields every commit before the first damaged record and nothing after it. The returned
+    /// <see cref="DatabaseRescueResult.DataSource"/> rejects all writes, snapshots and checkpoints.
+    /// </para>
+    /// <para>
+    /// A wrong encryption key, an unregistered table or a schema mismatch still fail the open: they are configuration
+    /// errors, not damage.
+    /// </para>
+    /// </summary>
+    /// <returns>The read-only recovered view and its <see cref="DatabaseRescueReport"/>.</returns>
+    public DatabaseRescueResult OpenRescue()
+    {
+        DatabaseDataSource dataSource = this.BuildCore(deferInitialization: false, rescue: new RescueRecorder());
+        try
+        {
+            return new DatabaseRescueResult(dataSource, dataSource.CreateRescueReport());
+        }
+        catch
+        {
+            dataSource.Dispose();
+            throw;
+        }
+    }
     internal DatabaseDataSource BuildDeferred()
-        => this.BuildCore(deferInitialization: true);
+        => this.BuildCore(deferInitialization: true, rescue: null);
 
-    private DatabaseDataSource BuildCore(bool deferInitialization)
+    private DatabaseDataSource BuildCore(bool deferInitialization, RescueRecorder? rescue)
     {
         _ = this.RegisterTable<string, MigrationHistoryRow>();
         _ = this.RegisterTable<Abstractions.Primitives.BlobId, StoredFileRow>();
@@ -358,6 +388,11 @@ public sealed class DatabaseDataSourceBuilder
 
         resolved.Validate();
 
+        if (rescue is not null && resolved.SyncMode == WalSyncMode.Disabled)
+        {
+            throw new InvalidOperationException("A rescue open needs a write-ahead log; it cannot be used with volatile or WAL-disabled storage.");
+        }
+
         DatabaseEncryptionOptions? encryptionOptions = null;
         if (_hasEncryptionKey)
         {
@@ -391,19 +426,19 @@ public sealed class DatabaseDataSourceBuilder
                 string defaultDir = !string.IsNullOrWhiteSpace(resolved.DirectoryPath)
                     ? resolved.DirectoryPath
                     : Directories.DatabaseDirectory;
-                device = new FileSystemStorageDevice(defaultDir, restrictPermissions);
+                device = CreateFileDevice(defaultDir, restrictPermissions, rescue);
                 ownsDevice = true;
                 break;
 
             case StorageMode.Directory:
-                device = new FileSystemStorageDevice(_directoryPath!, restrictPermissions);
+                device = CreateFileDevice(_directoryPath!, restrictPermissions, rescue);
                 ownsDevice = true;
                 break;
 
             case StorageMode.Default:
                 if (!string.IsNullOrWhiteSpace(resolved.DirectoryPath))
                 {
-                    device = new FileSystemStorageDevice(resolved.DirectoryPath, restrictPermissions);
+                    device = CreateFileDevice(resolved.DirectoryPath, restrictPermissions, rescue);
                     ownsDevice = true;
                 }
                 else
@@ -417,7 +452,13 @@ public sealed class DatabaseDataSourceBuilder
                 throw new InvalidOperationException($"Unsupported storage mode '{_storageMode}'.");
         }
 
-        IDisposable? directoryLock = DatabaseDataSource.TryAcquireDirectoryLock(device);
+        if (rescue is not null)
+        {
+            device = new ReadOnlyStorageDevice(device, ownsDevice);
+            ownsDevice = true;
+        }
+
+        IDisposable? directoryLock = rescue is null ? DatabaseDataSource.TryAcquireDirectoryLock(device) : null;
         try
         {
             if (_hasEncryptionKey)
@@ -429,7 +470,7 @@ public sealed class DatabaseDataSourceBuilder
                         "Cannot apply UseEncryption(...) on top of a CipherStorageDevice.");
                 }
 
-                device = new CipherStorageDevice(device, _encryptionMasterKey, encryptionOptions, ownsInnerDevice: ownsDevice);
+                device = new CipherStorageDevice(device, _encryptionMasterKey, encryptionOptions, ownsDevice, rescue);
                 ownsDevice = true;
             }
 
@@ -441,7 +482,8 @@ public sealed class DatabaseDataSourceBuilder
                 _tableFactories,
                 _migrations,
                 deferInitialization,
-                directoryLock);
+                directoryLock,
+                rescue);
             directoryLock = null;
             return dataSource;
         }
@@ -455,5 +497,21 @@ public sealed class DatabaseDataSourceBuilder
 
             throw;
         }
+    }
+
+    private static FileSystemStorageDevice CreateFileDevice(string directory, bool restrictPermissions, RescueRecorder? rescue)
+    {
+        if (rescue is null)
+        {
+            return new FileSystemStorageDevice(directory, restrictPermissions);
+        }
+
+        // A rescue open must not create the directory or change its permissions.
+        if (!Directory.Exists(Path.GetFullPath(directory)))
+        {
+            throw new DirectoryNotFoundException($"Database directory '{directory}' does not exist, so there is nothing to rescue.");
+        }
+
+        return new FileSystemStorageDevice(directory, restrictFilePermissions: false);
     }
 }
