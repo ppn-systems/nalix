@@ -28,3 +28,22 @@ public partial struct IssueCold
     public ulong Id;
     public string Body;
 }
+
+[Table("issue_blobs")]
+public partial struct IssueBlobRow
+{
+    [Key]
+    public ulong Id;
+    public byte[] Data;
+}
+
+[Table("issue_msgs")]
+public partial struct IssueMsgV2
+{
+    [Key]
+    public ulong Id;
+    public string Body;
+
+    [ColumnDefault("default-tag")]
+    public string Tag;
+}

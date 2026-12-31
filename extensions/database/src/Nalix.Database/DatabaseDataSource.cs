@@ -127,7 +127,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         TimeProvider timeProvider,
         IReadOnlyList<Func<ushort, int, ITableStorage>> tableFactories,
         IReadOnlyList<IDatabaseMigration>? migrations = null,
-        bool deferInitialization = false)
+        bool deferInitialization = false,
+        IDisposable? preAcquiredDirectoryLock = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(storageDevice);
@@ -193,7 +194,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             _orderedTables[i].BindTieredStorage(_storageDevice, _tieredManager, options.CompressSnapshots);
         }
 
-        _directoryLock = TryAcquireDirectoryLock(_storageDevice);
+        _directoryLock = preAcquiredDirectoryLock ?? TryAcquireDirectoryLock(_storageDevice);
         try
         {
             if (!deferInitialization)
@@ -208,7 +209,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         }
     }
 
-    private static IDisposable? TryAcquireDirectoryLock(IStorageDevice device)
+    internal static IDisposable? TryAcquireDirectoryLock(IStorageDevice device)
     {
         IStorageDevice current = device;
         while (current is CipherStorageDevice cipher)
@@ -633,10 +634,11 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             }
 
             int retainCount = purgeRetainedSnapshots ? 1 : this.Options.RetainedSnapshotCount;
-            _snapshots.CommitTempSnapshot(tempName, finalName, retainCount);
+            LogSequenceNumber oldestRetainedLsn = _snapshots.CommitTempSnapshot(tempName, finalName, retainCount);
             if (pruneWalSegments)
             {
-                _ = _wal.PruneSegmentsBefore(snapLsn);
+                _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
+                _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
             }
 
             return snapLsn;

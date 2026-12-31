@@ -30,7 +30,7 @@ internal sealed class SnapshotStore
         bool compress,
         out string tempName,
         out string finalName,
-        int schemaVersion = 0)
+        int schemaVersion)
     {
         ArgumentNullException.ThrowIfNull(tables);
 
@@ -70,37 +70,28 @@ internal sealed class SnapshotStore
         }
     }
 
-    public void CommitTempSnapshot(string tempName, string finalName, int retainedSnapshotCount)
+    public LogSequenceNumber CommitTempSnapshot(string tempName, string finalName, int retainedSnapshotCount)
     {
         _device.MoveFile(tempName, finalName, overwrite: true);
-        this.PruneSnapshots(retainedSnapshotCount);
+        return this.PruneSnapshots(retainedSnapshotCount);
     }
 
-    public void PruneSnapshots(int retainedCount)
+    public LogSequenceNumber PruneSnapshots(int retainedCount)
     {
-        if (retainedCount < 1)
+        List<(ulong Lsn, string FileName)> candidates = this.DiscoverSnapshots(deleteTemps: false);
+        if (candidates.Count == 0)
         {
-            return;
+            return LogSequenceNumber.Zero;
         }
 
-        List<(ulong Lsn, string FileName)> candidates = this.DiscoverSnapshots(deleteTemps: false);
-        for (int i = retainedCount; i < candidates.Count; i++)
+        int keepCount = retainedCount < 1 ? candidates.Count : Math.Min(retainedCount, candidates.Count);
+        for (int i = keepCount; i < candidates.Count; i++)
         {
             _device.DeleteFile(candidates[i].FileName);
         }
-    }
 
-    public bool TryLoadLatestValidSnapshot(
-        Dictionary<TableId, ITableStorage> tables,
-        LogSequenceNumber minFallbackWalBaseLsn,
-        bool allowAutomaticSchemaUpgrade,
-        out LogSequenceNumber snapshotLsn)
-        => this.TryLoadLatestValidSnapshot(
-            tables,
-            minFallbackWalBaseLsn,
-            allowAutomaticSchemaUpgrade,
-            currentSchemaVersion: 0,
-            out snapshotLsn);
+        return new LogSequenceNumber(candidates[keepCount - 1].Lsn);
+    }
 
     public bool TryLoadLatestValidSnapshot(
         Dictionary<TableId, ITableStorage> tables,

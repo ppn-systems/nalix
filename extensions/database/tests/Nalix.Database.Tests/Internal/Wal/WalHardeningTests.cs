@@ -370,8 +370,9 @@ public sealed class WalHardeningTests
             tables.Values,
             compress: false,
             out string temp1,
-            out string final1);
-        store.CommitTempSnapshot(temp1, final1, retainedSnapshotCount: 2);
+            out string final1,
+            schemaVersion: 0);
+        _ = store.CommitTempSnapshot(temp1, final1, retainedSnapshotCount: 2);
 
         _ = factions.Insert(new HardeningFaction { Id = 2U, Name = "PrimaryOnlyFaction" }, undoLog, changeLog);
         _ = accounts.Insert(new DstAccount { Handle = "primary_only_acc", Balance = 20L }, undoLog, changeLog);
@@ -381,8 +382,9 @@ public sealed class WalHardeningTests
             tables.Values,
             compress: false,
             out string temp2,
-            out string final2);
-        store.CommitTempSnapshot(temp2, final2, retainedSnapshotCount: 2);
+            out string final2,
+            schemaVersion: 0);
+        _ = store.CommitTempSnapshot(temp2, final2, retainedSnapshotCount: 2);
 
         long snap2Length;
         using (IStorageFile snap2File = device.OpenFile(final2, writable: false))
@@ -396,6 +398,7 @@ public sealed class WalHardeningTests
             tables,
             minFallbackWalBaseLsn: new LogSequenceNumber(1UL),
             allowAutomaticSchemaUpgrade: false,
+            currentSchemaVersion: 0,
             out LogSequenceNumber loadedLsn);
 
         Assert.True(loaded);

@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.ComponentModel;
 using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
@@ -141,8 +140,7 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
     /// <param name="builder">The configured data source builder.</param>
     /// <param name="partitionFactory">Creates the <see cref="DatabasePartition"/> bound to the data source.</param>
     /// <returns>The initialized context, data source, and partition instances.</returns>
-    [EditorBrowsable(EditorBrowsableState.Never)]
-    public static (TContext Context, DatabaseDataSource DataSource, DatabasePartition Partition) CreateHosted<TContext>(
+    internal static (TContext Context, DatabaseDataSource DataSource, DatabasePartition Partition) CreateHosted<TContext>(
         DatabaseDataSourceBuilder builder,
         Func<DatabaseDataSource, DatabasePartition> partitionFactory)
         where TContext : DatabaseContext, IDatabaseContext<TContext>

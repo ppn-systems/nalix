@@ -9,6 +9,7 @@ using Nalix.Codec.Security;
 using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Options;
 using Nalix.Database.Storage;
 using Nalix.Environment.Random;
@@ -30,7 +31,7 @@ internal static class DatabaseVaultFile
     private static ReadOnlySpan<byte> VaultCanary => "NLXVAULT"u8;
     private static ReadOnlySpan<byte> KekInfo => "nalix-db/vault/v1/kek"u8;
 
-    public readonly struct VaultState(Bytes32 dek, ulong keyGeneration, CipherSuiteType cipherSuite, int pageSize)
+    internal readonly struct VaultState(Bytes32 dek, ulong keyGeneration, CipherSuiteType cipherSuite, int pageSize)
     {
         public Bytes32 Dek { get; } = dek;
 
@@ -142,19 +143,7 @@ internal static class DatabaseVaultFile
             }
 
             raw = new byte[(int)len];
-            int totalRead = 0;
-            while (totalRead < raw.Length)
-            {
-                int read = file.ReadAt(totalRead, raw.AsSpan(totalRead));
-                if (read == 0)
-                {
-                    break;
-                }
-
-                totalRead += read;
-            }
-
-            if (totalRead != raw.Length)
+            if (!StorageFileIO.TryReadExactly(file, 0L, raw))
             {
                 throw new DatabaseEncryptionException(
                     DatabaseEncryptionErrorCode.CorruptedVault,

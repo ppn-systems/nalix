@@ -10,11 +10,13 @@ internal readonly struct WalSavepoint(
     long activeWriteOffset,
     int bufferedCount,
     LogSequenceNumber activeMaxLsn,
-    int activeIndexEntryCount)
+    int activeIndexEntryCount,
+    bool activeFileWasOpen)
 {
     public readonly int SegmentCount = segmentCount;
     public readonly long ActiveWriteOffset = activeWriteOffset;
     public readonly int BufferedCount = bufferedCount;
     public readonly LogSequenceNumber ActiveMaxLsn = activeMaxLsn;
     public readonly int ActiveIndexEntryCount = activeIndexEntryCount;
+    public readonly bool ActiveFileWasOpen = activeFileWasOpen;
 }

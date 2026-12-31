@@ -14,12 +14,16 @@ namespace Nalix.Database.Internal.Wal;
 
 internal static class WalSchemaDirectoryCodec
 {
-    private const uint SchemaVersionTrailerMagic = 0x52455653U; // "SVER"
+    private const uint TrailerMagic = 0x32525653U; // "SVR2"
+    private const int TrailerSize = sizeof(uint) + sizeof(int) + sizeof(ulong);
 
-    public static byte[] BuildPayload(IReadOnlyList<ITableStorage> orderedTables, int schemaVersion = 0)
+    public static byte[] BuildPayload(
+        IReadOnlyList<ITableStorage> orderedTables,
+        int schemaVersion,
+        ulong prevSegmentMaxLsn)
     {
         int persistentCount = 0;
-        int totalBytes = sizeof(int) + (schemaVersion > 0 ? sizeof(uint) + sizeof(int) : 0);
+        int totalBytes = sizeof(int) + TrailerSize;
         for (int i = 0; i < orderedTables.Count; i++)
         {
             TableSchema schema = orderedTables[i].Schema;
@@ -75,11 +79,9 @@ internal static class WalSchemaDirectoryCodec
                 }
             }
 
-            if (schemaVersion > 0)
-            {
-                writer.Write(SchemaVersionTrailerMagic);
-                writer.Write(schemaVersion);
-            }
+            writer.Write(TrailerMagic);
+            writer.Write(schemaVersion);
+            writer.Write(prevSegmentMaxLsn);
         }
         finally
         {
@@ -89,9 +91,14 @@ internal static class WalSchemaDirectoryCodec
         return buffer;
     }
 
-    public static Dictionary<TableId, WalTableSchemaEntry> Parse(ReadOnlySpan<byte> payload, string fileName, out int schemaVersion)
+    public static Dictionary<TableId, WalTableSchemaEntry> Parse(
+        ReadOnlySpan<byte> payload,
+        string fileName,
+        out int schemaVersion,
+        out ulong prevSegmentMaxLsn)
     {
         schemaVersion = 0;
+        prevSegmentMaxLsn = 0UL;
         DataReader reader = new(payload);
         try
         {
@@ -144,22 +151,21 @@ internal static class WalSchemaDirectoryCodec
                 map[tableId] = new WalTableSchemaEntry(schemaHash, cols);
             }
 
-            if (reader.BytesRemaining == sizeof(uint) + sizeof(int))
+            if (reader.IsFailed || reader.BytesRemaining != TrailerSize)
             {
-                uint magic = reader.ReadUInt32();
-                int version = reader.ReadInt32();
-                if (reader.IsFailed || magic != SchemaVersionTrailerMagic || version < 0)
-                {
-                    throw new DatabaseCorruptionException($"WAL segment '{fileName}' schema directory contains an invalid version trailer.");
-                }
-
-                schemaVersion = version;
-            }
-            else if (reader.IsFailed || reader.BytesRemaining != 0)
-            {
-                throw new DatabaseCorruptionException($"WAL segment '{fileName}' schema directory contains trailing or truncated bytes.");
+                throw new DatabaseCorruptionException($"WAL segment '{fileName}' schema directory has a missing or malformed trailer.");
             }
 
+            uint magic = reader.ReadUInt32();
+            int version = reader.ReadInt32();
+            ulong prevMax = reader.ReadUInt64();
+            if (reader.IsFailed || magic != TrailerMagic || version < 0)
+            {
+                throw new DatabaseCorruptionException($"WAL segment '{fileName}' schema directory contains an invalid trailer.");
+            }
+
+            schemaVersion = version;
+            prevSegmentMaxLsn = prevMax;
             return map;
         }
         finally

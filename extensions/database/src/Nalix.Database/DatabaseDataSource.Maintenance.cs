@@ -257,58 +257,47 @@ public sealed partial class DatabaseDataSource
             },
             (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
             {
-                if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
-                {
-                    throw new DatabaseSchemaMismatchException(
-                        $"WAL contains operations for unregistered table 0x{tableId.Value:X8}.");
-                }
-
-                if (!storage.Schema.IsEphemeral)
-                {
-                    storage.ApplyWalOperation(
-                        action,
-                        rowBytes,
-                        writerSchemaHash,
-                        writerColumns,
-                        this.Options.AllowAutomaticSchemaUpgrade);
-                }
+                ITableStorage? storage = this.ResolveReplayTable(tableId);
+                storage?.ApplyWalOperation(
+                    action,
+                    rowBytes,
+                    writerSchemaHash,
+                    writerColumns,
+                    this.Options.AllowAutomaticSchemaUpgrade);
             },
             onPrepareBatchOperation: (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
             {
-                if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
-                {
-                    throw new DatabaseSchemaMismatchException(
-                        $"WAL contains operations for unregistered table 0x{tableId.Value:X8}.");
-                }
-
-                if (!storage.Schema.IsEphemeral)
-                {
-                    storage.PrepareWalBatchOperation(
-                        action,
-                        rowBytes,
-                        writerSchemaHash,
-                        writerColumns,
-                        this.Options.AllowAutomaticSchemaUpgrade);
-                }
+                ITableStorage? storage = this.ResolveReplayTable(tableId);
+                storage?.PrepareWalBatchOperation(
+                    action,
+                    rowBytes,
+                    writerSchemaHash,
+                    writerColumns,
+                    this.Options.AllowAutomaticSchemaUpgrade);
             },
             onCommitBatchOperation: (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
             {
-                if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
-                {
-                    throw new DatabaseSchemaMismatchException(
-                        $"WAL contains operations for unregistered table 0x{tableId.Value:X8}.");
-                }
-
-                if (!storage.Schema.IsEphemeral)
-                {
-                    storage.CommitWalBatchOperation(
-                        action,
-                        rowBytes,
-                        writerSchemaHash,
-                        writerColumns,
-                        this.Options.AllowAutomaticSchemaUpgrade);
-                }
+                ITableStorage? storage = this.ResolveReplayTable(tableId);
+                storage?.CommitWalBatchOperation(
+                    action,
+                    rowBytes,
+                    writerSchemaHash,
+                    writerColumns,
+                    this.Options.AllowAutomaticSchemaUpgrade);
             });
+
+        _tieredManager.EvictIfOverBudget();
+    }
+
+    private ITableStorage? ResolveReplayTable(TableId tableId)
+    {
+        if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
+        {
+            throw new DatabaseSchemaMismatchException(
+                $"WAL contains operations for unregistered table 0x{tableId.Value:X8}.");
+        }
+
+        return storage.Schema.IsEphemeral ? null : storage;
     }
 
     internal int ReadFileMetadataCount()

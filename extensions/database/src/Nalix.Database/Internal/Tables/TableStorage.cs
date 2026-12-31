@@ -385,6 +385,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         slotRef = row;
+        page.NotifyRowUpdated(address.SlotIndex, in row);
         undoLog.RecordUpdate(this, address, savedIdx);
         changeLog.RecordUpdate(this, address, savedIdx);
         _ = unchecked(_mutationVersion++);
@@ -679,8 +680,12 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         uint newPageId = (uint)_pages.Count;
+        RowVariableBytesSelector<TRow>? varSelector =
+            _tieredManager is not null && RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()
+                ? static (in TRow r) => Math.Max(0, TRow.GetSerializedSize(in r) - Unsafe.SizeOf<TRow>())
+                : null;
         DataPage<TRow> newPage = _tieredManager is not null
-            ? new(newPageId, _pageSlotCapacity, _tieredFaultLoader, _tieredEvictor, _tieredBytesDelta, _tieredSwapDeleter, _tieredEvictedDelta)
+            ? new(newPageId, _pageSlotCapacity, _tieredFaultLoader, _tieredEvictor, _tieredBytesDelta, _tieredSwapDeleter, _tieredEvictedDelta, varSelector)
             : new(newPageId, _pageSlotCapacity);
         _pages.Add(newPage);
         _ = newPage.TryAllocateSlot(out ushort newSlot, out ushort newGen);

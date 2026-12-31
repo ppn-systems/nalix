@@ -8,6 +8,7 @@ using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Security;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Security;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Options;
 using Nalix.Environment.Memory;
 using Nalix.Environment.Random;
@@ -427,6 +428,21 @@ public sealed class CipherStorageDevice : IStorageDevice
                     ownsInnerFile);
             }
 
+            if (writable &&
+                DatabaseVaultFile.IsWalSegmentFileName(relativePath) &&
+                magic.IndexOfAnyExcept((byte)0) < 0 &&
+                StorageFileIO.IsAllZero(innerFile))
+            {
+                return new CipherAppendLogFile(
+                    innerFile,
+                    owner,
+                    writable,
+                    dek,
+                    _cipherSuite,
+                    forceInitializeNew: false,
+                    ownsInnerFile);
+            }
+
             return new CipherStorageFile(
                 innerFile,
                 owner,
@@ -499,6 +515,10 @@ public sealed class CipherStorageDevice : IStorageDevice
 
                 destination.WriteAt(offset, buffer.AsSpan(0, read));
                 offset += read;
+
+                // Source bytes are already durable: mark each copied chunk as synced so recovery
+                // can tell later damage from an unflushed tail.
+                destination.Flush(flushToDisk: true);
             }
         }
         finally

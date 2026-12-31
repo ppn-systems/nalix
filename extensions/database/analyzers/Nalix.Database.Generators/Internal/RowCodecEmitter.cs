@@ -506,10 +506,9 @@ internal static class RowCodecEmitter
                 _ = sb.Append(indent).AppendLine("}");
                 _ = sb.Append(indent).AppendLine("else");
                 _ = sb.Append(indent).AppendLine("{");
-                _ = sb.Append(indent).Append("    row.").Append(colIdent).Append(" = reader.ReadBytes(binLen_").Append(col.Ordinal).AppendLine(");");
-                _ = sb.Append(indent)
-                    .AppendLine("    if (reader.IsFailed) { throw new global::Nalix.Database.Abstractions." +
-                        "Exceptions.DatabaseCorruptionException(\"Truncated binary payload.\"); }");
+                _ = sb.Append(indent).Append("    row.").Append(colIdent)
+                    .Append(" = global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.ReadRawBytes(ref reader, binLen_")
+                    .Append(col.Ordinal).AppendLine(");");
                 _ = sb.Append(indent).AppendLine("}");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.ReadOnlyBinary:
@@ -527,10 +526,9 @@ internal static class RowCodecEmitter
                 _ = sb.Append(indent).AppendLine("else");
                 _ = sb.Append(indent).AppendLine("{");
                 _ = sb.Append(indent).Append("    row.").Append(colIdent)
-                    .Append(" = new global::System.ReadOnlyMemory<byte>(reader.ReadBytes(romLen_").Append(col.Ordinal).AppendLine("));");
-                _ = sb.Append(indent)
-                    .AppendLine("    if (reader.IsFailed) { throw new global::Nalix.Database.Abstractions." +
-                        "Exceptions.DatabaseCorruptionException(\"Truncated binary payload.\"); }");
+                    .Append(" = new global::System.ReadOnlyMemory<byte>(global::Nalix.Database.Abstractions.Serialization." +
+                        "ChangeBatchFormat.ReadRawBytes(ref reader, romLen_")
+                    .Append(col.Ordinal).AppendLine("));");
                 _ = sb.Append(indent).AppendLine("}");
                 break;
         }

@@ -14,7 +14,7 @@ namespace Nalix.Database.Abstractions.Schema;
 /// <see cref="Dictionary{TKey, TValue}"/> for negative, out-of-window, or non-integer keys.
 /// </summary>
 /// <typeparam name="TKey">The key type.</typeparam>
-public sealed class DirectKeyMap<TKey>
+internal sealed class DirectKeyMap<TKey>
 {
     private const int PageShift = 10;
     private const int PageSize = 1 << PageShift;

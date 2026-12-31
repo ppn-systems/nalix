@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.ComponentModel;
 using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Schema;
@@ -78,8 +77,7 @@ public sealed class DatabaseDataSourceBuilder
     /// </summary>
     /// <param name="defaults">The fallback configuration defaults.</param>
     /// <returns>This builder instance.</returns>
-    [EditorBrowsable(EditorBrowsableState.Never)]
-    public DatabaseDataSourceBuilder ApplyFallbackDefaults(DatabaseOptions defaults)
+    internal DatabaseDataSourceBuilder ApplyFallbackDefaults(DatabaseOptions defaults)
     {
         ArgumentNullException.ThrowIfNull(defaults);
         _fallbackDefaults = defaults;
@@ -417,25 +415,37 @@ public sealed class DatabaseDataSourceBuilder
                 throw new InvalidOperationException($"Unsupported storage mode '{_storageMode}'.");
         }
 
-        if (_hasEncryptionKey)
-        {
-            if (device is CipherStorageDevice)
-            {
-                throw new DatabaseEncryptionException(
-                    DatabaseEncryptionErrorCode.InvalidConfiguration,
-                    "Cannot apply UseEncryption(...) on top of a CipherStorageDevice.");
-            }
-
-            device = new CipherStorageDevice(device, _encryptionMasterKey, encryptionOptions, ownsInnerDevice: ownsDevice);
-            ownsDevice = true;
-        }
-
+        IDisposable? directoryLock = DatabaseDataSource.TryAcquireDirectoryLock(device);
         try
         {
-            return new DatabaseDataSource(resolved, device, ownsDevice, _timeProvider, _tableFactories, _migrations, deferInitialization);
+            if (_hasEncryptionKey)
+            {
+                if (device is CipherStorageDevice)
+                {
+                    throw new DatabaseEncryptionException(
+                        DatabaseEncryptionErrorCode.InvalidConfiguration,
+                        "Cannot apply UseEncryption(...) on top of a CipherStorageDevice.");
+                }
+
+                device = new CipherStorageDevice(device, _encryptionMasterKey, encryptionOptions, ownsInnerDevice: ownsDevice);
+                ownsDevice = true;
+            }
+
+            DatabaseDataSource dataSource = new(
+                resolved,
+                device,
+                ownsDevice,
+                _timeProvider,
+                _tableFactories,
+                _migrations,
+                deferInitialization,
+                directoryLock);
+            directoryLock = null;
+            return dataSource;
         }
         catch
         {
+            directoryLock?.Dispose();
             if (ownsDevice)
             {
                 device.Dispose();

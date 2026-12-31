@@ -2,7 +2,9 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nalix.Abstractions.Primitives;
 using Nalix.Codec.Extensions;
 using Nalix.Database.Abstractions.Exceptions;
@@ -308,5 +310,31 @@ public static partial class ChangeBatchFormat
         {
             throw new DatabaseCorruptionException("Truncated column payload.");
         }
+    }
+
+    /// <summary>
+    /// Reads an exact <paramref name="length"/>-byte array from <paramref name="reader"/> without applying network array-length caps.
+    /// </summary>
+    /// <param name="reader">The source binary reader.</param>
+    /// <param name="length">The exact non-negative byte length to read.</param>
+    /// <returns>The decoded byte array.</returns>
+    /// <remarks>Infrastructure API invoked by source-generated row codecs; not intended for direct use.</remarks>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static byte[] ReadRawBytes(ref DataReader reader, int length)
+    {
+        if (length < 0 || length > reader.BytesRemaining)
+        {
+            throw new DatabaseCorruptionException("Truncated binary payload.");
+        }
+
+        if (length == 0)
+        {
+            return [];
+        }
+
+        byte[] result = new byte[length];
+        MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(length), length).CopyTo(result);
+        reader.Advance(length);
+        return result;
     }
 }
