@@ -4,6 +4,7 @@
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Internal.Collections;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Subscriptions;
@@ -38,13 +39,30 @@ internal interface ITableStorage : IDisposable
 
     void WriteSnapshotStream(SnapshotChunkWriter writer);
 
-    void ReadSnapshotStream(SnapshotChunkReader reader, int rowCount, ulong nextAutoIncrementValue);
+    void ReadSnapshotStream(SnapshotChunkReader reader, int rowCount, ulong nextAutoIncrementValue, RescueRecorder? rescue = null);
 
     void ReadSnapshotStreamCompatible(
         SnapshotChunkReader reader,
         int rowCount,
         ulong nextAutoIncrementValue,
-        ReadOnlySpan<ColumnSchema> sourceColumns);
+        ReadOnlySpan<ColumnSchema> sourceColumns,
+        RescueRecorder? rescue = null);
+
+    /// <summary>
+    /// Gets a value indicating whether the last snapshot write recorded page blocks that are waiting to be adopted
+    /// once the snapshot file is committed.
+    /// </summary>
+    bool HasPendingSnapshotPages { get; }
+
+    /// <summary>
+    /// Points the pages of a Tiered table at their blocks in the just committed snapshot <paramref name="source"/>.
+    /// </summary>
+    void AdoptCommittedSnapshot(SnapshotPageSource source);
+
+    /// <summary>
+    /// Discards any pending page-block directory recorded for a snapshot write that failed before commit.
+    /// </summary>
+    void ClearPendingSnapshotPages();
 
     void BindForeignKeys(Dictionary<TableId, ITableStorage> tables);
 

@@ -109,19 +109,22 @@ public sealed class TieredStorageManagerTests
             Assert.Equal("mutated_after_evict", row5.Message);
 
             _ = reopened.EvictColdPages(0L);
-            string? tierFile = null;
-            IReadOnlyList<string> filesAfter = device.ListFiles();
-            for (int i = 0; i < filesAfter.Count; i++)
-            {
-                if (string.Equals(filesAfter[i], "tier_swap.swp", StringComparison.Ordinal))
-                {
-                    tierFile = filesAfter[i];
-                    break;
-                }
-            }
+            Assert.False(device.FileExists("tier_swap.swp"));
 
-            Assert.NotNull(tierFile);
-            CorruptEverySwapSlot(device, tierFile!);
+            // Mutate one row so its page becomes dirty relative to the snapshot, then touch another page so page 0
+            // is eligible for eviction (MinResidentPagesPerTieredTable = 1) and spills into tier_swap.swp.
+            _ = reopened.SaveChanges(static scope =>
+            {
+                Assert.True(scope.AuditLogs.TryFindByKey(1UL, out ColdAuditLogRow first));
+                first.Message = "dirty_for_swap_check";
+                Assert.True(scope.AuditLogs.Update(in first));
+            });
+
+            reopened.Read(static scope => Assert.True(scope.AuditLogs.TryFindByKey(550UL, out _)));
+
+            _ = reopened.EvictColdPages(0L);
+            Assert.True(device.FileExists("tier_swap.swp"));
+            CorruptEverySwapSlot(device, "tier_swap.swp");
 
             _ = Assert.Throws<DatabaseCorruptionException>(() =>
             {
@@ -193,23 +196,28 @@ public sealed class TieredStorageManagerTests
 
         await Task.WhenAll([snapshotTask, .. readers]);
 
-        _ = db.EvictColdPages(0L);
-        string? tierFile = null;
-        IReadOnlyList<string> files = device.ListFiles();
-        for (int i = 0; i < files.Count; i++)
+        // After the snapshots above rebased clean pages onto snap_*.dat, dirty page 0 and touch two later pages
+        // (MinResidentPagesPerTieredTable = 2) so EvictColdPages evicts dirty page 0 into tier_swap.swp.
+        _ = db.ExecuteTransaction(static tx =>
         {
-            if (string.Equals(files[i], "tier_swap.swp", StringComparison.Ordinal))
-            {
-                tierFile = files[i];
-                break;
-            }
-        }
+            TableSet<ulong, RegTieredLogRow> table = tx.Table<ulong, RegTieredLogRow>();
+            Assert.True(table.TryFindByKey(1UL, out RegTieredLogRow row));
+            row.Payload = "dirty_after_snapshot";
+            Assert.True(table.Update(in row));
+        });
 
-        Assert.NotNull(tierFile);
+        db.Read(static snap =>
+        {
+            Assert.True(snap.TryFindByKey<ulong, RegTieredLogRow>(250UL, out _));
+            Assert.True(snap.TryFindByKey<ulong, RegTieredLogRow>(390UL, out _));
+        });
+
+        _ = db.EvictColdPages(0L);
+        Assert.True(device.FileExists("tier_swap.swp"));
         int evictedBeforeCorrupt = db.EvictedPageCount;
         Assert.True(evictedBeforeCorrupt >= baselineEvicted);
 
-        CorruptEverySwapSlot(device, tierFile!);
+        CorruptEverySwapSlot(device, "tier_swap.swp");
         _ = Assert.Throws<DatabaseCorruptionException>(() =>
         {
             db.Read(static snap =>

@@ -17,6 +17,8 @@ internal sealed class SnapshotChunkReader : IDisposable
 {
     private readonly IStorageFile _file;
     private readonly string _fileName;
+    private readonly Func<SnapshotPageSource>? _pageSourceFactory;
+    private SnapshotPageSource? _pageSource;
     private byte[] _buffer;
     private byte[] _compressedBuffer;
     private long _fileOffset;
@@ -37,13 +39,27 @@ internal sealed class SnapshotChunkReader : IDisposable
     /// </summary>
     public long CurrentChunkOffset { get; private set; }
 
-    public SnapshotChunkReader(IStorageFile file, string fileName)
+    /// <summary>
+    /// Gets the name of the snapshot file being read.
+    /// </summary>
+    public string FileName => _fileName;
+
+    /// <summary>
+    /// Gets the page source (a second, long-lived handle on this snapshot) that Tiered tables adopt to fault pages from.
+    /// The reader owns one reference and releases it when disposed; tables take their own with <see cref="SnapshotPageSource.AddRef"/>.
+    /// </summary>
+    public SnapshotPageSource PageSource
+        => _pageSource ??= _pageSourceFactory?.Invoke()
+            ?? throw new InvalidOperationException("This snapshot reader cannot provide page sources.");
+
+    public SnapshotChunkReader(IStorageFile file, string fileName, Func<SnapshotPageSource>? pageSourceFactory = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
 
         _file = file;
         _fileName = fileName;
+        _pageSourceFactory = pageSourceFactory;
         _buffer = BufferLease.ByteArrayPool.Rent(SnapshotChunkWriter.ChunkSize);
         _compressedBuffer = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(SnapshotChunkWriter.ChunkSize));
 
@@ -201,6 +217,8 @@ internal sealed class SnapshotChunkReader : IDisposable
         }
 
         _disposed = true;
+        _pageSource?.Release();
+        _pageSource = null;
         this.ReturnBuffers();
     }
 
@@ -226,25 +244,44 @@ internal sealed class SnapshotChunkReader : IDisposable
             return false;
         }
 
-        this.CurrentChunkOffset = _fileOffset;
-
-        if (!Lz4ChunkCodec.TryReadChunkHeader(
-            _file,
-            _fileName,
-            ref _fileOffset,
-            out int storedLen,
-            out int uncompressedLen,
-            out uint expectedHash))
+        uint expectedHash;
+        int storedLen;
+        int uncompressedLen;
+        while (true)
         {
-            if (expectedHash != _chainHash)
+            this.CurrentChunkOffset = _fileOffset;
+
+            if (!Lz4ChunkCodec.TryReadChunkHeader(
+                _file,
+                _fileName,
+                ref _fileOffset,
+                out storedLen,
+                out uncompressedLen,
+                out expectedHash))
             {
-                throw new DatabaseCorruptionException($"Snapshot '{_fileName}' failed final chain XxHash32 check.");
+                if (expectedHash != _chainHash)
+                {
+                    throw new DatabaseCorruptionException($"Snapshot '{_fileName}' failed final chain XxHash32 check.");
+                }
+
+                _eof = true;
+                _chunkLen = 0;
+                _chunkPos = 0;
+                return false;
             }
 
-            _eof = true;
-            _chunkLen = 0;
-            _chunkPos = 0;
-            return false;
+            if (uncompressedLen != SnapshotChunkWriter.BlockFrameMarker)
+            {
+                break;
+            }
+
+            // A page block frame: addressed through the page directory, not part of the sequential stream.
+            if (storedLen <= 0 || _fileOffset + storedLen > _file.Length)
+            {
+                throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has an invalid page block frame ({storedLen} bytes).");
+            }
+
+            _fileOffset += storedLen;
         }
 
         if (storedLen <= 0 || storedLen > _compressedBuffer.Length || uncompressedLen <= 0 || uncompressedLen > SnapshotChunkWriter.ChunkSize)

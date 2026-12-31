@@ -31,14 +31,8 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     private IOutboundForeignKey<TRow>[] _outboundForeignKeys = [];
     private List<IInboundForeignKey<TKey>>? _inboundForeignKeys;
     private HashSet<TKey>? _deletingKeys;
-    private TieredSwapFile? _tieredSwap;
     private TieredStorageManager? _tieredManager;
-    private bool _compressTieredSwap;
-    private Func<uint, TRow[]>? _tieredFaultLoader;
-    private TieredPageEvictor<TRow>? _tieredEvictor;
-    private Action<long>? _tieredBytesDelta;
-    private Action<uint>? _tieredSwapDeleter;
-    private Action<int>? _tieredEvictedDelta;
+    private ITieredPageBacking<TRow>? _tieredBacking;
     private readonly bool _isAutoIncrement;
     private readonly bool _hasStringColumns;
     private TRow[] _savedRows = new TRow[32];
@@ -627,6 +621,9 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         _pages.Clear();
+        _pageSource?.Release();
+        _pageSource = null;
+        _pendingPages = null;
         _freePages.Clear();
         Array.Clear(_inFreePagesBits);
         _deletingKeys?.Clear();
@@ -732,13 +729,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         uint newPageId = (uint)_pages.Count;
-        RowVariableBytesSelector<TRow>? varSelector =
-            _tieredManager is not null && RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()
-                ? static (in TRow r) => TRow.GetHeapSize(in r)
-                : null;
-        DataPage<TRow> newPage = _tieredManager is not null
-            ? new(newPageId, _pageSlotCapacity, _tieredFaultLoader, _tieredEvictor, _tieredBytesDelta, _tieredSwapDeleter, _tieredEvictedDelta, varSelector)
-            : new(newPageId, _pageSlotCapacity);
+        DataPage<TRow> newPage = this.CreatePage(newPageId, snapshotInit: null);
         _pages.Add(newPage);
         _ = newPage.TryAllocateSlot(out ushort newSlot, out ushort newGen);
         if (newPage.HasFreeSlot)
@@ -748,6 +739,19 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
         targetPage = newPage;
         return new RowAddress(newPageId, newSlot, newGen);
+    }
+
+    private DataPage<TRow> CreatePage(uint pageId, SnapshotPageInit? snapshotInit)
+    {
+        if (_tieredBacking is null)
+        {
+            return new DataPage<TRow>(pageId, _pageSlotCapacity);
+        }
+
+        RowVariableBytesSelector<TRow>? varSelector = RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()
+            ? static (in TRow r) => TRow.GetHeapSize(in r)
+            : null;
+        return new DataPage<TRow>(pageId, _pageSlotCapacity, _tieredBacking, varSelector, snapshotInit);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -18,11 +18,13 @@ namespace Nalix.Database.Internal.Storage;
 internal sealed class TieredStorageManager(
     IStorageDevice device,
     DatabaseOptions options,
-    IReadOnlyList<ITableStorage> orderedTables)
+    IReadOnlyList<ITableStorage> orderedTables,
+    bool isReadOnly = false)
 {
     private readonly IStorageDevice _device = device;
     private readonly DatabaseOptions _options = options;
     private readonly IReadOnlyList<ITableStorage> _orderedTables = orderedTables;
+    private readonly bool _isReadOnly = isReadOnly;
     private readonly TieredSwapFile _swapFile = new(device);
     private long _residentBytes;
     private int _evictedPageCount;
@@ -32,6 +34,10 @@ internal sealed class TieredStorageManager(
     private long _swapReadTicks;
 
     public TieredSwapFile SwapFile => _swapFile;
+
+    public bool IsReadOnly => _isReadOnly;
+
+    public void SuspendSwapFile() => _swapFile.SuspendFile();
 
     public long ResidentBytes => Math.Max(0L, Volatile.Read(ref _residentBytes));
 

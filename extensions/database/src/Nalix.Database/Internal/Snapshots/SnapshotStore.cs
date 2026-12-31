@@ -18,6 +18,8 @@ namespace Nalix.Database.Internal.Snapshots;
 internal sealed class SnapshotStore
 {
     private readonly IStorageDevice _device;
+    private readonly Lock _sourcesGate = new();
+    private readonly HashSet<SnapshotPageSource> _liveSources = [];
 
     public SnapshotStore(IStorageDevice device)
     {
@@ -66,15 +68,219 @@ internal sealed class SnapshotStore
         }
         catch
         {
+            foreach (ITableStorage table in tables)
+            {
+                table.ClearPendingSnapshotPages();
+            }
+
             _device.DeleteFile(tempName);
             throw;
         }
     }
 
-    public LogSequenceNumber CommitTempSnapshot(string tempName, string finalName, int retainedSnapshotCount)
+    /// <summary>
+    /// Atomically commits the temp snapshot, repoints Tiered pages of <paramref name="tablesToRebase"/> at their blocks in
+    /// the committed file (so the previous snapshot is no longer referenced), then prunes superseded snapshots.
+    /// </summary>
+    /// <param name="tempName">The completed temp snapshot.</param>
+    /// <param name="finalName">The final snapshot name.</param>
+    /// <param name="retainedSnapshotCount">How many newest snapshots to keep.</param>
+    /// <param name="tablesToRebase">The tables written to the snapshot, or <see langword="null"/> when no page may be repointed (shutdown).</param>
+    /// <param name="withWriteLock">Optional lock scope that acquires the engine write lock while repointing tables.</param>
+    public LogSequenceNumber CommitTempSnapshot(
+        string tempName,
+        string finalName,
+        int retainedSnapshotCount,
+        IReadOnlyCollection<ITableStorage>? tablesToRebase = null,
+        Action<Action>? withWriteLock = null)
     {
-        _device.MoveFile(tempName, finalName, overwrite: true);
+        if (this.IsReferencedByPages(finalName))
+        {
+            if (_device.FileExists(tempName))
+            {
+                _device.DeleteFile(tempName);
+            }
+
+            if (tablesToRebase is not null)
+            {
+                foreach (ITableStorage table in tablesToRebase)
+                {
+                    table.ClearPendingSnapshotPages();
+                }
+            }
+
+            return this.PruneSnapshots(retainedSnapshotCount);
+        }
+
+        try
+        {
+            _device.MoveFile(tempName, finalName, overwrite: true);
+        }
+        catch
+        {
+            if (tablesToRebase is not null)
+            {
+                foreach (ITableStorage table in tablesToRebase)
+                {
+                    table.ClearPendingSnapshotPages();
+                }
+            }
+
+            throw;
+        }
+
+        if (tablesToRebase is not null)
+        {
+            this.RebaseTables(finalName, tablesToRebase, withWriteLock);
+        }
+
         return this.PruneSnapshots(retainedSnapshotCount);
+    }
+
+    public void SuspendOpenPageSources()
+    {
+        List<SnapshotPageSource> snapshot;
+        lock (_sourcesGate)
+        {
+            if (_liveSources.Count == 0)
+            {
+                return;
+            }
+
+            snapshot = [.. _liveSources];
+        }
+
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            snapshot[i].Suspend();
+        }
+    }
+
+    public void ResumeOpenPageSources()
+    {
+        List<SnapshotPageSource> snapshot;
+        lock (_sourcesGate)
+        {
+            if (_liveSources.Count == 0)
+            {
+                return;
+            }
+
+            snapshot = [.. _liveSources];
+        }
+
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            snapshot[i].Resume(_device);
+        }
+    }
+
+    private void RebaseTables(string finalName, IReadOnlyCollection<ITableStorage> tables, Action<Action>? withWriteLock)
+    {
+        bool any = false;
+        foreach (ITableStorage table in tables)
+        {
+            if (table.HasPendingSnapshotPages)
+            {
+                any = true;
+                break;
+            }
+        }
+
+        if (!any)
+        {
+            return;
+        }
+
+        SnapshotPageSource source;
+        try
+        {
+            source = this.OpenPageSource(finalName);
+        }
+        catch (IOException)
+        {
+            // The snapshot is committed; pages keep pointing at the previous file (still pinned) until the next checkpoint.
+            return;
+        }
+
+        try
+        {
+            void Adopt()
+            {
+                foreach (ITableStorage table in tables)
+                {
+                    if (table.HasPendingSnapshotPages)
+                    {
+                        table.AdoptCommittedSnapshot(source);
+                    }
+                }
+            }
+
+            if (withWriteLock is not null)
+            {
+                withWriteLock(Adopt);
+            }
+            else
+            {
+                Adopt();
+            }
+        }
+        finally
+        {
+            source.Release();
+        }
+    }
+
+    private SnapshotPageSource OpenPageSource(string fileName)
+    {
+        IStorageFile file = _device.OpenFile(fileName, writable: false);
+        SnapshotPageSource source;
+        try
+        {
+            source = new SnapshotPageSource(fileName, file, this.OnPageSourceClosed);
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+
+        lock (_sourcesGate)
+        {
+            _ = _liveSources.Add(source);
+        }
+
+        return source;
+    }
+
+    private void OnPageSourceClosed(SnapshotPageSource source)
+    {
+        lock (_sourcesGate)
+        {
+            _ = _liveSources.Remove(source);
+        }
+    }
+
+    public bool IsReferencedByPages(string fileName)
+    {
+        lock (_sourcesGate)
+        {
+            foreach (SnapshotPageSource source in _liveSources)
+            {
+                if (string.Equals(source.FileName, fileName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    public bool HasPinnedSnapshotAt(LogSequenceNumber lsn)
+    {
+        string finalName = string.Format(CultureInfo.InvariantCulture, "snap_{0:D20}.dat", lsn.Value);
+        return this.IsReferencedByPages(finalName) && _device.FileExists(finalName);
     }
 
     public LogSequenceNumber PruneSnapshots(int retainedCount)
@@ -88,7 +294,11 @@ internal sealed class SnapshotStore
         int keepCount = retainedCount < 1 ? candidates.Count : Math.Min(retainedCount, candidates.Count);
         for (int i = keepCount; i < candidates.Count; i++)
         {
-            _device.DeleteFile(candidates[i].FileName);
+            // A snapshot that evicted pages are still read from stays until a newer checkpoint has repointed them.
+            if (!this.IsReferencedByPages(candidates[i].FileName))
+            {
+                _device.DeleteFile(candidates[i].FileName);
+            }
         }
 
         return new LogSequenceNumber(candidates[keepCount - 1].Lsn);
@@ -228,7 +438,7 @@ internal sealed class SnapshotStore
         try
         {
             using IStorageFile file = _device.OpenFile(fileName, writable: false);
-            using SnapshotChunkReader reader = new(file, fileName);
+            using SnapshotChunkReader reader = new(file, fileName, () => this.OpenPageSource(fileName));
 
             if (reader.SchemaVersion > currentSchemaVersion)
             {
@@ -271,11 +481,11 @@ internal sealed class SnapshotStore
                         partialRescue?.NoteSnapshotTableExpected(tableId, rowCount);
                         if (container.Schema.SchemaHash == schemaHash)
                         {
-                            container.ReadSnapshotStream(reader, rowCount, nextAutoInc);
+                            container.ReadSnapshotStream(reader, rowCount, nextAutoInc, partialRescue);
                         }
                         else if (allowAutomaticSchemaUpgrade)
                         {
-                            container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns);
+                            container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns, partialRescue);
                         }
                         else
                         {

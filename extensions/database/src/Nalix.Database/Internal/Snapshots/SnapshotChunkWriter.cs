@@ -20,6 +20,12 @@ internal sealed class SnapshotChunkWriter : IDisposable
     internal const byte SnapshotVersion = 1;
     internal const byte ChecksumAlgXxHash32 = 1;
 
+    /// <summary>
+    /// Raw length stored in the frame header of a page block. Block frames sit between ordinary chunks, are skipped by
+    /// sequential readers, and are addressed directly (offset, length, XxHash32) from the table's page directory.
+    /// </summary>
+    internal const int BlockFrameMarker = -1;
+
     internal static ReadOnlySpan<byte> SnapshotMagic => "NLXSNP"u8;
 
     private readonly IStorageFile _file;
@@ -136,6 +142,32 @@ internal sealed class SnapshotChunkWriter : IDisposable
             _pos += copyLen;
             source = source[copyLen..];
         }
+    }
+
+    /// <summary>
+    /// Appends an opaque page block as its own frame and returns the file offset of the block payload.
+    /// Stream bytes buffered so far keep their order: blocks are invisible to the sequential stream.
+    /// </summary>
+    public long AppendBlock(ReadOnlySpan<byte> block, out uint hash)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (block.IsEmpty)
+        {
+            throw new ArgumentException("A page block cannot be empty.", nameof(block));
+        }
+
+        hash = XxHash32.Compute(block);
+        Span<byte> frame = stackalloc byte[ChunkHeaderSize];
+        BinaryPrimitives.WriteInt32LittleEndian(frame[..4], block.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.Slice(4, 4), BlockFrameMarker);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(8, 4), hash);
+        _file.WriteAt(_fileOffset, frame);
+        _fileOffset += ChunkHeaderSize;
+
+        long payloadOffset = _fileOffset;
+        _file.WriteAt(payloadOffset, block);
+        _fileOffset += block.Length;
+        return payloadOffset;
     }
 
     public void Finish()

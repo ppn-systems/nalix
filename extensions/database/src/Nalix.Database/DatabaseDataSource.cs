@@ -233,7 +233,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             options.SyncMode,
             _orderedTables,
             options.SchemaVersion);
-        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables);
+        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables, isReadOnly: rescue is not null);
         this.Files = new DatabaseFileStore(this, _storageDevice, _timeProvider);
         this.Scheduler = new DatabaseScheduler(this, _timeProvider);
         this.Subscriptions = new DatabaseSubscriptionManager(this);
@@ -348,12 +348,15 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 }
 
                 _wal.SuspendActiveFile();
+                _snapshots.SuspendOpenPageSources();
+                _tieredManager.SuspendSwapFile();
                 try
                 {
                     cipherDevice.RotateMasterKey(newMasterKey, reencryptFiles: true);
                 }
                 finally
                 {
+                    _snapshots.ResumeOpenPageSources();
                     _wal.ResumeActiveFile();
                 }
             }
@@ -671,21 +674,26 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             _wal.Flush(flushToDisk: true);
 
             LogSequenceNumber snapLsn;
-            string tempName;
-            string finalName;
+            string tempName = string.Empty;
+            string finalName = string.Empty;
+            bool alreadyPinned = false;
 
             _stateLock.EnterReadLock();
             try
             {
                 ObjectDisposedException.ThrowIf(this.IsDisposed, this);
                 snapLsn = _currentLsn;
-                _snapshots.WriteSnapshotToTempFile(
-                    snapLsn,
-                    _orderedTables,
-                    this.Options.CompressSnapshots,
-                    out tempName,
-                    out finalName,
-                    this.Options.SchemaVersion);
+                alreadyPinned = _snapshots.HasPinnedSnapshotAt(snapLsn);
+                if (!alreadyPinned)
+                {
+                    _snapshots.WriteSnapshotToTempFile(
+                        snapLsn,
+                        _orderedTables,
+                        this.Options.CompressSnapshots,
+                        out tempName,
+                        out finalName,
+                        this.Options.SchemaVersion);
+                }
             }
             finally
             {
@@ -693,7 +701,14 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             }
 
             int retainCount = purgeRetainedSnapshots ? 1 : this.Options.RetainedSnapshotCount;
-            LogSequenceNumber oldestRetainedLsn = _snapshots.CommitTempSnapshot(tempName, finalName, retainCount);
+            LogSequenceNumber oldestRetainedLsn = alreadyPinned
+                ? _snapshots.PruneSnapshots(retainCount)
+                : _snapshots.CommitTempSnapshot(
+                    tempName,
+                    finalName,
+                    retainCount,
+                    _orderedTables,
+                    this.RunUnderWriteLock);
             if (pruneWalSegments)
             {
                 _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
@@ -701,6 +716,19 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             }
 
             return snapLsn;
+        }
+    }
+
+    private void RunUnderWriteLock(Action action)
+    {
+        _stateLock.EnterWriteLock();
+        try
+        {
+            action();
+        }
+        finally
+        {
+            _stateLock.ExitWriteLock();
         }
     }
 
