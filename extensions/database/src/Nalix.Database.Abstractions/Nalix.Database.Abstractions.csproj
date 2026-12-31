@@ -18,7 +18,6 @@ It provides the zero-allocation metadata model, table and index declarations, an
 	</PropertyGroup>
 
 	<ItemGroup>
-		<InternalsVisibleTo Include="Nalix.Database" />
 		<InternalsVisibleTo Include="Nalix.Database.Abstractions.Tests" Condition="'$(NalixInternalsVisibleTo)' != 'false'" />
 	</ItemGroup>
 

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.ComponentModel;
 using Nalix.Database.Abstractions.Primitives;
 
 namespace Nalix.Database.Abstractions.Schema;
@@ -10,7 +11,9 @@ namespace Nalix.Database.Abstractions.Schema;
 /// </summary>
 /// <typeparam name="TRow">The row struct type.</typeparam>
 /// <typeparam name="TColumn">The indexed column or composite tuple type.</typeparam>
-internal interface ITypedTableIndex<TRow, TColumn> : ITableIndex<TRow>
+/// <remarks>Infrastructure contract used by <c>Nalix.Database</c>; not intended for direct use.</remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public interface ITypedTableIndex<TRow, TColumn> : ITableIndex<TRow>
     where TRow : struct
 {
     /// <summary>
