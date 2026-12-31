@@ -303,6 +303,39 @@ public sealed partial class DatabaseSchemaGenerator
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
+        // GetHeapSize: 64-bit object layout, string = 22 + 2n bytes, byte[] = 24 + n bytes, both 8-byte aligned.
+        _ = sb.Append("    public static int GetHeapSize(in ").Append(escapedTypeName).AppendLine(" row)");
+        _ = sb.AppendLine("    {");
+        _ = sb.AppendLine("        int total = 0;");
+        for (int i = 0; i < model.Columns.Length; i++)
+        {
+            ColumnModel col = model.Columns[i];
+            string colIdent = SchemaModelHelpers.EscapeIdentifier(col.Name);
+            if (col.IsNullable)
+            {
+                continue;
+            }
+
+            if (col.Kind == ColumnKind.String)
+            {
+                _ = sb.Append("        if (row.").Append(colIdent).Append(" is not null) { total += (29 + (2 * row.")
+                    .Append(colIdent).AppendLine(".Length)) & ~7; }");
+            }
+            else if (col.Kind == ColumnKind.Binary)
+            {
+                _ = sb.Append("        if (row.").Append(colIdent).Append(" is not null) { total += (31 + row.")
+                    .Append(colIdent).AppendLine(".Length) & ~7; }");
+            }
+            else if (col.Kind == ColumnKind.ReadOnlyBinary)
+            {
+                _ = sb.Append("        if (!row.").Append(colIdent).Append(".IsEmpty) { total += (31 + row.")
+                    .Append(colIdent).AppendLine(".Length) & ~7; }");
+            }
+        }
+        _ = sb.AppendLine("        return total;");
+        _ = sb.AppendLine("    }");
+        _ = sb.AppendLine();
+
         // Write
         _ = sb.Append("    public static void Write(ref global::Nalix.Environment.Memory.DataWriter writer, in ")
             .Append(escapedTypeName).AppendLine(" row)");

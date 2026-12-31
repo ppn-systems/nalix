@@ -22,7 +22,7 @@ public sealed class TieredStorageManagerTests
                 {
                     opts.PageSlotCapacity = 64;
                     opts.TieredMemoryBudgetBytes = 8192L;
-                    opts.MinResidentPagesPerTieredTable = 2;
+                    opts.MinResidentPagesPerTieredTable = 1;
                     opts.SyncMode = WalSyncMode.Buffered;
                 });
         }))
@@ -47,7 +47,7 @@ public sealed class TieredStorageManagerTests
             IReadOnlyList<string> files = device.ListFiles();
             for (int i = 0; i < files.Count; i++)
             {
-                if (files[i].StartsWith("tier_", StringComparison.Ordinal) && files[i].EndsWith(".pag", StringComparison.Ordinal))
+                if (string.Equals(files[i], "tier_swap.swp", StringComparison.Ordinal))
                 {
                     hasTierFile = true;
                     break;
@@ -98,7 +98,7 @@ public sealed class TieredStorageManagerTests
                 {
                     opts.PageSlotCapacity = 64;
                     opts.TieredMemoryBudgetBytes = 8192L;
-                    opts.MinResidentPagesPerTieredTable = 2;
+                    opts.MinResidentPagesPerTieredTable = 1;
                 });
         }))
         {
@@ -113,7 +113,7 @@ public sealed class TieredStorageManagerTests
             IReadOnlyList<string> filesAfter = device.ListFiles();
             for (int i = 0; i < filesAfter.Count; i++)
             {
-                if (filesAfter[i].StartsWith("tier_", StringComparison.Ordinal) && filesAfter[i].EndsWith(".pag", StringComparison.Ordinal))
+                if (string.Equals(filesAfter[i], "tier_swap.swp", StringComparison.Ordinal))
                 {
                     tierFile = filesAfter[i];
                     break;
@@ -121,7 +121,7 @@ public sealed class TieredStorageManagerTests
             }
 
             Assert.NotNull(tierFile);
-            device.CorruptFileByte(tierFile!, offset: 16L);
+            CorruptEverySwapSlot(device, tierFile!);
 
             _ = Assert.Throws<DatabaseCorruptionException>(() =>
             {
@@ -198,7 +198,7 @@ public sealed class TieredStorageManagerTests
         IReadOnlyList<string> files = device.ListFiles();
         for (int i = 0; i < files.Count; i++)
         {
-            if (files[i].StartsWith("tier_", StringComparison.Ordinal) && files[i].EndsWith(".pag", StringComparison.Ordinal))
+            if (string.Equals(files[i], "tier_swap.swp", StringComparison.Ordinal))
             {
                 tierFile = files[i];
                 break;
@@ -209,7 +209,7 @@ public sealed class TieredStorageManagerTests
         int evictedBeforeCorrupt = db.EvictedPageCount;
         Assert.True(evictedBeforeCorrupt >= baselineEvicted);
 
-        device.CorruptFileByte(tierFile!, offset: 16L);
+        CorruptEverySwapSlot(device, tierFile!);
         _ = Assert.Throws<DatabaseCorruptionException>(() =>
         {
             db.Read(static snap =>
@@ -221,5 +221,21 @@ public sealed class TieredStorageManagerTests
         });
 
         Assert.Equal(evictedBeforeCorrupt, db.EvictedPageCount);
+    }
+
+    // Swap records live in 4 KiB-aligned slots; corrupt the raw-length field of every slot so whichever
+    // evicted page is faulted in next fails verification.
+    private static void CorruptEverySwapSlot(InMemoryStorageDevice device, string swapFile)
+    {
+        long length;
+        using (Abstractions.Storage.IStorageFile file = device.OpenFile(swapFile, writable: false))
+        {
+            length = file.Length;
+        }
+
+        for (long offset = 16L; offset < length; offset += 4096L)
+        {
+            device.CorruptFileByte(swapFile, offset);
+        }
     }
 }

@@ -7,7 +7,6 @@ using System.Text;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
-using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Subscriptions;
 using Nalix.Database.Internal.Transactions;
@@ -32,7 +31,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     private IOutboundForeignKey<TRow>[] _outboundForeignKeys = [];
     private List<IInboundForeignKey<TKey>>? _inboundForeignKeys;
     private HashSet<TKey>? _deletingKeys;
-    private IStorageDevice? _tieredDevice;
+    private TieredSwapFile? _tieredSwap;
     private TieredStorageManager? _tieredManager;
     private bool _compressTieredSwap;
     private Func<uint, TRow[]>? _tieredFaultLoader;
@@ -724,7 +723,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         uint newPageId = (uint)_pages.Count;
         RowVariableBytesSelector<TRow>? varSelector =
             _tieredManager is not null && RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()
-                ? static (in TRow r) => Math.Max(0, TRow.GetSerializedSize(in r) - Unsafe.SizeOf<TRow>())
+                ? static (in TRow r) => TRow.GetHeapSize(in r)
                 : null;
         DataPage<TRow> newPage = _tieredManager is not null
             ? new(newPageId, _pageSlotCapacity, _tieredFaultLoader, _tieredEvictor, _tieredBytesDelta, _tieredSwapDeleter, _tieredEvictedDelta, varSelector)

@@ -43,6 +43,14 @@ public interface ITableRow<TSelf>
     static abstract int GetSerializedSize(in TSelf row);
 
     /// <summary>
+    /// Estimates the managed heap bytes owned by reference-typed columns of <paramref name="row"/>
+    /// (UTF-16 <see cref="string"/> objects and byte arrays), excluding the row struct itself.
+    /// </summary>
+    /// <param name="row">The row value to measure.</param>
+    /// <returns>The estimated heap bytes, used by tiered memory accounting.</returns>
+    static abstract int GetHeapSize(in TSelf row);
+
+    /// <summary>
     /// Serializes <paramref name="row"/> into <paramref name="writer"/>.
     /// </summary>
     /// <param name="writer">The destination binary writer.</param>

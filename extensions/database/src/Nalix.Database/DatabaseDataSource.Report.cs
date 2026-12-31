@@ -26,7 +26,9 @@ public sealed partial class DatabaseDataSource
 
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "DatabaseDataSource: lsn={0}, tables={1}, rows={2}, commits={3}, rollbacks={4}, walBuffered={5}B, sync={6}, encrypted={7}",
+                "DatabaseDataSource: lsn={0}, tables={1}, rows={2}, commits={3}, rollbacks={4}, walBuffered={5}B, sync={6}, encrypted={7}, " +
+                "open={8:F1}ms (snapshot={9:F1}ms, wal={10:F1}ms, evict={11:F1}ms), tieredResident={12}B, evictedPages={13}, " +
+                "swapWrites={14} ({15:F1}ms), swapReads={16} ({17:F1}ms)",
                 _currentLsn.Value,
                 _orderedTables.Length,
                 totalRows,
@@ -34,7 +36,17 @@ public sealed partial class DatabaseDataSource
                 Volatile.Read(ref _rolledBackTransactionCount),
                 _wal.BufferedBytes,
                 this.Options.SyncMode,
-                this.IsEncrypted);
+                this.IsEncrypted,
+                _openTotalTime.TotalMilliseconds,
+                _openSnapshotLoadTime.TotalMilliseconds,
+                _openWalReplayTime.TotalMilliseconds,
+                _openTieredEvictTime.TotalMilliseconds,
+                _tieredManager.ResidentBytes,
+                _tieredManager.EvictedPageCount,
+                _tieredManager.SwapWriteCount,
+                _tieredManager.SwapWriteTime.TotalMilliseconds,
+                _tieredManager.SwapReadCount,
+                _tieredManager.SwapReadTime.TotalMilliseconds);
         }
         finally
         {
@@ -66,6 +78,20 @@ public sealed partial class DatabaseDataSource
             writer.WriteNumber("walBufferedBytes", _wal.BufferedBytes);
             writer.WriteString("syncMode", this.Options.SyncMode.ToString());
             writer.WriteBoolean("isEncrypted", this.IsEncrypted);
+            writer.WriteStartObject("open");
+            writer.WriteNumber("totalMs", _openTotalTime.TotalMilliseconds);
+            writer.WriteNumber("snapshotLoadMs", _openSnapshotLoadTime.TotalMilliseconds);
+            writer.WriteNumber("walReplayMs", _openWalReplayTime.TotalMilliseconds);
+            writer.WriteNumber("tieredEvictMs", _openTieredEvictTime.TotalMilliseconds);
+            writer.WriteEndObject();
+            writer.WriteStartObject("tiered");
+            writer.WriteNumber("residentBytes", _tieredManager.ResidentBytes);
+            writer.WriteNumber("evictedPages", _tieredManager.EvictedPageCount);
+            writer.WriteNumber("swapWrites", _tieredManager.SwapWriteCount);
+            writer.WriteNumber("swapWriteMs", _tieredManager.SwapWriteTime.TotalMilliseconds);
+            writer.WriteNumber("swapReads", _tieredManager.SwapReadCount);
+            writer.WriteNumber("swapReadMs", _tieredManager.SwapReadTime.TotalMilliseconds);
+            writer.WriteEndObject();
             writer.WriteEndObject();
         }
         finally

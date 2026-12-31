@@ -9,6 +9,19 @@ public static class Program
 {
     public static void Main(string[] args)
     {
+        ArgumentNullException.ThrowIfNull(args);
+        if (args.Length > 0 && args[0] == "open-profile")
+        {
+            _ = OpenProfile.Run(args);
+            return;
+        }
+
+        if (args.Length > 0 && args[0] == "open-profile-child")
+        {
+            _ = OpenProfile.RunChildMode(args);
+            return;
+        }
+
         _ = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
     }
 }

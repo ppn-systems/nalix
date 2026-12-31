@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Diagnostics;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
@@ -53,6 +54,10 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     private long _committedTransactionCount;
     private long _rolledBackTransactionCount;
     private bool _initialized;
+    private TimeSpan _openTotalTime;
+    private TimeSpan _openSnapshotLoadTime;
+    private TimeSpan _openWalReplayTime;
+    private TimeSpan _openTieredEvictTime;
     private int _disposed;
 
     internal Lock IoGate => _ioGate;
@@ -191,7 +196,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
         for (int i = 0; i < _orderedTables.Length; i++)
         {
-            _orderedTables[i].BindTieredStorage(_storageDevice, _tieredManager, options.CompressSnapshots);
+            _orderedTables[i].BindTieredStorage(_tieredManager, options.CompressSnapshots);
         }
 
         _directoryLock = preAcquiredDirectoryLock ?? TryAcquireDirectoryLock(_storageDevice);
@@ -241,9 +246,11 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 }
 
                 _initialized = true;
+                long openStart = Stopwatch.GetTimestamp();
                 _tieredManager.PurgeSwapFiles();
                 this.Files.CleanTempSpools();
                 this.RecoverState();
+                _openTotalTime = Stopwatch.GetElapsedTime(openStart);
             }
             finally
             {
