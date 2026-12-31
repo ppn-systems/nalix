@@ -36,6 +36,9 @@ internal static class IndexMemoryEstimate
         return ObjectHeaderBytes + (count * perEntry * HashLoadNumerator / HashLoadDenominator);
     }
 
+    /// <summary>Estimates a <see cref="HashSet{T}"/> holding <paramref name="count"/> items.</summary>
+    public static long HashSet(int count, int itemSize) => Dictionary(count, itemSize, 0);
+
     /// <summary>Estimates the heap owned by the overflow set of <paramref name="bucket"/> (zero for inline buckets).</summary>
     public static long BucketOverflow(in AddressBucket bucket)
     {

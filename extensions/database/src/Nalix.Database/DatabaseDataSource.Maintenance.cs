@@ -230,6 +230,7 @@ public sealed partial class DatabaseDataSource
             this.Options.AllowAutomaticSchemaUpgrade,
             this.Options.SchemaVersion,
             out LogSequenceNumber snapshotLsn,
+            this.Options.VerifyTieredPagesOnOpen,
             _rescue))
         {
             afterLsn = snapshotLsn;
@@ -490,6 +491,38 @@ public sealed partial class DatabaseDataSource
         }
 
         return reclaimed;
+    }
+
+    /// <summary>
+    /// Verifies the checksums of every evicted <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/>
+    /// snapshot page block, swap image, and on-disk index leaf block without loading them into resident memory.
+    /// </summary>
+    /// <remarks>
+    /// Useful when the database was opened with <see cref="DatabaseOptions.VerifyTieredPagesOnOpen"/> set to
+    /// <see langword="false"/> and the application wants to run a full integrity check on demand.
+    /// </remarks>
+    public void VerifyTieredIntegrity()
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
+
+        _stateLock.EnterReadLock();
+        try
+        {
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            for (int i = 0; i < _orderedTables.Length; i++)
+            {
+                if (_orderedTables[i].Schema.EvictionPolicy == Abstractions.Attributes.TableEvictionPolicy.Tiered &&
+                    !_orderedTables[i].Schema.IsEphemeral)
+                {
+                    _orderedTables[i].VerifyTieredIntegrity();
+                }
+            }
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
     }
 
     /// <summary>

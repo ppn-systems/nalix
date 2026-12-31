@@ -118,6 +118,8 @@ public sealed partial class DatabaseSchemaGenerator
             .Append(" GetKey(in ").Append(escapedTypeName).Append(" row) => row.").Append(escapedKeyColName).AppendLine(";");
         _ = sb.Append("    public static void SetKey(ref ").Append(escapedTypeName)
             .Append(" row, ").Append(keyCol.TypeDisplayName).Append(" key) => row.").Append(escapedKeyColName).AppendLine(" = key;");
+        _ = sb.Append("    public static global::Nalix.Database.Abstractions.Schema.KeyCodec<").Append(keyCol.TypeDisplayName)
+            .AppendLine("> PrimaryKeyCodec => IndexKeyCodec_Primary.Instance;");
         _ = sb.Append("    public static TResult AcceptRowBinder<TResult>(")
             .Append("global::Nalix.Database.Abstractions.Schema.ITableRowBinder<TResult> binder) => binder.Bind<")
             .Append(keyCol.TypeDisplayName).Append(", ").Append(escapedTypeName).AppendLine(">();");
@@ -194,7 +196,8 @@ public sealed partial class DatabaseSchemaGenerator
                 _ = sb.Append("            new ").Append(indexTypeName).Append('<')
                     .Append(escapedTypeName).Append(", ").Append(keyTypeExpr)
                     .Append(">(s_tableSchema.Indexes[").Append(i).Append("], static (in ")
-                    .Append(escapedTypeName).Append(" r) => ").Append(selectorExpr).Append(extraArg).Append(')')
+                    .Append(escapedTypeName).Append(" r) => ").Append(selectorExpr).Append(extraArg)
+                    .Append(", keyCodec: IndexKeyCodec_").Append(idx.IndexOrdinal).Append(".Instance)")
                     .AppendLine(i + 1 < model.Indexes.Length ? "," : string.Empty);
             }
             _ = sb.AppendLine("        };");
@@ -202,8 +205,20 @@ public sealed partial class DatabaseSchemaGenerator
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 
+        RowCodecEmitter.EmitKeyCodecHelperClass(
+            sb,
+            "IndexKeyCodec_Primary",
+            model.Columns,
+            [keyCol.Ordinal]);
+
         for (int i = 0; i < model.Indexes.Length; i++)
         {
+            RowCodecEmitter.EmitKeyCodecHelperClass(
+                sb,
+                $"IndexKeyCodec_{model.Indexes[i].IndexOrdinal}",
+                model.Columns,
+                model.Indexes[i].ColumnOrdinals);
+
             if (RowCodecEmitter.HasCompositeBinaryElement(model.Columns, model.Indexes[i]))
             {
                 RowCodecEmitter.EmitCompositeBinaryComparer(sb, model.Columns, model.Indexes[i]);

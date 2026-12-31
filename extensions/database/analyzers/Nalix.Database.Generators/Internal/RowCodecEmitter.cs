@@ -9,42 +9,170 @@ namespace Nalix.Database.Generators.Internal;
 internal static class RowCodecEmitter
 {
     public static void EmitWrite(StringBuilder sb, DatabaseSchemaGenerator.ColumnModel col)
-    {
-        string colIdent = SchemaModelHelpers.EscapeIdentifier(col.Name);
-        if (col.IsNullable)
-        {
-            _ = sb.Append("        if (!row.").Append(colIdent).AppendLine(".HasValue)");
-            _ = sb.AppendLine("        {");
-            _ = sb.AppendLine("            writer.Write((byte)0);");
-            _ = sb.AppendLine("        }");
-            _ = sb.AppendLine("        else");
-            _ = sb.AppendLine("        {");
-            _ = sb.AppendLine("            writer.Write((byte)1);");
-            EmitWriteValue(sb, col, $"row.{colIdent}.Value", "            ");
-            _ = sb.AppendLine("        }");
-            return;
-        }
-
-        EmitWriteValue(sb, col, $"row.{colIdent}", "        ");
-    }
+        => EmitWriteColumn(sb, col, $"row.{SchemaModelHelpers.EscapeIdentifier(col.Name)}", "        ");
 
     public static void EmitRead(StringBuilder sb, DatabaseSchemaGenerator.ColumnModel col)
+        => EmitReadColumn(sb, col, $"row.{SchemaModelHelpers.EscapeIdentifier(col.Name)}", "        ");
+
+    public static void EmitWriteColumn(
+        StringBuilder sb,
+        DatabaseSchemaGenerator.ColumnModel col,
+        string valueExpr,
+        string indent)
     {
-        string colIdent = SchemaModelHelpers.EscapeIdentifier(col.Name);
         if (col.IsNullable)
         {
-            _ = sb.AppendLine("        if (reader.ReadByte() == 0)");
-            _ = sb.AppendLine("        {");
-            _ = sb.Append("            row.").Append(colIdent).AppendLine(" = null;");
-            _ = sb.AppendLine("        }");
-            _ = sb.AppendLine("        else");
-            _ = sb.AppendLine("        {");
-            EmitReadValue(sb, col, "            ");
-            _ = sb.AppendLine("        }");
+            _ = sb.Append(indent).Append("if (!").Append(valueExpr).AppendLine(".HasValue)");
+            _ = sb.Append(indent).AppendLine("{");
+            _ = sb.Append(indent).AppendLine("    writer.Write((byte)0);");
+            _ = sb.Append(indent).AppendLine("}");
+            _ = sb.Append(indent).AppendLine("else");
+            _ = sb.Append(indent).AppendLine("{");
+            _ = sb.Append(indent).AppendLine("    writer.Write((byte)1);");
+            EmitWriteValue(sb, col, $"{valueExpr}.Value", indent + "    ");
+            _ = sb.Append(indent).AppendLine("}");
             return;
         }
 
-        EmitReadValue(sb, col, "        ");
+        EmitWriteValue(sb, col, valueExpr, indent);
+    }
+
+    public static void EmitReadColumn(
+        StringBuilder sb,
+        DatabaseSchemaGenerator.ColumnModel col,
+        string targetExpr,
+        string indent)
+    {
+        if (col.IsNullable)
+        {
+            _ = sb.Append(indent).AppendLine("if (reader.ReadByte() == 0)");
+            _ = sb.Append(indent).AppendLine("{");
+            _ = sb.Append(indent).Append("    ").Append(targetExpr).AppendLine(" = null;");
+            _ = sb.Append(indent).AppendLine("}");
+            _ = sb.Append(indent).AppendLine("else");
+            _ = sb.Append(indent).AppendLine("{");
+            EmitReadValue(sb, col, targetExpr, indent + "    ");
+            _ = sb.Append(indent).AppendLine("}");
+            return;
+        }
+
+        EmitReadValue(sb, col, targetExpr, indent);
+    }
+
+    public static void EmitKeyCodecHelperClass(
+        StringBuilder sb,
+        string className,
+        ImmutableArray<DatabaseSchemaGenerator.ColumnModel> columns,
+        ImmutableArray<ushort> columnOrdinals)
+    {
+        string keyTypeExpr = BuildIndexKeyTypeExpr(columns, columnOrdinals);
+        bool isTuple = columnOrdinals.Length > 1;
+
+        _ = sb.Append("    private static class ").AppendLine(className);
+        _ = sb.AppendLine("    {");
+        _ = sb.Append("        public static readonly global::Nalix.Database.Abstractions.Schema.KeyCodec<")
+            .Append(keyTypeExpr).AppendLine("> Instance = new(GetSize, Write, Read);");
+        _ = sb.AppendLine();
+
+        // GetSize
+        _ = sb.Append("        private static int GetSize(in ").Append(keyTypeExpr).AppendLine(" key)");
+        _ = sb.AppendLine("        {");
+        int fixedSum = 0;
+        for (int i = 0; i < columnOrdinals.Length; i++)
+        {
+            DatabaseSchemaGenerator.ColumnModel col = columns[columnOrdinals[i]];
+            if (col.IsNullable)
+            {
+                fixedSum += 1;
+            }
+            else if (col.Kind is not DatabaseSchemaGenerator.ColumnKind.String
+                and not DatabaseSchemaGenerator.ColumnKind.Binary
+                and not DatabaseSchemaGenerator.ColumnKind.ReadOnlyBinary)
+            {
+                fixedSum += col.FixedSize;
+            }
+        }
+
+        _ = sb.Append("            int total = ").Append(fixedSum).AppendLine(";");
+        for (int i = 0; i < columnOrdinals.Length; i++)
+        {
+            DatabaseSchemaGenerator.ColumnModel col = columns[columnOrdinals[i]];
+            string expr = isTuple ? $"key.Item{i + 1}" : "key";
+            if (col.IsNullable)
+            {
+                _ = sb.Append("            if (").Append(expr).Append(".HasValue) { total += ").Append(col.FixedSize).AppendLine("; }");
+            }
+            else if (col.Kind == DatabaseSchemaGenerator.ColumnKind.String)
+            {
+                _ = sb.Append("            total += 4 + (").Append(expr)
+                    .Append(" is null ? 0 : global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.GetUtf8ByteCount(")
+                    .Append(expr).AppendLine("));");
+            }
+            else if (col.Kind == DatabaseSchemaGenerator.ColumnKind.Binary)
+            {
+                _ = sb.Append("            total += 4 + (").Append(expr).Append(" is null ? 0 : ").Append(expr).AppendLine(".Length);");
+            }
+            else if (col.Kind == DatabaseSchemaGenerator.ColumnKind.ReadOnlyBinary)
+            {
+                _ = sb.Append("            total += 4 + ").Append(expr).AppendLine(".Length;");
+            }
+        }
+
+        _ = sb.AppendLine("            return total;");
+        _ = sb.AppendLine("        }");
+        _ = sb.AppendLine();
+
+        // Write
+        _ = sb.Append("        private static void Write(ref global::Nalix.Environment.Memory.DataWriter writer, in ")
+            .Append(keyTypeExpr).AppendLine(" key)");
+        _ = sb.AppendLine("        {");
+        for (int i = 0; i < columnOrdinals.Length; i++)
+        {
+            DatabaseSchemaGenerator.ColumnModel col = columns[columnOrdinals[i]];
+            string expr = isTuple ? $"key.Item{i + 1}" : "key";
+            EmitWriteColumn(sb, col, expr, "            ");
+        }
+
+        _ = sb.AppendLine("        }");
+        _ = sb.AppendLine();
+
+        // Read
+        _ = sb.Append("        private static ").Append(keyTypeExpr)
+            .AppendLine(" Read(ref global::Nalix.Environment.Memory.DataReader reader)");
+        _ = sb.AppendLine("        {");
+        if (!isTuple)
+        {
+            DatabaseSchemaGenerator.ColumnModel col = columns[columnOrdinals[0]];
+            _ = sb.Append("            ").Append(col.TypeDisplayName).AppendLine(" val = default!;");
+            EmitReadColumn(sb, col, "val", "            ");
+            _ = sb.AppendLine("            return val;");
+        }
+        else
+        {
+            for (int i = 0; i < columnOrdinals.Length; i++)
+            {
+                DatabaseSchemaGenerator.ColumnModel col = columns[columnOrdinals[i]];
+                _ = sb.Append("            ").Append(col.TypeDisplayName).Append(" v_").Append(i).AppendLine(" = default!;");
+                EmitReadColumn(sb, col, $"v_{i}", "            ");
+            }
+
+            _ = sb.Append("            return (");
+            for (int i = 0; i < columnOrdinals.Length; i++)
+            {
+                if (i > 0)
+                {
+                    _ = sb.Append(", ");
+                }
+
+                _ = sb.Append("v_").Append(i);
+            }
+
+            _ = sb.AppendLine(");");
+        }
+
+        _ = sb.AppendLine("        }");
+        _ = sb.AppendLine("    }");
+        _ = sb.AppendLine();
     }
 
     public static string BuildIndexKeyTypeExpr(
@@ -395,53 +523,52 @@ internal static class RowCodecEmitter
         }
     }
 
-    private static void EmitReadValue(StringBuilder sb, DatabaseSchemaGenerator.ColumnModel col, string indent)
+    private static void EmitReadValue(StringBuilder sb, DatabaseSchemaGenerator.ColumnModel col, string targetExpr, string indent)
     {
-        string colIdent = SchemaModelHelpers.EscapeIdentifier(col.Name);
         switch (col.Kind)
         {
             case DatabaseSchemaGenerator.ColumnKind.Boolean:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadBoolean();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadBoolean();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.Byte:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadByte();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadByte();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.SByte:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadSByte();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadSByte();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.Int16:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadInt16();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadInt16();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.UInt16:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadUInt16();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadUInt16();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.Int32:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadInt32();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadInt32();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.UInt32:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadUInt32();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadUInt32();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.Int64:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadInt64();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadInt64();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.UInt64:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadUInt64();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadUInt64();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.Single:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadSingle();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadSingle();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.Double:
-                _ = sb.Append(indent).Append("row.").Append(colIdent).AppendLine(" = reader.ReadDouble();");
+                _ = sb.Append(indent).Append(targetExpr).AppendLine(" = reader.ReadDouble();");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.Decimal:
-                _ = sb.Append(indent).Append("row.").Append(colIdent)
+                _ = sb.Append(indent).Append(targetExpr)
                     .AppendLine(" = global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.ReadValidatedDecimal(ref reader);");
                 break;
             case DatabaseSchemaGenerator.ColumnKind.Guid:
                 _ = sb.Append(indent)
                     .AppendLine("if (reader.BytesRemaining < 16) { throw new global::Nalix.Database.Abstractions." +
                         "Exceptions.DatabaseCorruptionException(\"Truncated Guid column.\"); }");
-                _ = sb.Append(indent).Append("row.").Append(colIdent)
+                _ = sb.Append(indent).Append(targetExpr)
                     .AppendLine(" = new global::System.Guid(global::System.Runtime.InteropServices.MemoryMarshal." +
                         "CreateReadOnlySpan(ref reader.GetSpanReference(16), 16));");
                 _ = sb.Append(indent).AppendLine("reader.Advance(16);");
@@ -450,7 +577,7 @@ internal static class RowCodecEmitter
                 _ = sb.Append(indent)
                     .AppendLine("if (reader.BytesRemaining < 32) { throw new global::Nalix.Database.Abstractions." +
                         "Exceptions.DatabaseCorruptionException(\"Truncated BlobId column.\"); }");
-                _ = sb.Append(indent).Append("row.").Append(colIdent)
+                _ = sb.Append(indent).Append(targetExpr)
                     .AppendLine(" = global::Nalix.Database.Abstractions.Primitives.BlobId.FromBytes(" +
                         "global::System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(32), 32));");
                 _ = sb.Append(indent).AppendLine("reader.Advance(32);");
@@ -459,7 +586,7 @@ internal static class RowCodecEmitter
                 _ = sb.Append(indent)
                     .AppendLine("if (reader.BytesRemaining < 32) { throw new global::Nalix.Database.Abstractions." +
                         "Exceptions.DatabaseCorruptionException(\"Truncated Bytes32 column.\"); }");
-                _ = sb.Append(indent).Append("row.").Append(colIdent)
+                _ = sb.Append(indent).Append(targetExpr)
                     .AppendLine(" = new global::Nalix.Abstractions.Primitives.Bytes32(" +
                         "global::System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(32), 32));");
                 _ = sb.Append(indent).AppendLine("reader.Advance(32);");
@@ -474,18 +601,18 @@ internal static class RowCodecEmitter
                         "Exceptions.DatabaseCorruptionException(\"Invalid negative string length.\"); }");
                 _ = sb.Append(indent).Append("if (strLen_").Append(col.Ordinal).AppendLine(" == -1)");
                 _ = sb.Append(indent).AppendLine("{");
-                _ = sb.Append(indent).Append("    row.").Append(colIdent).AppendLine(" = null!;");
+                _ = sb.Append(indent).Append("    ").Append(targetExpr).AppendLine(" = null!;");
                 _ = sb.Append(indent).AppendLine("}");
                 _ = sb.Append(indent).Append("else if (strLen_").Append(col.Ordinal).AppendLine(" == 0)");
                 _ = sb.Append(indent).AppendLine("{");
-                _ = sb.Append(indent).Append("    row.").Append(colIdent).AppendLine(" = string.Empty;");
+                _ = sb.Append(indent).Append("    ").Append(targetExpr).AppendLine(" = string.Empty;");
                 _ = sb.Append(indent).AppendLine("}");
                 _ = sb.Append(indent).AppendLine("else");
                 _ = sb.Append(indent).AppendLine("{");
                 _ = sb.Append(indent).Append("    if (reader.BytesRemaining < strLen_").Append(col.Ordinal)
                     .AppendLine(") { throw new global::Nalix.Database.Abstractions." +
                         "Exceptions.DatabaseCorruptionException(\"Truncated string payload.\"); }");
-                _ = sb.Append(indent).Append("    row.").Append(colIdent)
+                _ = sb.Append(indent).Append("    ").Append(targetExpr)
                     .Append(" = global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.DecodeUtf8String(global::System.Runtime.InteropServices.MemoryMarshal." +
                         "CreateReadOnlySpan(ref reader.GetSpanReference(strLen_")
                     .Append(col.Ordinal).Append("), strLen_").Append(col.Ordinal).AppendLine("));");
@@ -502,11 +629,11 @@ internal static class RowCodecEmitter
                         "Exceptions.DatabaseCorruptionException(\"Invalid negative binary length.\"); }");
                 _ = sb.Append(indent).Append("if (binLen_").Append(col.Ordinal).AppendLine(" == -1)");
                 _ = sb.Append(indent).AppendLine("{");
-                _ = sb.Append(indent).Append("    row.").Append(colIdent).AppendLine(" = null!;");
+                _ = sb.Append(indent).Append("    ").Append(targetExpr).AppendLine(" = null!;");
                 _ = sb.Append(indent).AppendLine("}");
                 _ = sb.Append(indent).AppendLine("else");
                 _ = sb.Append(indent).AppendLine("{");
-                _ = sb.Append(indent).Append("    row.").Append(colIdent)
+                _ = sb.Append(indent).Append("    ").Append(targetExpr)
                     .Append(" = global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.ReadRawBytes(ref reader, binLen_")
                     .Append(col.Ordinal).AppendLine(");");
                 _ = sb.Append(indent).AppendLine("}");
@@ -521,11 +648,11 @@ internal static class RowCodecEmitter
                         "Exceptions.DatabaseCorruptionException(\"Invalid negative ReadOnlyMemory length.\"); }");
                 _ = sb.Append(indent).Append("if (romLen_").Append(col.Ordinal).AppendLine(" == 0)");
                 _ = sb.Append(indent).AppendLine("{");
-                _ = sb.Append(indent).Append("    row.").Append(colIdent).AppendLine(" = global::System.ReadOnlyMemory<byte>.Empty;");
+                _ = sb.Append(indent).Append("    ").Append(targetExpr).AppendLine(" = global::System.ReadOnlyMemory<byte>.Empty;");
                 _ = sb.Append(indent).AppendLine("}");
                 _ = sb.Append(indent).AppendLine("else");
                 _ = sb.Append(indent).AppendLine("{");
-                _ = sb.Append(indent).Append("    row.").Append(colIdent)
+                _ = sb.Append(indent).Append("    ").Append(targetExpr)
                     .Append(" = new global::System.ReadOnlyMemory<byte>(global::Nalix.Database.Abstractions.Serialization." +
                         "ChangeBatchFormat.ReadRawBytes(ref reader, romLen_")
                     .Append(col.Ordinal).AppendLine("));");

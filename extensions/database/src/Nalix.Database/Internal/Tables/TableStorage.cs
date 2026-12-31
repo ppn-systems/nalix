@@ -35,6 +35,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     private ITieredPageBacking<TRow>? _tieredBacking;
     private readonly bool _isAutoIncrement;
     private readonly bool _hasStringColumns;
+    private readonly bool _hasBlobColumns;
     private TRow[] _savedRows = new TRow[32];
     private int _savedRowCount;
     private ulong _nextAutoIncrementValue;
@@ -62,7 +63,8 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         _secondaryIndexes = TRow.CreateIndexes();
         _isAutoIncrement = this.Schema.KeyColumnOrdinal >= 0 &&
                            this.Schema.Columns[this.Schema.KeyColumnOrdinal].IsAutoIncrement;
-        _hasStringColumns = HasStringColumn(this.Schema);
+        _hasStringColumns = HasColumnOfType(this.Schema, ColumnDataType.String);
+        _hasBlobColumns = HasColumnOfType(this.Schema, ColumnDataType.BlobId);
 
         if (_secondaryIndexes.Length > 0)
         {
@@ -430,11 +432,11 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
     }
 
-    private static bool HasStringColumn(TableSchema schema)
+    private static bool HasColumnOfType(TableSchema schema, ColumnDataType dataType)
     {
         for (int i = 0; i < schema.Columns.Count; i++)
         {
-            if (schema.Columns[i].DataType == ColumnDataType.String)
+            if (schema.Columns[i].DataType == dataType)
             {
                 return true;
             }
@@ -623,7 +625,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         _pages.Clear();
         _pageSource?.Release();
         _pageSource = null;
-        _pendingPages = null;
+        this.ClearPendingSnapshotPages();
         _freePages.Clear();
         Array.Clear(_inFreePagesBits);
         _deletingKeys?.Clear();
@@ -792,62 +794,5 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         int index = _savedRowCount++;
         _savedRows[index] = row;
         return index;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static TKey FromUInt64(ulong value)
-    {
-        if (typeof(TKey) == typeof(ulong))
-        {
-            return Unsafe.As<ulong, TKey>(ref value);
-        }
-
-        if (typeof(TKey) == typeof(long))
-        {
-            long signed = checked((long)value);
-            return Unsafe.As<long, TKey>(ref signed);
-        }
-
-        if (typeof(TKey) == typeof(uint))
-        {
-            uint u32 = checked((uint)value);
-            return Unsafe.As<uint, TKey>(ref u32);
-        }
-
-        if (typeof(TKey) == typeof(int))
-        {
-            int i32 = checked((int)value);
-            return Unsafe.As<int, TKey>(ref i32);
-        }
-
-        throw new NotSupportedException($"AutoIncrement is not supported for key type '{typeof(TKey).Name}'.");
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong ToUInt64(TKey key)
-    {
-        if (typeof(TKey) == typeof(ulong))
-        {
-            return Unsafe.As<TKey, ulong>(ref key);
-        }
-
-        if (typeof(TKey) == typeof(long))
-        {
-            long signed = Unsafe.As<TKey, long>(ref key);
-            return signed > 0 ? (ulong)signed : 0UL;
-        }
-
-        if (typeof(TKey) == typeof(uint))
-        {
-            return Unsafe.As<TKey, uint>(ref key);
-        }
-
-        if (typeof(TKey) == typeof(int))
-        {
-            int i32 = Unsafe.As<TKey, int>(ref key);
-            return i32 > 0 ? (ulong)i32 : 0UL;
-        }
-
-        return 0UL;
     }
 }

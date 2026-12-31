@@ -45,6 +45,8 @@ public sealed class DirectKeyMap<TKey>
     private int _allocatedPageCount;
     private int _directCount;
     private Dictionary<TKey, RowAddress>? _sparseMap;
+    private DiskIndexStore<TKey>? _disk;
+    private HashSet<TKey>? _overriddenDiskKeys;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DirectKeyMap{TKey}"/> class.
@@ -59,7 +61,7 @@ public sealed class DirectKeyMap<TKey>
     /// <summary>
     /// Gets the total number of mapped keys across both direct pages and sparse fallback storage.
     /// </summary>
-    public int Count => _directCount + (_sparseMap?.Count ?? 0);
+    public int Count => _directCount + (_sparseMap?.Count ?? 0) + (_disk?.EntryCount ?? 0) - (_overriddenDiskKeys?.Count ?? 0);
 
     /// <summary>
     /// Gets the number of inner direct pages currently allocated in memory.
@@ -95,6 +97,23 @@ public sealed class DirectKeyMap<TKey>
                     bytes += IndexMemoryEstimate.KeyPayload(key);
                 }
             }
+        }
+
+        if (_overriddenDiskKeys is { Count: > 0 })
+        {
+            bytes += IndexMemoryEstimate.HashSet(_overriddenDiskKeys.Count, Unsafe.SizeOf<TKey>());
+            if (typeof(TKey) == typeof(string))
+            {
+                foreach (TKey key in _overriddenDiskKeys)
+                {
+                    bytes += IndexMemoryEstimate.KeyPayload(key);
+                }
+            }
+        }
+
+        if (_disk is not null)
+        {
+            bytes += _disk.EstimateResidentBytes();
         }
 
         return bytes;
@@ -134,9 +153,14 @@ public sealed class DirectKeyMap<TKey>
             }
         }
 
-        if (_sparseMap is { Count: > 0 })
+        if (_sparseMap is { Count: > 0 } && _sparseMap.TryGetValue(key, out address))
         {
-            return _sparseMap.TryGetValue(key, out address);
+            return true;
+        }
+
+        if (_disk is not null && (_overriddenDiskKeys is null || !_overriddenDiskKeys.Contains(key)))
+        {
+            return _disk.TryFindOrderedUnique(key, out address);
         }
 
         address = RowAddress.Null;
@@ -172,6 +196,13 @@ public sealed class DirectKeyMap<TKey>
         }
 
         if (_sparseMap is { Count: > 0 } && _sparseMap.ContainsKey(key))
+        {
+            return false;
+        }
+
+        if (_disk is not null &&
+            (_overriddenDiskKeys is null || !_overriddenDiskKeys.Contains(key)) &&
+            _disk.TryFindOrderedUnique(key, out _))
         {
             return false;
         }
@@ -246,13 +277,120 @@ public sealed class DirectKeyMap<TKey>
             }
         }
 
-        return _sparseMap is { Count: > 0 } && _sparseMap.Remove(key);
+        if (_sparseMap is { Count: > 0 } && _sparseMap.Remove(key))
+        {
+            return true;
+        }
+
+        if (_disk is not null &&
+            (_overriddenDiskKeys is null || !_overriddenDiskKeys.Contains(key)) &&
+            _disk.TryFindOrderedUnique(key, out _))
+        {
+            _overriddenDiskKeys ??= _comparer is null
+                ? []
+                : new HashSet<TKey>(_comparer);
+            _ = _overriddenDiskKeys.Add(key);
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
     /// Removes all entries and resets the sliding window.
     /// </summary>
     public void Clear()
+    {
+        this.ClearOverlay();
+        _ = _disk?.EvictCachedBlocks();
+        _disk = null;
+        _overriddenDiskKeys?.Clear();
+    }
+
+    /// <summary>
+    /// Streams this map (merging any on-disk backing with in-memory overlay entries) into a snapshot.
+    /// </summary>
+    /// <param name="writer">The target snapshot index writer.</param>
+    /// <param name="codec">The compile-time generated key codec.</param>
+    /// <returns>A pending handle adopted once the snapshot commits.</returns>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public DiskIndexPendingHandle WriteDiskSnapshot(IDiskIndexWriter writer, KeyCodec<TKey> codec)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(codec);
+
+        bool overlayEmpty = _directCount == 0 &&
+                            (_sparseMap is null || _sparseMap.Count == 0) &&
+                            (_overriddenDiskKeys is null || _overriddenDiskKeys.Count == 0);
+        List<DiskIndexStore<TKey>.OrderedEntry> overlaySorted = [];
+        if (!overlayEmpty)
+        {
+            this.CollectSortedOverlay(overlaySorted);
+        }
+
+        HashSet<TKey>? overridden = _overriddenDiskKeys;
+        Func<TKey, RowAddress, bool>? skip = overridden is { Count: > 0 }
+            ? (k, _) => overridden.Contains(k)
+            : null;
+        return DiskIndexStore<TKey>.WriteMergedOrdered(
+            writer,
+            codec,
+            comparison: null,
+            _disk,
+            overlaySorted,
+            skip,
+            nullAddresses: [],
+            overlayEmpty);
+    }
+
+    /// <summary>
+    /// Loads this map's upper-level directory from a snapshot stream and clears any in-memory overlay.
+    /// </summary>
+    /// <param name="reader">The snapshot directory reader.</param>
+    /// <param name="blockReader">The block reader pointing at the snapshot file.</param>
+    /// <param name="codec">The compile-time generated key codec.</param>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void LoadDiskSnapshot(IDiskIndexReader reader, IDiskBlockReader blockReader, KeyCodec<TKey> codec)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ArgumentNullException.ThrowIfNull(blockReader);
+        ArgumentNullException.ThrowIfNull(codec);
+
+        this.Clear();
+        _disk = DiskIndexStore<TKey>.ReadDirectory(reader, blockReader, codec, comparison: null, isHashMode: false);
+    }
+
+    /// <summary>
+    /// Repoints this map at a freshly committed snapshot and clears the in-memory overlay.
+    /// </summary>
+    /// <param name="blockReader">The block reader pointing at the committed snapshot.</param>
+    /// <param name="pending">The pending handle returned by <see cref="WriteDiskSnapshot"/>.</param>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void AdoptDiskSnapshot(IDiskBlockReader blockReader, DiskIndexPendingHandle pending)
+    {
+        ArgumentNullException.ThrowIfNull(blockReader);
+        ArgumentNullException.ThrowIfNull(pending);
+
+        this.ClearOverlay();
+        _overriddenDiskKeys?.Clear();
+        _ = _disk?.EvictCachedBlocks();
+        _disk = DiskIndexStore<TKey>.FromPending(blockReader, pending);
+    }
+
+    /// <summary>
+    /// Verifies the checksum of every on-disk leaf block belonging to this map.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void VerifyDiskBlocks() => _disk?.VerifyAllBlocks();
+
+    /// <summary>
+    /// Drops all cached on-disk leaf blocks held by this map to reclaim memory.
+    /// </summary>
+    /// <returns>The number of cached leaf blocks evicted.</returns>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public int EvictCachedDiskBlocks() => _disk?.EvictCachedBlocks() ?? 0;
+
+    private void ClearOverlay()
     {
         if (_pages is not null)
         {
@@ -278,6 +416,133 @@ public sealed class DirectKeyMap<TKey>
         _allocatedPageCount = 0;
         _directCount = 0;
         _sparseMap?.Clear();
+    }
+
+    private void CollectSortedOverlay(List<DiskIndexStore<TKey>.OrderedEntry> destination)
+    {
+        if (_directCount > 0 && _pages is not null)
+        {
+            for (int rel = 0; rel < _windowPageCount; rel++)
+            {
+                RowAddress[]? page = _pages[rel];
+                if (page is null)
+                {
+                    continue;
+                }
+
+                ulong baseKey = (ulong)(_basePageIndex + rel) << PageShift;
+                for (int slot = 0; slot < PageSize; slot++)
+                {
+                    RowAddress addr = page[slot];
+                    if (!addr.IsNull)
+                    {
+                        destination.Add(new DiskIndexStore<TKey>.OrderedEntry(FromNonNegativeIndex(baseKey + (ulong)slot), addr));
+                    }
+                }
+            }
+        }
+
+        if (_sparseMap is { Count: > 0 })
+        {
+            foreach (KeyValuePair<TKey, RowAddress> kvp in _sparseMap)
+            {
+                destination.Add(new DiskIndexStore<TKey>.OrderedEntry(kvp.Key, kvp.Value));
+            }
+
+            destination.Sort(static (a, b) => CompareKeysOverlay(a.Key, b.Key));
+        }
+    }
+
+    internal void CopyOverlayEntries(List<KeyValuePair<TKey, RowAddress>> destination)
+    {
+        if (_directCount > 0 && _pages is not null)
+        {
+            for (int rel = 0; rel < _windowPageCount; rel++)
+            {
+                RowAddress[]? page = _pages[rel];
+                if (page is null)
+                {
+                    continue;
+                }
+
+                ulong baseKey = (ulong)(_basePageIndex + rel) << PageShift;
+                for (int slot = 0; slot < PageSize; slot++)
+                {
+                    RowAddress addr = page[slot];
+                    if (!addr.IsNull)
+                    {
+                        destination.Add(new KeyValuePair<TKey, RowAddress>(FromNonNegativeIndex(baseKey + (ulong)slot), addr));
+                    }
+                }
+            }
+        }
+
+        if (_sparseMap is { Count: > 0 })
+        {
+            foreach (KeyValuePair<TKey, RowAddress> kvp in _sparseMap)
+            {
+                destination.Add(kvp);
+            }
+        }
+    }
+
+    private static int CompareKeysOverlay(TKey x, TKey y)
+    {
+        if (typeof(TKey) == typeof(string))
+        {
+            return string.CompareOrdinal(
+                Unsafe.As<TKey, string>(ref x),
+                Unsafe.As<TKey, string>(ref y));
+        }
+
+        return Comparer<TKey>.Default.Compare(x, y);
+    }
+
+    private static TKey FromNonNegativeIndex(ulong index)
+    {
+        if (typeof(TKey) == typeof(ulong))
+        {
+            return Unsafe.As<ulong, TKey>(ref index);
+        }
+
+        if (typeof(TKey) == typeof(long))
+        {
+            long v = (long)index;
+            return Unsafe.As<long, TKey>(ref v);
+        }
+
+        if (typeof(TKey) == typeof(uint))
+        {
+            uint v = (uint)index;
+            return Unsafe.As<uint, TKey>(ref v);
+        }
+
+        if (typeof(TKey) == typeof(int))
+        {
+            int v = (int)index;
+            return Unsafe.As<int, TKey>(ref v);
+        }
+
+        if (typeof(TKey) == typeof(ushort))
+        {
+            ushort v = (ushort)index;
+            return Unsafe.As<ushort, TKey>(ref v);
+        }
+
+        if (typeof(TKey) == typeof(short))
+        {
+            short v = (short)index;
+            return Unsafe.As<short, TKey>(ref v);
+        }
+
+        if (typeof(TKey) == typeof(byte))
+        {
+            byte v = (byte)index;
+            return Unsafe.As<byte, TKey>(ref v);
+        }
+
+        sbyte s = (sbyte)index;
+        return Unsafe.As<sbyte, TKey>(ref s);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

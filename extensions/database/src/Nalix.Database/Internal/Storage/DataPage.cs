@@ -25,7 +25,7 @@ internal readonly record struct SnapshotPageInit(ulong[] OccupiedBits, ushort[] 
 /// with a bitset occupancy mask, ABA generation counters, and optional transparent cold-page eviction.
 /// </summary>
 /// <typeparam name="TRow">The table row struct type.</typeparam>
-internal sealed class DataPage<TRow> : IDisposable
+internal sealed partial class DataPage<TRow> : IDisposable
     where TRow : struct
 {
     private static long s_accessClock;
@@ -33,15 +33,15 @@ internal sealed class DataPage<TRow> : IDisposable
     private readonly Lock? _pageGate;
     private readonly ITieredPageBacking<TRow>? _backing;
     private readonly RowVariableBytesSelector<TRow>? _rowVariableBytesSelector;
-    private readonly int[]? _slotExtraBytes;
+    private int[]? _slotExtraBytes;
     private readonly long _residentBytes;
     private long _variablePayloadBytes;
     private TRow[]? _slots;
     private CowPageSlab<TRow>? _cowSlab;
     private readonly ulong[] _occupiedBits;
     private readonly ushort[] _generations;
-    private readonly ushort[] _freeStack;
-    private readonly ushort[] _freePos;
+    private ushort[]? _freeStack;
+    private ushort[]? _freePos;
     private int _freeTop;
     private int _liveRowCount;
     private long _lastAccessSequence;
@@ -90,8 +90,6 @@ internal sealed class DataPage<TRow> : IDisposable
 
         this.PageId = pageId;
         this.CapacitySlots = capacitySlots;
-        _freeStack = new ushort[capacitySlots];
-        _freePos = new ushort[capacitySlots];
 
         if (snapshotInit is { } init)
         {
@@ -116,7 +114,11 @@ internal sealed class DataPage<TRow> : IDisposable
             _rowVariableBytesSelector = rowVariableBytesSelector;
             if (_rowVariableBytesSelector is not null)
             {
-                _slotExtraBytes = new int[capacitySlots];
+                if (snapshotInit is null)
+                {
+                    _slotExtraBytes = new int[capacitySlots];
+                }
+
                 _extraBytesKnown = snapshotInit is null;
             }
 
@@ -134,12 +136,17 @@ internal sealed class DataPage<TRow> : IDisposable
             }
         }
 
-        for (int slot = capacitySlots - 1; slot >= 0; slot--)
+        if (_liveRowCount < capacitySlots)
         {
-            if (!this.IsBitSet((ushort)slot))
+            _freeStack = new ushort[capacitySlots];
+            _freePos = new ushort[capacitySlots];
+            for (int slot = capacitySlots - 1; slot >= 0; slot--)
             {
-                _freePos[slot] = (ushort)_freeTop;
-                _freeStack[_freeTop++] = (ushort)slot;
+                if (!this.IsBitSet((ushort)slot))
+                {
+                    _freePos[slot] = (ushort)_freeTop;
+                    _freeStack[_freeTop++] = (ushort)slot;
+                }
             }
         }
     }
@@ -156,7 +163,7 @@ internal sealed class DataPage<TRow> : IDisposable
             return false;
         }
 
-        slotIndex = _freeStack[--_freeTop];
+        slotIndex = _freeStack![--_freeTop];
         generation = _generations[slotIndex];
         this.SetBit(slotIndex);
         _liveRowCount++;
@@ -309,7 +316,13 @@ internal sealed class DataPage<TRow> : IDisposable
 
         ushort nextGen = unchecked((ushort)(expectedGeneration + 1));
         _generations[slotIndex] = nextGen == 0 ? (ushort)1 : nextGen;
-        _freePos[slotIndex] = (ushort)_freeTop;
+        if (_freeStack is null)
+        {
+            _freeStack = new ushort[this.CapacitySlots];
+            _freePos = new ushort[this.CapacitySlots];
+        }
+
+        _freePos![slotIndex] = (ushort)_freeTop;
         _freeStack[_freeTop++] = slotIndex;
         _liveRowCount--;
     }
@@ -330,11 +343,11 @@ internal sealed class DataPage<TRow> : IDisposable
 
         TRow[] slots = this.EnsureWritableSlots();
 
-        int pos = _freePos[slotIndex];
+        int pos = _freePos![slotIndex];
         int lastIdx = --_freeTop;
         if (pos != lastIdx)
         {
-            ushort swapped = _freeStack[lastIdx];
+            ushort swapped = _freeStack![lastIdx];
             _freeStack[pos] = swapped;
             _freePos[swapped] = (ushort)pos;
         }
@@ -350,153 +363,6 @@ internal sealed class DataPage<TRow> : IDisposable
         }
     }
 
-    public bool TryEvict()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        if (_pageGate is null || _slots is null)
-        {
-            return false;
-        }
-
-        if (_liveRowCount == 0 || this.IsSnapshotClean)
-        {
-            // Nothing to keep (empty) or the snapshot block already holds exactly this content: drop without a swap write.
-            if (_hasSwapFile)
-            {
-                _hasSwapFile = false;
-                this.DeleteSwapFileBestEffort();
-            }
-        }
-        else if (_dirtySwap || !_hasSwapFile)
-        {
-            if (_backing!.IsReadOnly)
-            {
-                return false;
-            }
-
-            _backing.WriteSwap(this.PageId, _slots, _occupiedBits, _liveRowCount);
-            _hasSwapFile = true;
-            _dirtySwap = false;
-        }
-
-        this.DropResidentSlots();
-        return true;
-    }
-
-    /// <summary>
-    /// Drops the resident slots of a page that was only faulted in for reading when a backing copy (swap or snapshot) is still current.
-    /// </summary>
-    public bool ReleaseCleanBacking()
-    {
-        if (_pageGate is null || Volatile.Read(ref _slots) is null)
-        {
-            return false;
-        }
-
-        lock (_pageGate)
-        {
-            if (_slots is null || !(this.IsSnapshotClean || (_hasSwapFile && !_dirtySwap)))
-            {
-                return false;
-            }
-
-            this.DropResidentSlots();
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// Copies the occupancy bits and generations that the snapshot directory records for this page.
-    /// </summary>
-    public void CopyDirectoryState(Span<ulong> occupiedBits, Span<ushort> generations)
-    {
-        _occupiedBits.CopyTo(occupiedBits);
-        _generations.CopyTo(generations);
-    }
-
-    /// <summary>
-    /// Returns the current content of the page as one verified record (the format shared by swap records and snapshot blocks)
-    /// in a pooled buffer that the caller returns to <see cref="Nalix.Environment.Memory.BufferLease.ByteArrayPool"/>.
-    /// Clean pages are copied from their snapshot block, evicted pages from the swap segment, and resident pages are encoded,
-    /// so no page is faulted in just to be checkpointed.
-    /// </summary>
-    public byte[] RentSnapshotRecord(out int length)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        lock (_pageGate!)
-        {
-            if (this.IsSnapshotClean)
-            {
-                return _backing!.RentSnapshotRecord(_block!.Value, out length);
-            }
-
-            TRow[]? slots = Volatile.Read(ref _slots);
-            if (slots is not null)
-            {
-                return _backing!.EncodeRecord(this.PageId, slots, _occupiedBits, _liveRowCount, out length);
-            }
-
-            if (_hasSwapFile)
-            {
-                return _backing!.RentSwapRecord(this.PageId, out length);
-            }
-
-            throw new InvalidOperationException($"Evicted page {this.PageId} has neither a swap image nor a snapshot block.");
-        }
-    }
-
-    /// <summary>
-    /// Reads the rows of an evicted page into a temporary pooled array without making the page resident,
-    /// or returns <see langword="null"/> when the page is resident (or has no content to read).
-    /// </summary>
-    public TRow[]? ReadEvictedCopy()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_pageGate is null || Volatile.Read(ref _slots) is not null)
-        {
-            return null;
-        }
-
-        lock (_pageGate)
-        {
-            if (_slots is not null)
-            {
-                return null;
-            }
-
-            if (_hasSwapFile)
-            {
-                return _backing!.ReadSwap(this.PageId);
-            }
-
-            return this.IsSnapshotClean ? _backing!.ReadSnapshot(_block!.Value, this.PageId) : null;
-        }
-    }
-
-    /// <summary>
-    /// Records that the page content now equals <paramref name="block"/> of a freshly committed snapshot. The swap image
-    /// (if any) is redundant from then on and is released.
-    /// </summary>
-    public void RebaseOnSnapshot(SnapshotPageBlock? block)
-    {
-        lock (_pageGate!)
-        {
-            bool evictedWithBacking = _slots is null && this.HasBackingCopy;
-            _block = block;
-            _dirtySnapshot = false;
-            if (_hasSwapFile)
-            {
-                _hasSwapFile = false;
-                this.DeleteSwapFileBestEffort();
-                if (evictedWithBacking && block is null)
-                {
-                    _backing!.AddEvictedPages(-1);
-                }
-            }
-        }
-    }
 
     public bool TryCaptureMvccPin(out MvccPagePin<TRow> pin)
     {
@@ -553,50 +419,7 @@ internal sealed class DataPage<TRow> : IDisposable
         return this.FaultInSlotsSlow();
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private TRow[] FaultInSlotsSlow()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        lock (_pageGate!)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_slots is not null)
-            {
-                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
-                return _slots;
-            }
 
-            if (!this.HasBackingCopy)
-            {
-                TRow[] empty = ArrayPool<TRow>.Shared.Rent(this.CapacitySlots);
-                if (RuntimeHelpers.IsReferenceOrContainsReferences<TRow>())
-                {
-                    Array.Clear(empty, 0, this.CapacitySlots);
-                }
-
-                _dirtySwap = true;
-                _cowSlab = new CowPageSlab<TRow>(empty);
-                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
-                Volatile.Write(ref _slots, empty);
-                _backing!.AddResidentBytes(this.TotalResidentBytes);
-                return empty;
-            }
-
-            TRow[] hydrated = _hasSwapFile ? _backing!.ReadSwap(this.PageId) : _backing!.ReadSnapshot(_block!.Value, this.PageId);
-            _backing.AddEvictedPages(-1);
-            _dirtySwap = false;
-            if (!_extraBytesKnown)
-            {
-                this.RecomputeSlotExtraBytes(hydrated);
-            }
-
-            _cowSlab = new CowPageSlab<TRow>(hydrated);
-            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
-            Volatile.Write(ref _slots, hydrated);
-            _backing.AddResidentBytes(this.TotalResidentBytes);
-            return hydrated;
-        }
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetNextLiveSlot(ref int wordIndex, ref ulong currentWord, out ushort slotIndex, out ushort generation)
@@ -664,55 +487,12 @@ internal sealed class DataPage<TRow> : IDisposable
         _block = null;
     }
 
-    private void DropResidentSlots()
-    {
-        Volatile.Write(ref _slots, null);
-        _cowSlab?.Release();
-        _cowSlab = null;
-        _backing!.AddResidentBytes(-this.TotalResidentBytes);
-    }
-
     private void MarkDirty()
     {
         _dirtySwap = true;
         _dirtySnapshot = true;
     }
 
-    private void RecomputeSlotExtraBytes(TRow[] hydrated)
-    {
-        if (_slotExtraBytes is null || _rowVariableBytesSelector is null)
-        {
-            return;
-        }
-
-        long total = 0;
-        this.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
-        while (this.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out _))
-        {
-            int extra = _rowVariableBytesSelector(in hydrated[slotIndex]);
-            _slotExtraBytes[slotIndex] = extra;
-            total += extra;
-        }
-
-        _variablePayloadBytes = total;
-        _extraBytesKnown = true;
-    }
-
-    private void DeleteSwapFileBestEffort()
-    {
-        if (_backing is null)
-        {
-            return;
-        }
-
-        try
-        {
-            _backing.ReleaseSwap(this.PageId);
-        }
-        catch (IOException)
-        {
-        }
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool IsSlotValid(ushort slotIndex, ushort expectedGeneration)
@@ -736,19 +516,20 @@ internal sealed class DataPage<TRow> : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void UpdateSlotExtraBytes(ushort slotIndex, in TRow row, bool reportDelta)
     {
-        if (_slotExtraBytes is null || _rowVariableBytesSelector is null)
+        if (_rowVariableBytesSelector is null)
         {
             return;
         }
 
+        int[] slotExtra = _slotExtraBytes ??= new int[this.CapacitySlots];
         int newExtra = _rowVariableBytesSelector(in row);
-        int oldExtra = _slotExtraBytes[slotIndex];
+        int oldExtra = slotExtra[slotIndex];
         if (newExtra == oldExtra)
         {
             return;
         }
 
-        _slotExtraBytes[slotIndex] = newExtra;
+        slotExtra[slotIndex] = newExtra;
         long delta = (long)newExtra - oldExtra;
         _variablePayloadBytes += delta;
         if (reportDelta)

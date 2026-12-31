@@ -39,13 +39,19 @@ internal interface ITableStorage : IDisposable
 
     void WriteSnapshotStream(SnapshotChunkWriter writer);
 
-    void ReadSnapshotStream(SnapshotChunkReader reader, int rowCount, ulong nextAutoIncrementValue, RescueRecorder? rescue = null);
+    void ReadSnapshotStream(
+        SnapshotChunkReader reader,
+        int rowCount,
+        ulong nextAutoIncrementValue,
+        bool verifyPagesOnOpen = true,
+        RescueRecorder? rescue = null);
 
     void ReadSnapshotStreamCompatible(
         SnapshotChunkReader reader,
         int rowCount,
         ulong nextAutoIncrementValue,
         ReadOnlySpan<ColumnSchema> sourceColumns,
+        bool verifyPagesOnOpen = true,
         RescueRecorder? rescue = null);
 
     /// <summary>
@@ -110,4 +116,8 @@ internal interface ITableStorage : IDisposable
     ITableSubscriptionHub? SubscriptionHub { get; }
 
     long EstimateIndexResidentBytes();
+
+    int EvictCachedDiskIndexBlocks();
+
+    void VerifyTieredIntegrity();
 }

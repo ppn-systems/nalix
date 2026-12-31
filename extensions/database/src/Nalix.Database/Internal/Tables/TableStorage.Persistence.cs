@@ -206,16 +206,22 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    public void ReadSnapshotStream(SnapshotChunkReader reader, int rowCount, ulong nextAutoIncrementValue, RescueRecorder? rescue = null)
-        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: false, default, rescue);
+    public void ReadSnapshotStream(
+        SnapshotChunkReader reader,
+        int rowCount,
+        ulong nextAutoIncrementValue,
+        bool verifyPagesOnOpen = true,
+        RescueRecorder? rescue = null)
+        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: false, default, verifyPagesOnOpen, rescue);
 
     public void ReadSnapshotStreamCompatible(
         SnapshotChunkReader reader,
         int rowCount,
         ulong nextAutoIncrementValue,
         ReadOnlySpan<ColumnSchema> sourceColumns,
+        bool verifyPagesOnOpen = true,
         RescueRecorder? rescue = null)
-        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: true, sourceColumns, rescue);
+        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: true, sourceColumns, verifyPagesOnOpen, rescue);
 
     private void ReadSnapshotCore(
         SnapshotChunkReader reader,
@@ -223,6 +229,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         ulong nextAutoIncrementValue,
         bool compatible,
         ReadOnlySpan<ColumnSchema> sourceColumns,
+        bool verifyPagesOnOpen,
         RescueRecorder? rescue)
     {
         this.ClearAll();
@@ -235,7 +242,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                 this.ReadSnapshotRows(reader, rowCount, compatible, sourceColumns);
                 break;
             case SnapshotLayoutPages:
-                this.ReadSnapshotPages(reader, rowCount, compatible, sourceColumns, rescue);
+                this.ReadSnapshotPages(reader, rowCount, compatible, sourceColumns, verifyPagesOnOpen, rescue);
                 break;
             default:
                 throw new DatabaseCorruptionException($"Snapshot table '{this.Schema.Name}' has an unknown payload layout {layout}.");
@@ -643,6 +650,11 @@ internal sealed partial class TableStorage<TKey, TRow>
 
     public void CollectReferencedBlobs(HashSet<BlobId> liveBlobs)
     {
+        if (!_hasBlobColumns)
+        {
+            return;
+        }
+
         for (int p = 0; p < _pages.Count; p++)
         {
             DataPage<TRow> page = _pages[p];

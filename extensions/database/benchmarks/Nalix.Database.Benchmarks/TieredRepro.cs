@@ -20,7 +20,7 @@ internal static class TieredRepro
 {
     private static readonly string[] s_columns =
     [
-        "rows", "seedMs", "snapshotMB", "openMs", "openReadMB", "openSwapWrittenMB",
+        "rows", "verifyOnOpen", "seedMs", "snapshotMB", "openMs", "openReadMB", "openSwapWrittenMB",
         "evictedPages", "heapBytesPerRowOutsideBudget", "indexResidentBytes",
         "deleteMs", "deleted", "deleteResidentMB",
     ];
@@ -69,30 +69,37 @@ internal static class TieredRepro
                 double seedMs = Stopwatch.GetElapsedTime(seedStart).TotalMilliseconds;
                 double snapshotMb = SumMb(dir, "snap_*.dat");
 
-                long before = GC.GetTotalMemory(true);
-                long openStart = Stopwatch.GetTimestamp();
-                using FileSystemStorageDevice reopenInner = new(dir);
-                using CountingDevice counting = new(reopenInner);
-                using DatabaseDataSource reopened = Open(counting);
-                double openMs = Stopwatch.GetElapsedTime(openStart).TotalMilliseconds;
-                long openReadBytes = counting.BytesRead;
-                long openSwapBytes = counting.SwapBytesWritten;
-                long heap = GC.GetTotalMemory(true) - before;
-                long resident = reopened.TieredResidentBytes;
-
-                long deleteStart = Stopwatch.GetTimestamp();
-                int deleted = 0;
-                long deleteResident = 0;
-                _ = reopened.ExecuteTransaction(tx =>
+                foreach (bool verifyOnOpen in (bool[])[true, false])
                 {
-                    deleted = tx.Table<Guid, ReproMsg>().ExecuteDeleteByRange(ReproMsg.IndexByExpiresAt, 1L, 1L);
-                    deleteResident = reopened.TieredResidentBytes;
-                });
-                double deleteMs = Stopwatch.GetElapsedTime(deleteStart).TotalMilliseconds;
+                    long before = GC.GetTotalMemory(true);
+                    long openStart = Stopwatch.GetTimestamp();
+                    using FileSystemStorageDevice reopenInner = new(dir);
+                    using CountingDevice counting = new(reopenInner);
+                    using DatabaseDataSource reopened = Open(counting, verifyOnOpen);
+                    double openMs = Stopwatch.GetElapsedTime(openStart).TotalMilliseconds;
+                    long openReadBytes = counting.BytesRead;
+                    long openSwapBytes = counting.SwapBytesWritten;
+                    long heap = GC.GetTotalMemory(true) - before;
+                    long resident = reopened.TieredResidentBytes;
 
-                Console.WriteLine(string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"{rows}\t{seedMs:F0}\t{snapshotMb:F1}\t{openMs:F0}\t{openReadBytes / 1048576.0:F1}\t{openSwapBytes / 1048576.0:F1}\t{reopened.EvictedPageCount}\t{(heap - resident) / rows}\t{reopened.GenerateReport().Split("indexResident=")[1]}\t{deleteMs:F0}\t{deleted}\t{deleteResident / 1048576.0:F1}"));
+                    long deleteStart = Stopwatch.GetTimestamp();
+                    int deleted = 0;
+                    long deleteResident = 0;
+                    if (!verifyOnOpen)
+                    {
+                        _ = reopened.ExecuteTransaction(tx =>
+                        {
+                            deleted = tx.Table<Guid, ReproMsg>().ExecuteDeleteByRange(ReproMsg.IndexByExpiresAt, 1L, 1L);
+                            deleteResident = reopened.TieredResidentBytes;
+                        });
+                    }
+
+                    double deleteMs = Stopwatch.GetElapsedTime(deleteStart).TotalMilliseconds;
+
+                    Console.WriteLine(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{rows}\t{verifyOnOpen}\t{seedMs:F0}\t{snapshotMb:F1}\t{openMs:F0}\t{openReadBytes / 1048576.0:F1}\t{openSwapBytes / 1048576.0:F1}\t{reopened.EvictedPageCount}\t{(heap - resident) / rows}\t{reopened.GenerateReport().Split("indexResident=")[1]}\t{deleteMs:F0}\t{deleted}\t{deleteResident / 1048576.0:F1}"));
+                }
             }
             finally
             {
@@ -103,10 +110,14 @@ internal static class TieredRepro
         return 0;
     }
 
-    private static DatabaseDataSource Open(IStorageDevice device)
+    private static DatabaseDataSource Open(IStorageDevice device, bool verifyOnOpen = true)
         => new DatabaseDataSourceBuilder()
             .UseStorageDevice(device)
-            .Configure(static o => o.TieredMemoryBudgetBytes = 1 << 20)
+            .Configure(o =>
+            {
+                o.TieredMemoryBudgetBytes = 1 << 20;
+                o.VerifyTieredPagesOnOpen = verifyOnOpen;
+            })
             .RegisterTable<Guid, ReproMsg>()
             .Build();
 

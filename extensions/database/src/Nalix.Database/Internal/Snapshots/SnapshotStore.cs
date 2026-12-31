@@ -310,6 +310,7 @@ internal sealed class SnapshotStore
         bool allowAutomaticSchemaUpgrade,
         int currentSchemaVersion,
         out LogSequenceNumber snapshotLsn,
+        bool verifyTieredPagesOnOpen = true,
         RescueRecorder? rescue = null)
     {
         ArgumentNullException.ThrowIfNull(tables);
@@ -343,7 +344,12 @@ internal sealed class SnapshotStore
 
             try
             {
-                snapshotLsn = this.LoadSingleSnapshot(fileName, tables, allowAutomaticSchemaUpgrade, currentSchemaVersion);
+                snapshotLsn = this.LoadSingleSnapshot(
+                    fileName,
+                    tables,
+                    allowAutomaticSchemaUpgrade,
+                    currentSchemaVersion,
+                    verifyTieredPagesOnOpen);
                 if (rescue is not null)
                 {
                     rescue.UseSnapshot(fileName, snapshotLsn);
@@ -408,7 +414,13 @@ internal sealed class SnapshotStore
 
         try
         {
-            snapshotLsn = this.LoadSingleSnapshot(newestFileName, tables, allowAutomaticSchemaUpgrade, currentSchemaVersion, rescue);
+            snapshotLsn = this.LoadSingleSnapshot(
+                newestFileName,
+                tables,
+                allowAutomaticSchemaUpgrade,
+                currentSchemaVersion,
+                verifyTieredPagesOnOpen: true,
+                rescue);
             rescue.UseSnapshot(newestFileName, snapshotLsn);
             return true;
         }
@@ -426,6 +438,7 @@ internal sealed class SnapshotStore
         Dictionary<TableId, ITableStorage> tables,
         bool allowAutomaticSchemaUpgrade,
         int currentSchemaVersion,
+        bool verifyTieredPagesOnOpen = true,
         RescueRecorder? partialRescue = null)
     {
         foreach (ITableStorage table in tables.Values)
@@ -481,11 +494,11 @@ internal sealed class SnapshotStore
                         partialRescue?.NoteSnapshotTableExpected(tableId, rowCount);
                         if (container.Schema.SchemaHash == schemaHash)
                         {
-                            container.ReadSnapshotStream(reader, rowCount, nextAutoInc, partialRescue);
+                            container.ReadSnapshotStream(reader, rowCount, nextAutoInc, verifyTieredPagesOnOpen, partialRescue);
                         }
                         else if (allowAutomaticSchemaUpgrade)
                         {
-                            container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns, partialRescue);
+                            container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns, verifyTieredPagesOnOpen, partialRescue);
                         }
                         else
                         {

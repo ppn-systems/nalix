@@ -25,10 +25,12 @@ internal static class DatabaseKnownNames
     internal static readonly ImmutableHashSet<string> GeneratedTableMemberNames = ImmutableHashSet.Create(
         StringComparer.Ordinal,
         "s_tableSchema",
+        "s_primaryKeyCodec",
         "Schema",
         "TableName",
         "GetKey",
         "SetKey",
+        "PrimaryKeyCodec",
         "AcceptRowBinder",
         "CollectReferencedBlobs",
         "CreateIndexes",
@@ -40,7 +42,7 @@ internal static class DatabaseKnownNames
         "ReadCompatible");
 
     /// <summary>Prefixes of private nested types the schema generator emits, followed by an ordinal.</summary>
-    internal static readonly ImmutableArray<string> GeneratedTableNestedTypePrefixes = ["FkMeta_", "IndexComparer_"];
+    internal static readonly ImmutableArray<string> GeneratedTableNestedTypePrefixes = ["FkMeta_", "IndexComparer_", "IndexKeyCodec_"];
 
     internal const string GuidMetadataName = "System.Guid";
     internal const string ReadOnlyMemoryMetadataName = "System.ReadOnlyMemory`1";
