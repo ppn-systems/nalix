@@ -147,6 +147,42 @@ public sealed class DatabaseContextGeneratorTests
     }
 
     [Fact]
+    public void Execute_WithContextNamesDifferingOnlyInCase_GeneratesBothContexts()
+    {
+        const string Source = StubRuntimeAndTableSource + """
+
+            namespace Sample
+            {
+                [DatabaseContext]
+                public sealed partial class myCtx : Nalix.Database.DatabaseContext
+                {
+                    public Nalix.Database.DatabaseTable<ulong, Player> Players { get; }
+
+                    public myCtx(Nalix.Database.DatabaseDataSource ds)
+                        : base(ds)
+                    {
+                        this.Players = this.Set<ulong, Player>();
+                    }
+                }
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation([CSharpSyntaxTree.ParseText(Source)]);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseContextGenerator());
+
+        GeneratorDriver runDriver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+
+        Assert.Empty(generatorDiagnostics);
+        Assert.Equal(2, runDriver.GetRunResult().GeneratedTrees.Length);
+        Assert.DoesNotContain(
+            outputCompilation.GetDiagnostics(),
+            static d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public void Execute_WithUnrelatedSyntaxEdit_HitsCachedOrUnchanged()
     {
         const string UpdatedSource = StubRuntimeAndTableSource + """

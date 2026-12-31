@@ -469,9 +469,7 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine("}");
 
-        string hintPrefix = (string.IsNullOrEmpty(model.NamespaceName)
-            ? model.ClassName
-            : $"{model.NamespaceName}.{model.ClassName}").Replace("@", string.Empty);
+        string hintPrefix = SchemaModelHelpers.CreateHintPrefix(model.NamespaceName, model.ClassName);
         context.AddSource($"{hintPrefix}.DatabaseContext.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
 
