@@ -1274,4 +1274,37 @@ public sealed class DatabaseIssueRegressionTests
             }
         }
     }
+
+    [Fact]
+    public void Recovery_AfterRolloverPreambleWriteFails_LeavesNoStraySegmentAndReopens()
+    {
+        using InMemoryStorageDevice device = new();
+
+        static DatabaseDataSource Open(InMemoryStorageDevice device) => new DatabaseDataSourceBuilder()
+            .UseStorageDevice(device)
+            .Configure(static opts => opts.MaxWalSegmentBytes = 4096L)
+            .RegisterTable<IssueMsg>()
+            .Build();
+
+        using (DatabaseDataSource db = Open(device))
+        {
+            _ = db.ExecuteTransaction(static tx => _ = tx.Insert(new IssueMsg { Id = 1UL, Body = "a" }));
+
+            // The large row forces a rollover; tear the new segment's preamble write.
+            device.ArmTornWrite(10);
+            _ = Assert.Throws<IOException>(() =>
+                db.ExecuteTransaction(static tx => _ = tx.Insert(new IssueMsg { Id = 2UL, Body = new string('b', 5000) })));
+
+            _ = db.ExecuteTransaction(static tx => _ = tx.Insert(new IssueMsg { Id = 3UL, Body = "c" }));
+            _ = db.ExecuteTransaction(static tx => _ = tx.Insert(new IssueMsg { Id = 4UL, Body = new string('d', 5000) }));
+        }
+
+        using DatabaseDataSource reopened = Open(device);
+        reopened.Read(static snap =>
+        {
+            Assert.Equal(3, snap.Count<ulong, IssueMsg>());
+            Assert.False(snap.TryFindByKey<ulong, IssueMsg>(2UL, out _));
+            Assert.True(snap.TryFindByKey<ulong, IssueMsg>(4UL, out _));
+        });
+    }
 }
