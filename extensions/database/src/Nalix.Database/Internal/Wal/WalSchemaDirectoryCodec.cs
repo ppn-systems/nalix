@@ -15,11 +15,16 @@ namespace Nalix.Database.Internal.Wal;
 internal static class WalSchemaDirectoryCodec
 {
     private const uint SchemaVersionTrailerMagic = 0x52455653U; // "SVER"
+    private const uint SchemaContinuityTrailerMagic = 0x32525653U; // "SVR2"
 
-    public static byte[] BuildPayload(IReadOnlyList<ITableStorage> orderedTables, int schemaVersion = 0)
+    public static byte[] BuildPayload(
+        IReadOnlyList<ITableStorage> orderedTables,
+        int schemaVersion = 0,
+        ulong prevSegmentMaxLsn = 0UL)
     {
         int persistentCount = 0;
-        int totalBytes = sizeof(int) + (schemaVersion > 0 ? sizeof(uint) + sizeof(int) : 0);
+        bool includeTrailer = schemaVersion > 0 || prevSegmentMaxLsn > 0UL;
+        int totalBytes = sizeof(int) + (includeTrailer ? sizeof(uint) + sizeof(int) + sizeof(ulong) : 0);
         for (int i = 0; i < orderedTables.Count; i++)
         {
             TableSchema schema = orderedTables[i].Schema;
@@ -75,10 +80,11 @@ internal static class WalSchemaDirectoryCodec
                 }
             }
 
-            if (schemaVersion > 0)
+            if (schemaVersion > 0 || prevSegmentMaxLsn > 0UL)
             {
-                writer.Write(SchemaVersionTrailerMagic);
+                writer.Write(SchemaContinuityTrailerMagic);
                 writer.Write(schemaVersion);
+                writer.Write(prevSegmentMaxLsn);
             }
         }
         finally
@@ -89,9 +95,14 @@ internal static class WalSchemaDirectoryCodec
         return buffer;
     }
 
-    public static Dictionary<TableId, WalTableSchemaEntry> Parse(ReadOnlySpan<byte> payload, string fileName, out int schemaVersion)
+    public static Dictionary<TableId, WalTableSchemaEntry> Parse(
+        ReadOnlySpan<byte> payload,
+        string fileName,
+        out int schemaVersion,
+        out ulong prevSegmentMaxLsn)
     {
         schemaVersion = 0;
+        prevSegmentMaxLsn = 0UL;
         DataReader reader = new(payload);
         try
         {
@@ -144,7 +155,20 @@ internal static class WalSchemaDirectoryCodec
                 map[tableId] = new WalTableSchemaEntry(schemaHash, cols);
             }
 
-            if (reader.BytesRemaining == sizeof(uint) + sizeof(int))
+            if (reader.BytesRemaining == sizeof(uint) + sizeof(int) + sizeof(ulong))
+            {
+                uint magic = reader.ReadUInt32();
+                int version = reader.ReadInt32();
+                ulong prevMax = reader.ReadUInt64();
+                if (reader.IsFailed || magic != SchemaContinuityTrailerMagic || version < 0)
+                {
+                    throw new DatabaseCorruptionException($"WAL segment '{fileName}' schema directory contains an invalid continuity trailer.");
+                }
+
+                schemaVersion = version;
+                prevSegmentMaxLsn = prevMax;
+            }
+            else if (reader.BytesRemaining == sizeof(uint) + sizeof(int))
             {
                 uint magic = reader.ReadUInt32();
                 int version = reader.ReadInt32();

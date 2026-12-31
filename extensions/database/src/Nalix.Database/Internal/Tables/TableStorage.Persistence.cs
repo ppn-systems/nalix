@@ -425,6 +425,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         currentRef = oldRow;
+        page.NotifyRowUpdated(address.SlotIndex, in oldRow);
         _ = unchecked(_mutationVersion++);
     }
 
@@ -592,6 +593,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             }
 
             oldRef = row;
+            page.NotifyRowUpdated(existingAddr.SlotIndex, in row);
             return;
         }
 

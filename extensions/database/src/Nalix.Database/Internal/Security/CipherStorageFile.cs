@@ -228,6 +228,22 @@ internal sealed class CipherStorageFile : IStorageFile
                 this.PersistHeader(newEnd);
             }
         }
+        catch
+        {
+            try
+            {
+                long validPhysicalLen = EncryptedFileHeader.FileHeaderSize + (this.GetPageCount(_logicalLength) * _physicalPageSize);
+                if (_inner.Length > validPhysicalLen)
+                {
+                    _inner.SetLength(validPhysicalLen);
+                }
+            }
+            catch (IOException)
+            {
+            }
+
+            throw;
+        }
         finally
         {
             MemorySecurity.ZeroMemory(plainBuf.AsSpan(0, _pageSize));

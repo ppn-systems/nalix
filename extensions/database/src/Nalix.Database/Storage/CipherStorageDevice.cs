@@ -427,6 +427,21 @@ public sealed class CipherStorageDevice : IStorageDevice
                     ownsInnerFile);
             }
 
+            if (writable &&
+                DatabaseVaultFile.IsWalSegmentFileName(relativePath) &&
+                magic.IndexOfAnyExcept((byte)0) < 0 &&
+                CipherAppendLogFile.IsAllZeroBytes(innerFile))
+            {
+                return new CipherAppendLogFile(
+                    innerFile,
+                    owner,
+                    writable,
+                    dek,
+                    _cipherSuite,
+                    forceInitializeNew: false,
+                    ownsInnerFile);
+            }
+
             return new CipherStorageFile(
                 innerFile,
                 owner,

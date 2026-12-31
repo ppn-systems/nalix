@@ -309,6 +309,8 @@ public sealed partial class DatabaseDataSource
                         this.Options.AllowAutomaticSchemaUpgrade);
                 }
             });
+
+        _tieredManager.EvictIfOverBudget();
     }
 
     internal int ReadFileMetadataCount()

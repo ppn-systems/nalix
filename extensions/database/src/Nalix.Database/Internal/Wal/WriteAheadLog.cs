@@ -23,11 +23,12 @@ internal sealed partial class WriteAheadLog : IDisposable
 {
     private const int SegmentHeaderSize = 16;
     private const int SchemaFrameHeaderSize = 12;
-    private const int CommitHeaderSize = 28;
+    private const int CommitHeaderSize = 40;
     private const byte LogVersion = 1;
     private const byte ChecksumAlgXxHash32 = 1;
 
     private static ReadOnlySpan<byte> SegmentMagic => "NLXWAL"u8;
+    private static ReadOnlySpan<byte> CommitMagic => "NLXC"u8;
 
     private readonly IStorageDevice _device;
     private readonly long _maxSegmentBytes;
@@ -40,6 +41,8 @@ internal sealed partial class WriteAheadLog : IDisposable
     private IStorageFile? _activeFile;
     private long _activeWriteOffset;
     private LogSequenceNumber _activeMaxLsn;
+    private ulong _lastSyncedLsn;
+    private ulong _lastKnownDurableLsn;
     private bool _disposed;
 
     private sealed class SegmentRecord(string fileName, LogSequenceNumber baseLsn, LogSequenceNumber maxLsn)
@@ -48,6 +51,7 @@ internal sealed partial class WriteAheadLog : IDisposable
         public readonly LogSequenceNumber BaseLsn = baseLsn;
         public LogSequenceNumber MaxLsn = maxLsn;
         public WalSegmentIndex Index = new(baseLsn);
+        public bool IsSealed;
     }
 
     public int BufferedBytes => Volatile.Read(ref _bufferedCount);
@@ -93,7 +97,8 @@ internal sealed partial class WriteAheadLog : IDisposable
             _activeWriteOffset,
             0,
             _activeMaxLsn,
-            _segments.Count > 0 ? _segments[^1].Index.Count : 0);
+            _segments.Count > 0 ? _segments[^1].Index.Count : 0,
+            _activeFile is not null);
     }
 
     public void RollbackToSavepoint(WalSavepoint savepoint)
@@ -113,15 +118,11 @@ internal sealed partial class WriteAheadLog : IDisposable
                 _segments.RemoveAt(lastIdx);
             }
 
-            if (_segments.Count > 0)
+            if (_segments.Count > 0 && savepoint.ActiveFileWasOpen)
             {
                 SegmentRecord last = _segments[^1];
                 _activeFile ??= _device.OpenFile(last.FileName, writable: true);
-                if (_activeFile.Length != savepoint.ActiveWriteOffset)
-                {
-                    _activeFile.SetLength(savepoint.ActiveWriteOffset);
-                }
-
+                _activeFile.SetLength(savepoint.ActiveWriteOffset);
                 last.MaxLsn = savepoint.ActiveMaxLsn;
                 last.Index.TruncateToCount(savepoint.ActiveIndexEntryCount, _device, last.FileName);
             }
@@ -172,7 +173,7 @@ internal sealed partial class WriteAheadLog : IDisposable
                 buffered = Volatile.Read(ref _bufferedCount);
                 long frameOffset = _activeWriteOffset + buffered;
                 Span<byte> target = _writeBuffer.AsSpan(buffered, totalFrameBytes);
-                WriteFrame(target, lsn, timestampUnixMs, records, walOpCount, payloadLen);
+                WriteFrame(target, lsn, timestampUnixMs, _lastSyncedLsn, records, walOpCount, payloadLen);
                 Volatile.Write(ref _bufferedCount, buffered + totalFrameBytes);
                 _activeMaxLsn = lsn;
                 _segments[^1].MaxLsn = lsn;
@@ -190,11 +191,15 @@ internal sealed partial class WriteAheadLog : IDisposable
         {
             long frameOffset = _activeWriteOffset;
             Span<byte> frame = frameBuf.AsSpan(0, totalFrameBytes);
-            WriteFrame(frame, lsn, timestampUnixMs, records, walOpCount, payloadLen);
+            WriteFrame(frame, lsn, timestampUnixMs, _lastSyncedLsn, records, walOpCount, payloadLen);
             _activeFile!.WriteAt(_activeWriteOffset, frame);
             if (_syncMode == WalSyncMode.FlushPerCommit && !deferDiskFlush)
             {
                 _activeFile.Flush(flushToDisk: true);
+                if (lsn.Value > _lastSyncedLsn)
+                {
+                    _lastSyncedLsn = lsn.Value;
+                }
             }
 
             _activeWriteOffset += totalFrameBytes;
@@ -244,6 +249,25 @@ internal sealed partial class WriteAheadLog : IDisposable
         _activeFile = _device.OpenFile(_segments[^1].FileName, writable: true);
     }
 
+    public void SealActiveSegmentIfAtOrBefore(LogSequenceNumber snapshotLsn)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (_segments.Count > 0 &&
+            _segments[^1].MaxLsn <= snapshotLsn &&
+            Volatile.Read(ref _bufferedCount) == 0)
+        {
+            _activeFile?.Dispose();
+            _activeFile = null;
+            _activeWriteOffset = 0L;
+            _segments[^1].IsSealed = true;
+            if (snapshotLsn.Value > _lastKnownDurableLsn)
+            {
+                _lastKnownDurableLsn = snapshotLsn.Value;
+            }
+        }
+    }
+
     public int PruneSegmentsBefore(LogSequenceNumber snapshotLsn)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -264,6 +288,11 @@ internal sealed partial class WriteAheadLog : IDisposable
                     _activeFile?.Dispose();
                     _activeFile = null;
                     _activeWriteOffset = 0L;
+                }
+
+                if (seg.MaxLsn.Value > _lastKnownDurableLsn)
+                {
+                    _lastKnownDurableLsn = seg.MaxLsn.Value;
                 }
 
                 _device.DeleteFile(seg.FileName);
@@ -316,6 +345,10 @@ internal sealed partial class WriteAheadLog : IDisposable
         if (flushToDisk && _activeFile is not null)
         {
             _activeFile.Flush(flushToDisk: true);
+            if (_activeMaxLsn.Value > _lastSyncedLsn)
+            {
+                _lastSyncedLsn = _activeMaxLsn.Value;
+            }
         }
 
         if (_segments.Count > 0)
@@ -328,6 +361,7 @@ internal sealed partial class WriteAheadLog : IDisposable
     {
         int buffered = Volatile.Read(ref _bufferedCount);
         if (_activeFile is not null &&
+            (_segments.Count == 0 || !_segments[^1].IsSealed) &&
             ((_segments.Count > 0 && _segments[^1].Index.Count == 0 && buffered == 0) ||
              _activeWriteOffset + buffered + nextFrameBytes <= _maxSegmentBytes))
         {
@@ -338,8 +372,12 @@ internal sealed partial class WriteAheadLog : IDisposable
         _activeFile?.Dispose();
         _activeFile = null;
 
+        ulong prevMaxLsn = _segments.Count > 0
+            ? Math.Max(_lastKnownDurableLsn, _segments[^1].MaxLsn.Value)
+            : _lastKnownDurableLsn;
+
         string fileName = string.Format(CultureInfo.InvariantCulture, "wal_{0:D20}.seg", lsn.Value);
-        byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables, _schemaVersion);
+        byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables, _schemaVersion, prevMaxLsn);
         int preambleBytes = SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayload.Length;
 
         IStorageFile file = _device.OpenFile(fileName, writable: true, truncate: true);
@@ -385,15 +423,18 @@ internal sealed partial class WriteAheadLog : IDisposable
         Span<byte> frame,
         LogSequenceNumber lsn,
         long timestampUnixMs,
+        ulong syncedLsn,
         ReadOnlySpan<ChangeLog.ChangeRecord> records,
         int walOpCount,
         int payloadLen)
     {
-        BinaryPrimitives.WriteUInt64LittleEndian(frame[..8], lsn.Value);
-        BinaryPrimitives.WriteInt64LittleEndian(frame.Slice(8, 8), timestampUnixMs);
-        BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(16, 4), (uint)walOpCount);
-        BinaryPrimitives.WriteInt32LittleEndian(frame.Slice(20, 4), payloadLen);
-        frame.Slice(24, 4).Clear();
+        CommitMagic.CopyTo(frame[..4]);
+        BinaryPrimitives.WriteUInt64LittleEndian(frame.Slice(4, 8), lsn.Value);
+        BinaryPrimitives.WriteInt64LittleEndian(frame.Slice(12, 8), timestampUnixMs);
+        BinaryPrimitives.WriteUInt64LittleEndian(frame.Slice(20, 8), syncedLsn);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(28, 4), (uint)walOpCount);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.Slice(32, 4), payloadLen);
+        frame.Slice(36, 4).Clear();
 
         if (payloadLen > 0)
         {
@@ -425,6 +466,6 @@ internal sealed partial class WriteAheadLog : IDisposable
         }
 
         uint hash = XxHash32.Compute(frame);
-        BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(24, 4), hash);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(36, 4), hash);
     }
 }

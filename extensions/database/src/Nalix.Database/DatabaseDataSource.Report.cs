@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Options;
 
 namespace Nalix.Database;
@@ -109,8 +110,12 @@ public sealed partial class DatabaseDataSource
                         _stateLock.ExitReadLock();
                     }
 
-                    _snapshots.CommitTempSnapshot(tempName, finalName, this.Options.RetainedSnapshotCount);
-                    _ = _wal.PruneSegmentsBefore(_currentLsn);
+                    LogSequenceNumber oldestRetainedLsn = _snapshots.CommitTempSnapshot(
+                        tempName,
+                        finalName,
+                        this.Options.RetainedSnapshotCount);
+                    _wal.SealActiveSegmentIfAtOrBefore(_currentLsn);
+                    _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
                 }
                 catch (IOException)
                 {

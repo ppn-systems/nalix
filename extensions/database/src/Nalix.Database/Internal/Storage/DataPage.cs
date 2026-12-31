@@ -7,6 +7,9 @@ using System.Runtime.CompilerServices;
 
 namespace Nalix.Database.Internal.Storage;
 
+internal delegate int RowVariableBytesSelector<TRow>(in TRow row)
+    where TRow : struct;
+
 /// <summary>
 /// Stores typed <typeparamref name="TRow"/> values inside pooled <see cref="ArrayPool{T}.Shared"/> arrays
 /// with a bitset occupancy mask, ABA generation counters, and optional transparent cold-page eviction.
@@ -23,7 +26,10 @@ internal sealed class DataPage<TRow> : IDisposable
     private readonly Action<long>? _residentBytesDelta;
     private readonly Action<uint>? _swapDeleter;
     private readonly Action<int>? _evictedPageDelta;
+    private readonly RowVariableBytesSelector<TRow>? _rowVariableBytesSelector;
+    private readonly int[]? _slotExtraBytes;
     private readonly long _residentBytes;
+    private long _variablePayloadBytes;
     private TRow[]? _slots;
     private CowPageSlab<TRow>? _cowSlab;
     private readonly ulong[] _occupiedBits;
@@ -51,7 +57,9 @@ internal sealed class DataPage<TRow> : IDisposable
 
     public long LastAccessSequence => Volatile.Read(ref _lastAccessSequence);
 
-    public long ResidentBytes => _residentBytes;
+    public long ResidentBytes => this.TotalResidentBytes;
+
+    private long TotalResidentBytes => _residentBytes + _variablePayloadBytes;
 
     public DataPage(
         uint pageId,
@@ -60,7 +68,8 @@ internal sealed class DataPage<TRow> : IDisposable
         TieredPageEvictor<TRow>? evictor = null,
         Action<long>? residentBytesDelta = null,
         Action<uint>? swapDeleter = null,
-        Action<int>? evictedPageDelta = null)
+        Action<int>? evictedPageDelta = null,
+        RowVariableBytesSelector<TRow>? rowVariableBytesSelector = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacitySlots, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(capacitySlots, ushort.MaxValue);
@@ -82,6 +91,12 @@ internal sealed class DataPage<TRow> : IDisposable
             _residentBytesDelta = residentBytesDelta;
             _swapDeleter = swapDeleter;
             _evictedPageDelta = evictedPageDelta;
+            _rowVariableBytesSelector = rowVariableBytesSelector;
+            if (_rowVariableBytesSelector is not null)
+            {
+                _slotExtraBytes = new int[capacitySlots];
+            }
+
             _residentBytes = (long)capacitySlots * Math.Max(16, Unsafe.SizeOf<TRow>());
             _dirtySwap = true;
             _lastAccessSequence = Interlocked.Increment(ref s_accessClock);
@@ -126,6 +141,16 @@ internal sealed class DataPage<TRow> : IDisposable
         if (_pageGate is not null)
         {
             _dirtySwap = true;
+            this.UpdateSlotExtraBytes(slotIndex, in row, reportDelta: true);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void NotifyRowUpdated(ushort slotIndex, in TRow updatedRow)
+    {
+        if (_slotExtraBytes is not null)
+        {
+            this.UpdateSlotExtraBytes(slotIndex, in updatedRow, reportDelta: Volatile.Read(ref _slots) is not null);
         }
     }
 
@@ -212,6 +237,19 @@ internal sealed class DataPage<TRow> : IDisposable
         if (_pageGate is not null)
         {
             _dirtySwap = true;
+            if (_slotExtraBytes is not null)
+            {
+                int oldExtra = _slotExtraBytes[slotIndex];
+                if (oldExtra != 0)
+                {
+                    _slotExtraBytes[slotIndex] = 0;
+                    _variablePayloadBytes -= oldExtra;
+                    if (Volatile.Read(ref _slots) is not null)
+                    {
+                        _residentBytesDelta?.Invoke(-oldExtra);
+                    }
+                }
+            }
         }
 
         ushort nextGen = unchecked((ushort)(expectedGeneration + 1));
@@ -253,6 +291,7 @@ internal sealed class DataPage<TRow> : IDisposable
         if (_pageGate is not null)
         {
             _dirtySwap = true;
+            this.UpdateSlotExtraBytes(slotIndex, in row, reportDelta: true);
         }
     }
 
@@ -276,7 +315,7 @@ internal sealed class DataPage<TRow> : IDisposable
             Volatile.Write(ref _slots, null);
             _cowSlab?.Release();
             _cowSlab = null;
-            _residentBytesDelta?.Invoke(-_residentBytes);
+            _residentBytesDelta?.Invoke(-this.TotalResidentBytes);
             return true;
         }
 
@@ -290,7 +329,7 @@ internal sealed class DataPage<TRow> : IDisposable
         Volatile.Write(ref _slots, null);
         _cowSlab?.Release();
         _cowSlab = null;
-        _residentBytesDelta?.Invoke(-_residentBytes);
+        _residentBytesDelta?.Invoke(-this.TotalResidentBytes);
         return true;
     }
 
@@ -311,7 +350,7 @@ internal sealed class DataPage<TRow> : IDisposable
             Volatile.Write(ref _slots, null);
             _cowSlab?.Release();
             _cowSlab = null;
-            _residentBytesDelta?.Invoke(-_residentBytes);
+            _residentBytesDelta?.Invoke(-this.TotalResidentBytes);
             return true;
         }
     }
@@ -396,7 +435,7 @@ internal sealed class DataPage<TRow> : IDisposable
                 _cowSlab = new CowPageSlab<TRow>(empty);
                 Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
                 Volatile.Write(ref _slots, empty);
-                _residentBytesDelta?.Invoke(_residentBytes);
+                _residentBytesDelta?.Invoke(this.TotalResidentBytes);
                 return empty;
             }
 
@@ -405,7 +444,7 @@ internal sealed class DataPage<TRow> : IDisposable
             _cowSlab = new CowPageSlab<TRow>(hydrated);
             Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
             Volatile.Write(ref _slots, hydrated);
-            _residentBytesDelta?.Invoke(_residentBytes);
+            _residentBytesDelta?.Invoke(this.TotalResidentBytes);
             return hydrated;
         }
     }
@@ -455,7 +494,7 @@ internal sealed class DataPage<TRow> : IDisposable
         {
             if (_pageGate is not null)
             {
-                _residentBytesDelta?.Invoke(-_residentBytes);
+                _residentBytesDelta?.Invoke(-this.TotalResidentBytes);
             }
 
             _cowSlab?.Release();
@@ -508,4 +547,28 @@ internal sealed class DataPage<TRow> : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ClearBit(ushort slotIndex)
         => _occupiedBits[slotIndex >> 6] &= ~(1UL << (slotIndex & 63));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void UpdateSlotExtraBytes(ushort slotIndex, in TRow row, bool reportDelta)
+    {
+        if (_slotExtraBytes is null || _rowVariableBytesSelector is null)
+        {
+            return;
+        }
+
+        int newExtra = _rowVariableBytesSelector(in row);
+        int oldExtra = _slotExtraBytes[slotIndex];
+        if (newExtra == oldExtra)
+        {
+            return;
+        }
+
+        _slotExtraBytes[slotIndex] = newExtra;
+        long delta = (long)newExtra - oldExtra;
+        _variablePayloadBytes += delta;
+        if (reportDelta)
+        {
+            _residentBytesDelta?.Invoke(delta);
+        }
+    }
 }

@@ -432,12 +432,7 @@ public static partial class ChangeBatchFormat
             return null!;
         }
 
-        byte[] result = reader.ReadBytes(len);
-        if (reader.IsFailed)
-        {
-            throw new DatabaseCorruptionException("Truncated binary payload.");
-        }
-
+        byte[] result = ChangeBatchFormat.ReadRawBytes(ref reader, len);
         return result;
     }
 
@@ -470,12 +465,7 @@ public static partial class ChangeBatchFormat
             return ReadOnlyMemory<byte>.Empty;
         }
 
-        byte[] result = reader.ReadBytes(len);
-        if (reader.IsFailed)
-        {
-            throw new DatabaseCorruptionException("Truncated binary payload.");
-        }
-
+        byte[] result = ChangeBatchFormat.ReadRawBytes(ref reader, len);
         return new ReadOnlyMemory<byte>(result);
     }
 
