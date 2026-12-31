@@ -25,14 +25,15 @@ public sealed partial class DatabaseDataSource
 
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "DatabaseDataSource: lsn={0}, tables={1}, rows={2}, commits={3}, rollbacks={4}, walBuffered={5}B, sync={6}",
+                "DatabaseDataSource: lsn={0}, tables={1}, rows={2}, commits={3}, rollbacks={4}, walBuffered={5}B, sync={6}, encrypted={7}",
                 _currentLsn.Value,
                 _orderedTables.Length,
                 totalRows,
                 Volatile.Read(ref _committedTransactionCount),
                 Volatile.Read(ref _rolledBackTransactionCount),
                 _wal.BufferedBytes,
-                this.Options.SyncMode);
+                this.Options.SyncMode,
+                this.IsEncrypted);
         }
         finally
         {
@@ -63,6 +64,7 @@ public sealed partial class DatabaseDataSource
             writer.WriteNumber("rolledBackTransactions", Volatile.Read(ref _rolledBackTransactionCount));
             writer.WriteNumber("walBufferedBytes", _wal.BufferedBytes);
             writer.WriteString("syncMode", this.Options.SyncMode.ToString());
+            writer.WriteBoolean("isEncrypted", this.IsEncrypted);
             writer.WriteEndObject();
         }
         finally

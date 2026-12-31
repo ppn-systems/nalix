@@ -2,9 +2,12 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.ComponentModel;
+using Nalix.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Files;
+using Nalix.Database.Internal.Security;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Migrations;
 using Nalix.Database.Options;
@@ -41,6 +44,7 @@ public sealed class DatabaseDataSourceBuilder
 
     private readonly DatabaseOptions _options = new();
     private readonly List<Action<DatabaseOptions>> _configureCallbacks = [];
+    private readonly List<Action<DatabaseEncryptionOptions>> _encryptionConfigureCallbacks = [];
     private readonly List<Func<ushort, int, ITableStorage>> _tableFactories = [];
     private readonly HashSet<Type> _registeredRowTypes = [];
     private readonly List<IDatabaseMigration> _migrations = [];
@@ -48,6 +52,8 @@ public sealed class DatabaseDataSourceBuilder
     private IStorageDevice? _storageDevice;
     private string? _directoryPath;
     private StorageMode _storageMode;
+    private Bytes32 _encryptionMasterKey;
+    private bool _hasEncryptionKey;
     private bool _hasExplicitSchemaUpgrade;
     private TimeProvider _timeProvider = Clock.TimeProvider;
 
@@ -141,6 +147,54 @@ public sealed class DatabaseDataSourceBuilder
         _storageMode = StorageMode.CustomDevice;
         _directoryPath = null;
         _storageDevice = storageDevice;
+        return this;
+    }
+
+    /// <summary>
+    /// Enables encryption-at-rest using the specified 32-byte <see cref="Bytes32"/> master key and default <see cref="DatabaseEncryptionOptions"/>.
+    /// </summary>
+    /// <param name="masterKey">The 32-byte master key (KEK).</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder UseEncryption(Bytes32 masterKey)
+    {
+        EncryptionKeyGuards.ValidateMasterKey(masterKey);
+        _encryptionMasterKey = masterKey;
+        _hasEncryptionKey = true;
+        return this;
+    }
+
+    /// <summary>
+    /// Enables encryption-at-rest using the specified 32-byte <see cref="Bytes32"/> master key and encryption configuration callback.
+    /// </summary>
+    /// <param name="masterKey">The 32-byte master key (KEK).</param>
+    /// <param name="configure">The callback to configure <see cref="DatabaseEncryptionOptions"/>.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder UseEncryption(Bytes32 masterKey, Action<DatabaseEncryptionOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        _ = this.UseEncryption(masterKey);
+        _encryptionConfigureCallbacks.Add(configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Enables encryption-at-rest using the specified 32-byte key span and optional encryption configuration callback.
+    /// </summary>
+    /// <param name="masterKey">The 32-byte master key span.</param>
+    /// <param name="configure">An optional callback to configure <see cref="DatabaseEncryptionOptions"/>.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder UseEncryption(
+        ReadOnlySpan<byte> masterKey,
+        Action<DatabaseEncryptionOptions>? configure = null)
+    {
+        EncryptionKeyGuards.ValidateMasterKey(masterKey);
+        _encryptionMasterKey = new Bytes32(masterKey);
+        _hasEncryptionKey = true;
+        if (configure is not null)
+        {
+            _encryptionConfigureCallbacks.Add(configure);
+        }
+
         return this;
     }
 
@@ -284,6 +338,20 @@ public sealed class DatabaseDataSourceBuilder
 
         resolved.Validate();
 
+        DatabaseEncryptionOptions? encryptionOptions = null;
+        if (_hasEncryptionKey)
+        {
+            encryptionOptions = new DatabaseEncryptionOptions();
+            for (int i = 0; i < _encryptionConfigureCallbacks.Count; i++)
+            {
+                _encryptionConfigureCallbacks[i](encryptionOptions);
+            }
+
+            encryptionOptions.Validate();
+        }
+
+        bool restrictPermissions = encryptionOptions?.RestrictFilePermissions ?? false;
+
         IStorageDevice device;
         bool ownsDevice;
         switch (_storageMode)
@@ -303,19 +371,19 @@ public sealed class DatabaseDataSourceBuilder
                 string defaultDir = !string.IsNullOrWhiteSpace(resolved.DirectoryPath)
                     ? resolved.DirectoryPath
                     : Directories.DatabaseDirectory;
-                device = new FileSystemStorageDevice(defaultDir);
+                device = new FileSystemStorageDevice(defaultDir, restrictPermissions);
                 ownsDevice = true;
                 break;
 
             case StorageMode.Directory:
-                device = new FileSystemStorageDevice(_directoryPath!);
+                device = new FileSystemStorageDevice(_directoryPath!, restrictPermissions);
                 ownsDevice = true;
                 break;
 
             case StorageMode.Default:
                 if (!string.IsNullOrWhiteSpace(resolved.DirectoryPath))
                 {
-                    device = new FileSystemStorageDevice(resolved.DirectoryPath);
+                    device = new FileSystemStorageDevice(resolved.DirectoryPath, restrictPermissions);
                     ownsDevice = true;
                 }
                 else
@@ -329,6 +397,31 @@ public sealed class DatabaseDataSourceBuilder
                 throw new InvalidOperationException($"Unsupported storage mode '{_storageMode}'.");
         }
 
-        return new DatabaseDataSource(resolved, device, ownsDevice, _timeProvider, _tableFactories, _migrations, deferInitialization);
+        if (_hasEncryptionKey)
+        {
+            if (device is CipherStorageDevice)
+            {
+                throw new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.InvalidConfiguration,
+                    "Cannot apply UseEncryption(...) on top of a CipherStorageDevice.");
+            }
+
+            device = new CipherStorageDevice(device, _encryptionMasterKey, encryptionOptions, ownsInnerDevice: ownsDevice);
+            ownsDevice = true;
+        }
+
+        try
+        {
+            return new DatabaseDataSource(resolved, device, ownsDevice, _timeProvider, _tableFactories, _migrations, deferInitialization);
+        }
+        catch
+        {
+            if (ownsDevice)
+            {
+                device.Dispose();
+            }
+
+            throw;
+        }
     }
 }

@@ -2,11 +2,14 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Nalix.Abstractions;
+using Nalix.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Files;
+using Nalix.Database.Internal.Security;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Tables;
@@ -15,6 +18,7 @@ using Nalix.Database.Internal.Wal;
 using Nalix.Database.Migrations;
 using Nalix.Database.Options;
 using Nalix.Database.Scheduling;
+using Nalix.Database.Storage;
 using Nalix.Database.Subscriptions;
 using Nalix.Environment.Memory;
 
@@ -106,6 +110,11 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public int EvictedPageCount => _tieredManager.EvictedPageCount;
 
     /// <summary>
+    /// Gets a value indicating whether encryption-at-rest (<see cref="CipherStorageDevice"/>) is active for this data source.
+    /// </summary>
+    public bool IsEncrypted => _storageDevice is CipherStorageDevice;
+
+    /// <summary>
     /// Gets a value indicating whether this data source has been disposed.
     /// </summary>
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
@@ -195,6 +204,14 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                     return;
                 }
 
+                if (_storageDevice is not CipherStorageDevice &&
+                    _storageDevice.FileExists(DatabaseVaultFile.VaultFileName))
+                {
+                    throw new DatabaseEncryptionException(
+                        DatabaseEncryptionErrorCode.KeyRequired,
+                        $"Encrypted database vault '{DatabaseVaultFile.VaultFileName}' was detected, but no encryption key was configured. Call UseEncryption(...) on the builder.");
+                }
+
                 _initialized = true;
                 _tieredManager.PurgeSwapFiles();
                 this.Files.CleanTempSpools();
@@ -209,6 +226,57 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         if (this.Options.AutoMigrateOnStartup && _migrations.Count > 0)
         {
             _ = this.Migrate();
+        }
+    }
+
+    /// <summary>
+    /// Rotates the encryption master key (KEK) protecting this database, optionally generating a new DEK and re-encrypting all stored files.
+    /// </summary>
+    /// <param name="newMasterKey">The new 32-byte master key.</param>
+    /// <param name="reencryptFiles">
+    /// <see langword="false"/> to re-wrap the existing DEK in <c>db.vault</c>;
+    /// <see langword="true"/> to generate a brand-new DEK and re-encrypt all stored files.
+    /// </param>
+    public void RotateEncryptionKey(Bytes32 newMasterKey, bool reencryptFiles = false)
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfStateLockHeld();
+        EncryptionKeyGuards.ValidateMasterKey(newMasterKey);
+
+        lock (_ioGate)
+        {
+            _stateLock.EnterWriteLock();
+            try
+            {
+                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+                if (_storageDevice is not CipherStorageDevice cipherDevice)
+                {
+                    throw new DatabaseEncryptionException(
+                        DatabaseEncryptionErrorCode.InvalidConfiguration,
+                        "Cannot rotate encryption key because encryption-at-rest is not enabled on this data source.");
+                }
+
+                if (!reencryptFiles)
+                {
+                    cipherDevice.RotateMasterKey(newMasterKey, reencryptFiles: false);
+                    return;
+                }
+
+                _wal.SuspendActiveFile();
+                try
+                {
+                    cipherDevice.RotateMasterKey(newMasterKey, reencryptFiles: true);
+                }
+                finally
+                {
+                    _wal.ResumeActiveFile();
+                }
+            }
+            finally
+            {
+                _stateLock.ExitWriteLock();
+            }
         }
     }
 

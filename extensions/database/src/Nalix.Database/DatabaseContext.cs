@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.ComponentModel;
+using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Concurrency;
@@ -35,6 +36,9 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
 
     /// <summary>Gets the incremental table subscription manager (<see cref="DatabaseSubscriptionManager"/>).</summary>
     public DatabaseSubscriptionManager Subscriptions => this.DataSource.Subscriptions;
+
+    /// <summary>Gets a value indicating whether encryption-at-rest is active on the underlying data source.</summary>
+    public bool IsEncrypted => this.DataSource.IsEncrypted;
 
     /// <summary>Gets the approximate RAM in bytes currently held by resident tiered data pages.</summary>
     public long TieredResidentBytes => this.DataSource.TieredResidentBytes;
@@ -101,6 +105,17 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
 
     /// <summary>Flushes any buffered WAL frames to the storage device.</summary>
     public void FlushWal() => this.DataSource.FlushWal();
+
+    /// <summary>
+    /// Rotates the encryption master key (KEK) protecting this database context.
+    /// </summary>
+    /// <param name="newMasterKey">The new 32-byte master key.</param>
+    /// <param name="reencryptFiles">
+    /// <see langword="false"/> to re-wrap the existing DEK in <c>db.vault</c>;
+    /// <see langword="true"/> to generate a brand-new DEK and re-encrypt all stored files.
+    /// </param>
+    public void RotateEncryptionKey(Bytes32 newMasterKey, bool reencryptFiles = false)
+        => this.DataSource.RotateEncryptionKey(newMasterKey, reencryptFiles);
 
     /// <summary>
     /// Evicts cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages in LRU order

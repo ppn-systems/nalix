@@ -218,6 +218,28 @@ internal sealed partial class WriteAheadLog : IDisposable
         this.FlushBufferInternal(flushToDisk);
     }
 
+    internal void SuspendActiveFile()
+    {
+        if (_disposed || _syncMode == WalSyncMode.Disabled)
+        {
+            return;
+        }
+
+        this.FlushBufferInternal(flushToDisk: true);
+        _activeFile?.Dispose();
+        _activeFile = null;
+    }
+
+    internal void ResumeActiveFile()
+    {
+        if (_disposed || _syncMode == WalSyncMode.Disabled || _activeFile is not null || _segments.Count == 0)
+        {
+            return;
+        }
+
+        _activeFile = _device.OpenFile(_segments[^1].FileName, writable: true);
+    }
+
     public int PruneSegmentsBefore(LogSequenceNumber snapshotLsn)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

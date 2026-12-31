@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Migrations;
@@ -75,6 +76,43 @@ public sealed class DatabaseHostBuilder
     public DatabaseHostBuilder UseStorageDevice(IStorageDevice storageDevice)
     {
         _ = this.DataSourceBuilder.UseStorageDevice(storageDevice);
+        return this;
+    }
+
+    /// <summary>
+    /// Enables encryption-at-rest using the specified 32-byte <see cref="Bytes32"/> master key and default <see cref="DatabaseEncryptionOptions"/>.
+    /// </summary>
+    /// <param name="masterKey">The 32-byte master key (KEK).</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseHostBuilder UseEncryption(Bytes32 masterKey)
+    {
+        _ = this.DataSourceBuilder.UseEncryption(masterKey);
+        return this;
+    }
+
+    /// <summary>
+    /// Enables encryption-at-rest using the specified 32-byte <see cref="Bytes32"/> master key and encryption configuration callback.
+    /// </summary>
+    /// <param name="masterKey">The 32-byte master key (KEK).</param>
+    /// <param name="configure">The callback to configure <see cref="DatabaseEncryptionOptions"/>.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseHostBuilder UseEncryption(Bytes32 masterKey, Action<DatabaseEncryptionOptions> configure)
+    {
+        _ = this.DataSourceBuilder.UseEncryption(masterKey, configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Enables encryption-at-rest using the specified 32-byte key span and optional encryption configuration callback.
+    /// </summary>
+    /// <param name="masterKey">The 32-byte master key span.</param>
+    /// <param name="configure">An optional callback to configure <see cref="DatabaseEncryptionOptions"/>.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseHostBuilder UseEncryption(
+        ReadOnlySpan<byte> masterKey,
+        Action<DatabaseEncryptionOptions>? configure = null)
+    {
+        _ = this.DataSourceBuilder.UseEncryption(masterKey, configure);
         return this;
     }
 
