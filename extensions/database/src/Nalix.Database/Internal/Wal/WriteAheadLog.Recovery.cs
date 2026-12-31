@@ -234,6 +234,7 @@ internal sealed partial class WriteAheadLog
 
                     ulong lastGoodLsn = expectedContinuityLsn;
                     ulong prevFrameLsn = segmentPrevMaxLsn;
+                    long scannedFileLength = fileLength;
 
                     while (cursor < fileLength)
                     {
@@ -380,6 +381,14 @@ internal sealed partial class WriteAheadLog
                         {
                             BufferLease.ByteArrayPool.Return(frameBuf);
                         }
+                    }
+
+                    if (fileLength < scannedFileLength)
+                    {
+                        // A torn tail was cut off; an index loaded from the .idx file may still list the
+                        // frames that were dropped, so trim it back to the surviving frames.
+                        seg.Index.TruncateToCount(seg.Index.CountEntriesBefore(fileLength), _device, seg.FileName);
+                        seg.MaxLsn = seg.Index.MaxLsn;
                     }
 
                     if (isLastSegment && seg.Index.Count == 0)
