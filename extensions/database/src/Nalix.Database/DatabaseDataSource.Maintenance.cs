@@ -447,7 +447,8 @@ public sealed partial class DatabaseDataSource
                         }
                         else if (gracePeriod <= TimeSpan.Zero &&
                             fileName.StartsWith("spool_", StringComparison.Ordinal) &&
-                            fileName.EndsWith(".tmp", StringComparison.Ordinal))
+                            fileName.EndsWith(".tmp", StringComparison.Ordinal) &&
+                            !this.Files.IsSpoolActive(fileName))
                         {
                             try
                             {
@@ -456,7 +457,7 @@ public sealed partial class DatabaseDataSource
                             }
                             catch (IOException)
                             {
-                                // Active upload may hold an exclusive handle on the temp spool.
+                                // Another process's upload may hold an exclusive handle on its temp spool.
                             }
                         }
                     }
