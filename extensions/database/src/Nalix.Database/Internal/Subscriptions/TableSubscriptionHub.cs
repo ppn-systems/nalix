@@ -46,6 +46,7 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
     }
 
     private sealed class PredicateEntry(
+        LogSequenceNumber startLsn,
         RowPredicate<TRow>? filter,
         SubscriptionCallback<TRow> callback) : ISubscriptionEntry
     {
@@ -59,7 +60,9 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
 
         public void Stage(LogSequenceNumber lsn, ChangeAction action, bool hadOld, in TRow oldRow, bool hasNew, in TRow newRow)
         {
-            if (_isDisposed)
+            // Commits at or below startLsn were visible when this entry registered (and are in its
+            // initial snapshot); their batches may still be queued, so skip them.
+            if (_isDisposed || lsn <= startLsn)
             {
                 return;
             }
@@ -99,6 +102,7 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
     }
 
     private sealed class StatefulPredicateEntry<TState>(
+        LogSequenceNumber startLsn,
         TState state,
         StatefulRowPredicate<TRow, TState> filter,
         SubscriptionCallback<TRow> callback) : ISubscriptionEntry
@@ -113,7 +117,7 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
 
         public void Stage(LogSequenceNumber lsn, ChangeAction action, bool hadOld, in TRow oldRow, bool hasNew, in TRow newRow)
         {
-            if (_isDisposed)
+            if (_isDisposed || lsn <= startLsn)
             {
                 return;
             }
@@ -153,6 +157,7 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
     }
 
     private sealed class BinaryPredicateEntry(
+        LogSequenceNumber startLsn,
         RowPredicate<TRow>? filter,
         BinarySubscriptionCallback callback) : ISubscriptionEntry
     {
@@ -166,7 +171,7 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
 
         public void Stage(LogSequenceNumber lsn, ChangeAction action, bool hadOld, in TRow oldRow, bool hasNew, in TRow newRow)
         {
-            if (_isDisposed)
+            if (_isDisposed || lsn <= startLsn)
             {
                 return;
             }
@@ -235,7 +240,7 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
         }
     }
 
-    private sealed class TopicSubscriber(SubscriptionCallback<TRow> callback)
+    private sealed class TopicSubscriber(LogSequenceNumber startLsn, SubscriptionCallback<TRow> callback)
     {
         private readonly List<RowChange<TRow>> _staged = [];
         private LogSequenceNumber _stagedLsn;
@@ -244,6 +249,8 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
         public bool IsDisposed => _isDisposed;
 
         public bool IsDirty { get; set; }
+
+        public LogSequenceNumber StartLsn => startLsn;
 
         public void MarkDisposed() => _isDisposed = true;
 
@@ -291,9 +298,9 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
 
         public bool IsEmpty => _buckets.IsEmpty;
 
-        public TopicSubscriber Add(TColumn key, SubscriptionCallback<TRow> callback)
+        public TopicSubscriber Add(TColumn key, LogSequenceNumber startLsn, SubscriptionCallback<TRow> callback)
         {
-            TopicSubscriber sub = new(callback);
+            TopicSubscriber sub = new(startLsn, callback);
             _ = _buckets.AddOrUpdate(
                 key,
                 static (_, s) => [s],
@@ -410,7 +417,7 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
             for (int i = 0; i < list.Length; i++)
             {
                 TopicSubscriber sub = list[i];
-                if (sub.IsDisposed)
+                if (sub.IsDisposed || lsn <= sub.StartLsn)
                 {
                     continue;
                 }
@@ -437,34 +444,38 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
         => Volatile.Read(ref _entries).Length > 0 || Volatile.Read(ref _topicGroups).Length > 0;
 
     public IDisposable AddPredicate(
+        LogSequenceNumber startLsn,
         RowPredicate<TRow>? filter,
         SubscriptionCallback<TRow> callback,
         Action onRemoved)
     {
-        PredicateEntry entry = new(filter, callback);
+        PredicateEntry entry = new(startLsn, filter, callback);
         return this.AddEntry(entry, onRemoved);
     }
 
     public IDisposable AddStatefulPredicate<TState>(
+        LogSequenceNumber startLsn,
         TState state,
         StatefulRowPredicate<TRow, TState> filter,
         SubscriptionCallback<TRow> callback,
         Action onRemoved)
     {
-        StatefulPredicateEntry<TState> entry = new(state, filter, callback);
+        StatefulPredicateEntry<TState> entry = new(startLsn, state, filter, callback);
         return this.AddEntry(entry, onRemoved);
     }
 
     public IDisposable AddBinaryPredicate(
+        LogSequenceNumber startLsn,
         RowPredicate<TRow>? filter,
         BinarySubscriptionCallback callback,
         Action onRemoved)
     {
-        BinaryPredicateEntry entry = new(filter, callback);
+        BinaryPredicateEntry entry = new(startLsn, filter, callback);
         return this.AddEntry(entry, onRemoved);
     }
 
     public IDisposable AddByColumn<TColumn>(
+        LogSequenceNumber startLsn,
         ColumnValueSelector<TRow, TColumn> selector,
         TColumn key,
         SubscriptionCallback<TRow> callback,
@@ -489,7 +500,7 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
             }
 
             group = typed;
-            sub = group.Add(key, callback);
+            sub = group.Add(key, startLsn, callback);
         }
 
         return new SubscriptionHandle(() =>

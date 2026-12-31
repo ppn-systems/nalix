@@ -60,7 +60,7 @@ public sealed class DatabaseSubscriptionManager
                 try
                 {
                     TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                    pending = hub.AddPredicate(filter, callback, this.DecrementActiveCount);
+                    pending = hub.AddPredicate(initialLsn, filter, callback, this.DecrementActiveCount);
                     _ = Interlocked.Increment(ref _activeCount);
 
                     if (sendInitialSnapshot)
@@ -122,7 +122,7 @@ public sealed class DatabaseSubscriptionManager
                 try
                 {
                     TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                    pending = hub.AddStatefulPredicate(state, filter, callback, this.DecrementActiveCount);
+                    pending = hub.AddStatefulPredicate(initialLsn, state, filter, callback, this.DecrementActiveCount);
                     _ = Interlocked.Increment(ref _activeCount);
 
                     if (sendInitialSnapshot)
@@ -193,7 +193,7 @@ public sealed class DatabaseSubscriptionManager
                 try
                 {
                     TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                    pending = hub.AddByColumn(selector, value, callback, this.DecrementActiveCount);
+                    pending = hub.AddByColumn(initialLsn, selector, value, callback, this.DecrementActiveCount);
                     _ = Interlocked.Increment(ref _activeCount);
 
                     if (sendInitialSnapshot)
@@ -258,7 +258,7 @@ public sealed class DatabaseSubscriptionManager
                 try
                 {
                     TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
-                    pending = hub.AddBinaryPredicate(filter, callback, this.DecrementActiveCount);
+                    pending = hub.AddBinaryPredicate(initialLsn, filter, callback, this.DecrementActiveCount);
                     _ = Interlocked.Increment(ref _activeCount);
 
                     if (sendInitialSnapshot)
