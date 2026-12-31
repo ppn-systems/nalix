@@ -295,6 +295,53 @@ public sealed class DatabaseSchemaGeneratorTests
     }
 
     [Fact]
+    public void Execute_WithControlCharactersInTableAndIndexNames_CompilesAndKeepsNames()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("line\nbreak\t\"q\"\\")]
+            public partial struct Parent
+            {
+                [Key]
+                public uint Id;
+            }
+
+            [Table("child\r\ntable")]
+            public partial struct Child
+            {
+                [Key]
+                public ulong Id;
+
+                [Index(Name = "ix\r\nparent\0")]
+                [ForeignKey(typeof(Parent))]
+                public uint ParentId;
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation(Source);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseSchemaGenerator());
+        _ = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+
+        Assert.Empty(generatorDiagnostics);
+        Assert.DoesNotContain(
+            outputCompilation.GetDiagnostics(),
+            static d => d.Severity == DiagnosticSeverity.Error);
+
+        Assert.Contains(
+            outputCompilation.SyntaxTrees,
+            static t => t.ToString().Contains("\"line\\nbreak\\t\\\"q\\\"\\\\\"", StringComparison.Ordinal));
+        Assert.Contains(
+            outputCompilation.SyntaxTrees,
+            static t => t.ToString().Contains("\"ix\\r\\nparent\\0\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Execute_WithMultilineAndNanDefaults_CompilesWithoutErrors()
     {
         const string Source = """

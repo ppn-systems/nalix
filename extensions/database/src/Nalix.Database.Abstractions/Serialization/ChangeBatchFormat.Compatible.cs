@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Runtime.InteropServices;
-using System.Text;
 using Nalix.Abstractions.Primitives;
 using Nalix.Codec.Extensions;
 using Nalix.Database.Abstractions.Exceptions;
@@ -403,7 +402,7 @@ public static partial class ChangeBatchFormat
         }
 
         EnsureRemaining(ref reader, len);
-        string value = Encoding.UTF8.GetString(MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(len), len));
+        string value = DecodeUtf8String(MemoryMarshal.CreateReadOnlySpan(ref reader.GetSpanReference(len), len));
         reader.Advance(len);
         return value;
     }

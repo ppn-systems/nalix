@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -9,6 +10,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Analyzers.Rules;
+using Nalix.Database.Generators;
 
 namespace Nalix.Database.Analyzers.Tests.Analyzers;
 
@@ -586,7 +588,117 @@ public sealed class TableDeclarationAnalyzerTests
         Assert.Empty(diagnostics);
     }
 
+    [Fact]
+    public async Task Analyze_WhenMemberNameCollidesWithGeneratedMember_ReportsNlxdb013()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct ClashingTable
+            {
+                public const string TableName = "clashing";
+
+                [Key]
+                public ulong Id;
+
+                public int Write;
+
+                public string Schema { get; set; }
+
+                public int Level;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Assert.All(diagnostics, static d => Assert.Equal("NLXDB013", d.Id));
+        Assert.Equal(
+            ["Schema", "TableName", "Write"],
+            diagnostics.Select(static d => d.GetMessage(CultureInfo.InvariantCulture).Split('\'')[1]).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task Analyze_WhenTableTypeNameCollidesWithGeneratedMember_ReportsNlxdb013()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("schemas")]
+            public partial struct Schema
+            {
+                [Key]
+                public ulong Id;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(Source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB013", diagnostic.Id);
+    }
+
+    [Fact]
+    public async Task Analyze_WithGeneratedTableMembers_DoesNotReportNlxdb013()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("guilds")]
+            public partial struct Guild
+            {
+                [Key]
+                public uint Id;
+            }
+
+            [Table("members")]
+            [Index(nameof(Tag), nameof(Blob))]
+            public partial struct Member
+            {
+                [Key]
+                public ulong Id;
+
+                [Index]
+                [ForeignKey(typeof(Guild))]
+                public uint GuildId;
+
+                public int Tag;
+
+                public byte[] Blob;
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation(Source);
+        _ = CSharpGeneratorDriver.Create(new DatabaseSchemaGenerator()).RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+        Assert.Empty(generatorDiagnostics);
+        Assert.True(outputCompilation.SyntaxTrees.Count() > 1);
+
+        ImmutableArray<Diagnostic> diagnostics = await outputCompilation
+            .WithAnalyzers([new TableDeclarationAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+
+        Assert.Empty(diagnostics);
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(string source)
+    {
+        CSharpCompilation compilation = CreateCompilation(source);
+        TableDeclarationAnalyzer analyzer = new();
+        CompilationWithAnalyzers compilationWithAnalyzers = compilation.WithAnalyzers([analyzer]);
+        ImmutableArray<Diagnostic> diagnostics = await compilationWithAnalyzers.GetAnalyzerDiagnosticsAsync();
+        return diagnostics;
+    }
+
+    private static CSharpCompilation CreateCompilation(string source)
     {
         SyntaxTree syntaxTree = CSharpSyntaxTree.ParseText(source);
         MetadataReference[] references =
@@ -597,15 +709,10 @@ public sealed class TableDeclarationAnalyzerTests
             MetadataReference.CreateFromFile(typeof(TableAttribute).Assembly.Location)
         ];
 
-        CSharpCompilation compilation = CSharpCompilation.Create(
+        return CSharpCompilation.Create(
             assemblyName: "TableAnalyzerTestAssembly",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-        TableDeclarationAnalyzer analyzer = new();
-        CompilationWithAnalyzers compilationWithAnalyzers = compilation.WithAnalyzers([analyzer]);
-        ImmutableArray<Diagnostic> diagnostics = await compilationWithAnalyzers.GetAnalyzerDiagnosticsAsync();
-        return diagnostics;
     }
 }

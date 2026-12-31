@@ -529,6 +529,7 @@ internal sealed partial class TableStorage<TKey, TRow>
 
             DataPage<TRow> page = _pages[(int)addr.PageId];
             page.GetRowRef(addr.SlotIndex, addr.Generation) = row;
+            page.NotifyRowUpdated(addr.SlotIndex, in row);
             for (int i = 0; i < _secondaryIndexes.Length; i++)
             {
                 _secondaryIndexes[i].Insert(addr, in row);

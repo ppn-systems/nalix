@@ -558,6 +558,13 @@ internal static class SchemaModelHelpers
         return hash;
     }
 
+    /// <summary>
+    /// Escapes <paramref name="value"/> for use between the quotes of a regular C# string literal
+    /// (backslashes, quotes, newlines and other control characters).
+    /// </summary>
     public static string Escape(string value)
-        => value.Replace("\\", "\\\\").Replace("\"", "\\\"");
+    {
+        string literal = SymbolDisplay.FormatLiteral(value, quote: true);
+        return literal.Substring(1, literal.Length - 2);
+    }
 }

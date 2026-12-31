@@ -114,4 +114,15 @@ internal static class DatabaseDiagnosticDescriptors
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: "[Index] attributes must have valid targets, no duplicate columns in composite indexes, and unique index names per table.");
+
+    internal static readonly DiagnosticDescriptor ReservedTableMemberName = new(
+        id: "NLXDB013",
+        title: "Table member name conflicts with generated code",
+        messageFormat: "'{0}' on table '{1}' conflicts with a member that Nalix.Database generates for [Table] structs; rename it",
+        category: SchemaCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "The schema generator adds members such as Schema, TableName, GetKey, SetKey, Write, Read and " +
+            "ReadCompatible to every [Table] struct, so the struct and its fields, properties, events and nested types " +
+            "cannot use those names.");
 }
