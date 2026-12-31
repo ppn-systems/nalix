@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Nalix.Database.Abstractions.Primitives;
 
@@ -14,7 +15,9 @@ namespace Nalix.Database.Abstractions.Schema;
 /// <see cref="Dictionary{TKey, TValue}"/> for negative, out-of-window, or non-integer keys.
 /// </summary>
 /// <typeparam name="TKey">The key type.</typeparam>
-internal sealed class DirectKeyMap<TKey>
+/// <remarks>Infrastructure type used by <c>Nalix.Database</c>; not intended for direct use.</remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed class DirectKeyMap<TKey>
 {
     private const int PageShift = 10;
     private const int PageSize = 1 << PageShift;

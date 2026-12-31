@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.ComponentModel;
 using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Schema;
@@ -77,7 +78,8 @@ public sealed class DatabaseDataSourceBuilder
     /// </summary>
     /// <param name="defaults">The fallback configuration defaults.</param>
     /// <returns>This builder instance.</returns>
-    internal DatabaseDataSourceBuilder ApplyFallbackDefaults(DatabaseOptions defaults)
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public DatabaseDataSourceBuilder ApplyFallbackDefaults(DatabaseOptions defaults)
     {
         ArgumentNullException.ThrowIfNull(defaults);
         _fallbackDefaults = defaults;

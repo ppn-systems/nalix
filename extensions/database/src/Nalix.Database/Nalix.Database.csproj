@@ -19,7 +19,6 @@ Designed for latency-sensitive .NET 10 and .NET 11 workloads, it supports zero-a
 	</PropertyGroup>
 
 	<ItemGroup>
-		<InternalsVisibleTo Include="Nalix.Database.Hosting" />
 		<InternalsVisibleTo Include="Nalix.Database.Tests" Condition="'$(NalixInternalsVisibleTo)' != 'false'" />
 	</ItemGroup>
 
