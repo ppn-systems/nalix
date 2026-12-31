@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Concurrency;
 using Nalix.Database.Options;
 using Nalix.Database.Storage;
@@ -418,5 +419,88 @@ public sealed class DatabasePartitionTests
         using JsonDocument doc = JsonDocument.Parse(json);
         Assert.True(doc.RootElement.GetProperty("totalTransactions").GetInt64() >= 1L);
         Assert.True(doc.RootElement.GetProperty("isRunning").GetBoolean());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenBatchFailsAfterNodesWerePublished_KeepsWorkerAlive()
+    {
+        using TaskManager taskManager = new();
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .UseStorageDevice(device)
+            .Configure(static opts =>
+            {
+                opts.TieredMemoryBudgetBytes = 4096L;
+                opts.PageSlotCapacity = 128;
+            })
+            .RegisterTable<IssueCold>()
+            .Build();
+
+        await using DatabasePartition partition = new(db, taskManager);
+
+        // Hold the worker on a first transaction so the next ones are drained together as one group-commit batch.
+        using ManualResetEventSlim gate = new(false);
+        Task first = partition.ExecuteAsync(gate, static (tx, g) =>
+        {
+            g.Wait();
+            _ = tx.Insert(new IssueCold { Id = 1UL, Body = "first" });
+        }).AsTask();
+        await Task.Delay(200);
+
+        // The batch's tiered eviction fails with a non-IO error after its transactions were applied.
+        device.FailOpen = static path => path.StartsWith("tier_", StringComparison.Ordinal);
+        Task[] batched = new Task[3];
+        for (int b = 0; b < batched.Length; b++)
+        {
+            batched[b] = partition.ExecuteAsync((ulong)b, static (tx, batch) =>
+            {
+                for (ulong i = 1UL; i <= 200UL; i++)
+                {
+                    _ = tx.Insert(new IssueCold { Id = 1000UL + (batch * 200UL) + i, Body = new string('z', 200) });
+                }
+            }).AsTask();
+        }
+
+        gate.Set();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        for (int b = 0; b < batched.Length; b++)
+        {
+            _ = await Record.ExceptionAsync(() => batched[b].WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        device.FailOpen = null;
+        for (ulong k = 2UL; k < 6UL; k++)
+        {
+            _ = await partition.ExecuteAsync(k, static (tx, id) => tx.Insert(new IssueCold { Id = id, Body = "later" }))
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.True(partition.WorkerHandle.IsRunning);
+        Assert.True(partition.Read(static snap => snap.TryFindByKey<ulong, IssueCold>(5UL, out _)));
+    }
+
+    private sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
+    {
+        public Func<string, bool>? FailOpen { get; set; }
+
+        public bool FileExists(string relativePath) => inner.FileExists(relativePath);
+
+        public IReadOnlyList<string> ListFiles() => inner.ListFiles();
+
+        public void DeleteFile(string relativePath) => inner.DeleteFile(relativePath);
+
+        public void MoveFile(string sourceRelativePath, string destinationRelativePath, bool overwrite)
+            => inner.MoveFile(sourceRelativePath, destinationRelativePath, overwrite);
+
+        public IStorageFile OpenFile(string relativePath, bool writable, bool truncate = false)
+            => this.FailOpen?.Invoke(relativePath) == true
+                ? throw new UnauthorizedAccessException("Simulated access denied.")
+                : inner.OpenFile(relativePath, writable, truncate);
+
+        public void Dispose()
+        {
+        }
     }
 }
