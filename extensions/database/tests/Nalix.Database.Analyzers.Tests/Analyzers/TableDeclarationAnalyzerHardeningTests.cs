@@ -156,6 +156,66 @@ public sealed class TableDeclarationAnalyzerHardeningTests
         Assert.Equal("NLXDB011", diagnostic.Id);
     }
 
+    [Theory]
+    [InlineData("1e39")]
+    [InlineData("-1e39")]
+    [InlineData("double.MaxValue")]
+    public async Task Analyze_WhenDoubleColumnDefaultOverflowsFloat_ReportsNlxdb011(string literal)
+    {
+        string source = $$"""
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct FloatOverflowDefaultTable
+            {
+                [Key]
+                public ulong Id;
+
+                [ColumnDefault({{literal}})]
+                public float Ratio;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(source);
+
+        Diagnostic diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("NLXDB011", diagnostic.Id);
+    }
+
+    [Theory]
+    [InlineData("1.5")]
+    [InlineData("3.4e38")]
+    [InlineData("1e-50")]
+    [InlineData("double.PositiveInfinity")]
+    [InlineData("double.NegativeInfinity")]
+    [InlineData("double.NaN")]
+    [InlineData("float.MaxValue")]
+    [InlineData("ulong.MaxValue")]
+    public async Task Analyze_WhenColumnDefaultFitsFloat_ReportsNoDiagnostics(string literal)
+    {
+        string source = $$"""
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table]
+            public partial struct FloatDefaultTable
+            {
+                [Key]
+                public ulong Id;
+
+                [ColumnDefault({{literal}})]
+                public float Ratio;
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diagnostics = await RunAnalyzerAsync(source);
+
+        Assert.Empty(diagnostics);
+    }
+
     [Fact]
     public async Task Analyze_WhenStructIndexHasNoArguments_ReportsNlxdb012()
     {

@@ -215,12 +215,18 @@ public sealed partial class TableDeclarationAnalyzer
             SpecialType.System_UInt32 => TryToInt64(val, out long u32) && u32 >= uint.MinValue && u32 <= uint.MaxValue,
             SpecialType.System_Int64 => TryToInt64(val, out _),
             SpecialType.System_UInt64 => val is ulong || (TryToInt64(val, out long nonNeg) && nonNeg >= 0),
-            SpecialType.System_Single or SpecialType.System_Double => val is float or double or ulong || TryToInt64(val, out _),
+            SpecialType.System_Single => val is float or ulong || TryToInt64(val, out _) || (val is double d && !OverflowsSingle(d)),
+            SpecialType.System_Double => val is float or double or ulong || TryToInt64(val, out _),
             SpecialType.System_Decimal => val is decimal or ulong || TryToInt64(val, out _),
             SpecialType.System_String => val is string,
             _ => false
         };
     }
+
+    // A finite double outside float's range would be emitted as float.PositiveInfinity/NegativeInfinity;
+    // explicit infinities and NaN stay valid.
+    private static bool OverflowsSingle(double value)
+        => !double.IsInfinity(value) && !double.IsNaN(value) && float.IsInfinity((float)value);
 
     private static bool TryToInt64(object val, out long result)
     {
