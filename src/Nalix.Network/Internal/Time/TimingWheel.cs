@@ -133,8 +133,11 @@ internal sealed class TimingWheel : IActivatable
         bool IsRegisteredInWheel { get; set; }
         TimeoutTask? TimeoutTask { get; set; }
 
-        /// <summary>Unix milliseconds at which the connection was first registered (accept time). 0 = not yet stamped.</summary>
-        long AcceptedAtMs { get; set; }
+        /// <summary>
+        /// Unix milliseconds at which the server began to read from the connection, which starts its pre-authentication
+        /// deadline. 0 = it still waits in the accept queue, where the peer cannot make progress.
+        /// </summary>
+        long ReceivingSinceMs { get; }
 
         /// <summary>Whether the pre-authentication deadline applies (false for connections without a Nalix handshake).</summary>
         bool AppliesHandshakeTimeout { get; }
@@ -499,11 +502,6 @@ internal sealed class TimingWheel : IActivatable
                 task.Version = connection.TimeoutVersion;
 
                 long nowMs = Clock.UnixMillisecondsNow();
-                if (connection.AcceptedAtMs == 0)
-                {
-                    connection.AcceptedAtMs = nowMs;
-                }
-
                 long delayMs = Math.Min(connection.IdleTimeoutMs, this.HandshakeRemainingMs(connection, nowMs));
                 long baseTick = Volatile.Read(ref _tick);
                 long ticks = Math.Max(1, delayMs / _tickMs);
@@ -896,8 +894,10 @@ internal sealed class TimingWheel : IActivatable
     /// <summary>
     /// Milliseconds left before the pre-authentication deadline of <paramref name="connection"/> expires, or
     /// <see cref="long.MaxValue"/> when the deadline does not apply (disabled, passthrough, or already at ESTABLISHED).
-    /// The deadline is measured from accept time and is not affected by received frames. A proof-of-work grant
-    /// (<see cref="ConnectionAttributes.HandshakeDeadlineExtension"/>) is added once, clamped to 60 seconds.
+    /// The deadline is measured from the moment the server began to read and is not affected by received frames; until
+    /// then all of it is left, so a task that comes up for a connection in the accept queue is only put off. A
+    /// proof-of-work grant (<see cref="ConnectionAttributes.HandshakeDeadlineExtension"/>) is added once, clamped to 60
+    /// seconds.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private long HandshakeRemainingMs(ITimeoutTrackedConnection connection, long nowMs)
@@ -913,7 +913,8 @@ internal sealed class TimingWheel : IActivatable
             grantMs = Math.Clamp(g, 0, MaxHandshakeGraceMs);
         }
 
-        return connection.AcceptedAtMs + _handshakeTimeoutMs + grantMs - nowMs;
+        long receivingSinceMs = connection.ReceivingSinceMs;
+        return (receivingSinceMs == 0 ? nowMs : receivingSinceMs) + _handshakeTimeoutMs + grantMs - nowMs;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

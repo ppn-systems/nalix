@@ -28,7 +28,7 @@ namespace Nalix.Network.Tests.Internal.Time;
 
 /// <summary>
 /// Verifies the pre-authentication deadline enforced by <see cref="TimingWheel"/>: a connection that has not
-/// reached <see cref="PermissionLevel.ESTABLISHED"/> is closed a bounded time after accept, even when it keeps
+/// reached <see cref="PermissionLevel.ESTABLISHED"/> is closed a bounded time after the server began to read from it, even when it keeps
 /// sending frames. Uses short tick and deadline values so the suite stays fast.
 /// </summary>
 [Collection(TestCollections.NetworkConfig)]
@@ -63,7 +63,7 @@ public sealed class TimingWheelHandshakeTimeoutTests
         public int TimeoutVersion { get; set; }
         public bool IsRegisteredInWheel { get; set; }
         public TimingWheel.TimeoutTask? TimeoutTask { get; set; }
-        public long AcceptedAtMs { get; set; }
+        public long ReceivingSinceMs { get; set; } = Clock.UnixMillisecondsNow();
         public bool AppliesHandshakeTimeout { get; } = appliesHandshake;
 
         public bool IsDisposed => false;
@@ -166,13 +166,49 @@ public sealed class TimingWheelHandshakeTimeoutTests
                 await feeder;
 
                 conn.Disconnected.Should().BeTrue("frames must not extend the pre-authentication deadline");
-                (conn.ClosedAtMs - conn.AcceptedAtMs).Should().BeGreaterThanOrEqualTo(HandshakeMs - TickMs,
+                (conn.ClosedAtMs - conn.ReceivingSinceMs).Should().BeGreaterThanOrEqualTo(HandshakeMs - TickMs,
                     "the connection must not be closed before the deadline");
-                (conn.ClosedAtMs - conn.AcceptedAtMs).Should().BeLessThan(HandshakeMs + 3 * TickMs,
+                (conn.ClosedAtMs - conn.ReceivingSinceMs).Should().BeLessThan(HandshakeMs + 3 * TickMs,
                     "the connection must be closed at the deadline, not at the 60 s idle timeout");
                 conn.CloseEvents.Should().Be(1);
                 conn.IsRegisteredInWheel.Should().BeFalse("the slot must be released by the wheel on close");
                 wheel.GetStatistics().RegisteredCount.Should().Be(0);
+            }
+            finally
+            {
+                wheel.Deactivate();
+            }
+        }
+        finally
+        {
+            RestoreWheel(oldTick, oldHandshake);
+        }
+    }
+
+    [Fact]
+    public async Task TimingWheel_WhenConnectionWaitsInTheAcceptQueue_StartsTheDeadlineOnceItIsRead()
+    {
+        TimingWheelOptions opts = ConfigurationManager.Instance.Get<TimingWheelOptions>();
+        int oldTick = opts.TickDuration, oldHandshake = opts.HandshakeTimeoutMs;
+        ConfigureWheel(HandshakeMs);
+        try
+        {
+            using TimingWheel wheel = new();
+            PreAuthConnection conn = new(appliesHandshake: true) { ReceivingSinceMs = 0 };
+            wheel.Activate();
+            try
+            {
+                wheel.Register(conn);
+
+                await WaitUntilClosedAsync(conn, HandshakeMs + (5 * TickMs));
+                conn.Disconnected.Should().BeFalse("the peer cannot finish a handshake that nobody reads");
+
+                conn.ReceivingSinceMs = Clock.UnixMillisecondsNow();
+                await WaitUntilClosedAsync(conn, 6_000);
+
+                conn.Disconnected.Should().BeTrue();
+                (conn.ClosedAtMs - conn.ReceivingSinceMs).Should().BeGreaterThanOrEqualTo(HandshakeMs - TickMs,
+                    "the peer gets the whole deadline once the server reads");
             }
             finally
             {
@@ -249,9 +285,9 @@ public sealed class TimingWheelHandshakeTimeoutTests
                 await feeder;
 
                 conn.Disconnected.Should().BeTrue();
-                (conn.ClosedAtMs - conn.AcceptedAtMs).Should().BeGreaterThanOrEqualTo(HandshakeMs + grantMs - TickMs,
+                (conn.ClosedAtMs - conn.ReceivingSinceMs).Should().BeGreaterThanOrEqualTo(HandshakeMs + grantMs - TickMs,
                     "the extension is added to the base deadline");
-                (conn.ClosedAtMs - conn.AcceptedAtMs).Should().BeLessThan(HandshakeMs + grantMs + 3 * TickMs);
+                (conn.ClosedAtMs - conn.ReceivingSinceMs).Should().BeLessThan(HandshakeMs + grantMs + 3 * TickMs);
             }
             finally
             {

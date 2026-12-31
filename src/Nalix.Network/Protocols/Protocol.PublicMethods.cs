@@ -110,7 +110,12 @@ public abstract partial class Protocol
             {
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Internal.Warning))
                 {
-                    DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, new DiagnosticLog("NW.Protocol:OnAccept", $"accept-disposed id=connection-id={connection.ConnectionId} target=target={ex.ObjectName}", ex));
+                    // A connection that closed before its turn came is not a failure to accept it: the time it waited
+                    // tells whether the accept queue is slow.
+                    DiagnosticLog log = connection.IsDisposed
+                        ? new DiagnosticLog("NW.Protocol:OnAccept", $"closed-before-accept id=connection-id={connection.ConnectionId} waited-ms={connection.UpTime}")
+                        : new DiagnosticLog("NW.Protocol:OnAccept", $"accept-disposed id=connection-id={connection.ConnectionId} target=target={ex.ObjectName}", ex);
+                    DiagnosticsEvents.Write(DiagnosticsEvents.Internal.Warning, log);
                 }
             }
 

@@ -13,6 +13,7 @@ using Nalix.Abstractions.Security;
 using Nalix.Environment.Configuration;
 using Nalix.Environment.Memory;
 using Nalix.Environment.Sequencing;
+using Nalix.Environment.Time;
 using Nalix.Network.Internal;
 using Nalix.Network.Internal.Connections;
 using Nalix.Network.Internal.Transport;
@@ -41,6 +42,9 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
     private readonly ConnectionSendGate _sendGate = new();
 #pragma warning restore CA2213
     private TransportFraming _tcpFraming = TransportFraming.None;
+
+    // When the receive loop was first started; 0 before it.
+    private long _receivingSinceMs;
 
     #endregion Transport Fields
 
@@ -523,6 +527,7 @@ public sealed partial class Connection : IConnection.ITransport, IConnection.ISo
     {
         SocketConnection? socket = Volatile.Read(ref _backing)?.Socket;
         ObjectDisposedException.ThrowIf(socket is null || this.IsDisposed, typeof(Connection));
+        _ = Interlocked.CompareExchange(ref _receivingSinceMs, Clock.UnixMillisecondsNow(), 0);
         socket.BeginReceive(cancellationToken);
     }
 

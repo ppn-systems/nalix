@@ -103,7 +103,7 @@ public sealed class TimingWheelConcurrentCloseTests
         public int TimeoutVersion { get; set; }
         public bool IsRegisteredInWheel { get; set; }
         public TimingWheel.TimeoutTask? TimeoutTask { get; set; }
-        public long AcceptedAtMs { get; set; }
+        public long ReceivingSinceMs { get; } = Clock.UnixMillisecondsNow();
         public bool AppliesHandshakeTimeout => true;
 
         public bool IsDisposed => this.Disconnected;
