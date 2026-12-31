@@ -1,7 +1,6 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Globalization;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Files;
@@ -217,23 +216,9 @@ public sealed partial class DatabaseDataSource
             return;
         }
 
-        LogSequenceNumber earliestWalLsn = LogSequenceNumber.Zero;
-        IReadOnlyList<string> files = _storageDevice.ListFiles();
-        for (int i = 0; i < files.Count; i++)
-        {
-            string name = files[i];
-            if (name.StartsWith("wal_", StringComparison.Ordinal) &&
-                name.EndsWith(".seg", StringComparison.Ordinal) &&
-                name.Length == 28 &&
-                ulong.TryParse(name.AsSpan(4, 20), NumberStyles.None, CultureInfo.InvariantCulture, out ulong segLsn))
-            {
-                LogSequenceNumber candidate = new(segLsn);
-                if (earliestWalLsn == LogSequenceNumber.Zero || candidate < earliestWalLsn)
-                {
-                    earliestWalLsn = candidate;
-                }
-            }
-        }
+        // First LSN the WAL can replay. Commits that touched only ephemeral tables consume an LSN without a
+        // WAL frame, so this comes from the first segment's continuity anchor rather than its base LSN.
+        LogSequenceNumber earliestWalLsn = _wal.GetReplayCoverageStartLsn();
 
         LogSequenceNumber afterLsn = LogSequenceNumber.Zero;
         if (_snapshots.TryLoadLatestValidSnapshot(
