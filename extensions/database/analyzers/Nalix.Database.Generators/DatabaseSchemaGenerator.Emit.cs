@@ -287,7 +287,7 @@ public sealed partial class DatabaseSchemaGenerator
             else if (col.Kind == ColumnKind.String)
             {
                 _ = sb.Append("        total += 4 + (row.").Append(colIdent)
-                    .Append(" is null ? 0 : global::System.Text.Encoding.UTF8.GetByteCount(row.").Append(colIdent).AppendLine("));");
+                    .Append(" is null ? 0 : global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.GetUtf8ByteCount(row.").Append(colIdent).AppendLine("));");
             }
             else if (col.Kind == ColumnKind.Binary)
             {
