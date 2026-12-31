@@ -21,6 +21,8 @@ public sealed class DatabaseSubscriptionManager
     private readonly DatabaseDataSource _dataSource;
     private readonly Lock _dispatchGate = new();
     private int _activeCount;
+    private bool _isDispatching;
+    private bool _redispatchRequested;
 
     internal DatabaseSubscriptionManager(DatabaseDataSource dataSource)
         => _dataSource = dataSource;
@@ -279,9 +281,32 @@ public sealed class DatabaseSubscriptionManager
 
         lock (_dispatchGate)
         {
-            for (int i = 0; i < orderedTables.Length; i++)
+            if (_isDispatching)
             {
-                orderedTables[i].SubscriptionHub?.FlushCommitted();
+                // A subscription callback on this thread committed a nested transaction. Its batch is
+                // already queued on the hubs; the outer dispatch drains it once the current callbacks
+                // return, so callbacks are never re-entered and batches stay in LSN order.
+                _redispatchRequested = true;
+                return;
+            }
+
+            _isDispatching = true;
+            try
+            {
+                do
+                {
+                    _redispatchRequested = false;
+                    for (int i = 0; i < orderedTables.Length; i++)
+                    {
+                        orderedTables[i].SubscriptionHub?.FlushCommitted();
+                    }
+                }
+                while (_redispatchRequested);
+            }
+            finally
+            {
+                _redispatchRequested = false;
+                _isDispatching = false;
             }
         }
     }
