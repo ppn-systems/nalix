@@ -70,6 +70,17 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
         return ans;
     }
 
+    public int CountEntriesBefore(long byteOffset)
+    {
+        int count = _count;
+        while (count > 0 && _entries[count - 1].ByteOffset >= byteOffset)
+        {
+            count--;
+        }
+
+        return count;
+    }
+
     public void FlushToDevice(IStorageDevice device, string segmentFileName, bool flushToDisk)
     {
         if (_flushedCount >= _count && _count > 0)
