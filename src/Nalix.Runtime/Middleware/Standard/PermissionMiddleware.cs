@@ -67,9 +67,8 @@ public class PermissionMiddleware : IPacketMiddleware<IPacket>
 
             ctx.Connection.IncrementErrorCount();
 
-            if (!DirectiveGuard.TryAcquire(ctx.Connection,
-                state => state.InboundDirectiveUnauthorizedLastSentAtMs,
-                (state, val) => state.InboundDirectiveUnauthorizedLastSentAtMs = val))
+            if (!DirectiveGuard.TryAcquireRefusal(
+                ctx.Connection, ctx.Packet.Header.SequenceId, static state => ref state.UnauthorizedDirectives))
             {
                 return;
             }

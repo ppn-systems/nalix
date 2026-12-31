@@ -128,9 +128,8 @@ public class RateLimitMiddleware : IPacketMiddleware<IPacket>
 
         static async ValueTask SEND_RATELIMITED_ASYNC(IPacketContext<IPacket> ctx, TokenBucketLimiter.RateLimitDecision dec)
         {
-            if (!DirectiveGuard.TryAcquire(ctx.Connection,
-                state => state.InboundDirectiveRateLimitedLastSentAtMs,
-                (state, val) => state.InboundDirectiveRateLimitedLastSentAtMs = val))
+            if (!DirectiveGuard.TryAcquireRefusal(
+                ctx.Connection, ctx.Packet.Header.SequenceId, static state => ref state.RateLimitedDirectives))
             {
                 return;
             }

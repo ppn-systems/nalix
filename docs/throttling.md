@@ -4,7 +4,9 @@
 (`TokenBucketLimiter`). Handlers opt into a per-handler policy with `[PacketRateLimit]`
 (evaluated by `PolicyRateLimiter`); handlers without the attribute share a global fallback bucket
 configured by `TokenBucketOptions`. A denied packet gets the usual `FAIL / RATE_LIMITED / RETRY` directive
-(with the retry-after), rate-limited per connection by `DirectiveGuard`.
+(with the retry-after). A request (a packet with a sequence id) is always answered, up to 1024 per connection
+within `DirectiveGuardOptions.DefaultCooldownMs`; beyond that the refusal is only logged. A packet without a
+sequence id is told at most once per cooldown.
 
 Escalation: soft throttle (`RetryAfterMs`) → hard lockout once `MaxSoftViolations` soft denials land inside
 `SoftViolationWindowSeconds`.

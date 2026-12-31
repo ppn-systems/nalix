@@ -111,11 +111,28 @@ public sealed class PermissionMiddlewareTests
         reply!.Reason.Should().Be(ProtocolReason.UNAUTHORIZED);
     }
 
-    private static async Task DenyEncryptedHandlerAsync(FakeConnection connection)
+    /// <summary>
+    /// Every refused request is answered, also when several are refused within one cooldown: each caller waits for the
+    /// answer that carries its own sequence id.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenSeveralRequestsAreDeniedAtOnce_AnswersEachSequenceId()
+    {
+        using FakeConnection connection = new() { Level = PermissionLevel.NONE, Algorithm = CipherSuiteType.Chacha20Poly1305 };
+
+        await DenyEncryptedHandlerAsync(connection, sequenceId: 11);
+        await DenyEncryptedHandlerAsync(connection, sequenceId: 12);
+        await DenyEncryptedHandlerAsync(connection, sequenceId: 13);
+
+        connection.FakeTcp.SentMessages.ConvertAll(static message => Directive.Deserialize(message).SequenceId)
+            .Should().Equal(11, 12, 13);
+    }
+
+    private static async Task DenyEncryptedHandlerAsync(FakeConnection connection, ushort sequenceId = 0)
     {
         PermissionMiddleware middleware = new();
         using PacketContext<IPacket> context = PacketContextFactory.Create<IPacket>(
-            new TestPacket { Header = new PacketHeader { OpCode = EncryptedOpCode } },
+            new TestPacket { Header = new PacketHeader { OpCode = EncryptedOpCode, SequenceId = sequenceId } },
             connection,
             metadata: new PacketMetadata(
                 new PacketOpcodeAttribute(EncryptedOpCode),
