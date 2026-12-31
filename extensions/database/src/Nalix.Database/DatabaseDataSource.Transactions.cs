@@ -18,7 +18,7 @@ public sealed partial class DatabaseDataSource
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "Group-commit batch rolls back RAM and WAL state and forwards any flush exception to every queued transaction node.")]
+        Justification = "Group-commit batch rolls back RAM and WAL state and forwards any flush exception to every queued transaction node exactly once.")]
     internal void ExecutePartitionBatch(ReadOnlySpan<DatabasePartition.IPartitionWorkNode> batch)
     {
         this.ThrowIfStateLockHeld();
@@ -164,8 +164,9 @@ public sealed partial class DatabaseDataSource
         }
         catch (Exception ex)
         {
+            // Not rethrown: the finally below hands the failure to every node, and the partition
+            // loop must not signal those nodes a second time.
             unexpectedFailure = ex;
-            throw;
         }
         finally
         {
@@ -185,7 +186,15 @@ public sealed partial class DatabaseDataSource
 
         if (batchSucceeded)
         {
-            this.Subscriptions.FlushCommittedDeltas(_orderedTables);
+            try
+            {
+                this.Subscriptions.FlushCommittedDeltas(_orderedTables);
+            }
+            catch
+            {
+                // Every node already completed; a dispatch failure must not reach the partition loop,
+                // which would signal those (possibly recycled) nodes again and stop the worker.
+            }
         }
     }
 
