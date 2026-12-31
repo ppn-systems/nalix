@@ -174,7 +174,7 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
             : symbol.ContainingNamespace.ToDisplayString();
 
         INamedTypeSymbol? dbDataSourceSym = compilation.GetTypeByMetadataName("Nalix.Database.DatabaseDataSource");
-        INamedTypeSymbol? dbPartitionSym = compilation.GetTypeByMetadataName("Nalix.Database.DatabasePartition");
+        INamedTypeSymbol? dbPartitionSym = compilation.GetTypeByMetadataName("Nalix.Database.Concurrency.DatabasePartition");
         bool hasThreeArgCtor = false;
         ImmutableArray<IMethodSymbol> ctors = symbol.InstanceConstructors;
         for (int i = 0; i < ctors.Length; i++)

@@ -295,40 +295,50 @@ public sealed class DatabaseSchemaGeneratorTests
     }
 
     [Fact]
-    public void Execute_WithTypeNamesDifferingOnlyInCase_GeneratesBothTables()
+    public void Execute_WithControlCharactersInTableAndIndexNames_CompilesAndKeepsNames()
     {
         const string Source = """
             using Nalix.Database.Abstractions.Attributes;
 
             namespace Sample;
 
-            [Table("players_upper")]
-            public partial struct Player
+            [Table("line\nbreak\t\"q\"\\")]
+            public partial struct Parent
             {
                 [Key]
-                public ulong Id;
+                public uint Id;
             }
 
-            [Table("players_lower")]
-            public partial struct player
+            [Table("child\r\ntable")]
+            public partial struct Child
             {
                 [Key]
                 public ulong Id;
+
+                [Index(Name = "ix\r\nparent\0")]
+                [ForeignKey(typeof(Parent))]
+                public uint ParentId;
             }
             """;
 
         CSharpCompilation compilation = CreateCompilation(Source);
         GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseSchemaGenerator());
-        GeneratorDriver runDriver = driver.RunGeneratorsAndUpdateCompilation(
+        _ = driver.RunGeneratorsAndUpdateCompilation(
             compilation,
             out Compilation outputCompilation,
             out ImmutableArray<Diagnostic> generatorDiagnostics);
 
         Assert.Empty(generatorDiagnostics);
-        Assert.Equal(2, runDriver.GetRunResult().GeneratedTrees.Length);
         Assert.DoesNotContain(
             outputCompilation.GetDiagnostics(),
             static d => d.Severity == DiagnosticSeverity.Error);
+
+        Assert.Contains(
+            outputCompilation.SyntaxTrees,
+            static t => t.ToString().Contains("\"line\\nbreak\\t\\\"q\\\"\\\\\"", StringComparison.Ordinal));
+        Assert.Contains(
+            outputCompilation.SyntaxTrees,
+            static t => t.ToString().Contains("\"ix\\r\\nparent\\0\"", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -547,5 +557,42 @@ public sealed class DatabaseSchemaGeneratorTests
             syntaxTrees: syntaxTrees,
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+    }
+
+    [Fact]
+    public void Execute_WithTypeNamesDifferingOnlyInCase_GeneratesBothTables()
+    {
+        const string Source = """
+            using Nalix.Database.Abstractions.Attributes;
+
+            namespace Sample;
+
+            [Table("players_upper")]
+            public partial struct Player
+            {
+                [Key]
+                public ulong Id;
+            }
+
+            [Table("players_lower")]
+            public partial struct player
+            {
+                [Key]
+                public ulong Id;
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation(Source);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseSchemaGenerator());
+        GeneratorDriver runDriver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+
+        Assert.Empty(generatorDiagnostics);
+        Assert.Equal(2, runDriver.GetRunResult().GeneratedTrees.Length);
+        Assert.DoesNotContain(
+            outputCompilation.GetDiagnostics(),
+            static d => d.Severity == DiagnosticSeverity.Error);
     }
 }

@@ -1307,4 +1307,40 @@ public sealed class CipherStorageDeviceTests
         using IStorageFile rawEmpty = inner.OpenFile("empty.dat", writable: false);
         Assert.Equal(EncryptedFileHeader.FileHeaderSize, rawEmpty.Length);
     }
+
+    [Fact]
+    public void OpenFile_WalRecordCorruptedBeforeRecordProvingLaterSync_ThrowsInsteadOfTruncating()
+    {
+        const string walName = "wal_00000000000000000001.seg";
+        using InMemoryStorageDevice inner = new();
+        Bytes32 key = CreateKey(0x5C);
+        long recordBStart;
+
+        using (CipherStorageDevice cipher = new(inner, key))
+        using (IStorageFile wal = cipher.OpenFile(walName, writable: true, truncate: true))
+        {
+            wal.WriteAt(0L, Enumerable.Repeat((byte)'A', 100).ToArray());
+            wal.Flush(flushToDisk: true);
+            using (IStorageFile raw = inner.OpenFile(walName, writable: false))
+            {
+                recordBStart = raw.Length;
+            }
+
+            // B and C are written in the same sync window, so both carry the old watermark (100).
+            wal.WriteAt(100L, Enumerable.Repeat((byte)'B', 100).ToArray());
+            wal.WriteAt(200L, Enumerable.Repeat((byte)'C', 100).ToArray());
+            wal.Flush(flushToDisk: true);
+
+            // D carries watermark 300, proving B and C were synced.
+            wal.WriteAt(300L, Enumerable.Repeat((byte)'D', 100).ToArray());
+        }
+
+        inner.CorruptFileByte(walName, recordBStart + 36L + 10L, 0xFF);
+
+        using CipherStorageDevice reopenedCipher = new(inner, key);
+        DatabaseEncryptionException ex = Assert.Throws<DatabaseEncryptionException>(
+            () => reopenedCipher.OpenFile(walName, writable: true).Dispose());
+        Assert.Equal(DatabaseEncryptionErrorCode.AuthenticationFailed, ex.ErrorCode);
+        Assert.Contains("later synced commits", ex.Message, StringComparison.Ordinal);
+    }
 }

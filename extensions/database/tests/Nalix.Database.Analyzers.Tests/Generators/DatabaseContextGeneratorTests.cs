@@ -147,27 +147,24 @@ public sealed class DatabaseContextGeneratorTests
     }
 
     [Fact]
-    public void Execute_WithContextNamesDifferingOnlyInCase_GeneratesBothContexts()
+    public void Execute_WithUserThreeArgConstructor_DoesNotGenerateDuplicateConstructor()
     {
-        const string Source = StubRuntimeAndTableSource + """
-
-            namespace Sample
-            {
-                [DatabaseContext]
-                public sealed partial class myCtx : Nalix.Database.DatabaseContext
-                {
-                    public Nalix.Database.DatabaseTable<ulong, Player> Players { get; }
-
-                    public myCtx(Nalix.Database.DatabaseDataSource ds)
+        const string OneArgCtor = """
+                    public MyCtx(Nalix.Database.DatabaseDataSource ds)
                         : base(ds)
-                    {
-                        this.Players = this.Set<ulong, Player>();
-                    }
-                }
-            }
+            """;
+        const string ThreeArgCtor = """
+                    public MyCtx(
+                        Nalix.Database.DatabaseDataSource ds,
+                        Nalix.Database.Concurrency.DatabasePartition? partition,
+                        bool ownsDataSource)
+                        : base(ds, partition, ownsDataSource)
             """;
 
-        CSharpCompilation compilation = CreateCompilation([CSharpSyntaxTree.ParseText(Source)]);
+        Assert.Contains(OneArgCtor, StubRuntimeAndTableSource, StringComparison.Ordinal);
+        string source = "#nullable enable\n" + StubRuntimeAndTableSource.Replace(OneArgCtor, ThreeArgCtor, StringComparison.Ordinal);
+
+        CSharpCompilation compilation = CreateCompilation([CSharpSyntaxTree.ParseText(source)]);
         GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseContextGenerator());
 
         GeneratorDriver runDriver = driver.RunGeneratorsAndUpdateCompilation(
@@ -176,7 +173,7 @@ public sealed class DatabaseContextGeneratorTests
             out ImmutableArray<Diagnostic> generatorDiagnostics);
 
         Assert.Empty(generatorDiagnostics);
-        Assert.Equal(2, runDriver.GetRunResult().GeneratedTrees.Length);
+        Assert.Single(runDriver.GetRunResult().GeneratedTrees);
         Assert.DoesNotContain(
             outputCompilation.GetDiagnostics(),
             static d => d.Severity == DiagnosticSeverity.Error);
@@ -244,5 +241,41 @@ public sealed class DatabaseContextGeneratorTests
             syntaxTrees: syntaxTrees,
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+    }
+
+    [Fact]
+    public void Execute_WithContextNamesDifferingOnlyInCase_GeneratesBothContexts()
+    {
+        const string Source = StubRuntimeAndTableSource + """
+
+            namespace Sample
+            {
+                [DatabaseContext]
+                public sealed partial class myCtx : Nalix.Database.DatabaseContext
+                {
+                    public Nalix.Database.DatabaseTable<ulong, Player> Players { get; }
+
+                    public myCtx(Nalix.Database.DatabaseDataSource ds)
+                        : base(ds)
+                    {
+                        this.Players = this.Set<ulong, Player>();
+                    }
+                }
+            }
+            """;
+
+        CSharpCompilation compilation = CreateCompilation([CSharpSyntaxTree.ParseText(Source)]);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseContextGenerator());
+
+        GeneratorDriver runDriver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+
+        Assert.Empty(generatorDiagnostics);
+        Assert.Equal(2, runDriver.GetRunResult().GeneratedTrees.Length);
+        Assert.DoesNotContain(
+            outputCompilation.GetDiagnostics(),
+            static d => d.Severity == DiagnosticSeverity.Error);
     }
 }

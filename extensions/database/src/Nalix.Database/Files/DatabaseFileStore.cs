@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Globalization;
 using Nalix.Codec.LZ4;
 using Nalix.Database.Abstractions.Exceptions;
@@ -23,6 +24,7 @@ public sealed class DatabaseFileStore
     private readonly DatabaseDataSource _dataSource;
     private readonly IStorageDevice _device;
     private readonly TimeProvider _timeProvider;
+    private readonly ConcurrentDictionary<string, byte> _activeSpools = new(StringComparer.Ordinal);
     private long _nextSpoolId;
 
     internal DatabaseFileStore(
@@ -76,7 +78,16 @@ public sealed class DatabaseFileStore
         long id = Interlocked.Increment(ref _nextSpoolId);
         string tempName = string.Format(CultureInfo.InvariantCulture, "spool_{0:X16}.tmp", id);
         bool flushToDisk = _dataSource.Options.SyncMode != WalSyncMode.Disabled;
-        return new DatabaseFileSpool(this, _device, tempName, name ?? string.Empty, compress, flushToDisk);
+        _activeSpools[tempName] = 0;
+        try
+        {
+            return new DatabaseFileSpool(this, _device, tempName, name ?? string.Empty, compress, flushToDisk);
+        }
+        catch
+        {
+            this.ReleaseSpool(tempName);
+            throw;
+        }
     }
 
     /// <summary>
@@ -378,6 +389,10 @@ public sealed class DatabaseFileStore
     /// <returns>The number of orphaned files reclaimed.</returns>
     public int ReclaimOrphanedFiles(TimeSpan gracePeriod = default)
         => _dataSource.ReclaimOrphanedFilesCore(gracePeriod);
+
+    internal bool IsSpoolActive(string tempFileName) => _activeSpools.ContainsKey(tempFileName);
+
+    internal void ReleaseSpool(string tempFileName) => _activeSpools.TryRemove(tempFileName, out _);
 
     internal void CleanTempSpools()
     {
