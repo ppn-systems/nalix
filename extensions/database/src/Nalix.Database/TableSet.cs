@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Internal.Collections;
 using Nalix.Database.Internal.Tables;
@@ -178,25 +179,7 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     public int ExecuteDelete(RowPredicate<TRow> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
-        TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        PooledValueBuffer<TKey> keys = new(0);
-        try
-        {
-            foreach (TRow row in storage.Scan())
-            {
-                if (predicate(in row))
-                {
-                    TKey key = TRow.GetKey(in row);
-                    keys.Add(in key);
-                }
-            }
-
-            return this.DeletePooledKeys(storage, keys.Span);
-        }
-        finally
-        {
-            keys.Dispose();
-        }
+        return this.ExecuteDelete(predicate, static (in row, p) => p(in row));
     }
 
     /// <summary>
@@ -211,23 +194,15 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     {
         ArgumentNullException.ThrowIfNull(predicate);
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        PooledValueBuffer<TKey> keys = new(0);
+        PooledValueBuffer<RowAddress> addresses = new(0);
         try
         {
-            foreach (TRow row in storage.Scan())
-            {
-                if (predicate(in row, state))
-                {
-                    TKey key = TRow.GetKey(in row);
-                    keys.Add(in key);
-                }
-            }
-
-            return this.DeletePooledKeys(storage, keys.Span);
+            storage.CollectAddressesWhere(state, predicate, ref addresses);
+            return this.DeleteAddresses(storage, addresses.MutableSpan);
         }
         finally
         {
-            keys.Dispose();
+            addresses.Dispose();
         }
     }
 
@@ -242,20 +217,15 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     public int ExecuteDeleteByIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
     {
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        PooledValueBuffer<TKey> keys = new(0);
+        PooledValueBuffer<RowAddress> addresses = new(0);
         try
         {
-            foreach (TRow row in storage.QueryIndex(index, value))
-            {
-                TKey key = TRow.GetKey(in row);
-                keys.Add(in key);
-            }
-
-            return this.DeletePooledKeys(storage, keys.Span);
+            storage.CollectIndexAddresses(index, value, ref addresses);
+            return this.DeleteAddresses(storage, addresses.MutableSpan);
         }
         finally
         {
-            keys.Dispose();
+            addresses.Dispose();
         }
     }
 
@@ -278,20 +248,15 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         bool includeMax = true)
     {
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
-        PooledValueBuffer<TKey> keys = new(0);
+        PooledValueBuffer<RowAddress> addresses = new(0);
         try
         {
-            foreach (TRow row in storage.QueryRange(index, min, max, includeMin, includeMax))
-            {
-                TKey key = TRow.GetKey(in row);
-                keys.Add(in key);
-            }
-
-            return this.DeletePooledKeys(storage, keys.Span);
+            storage.CollectRangeAddresses(index, min, max, includeMin, includeMax, ref addresses);
+            return this.DeleteAddresses(storage, addresses.MutableSpan);
         }
         finally
         {
-            keys.Dispose();
+            addresses.Dispose();
         }
     }
 
@@ -495,28 +460,19 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         return _storage ?? throw new InvalidOperationException("TableSet is not initialized.");
     }
 
-    private int DeletePooledKeys(TableStorage<TKey, TRow> storage, ReadOnlySpan<TKey> keys)
+    private int DeleteAddresses(TableStorage<TKey, TRow> storage, Span<RowAddress> addresses)
     {
-        if (keys.IsEmpty)
+        if (addresses.IsEmpty)
         {
             return 0;
         }
 
         int undoSavepoint = _undoLog!.Count;
         ChangeLog.ChangeLogSavepoint changeSavepoint = _changeLog!.CaptureSavepoint();
-        int deleted = 0;
         try
         {
-            for (int i = 0; i < keys.Length; i++)
-            {
-                // A matched row already removed by a cascade from an earlier match in this call is still deleted by it.
-                if (storage.Delete(keys[i], _undoLog, _changeLog) || !storage.ContainsKey(keys[i]))
-                {
-                    deleted++;
-                }
-            }
-
-            return deleted;
+            // Rows are deleted page by page; a match already removed by a cascade from an earlier match in this call counts as deleted.
+            return storage.DeleteAddresses(addresses, _undoLog, _changeLog);
         }
         catch
         {

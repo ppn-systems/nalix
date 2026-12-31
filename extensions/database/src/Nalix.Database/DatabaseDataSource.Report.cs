@@ -28,7 +28,7 @@ public sealed partial class DatabaseDataSource
                 CultureInfo.InvariantCulture,
                 "DatabaseDataSource: lsn={0}, tables={1}, rows={2}, commits={3}, rollbacks={4}, walBuffered={5}B, sync={6}, encrypted={7}, " +
                 "open={8:F1}ms (snapshot={9:F1}ms, wal={10:F1}ms, evict={11:F1}ms), tieredResident={12}B, evictedPages={13}, " +
-                "swapWrites={14} ({15:F1}ms), swapReads={16} ({17:F1}ms)",
+                "swapWrites={14} ({15:F1}ms), swapReads={16} ({17:F1}ms), indexResident={18}B",
                 _currentLsn.Value,
                 _orderedTables.Length,
                 totalRows,
@@ -46,7 +46,8 @@ public sealed partial class DatabaseDataSource
                 _tieredManager.SwapWriteCount,
                 _tieredManager.SwapWriteTime.TotalMilliseconds,
                 _tieredManager.SwapReadCount,
-                _tieredManager.SwapReadTime.TotalMilliseconds);
+                _tieredManager.SwapReadTime.TotalMilliseconds,
+                this.EstimateIndexResidentBytesCore());
         }
         finally
         {
@@ -92,12 +93,24 @@ public sealed partial class DatabaseDataSource
             writer.WriteNumber("swapReads", _tieredManager.SwapReadCount);
             writer.WriteNumber("swapReadMs", _tieredManager.SwapReadTime.TotalMilliseconds);
             writer.WriteEndObject();
+            writer.WriteNumber("indexResidentBytes", this.EstimateIndexResidentBytesCore());
             writer.WriteEndObject();
         }
         finally
         {
             _stateLock.ExitReadLock();
         }
+    }
+
+    private long EstimateIndexResidentBytesCore()
+    {
+        long bytes = 0L;
+        for (int i = 0; i < _orderedTables.Length; i++)
+        {
+            bytes += _orderedTables[i].EstimateIndexResidentBytes();
+        }
+
+        return bytes;
     }
 
     /// <inheritdoc/>

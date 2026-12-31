@@ -111,6 +111,40 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public long TieredResidentBytes => _tieredManager.ResidentBytes;
 
     /// <summary>
+    /// Gets an estimate of the RAM in bytes held by the primary key maps and secondary indexes of all tables.
+    /// </summary>
+    /// <remarks>
+    /// Key maps and indexes always stay fully resident, also for <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/>
+    /// tables, so this memory is <b>not</b> bounded by <see cref="Options.DatabaseOptions.TieredMemoryBudgetBytes"/> and grows
+    /// with the row count. The value is a model-based estimate (entry counts times entry sizes, including hash table
+    /// load factor) rather than an exact measurement. Reading it takes the shared state lock unless the calling thread
+    /// already holds it (for example inside a transaction callback).
+    /// </remarks>
+    public long IndexResidentBytes
+    {
+        get
+        {
+            bool enter = !_stateLock.IsReadLockHeld && !_stateLock.IsWriteLockHeld;
+            if (enter)
+            {
+                _stateLock.EnterReadLock();
+            }
+
+            try
+            {
+                return this.EstimateIndexResidentBytesCore();
+            }
+            finally
+            {
+                if (enter)
+                {
+                    _stateLock.ExitReadLock();
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Gets the number of cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages currently evicted to disk.
     /// </summary>
     public int EvictedPageCount => _tieredManager.EvictedPageCount;
