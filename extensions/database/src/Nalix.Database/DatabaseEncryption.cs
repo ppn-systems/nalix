@@ -108,6 +108,7 @@ public static class DatabaseEncryption
         }
 
         using FileSystemStorageDevice fs = new(directoryPath, restrictFilePermissions: true);
+        using IDisposable dirLock = fs.AcquireExclusiveLock();
         using CipherStorageDevice cipher = new(fs, currentMasterKey);
         cipher.RotateMasterKey(newMasterKey, reencryptFiles);
     }

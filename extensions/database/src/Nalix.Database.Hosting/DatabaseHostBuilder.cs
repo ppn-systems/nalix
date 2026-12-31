@@ -139,6 +139,17 @@ public sealed class DatabaseHostBuilder
     }
 
     /// <summary>
+    /// Sets the monotonic application schema version (<c>0</c> = unversioned) to guard against opening databases written by newer application versions.
+    /// </summary>
+    /// <param name="schemaVersion">The non-negative schema version.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseHostBuilder UseSchemaVersion(int schemaVersion)
+    {
+        _ = this.DataSourceBuilder.UseSchemaVersion(schemaVersion);
+        return this;
+    }
+
+    /// <summary>
     /// Registers an <see cref="IDatabaseMigration"/> step with the hosted database.
     /// </summary>
     /// <typeparam name="TMigration">The migration type.</typeparam>

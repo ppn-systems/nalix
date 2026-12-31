@@ -13,6 +13,12 @@ namespace Nalix.Database.Storage;
 /// </summary>
 public sealed class FileSystemStorageDevice : IStorageDevice
 {
+    internal const string LockFileName = "db.lock";
+
+    private static readonly Lock s_lockGate = new();
+    private static readonly HashSet<string> s_activeLocks = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
     private readonly string _rootFullPath;
     private readonly bool _restrictFilePermissions;
 
@@ -60,10 +66,14 @@ public sealed class FileSystemStorageDevice : IStorageDevice
         }
 
         string[] files = Directory.GetFiles(_rootFullPath, "*", SearchOption.TopDirectoryOnly);
-        string[] result = new string[files.Length];
+        List<string> result = new(files.Length);
         for (int i = 0; i < files.Length; i++)
         {
-            result[i] = Path.GetFileName(files[i]);
+            string fileName = Path.GetFileName(files[i]);
+            if (!string.Equals(fileName, LockFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                result.Add(fileName);
+            }
         }
 
         return result;
@@ -115,6 +125,75 @@ public sealed class FileSystemStorageDevice : IStorageDevice
     /// <inheritdoc/>
     public void Dispose()
     {
+    }
+
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "SafeFileHandle ownership is transferred to DirectoryLockHandle; disposed on exception.")]
+    internal IDisposable AcquireExclusiveLock()
+    {
+        string lockPath = Path.Combine(_rootFullPath, LockFileName);
+        lock (s_lockGate)
+        {
+            if (!s_activeLocks.Add(lockPath))
+            {
+                throw new IOException($"Database directory '{_rootFullPath}' is already open by another writer.");
+            }
+        }
+
+        try
+        {
+            SafeFileHandle handle = File.OpenHandle(
+                lockPath,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                FileOptions.None);
+
+            if (_restrictFilePermissions && !OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(handle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            return new DirectoryLockHandle(handle, lockPath);
+        }
+        catch (Exception ex)
+        {
+            lock (s_lockGate)
+            {
+                _ = s_activeLocks.Remove(lockPath);
+            }
+
+            throw new IOException($"Database directory '{_rootFullPath}' is already open by another process or cannot be locked.", ex);
+        }
+    }
+
+    private sealed class DirectoryLockHandle(SafeFileHandle handle, string lockPath) : IDisposable
+    {
+        private readonly SafeFileHandle _handle = handle;
+        private readonly string _lockPath = lockPath;
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                _handle.Dispose();
+            }
+            finally
+            {
+                lock (s_lockGate)
+                {
+                    _ = s_activeLocks.Remove(_lockPath);
+                }
+            }
+        }
     }
 
     private string ResolvePath(string relativePath)

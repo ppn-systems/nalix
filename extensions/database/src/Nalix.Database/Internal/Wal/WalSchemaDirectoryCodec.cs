@@ -14,10 +14,12 @@ namespace Nalix.Database.Internal.Wal;
 
 internal static class WalSchemaDirectoryCodec
 {
-    public static byte[] BuildPayload(IReadOnlyList<ITableStorage> orderedTables)
+    private const uint SchemaVersionTrailerMagic = 0x52455653U; // "SVER"
+
+    public static byte[] BuildPayload(IReadOnlyList<ITableStorage> orderedTables, int schemaVersion = 0)
     {
         int persistentCount = 0;
-        int totalBytes = sizeof(int);
+        int totalBytes = sizeof(int) + (schemaVersion > 0 ? sizeof(uint) + sizeof(int) : 0);
         for (int i = 0; i < orderedTables.Count; i++)
         {
             TableSchema schema = orderedTables[i].Schema;
@@ -72,6 +74,12 @@ internal static class WalSchemaDirectoryCodec
                     }
                 }
             }
+
+            if (schemaVersion > 0)
+            {
+                writer.Write(SchemaVersionTrailerMagic);
+                writer.Write(schemaVersion);
+            }
         }
         finally
         {
@@ -81,8 +89,9 @@ internal static class WalSchemaDirectoryCodec
         return buffer;
     }
 
-    public static Dictionary<TableId, WalTableSchemaEntry> Parse(ReadOnlySpan<byte> payload, string fileName)
+    public static Dictionary<TableId, WalTableSchemaEntry> Parse(ReadOnlySpan<byte> payload, string fileName, out int schemaVersion)
     {
+        schemaVersion = 0;
         DataReader reader = new(payload);
         try
         {
@@ -135,7 +144,18 @@ internal static class WalSchemaDirectoryCodec
                 map[tableId] = new WalTableSchemaEntry(schemaHash, cols);
             }
 
-            if (reader.IsFailed || reader.BytesRemaining != 0)
+            if (reader.BytesRemaining == sizeof(uint) + sizeof(int))
+            {
+                uint magic = reader.ReadUInt32();
+                int version = reader.ReadInt32();
+                if (reader.IsFailed || magic != SchemaVersionTrailerMagic || version < 0)
+                {
+                    throw new DatabaseCorruptionException($"WAL segment '{fileName}' schema directory contains an invalid version trailer.");
+                }
+
+                schemaVersion = version;
+            }
+            else if (reader.IsFailed || reader.BytesRemaining != 0)
             {
                 throw new DatabaseCorruptionException($"WAL segment '{fileName}' schema directory contains trailing or truncated bytes.");
             }

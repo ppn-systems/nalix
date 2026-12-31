@@ -103,6 +103,15 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
     public LogSequenceNumber CreateSnapshot(bool pruneWalSegments = true)
         => this.DataSource.CreateSnapshot(pruneWalSegments);
 
+    /// <summary>
+    /// Captures a streaming checkpoint snapshot at the current LSN, optionally pruning superseded WAL segments and retained older snapshots.
+    /// </summary>
+    /// <param name="pruneWalSegments">Whether to delete closed or fully checkpointed WAL segments.</param>
+    /// <param name="purgeRetainedSnapshots">Whether to delete all older snapshots so only the new snapshot remains.</param>
+    /// <returns>The <see cref="LogSequenceNumber"/> captured by the snapshot.</returns>
+    public LogSequenceNumber CreateSnapshot(bool pruneWalSegments, bool purgeRetainedSnapshots)
+        => this.DataSource.CreateSnapshot(pruneWalSegments, purgeRetainedSnapshots);
+
     /// <summary>Flushes any buffered WAL frames to the storage device.</summary>
     public void FlushWal() => this.DataSource.FlushWal();
 

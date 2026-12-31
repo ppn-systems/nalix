@@ -10,6 +10,7 @@ using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Options;
+using Nalix.Database.Storage;
 using Nalix.Environment.Random;
 
 namespace Nalix.Database.Internal.Security;
@@ -48,7 +49,23 @@ internal static class DatabaseVaultFile
 
         return fileName.Equals(VaultFileName, StringComparison.OrdinalIgnoreCase) ||
                fileName.Equals(VaultTempFileName, StringComparison.OrdinalIgnoreCase) ||
+               fileName.Equals(FileSystemStorageDevice.LockFileName, StringComparison.OrdinalIgnoreCase) ||
                fileName.EndsWith(MigrationTempSuffix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsWalSegmentFileName(string relativePath)
+    {
+        ReadOnlySpan<char> trimmed = relativePath.AsSpan().Trim();
+        int lastSep = trimmed.LastIndexOfAny('/', '\\');
+        ReadOnlySpan<char> fileName = lastSep >= 0 ? trimmed[(lastSep + 1)..] : trimmed;
+
+        if (fileName.EndsWith(MigrationTempSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            fileName = fileName[..^MigrationTempSuffix.Length];
+        }
+
+        return fileName.StartsWith("wal_", StringComparison.OrdinalIgnoreCase) &&
+               fileName.EndsWith(".seg", StringComparison.OrdinalIgnoreCase);
     }
 
     public static void WriteAtomic(

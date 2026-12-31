@@ -101,7 +101,8 @@ public sealed partial class DatabaseDataSource
                             _orderedTables,
                             this.Options.CompressSnapshots,
                             out tempName,
-                            out finalName);
+                            out finalName,
+                            this.Options.SchemaVersion);
                     }
                     finally
                     {
@@ -133,6 +134,8 @@ public sealed partial class DatabaseDataSource
                 {
                     _storageDevice.Dispose();
                 }
+
+                _directoryLock?.Dispose();
             }
             finally
             {

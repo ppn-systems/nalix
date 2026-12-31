@@ -24,6 +24,7 @@ internal static class TieredPageCodec
     private const int HeaderSize = 20;
     private const byte FormatVersion = 1;
     private const byte FlagCompressed = 1;
+    private const byte FlagChunked = 2;
 
     private static ReadOnlySpan<byte> PageMagic => "NLXPAG"u8;
 
@@ -99,16 +100,11 @@ internal static class TieredPageCodec
             ReadOnlySpan<byte> rawSpan = rawBuf.AsSpan(0, uncompressedBytes);
             uint hash = XxHash32.Compute(rawSpan);
 
-            byte flags = 0;
-            ReadOnlySpan<byte> payloadSpan = rawSpan;
-            if (compress && uncompressedBytes >= Lz4ChunkCodec.MinCompressBytes)
+            byte flags = FlagChunked;
+            if (compress)
             {
-                compBuf = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(uncompressedBytes));
-                payloadSpan = Lz4ChunkCodec.CompressOrRaw(rawSpan, compBuf, compress, out bool isCompressed);
-                if (isCompressed)
-                {
-                    flags = FlagCompressed;
-                }
+                flags |= FlagCompressed;
+                compBuf = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(Lz4ChunkCodec.ChunkSize));
             }
 
             string tempName = GetTempSwapFileName(tableId, pageId);
@@ -125,10 +121,28 @@ internal static class TieredPageCodec
                 BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(16, 4), hash);
 
                 file.WriteAt(0L, hdr);
-                if (!payloadSpan.IsEmpty)
+                long fileOffset = HeaderSize;
+                uint chainHash = XxHash32.Compute(hdr);
+
+                int rawOffset = 0;
+                while (rawOffset < uncompressedBytes)
                 {
-                    file.WriteAt(HeaderSize, payloadSpan);
+                    int chunkLen = Math.Min(Lz4ChunkCodec.ChunkSize, uncompressedBytes - rawOffset);
+                    fileOffset = Lz4ChunkCodec.WriteChunkFrame(
+                        file,
+                        fileOffset,
+                        rawSpan.Slice(rawOffset, chunkLen),
+                        compBuf,
+                        compress,
+                        ref chainHash);
+                    rawOffset += chunkLen;
                 }
+
+                Span<byte> eof = stackalloc byte[Lz4ChunkCodec.ChunkHeaderSize];
+                BinaryPrimitives.WriteInt32LittleEndian(eof[..4], 0);
+                BinaryPrimitives.WriteInt32LittleEndian(eof.Slice(4, 4), 0);
+                BinaryPrimitives.WriteUInt32LittleEndian(eof.Slice(8, 4), chainHash);
+                file.WriteAt(fileOffset, eof);
 
                 file.Flush(flushToDisk: false);
             }
@@ -174,6 +188,7 @@ internal static class TieredPageCodec
             throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' has an invalid header.");
         }
 
+        bool isChunked = (hdr[7] & FlagChunked) != 0;
         bool isCompressed = (hdr[7] & FlagCompressed) != 0;
         int liveRowCount = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(8, 4));
         int uncompressedBytes = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(12, 4));
@@ -189,18 +204,76 @@ internal static class TieredPageCodec
 
         int storedBytes = checked((int)(file.Length - HeaderSize));
         byte[] rawBuf = BufferLease.ByteArrayPool.Rent(uncompressedBytes);
-        byte[] compBuf = isCompressed ? BufferLease.ByteArrayPool.Rent(storedBytes) : [];
+        int compBufLen = isChunked
+            ? LZ4BlockEncoder.GetMaxLength(Lz4ChunkCodec.ChunkSize)
+            : (isCompressed ? storedBytes : 0);
+        byte[] compBuf = compBufLen > 0 ? BufferLease.ByteArrayPool.Rent(compBufLen) : [];
         try
         {
-            Lz4ChunkCodec.DecompressAndVerify(
-                file,
-                fileName,
-                HeaderSize,
-                storedBytes,
-                uncompressedBytes,
-                expectedHash,
-                rawBuf,
-                compBuf);
+            if (isChunked)
+            {
+                long fileOffset = HeaderSize;
+                uint chainHash = XxHash32.Compute(hdr);
+                int rawOffset = 0;
+
+                while (Lz4ChunkCodec.TryReadChunkHeader(
+                    file,
+                    fileName,
+                    ref fileOffset,
+                    out int chunkStoredLen,
+                    out int chunkRawLen,
+                    out uint chunkHash))
+                {
+                    if (chunkRawLen <= 0 ||
+                        chunkRawLen > Lz4ChunkCodec.ChunkSize ||
+                        rawOffset + chunkRawLen > uncompressedBytes ||
+                        chunkStoredLen <= 0 ||
+                        chunkStoredLen > compBuf.Length)
+                    {
+                        throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' has invalid chunk lengths.");
+                    }
+
+                    Span<byte> rawSlice = rawBuf.AsSpan(rawOffset, chunkRawLen);
+                    Lz4ChunkCodec.DecompressAndVerify(
+                        file,
+                        fileName,
+                        fileOffset,
+                        chunkStoredLen,
+                        chunkRawLen,
+                        chunkHash,
+                        rawSlice,
+                        compBuf);
+
+                    chainHash = XxHash32.Compute(rawSlice, chainHash);
+                    fileOffset += chunkStoredLen;
+                    rawOffset += chunkRawLen;
+                }
+
+                // EOF sentinel chunk header stores chainHash in chunkHash/expectedHash.
+                fileOffset -= Lz4ChunkCodec.ChunkHeaderSize;
+                _ = Lz4ChunkCodec.TryReadChunkHeader(file, fileName, ref fileOffset, out _, out _, out uint eofChainHash);
+                if (eofChainHash != chainHash || rawOffset != uncompressedBytes)
+                {
+                    throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' failed chunk chain verification.");
+                }
+
+                if (XxHash32.Compute(rawBuf.AsSpan(0, uncompressedBytes)) != expectedHash)
+                {
+                    throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' failed XxHash32 integrity check.");
+                }
+            }
+            else
+            {
+                Lz4ChunkCodec.DecompressAndVerify(
+                    file,
+                    fileName,
+                    HeaderSize,
+                    storedBytes,
+                    uncompressedBytes,
+                    expectedHash,
+                    rawBuf,
+                    compBuf);
+            }
 
             ReadOnlySpan<byte> rawSpan = rawBuf.AsSpan(0, uncompressedBytes);
 

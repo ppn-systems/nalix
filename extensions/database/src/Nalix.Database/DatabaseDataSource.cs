@@ -33,6 +33,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     private readonly Lock _ioGate = new();
     private readonly ReaderWriterLockSlim _stateLock = new(LockRecursionPolicy.NoRecursion);
     private readonly IStorageDevice _storageDevice;
+    private readonly IDisposable? _directoryLock;
     private readonly bool _ownsStorageDevice;
     private readonly TimeProvider _timeProvider;
     private readonly TableDirectory _tables;
@@ -175,7 +176,13 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         }
 
         _snapshots = new SnapshotStore(_storageDevice);
-        _wal = new WriteAheadLog(_storageDevice, options.MaxWalSegmentBytes, options.WalBufferBytes, options.SyncMode, _orderedTables);
+        _wal = new WriteAheadLog(
+            _storageDevice,
+            options.MaxWalSegmentBytes,
+            options.WalBufferBytes,
+            options.SyncMode,
+            _orderedTables,
+            options.SchemaVersion);
         _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables);
         this.Files = new DatabaseFileStore(this, _storageDevice, _timeProvider);
         this.Scheduler = new DatabaseScheduler(this, _timeProvider);
@@ -186,10 +193,30 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             _orderedTables[i].BindTieredStorage(_storageDevice, _tieredManager, options.CompressSnapshots);
         }
 
-        if (!deferInitialization)
+        _directoryLock = TryAcquireDirectoryLock(_storageDevice);
+        try
         {
-            this.Initialize();
+            if (!deferInitialization)
+            {
+                this.Initialize();
+            }
         }
+        catch
+        {
+            _directoryLock?.Dispose();
+            throw;
+        }
+    }
+
+    private static IDisposable? TryAcquireDirectoryLock(IStorageDevice device)
+    {
+        IStorageDevice current = device;
+        while (current is CipherStorageDevice cipher)
+        {
+            current = cipher.GetInnerDeviceForVerification();
+        }
+
+        return current is FileSystemStorageDevice fs ? fs.AcquireExclusiveLock() : null;
     }
 
     internal void Initialize()
@@ -560,9 +587,19 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// Captures a streaming point-in-time snapshot at <see cref="CurrentLsn"/> without blocking concurrent readers,
     /// then optionally prunes superseded WAL segments and older snapshot files.
     /// </summary>
-    /// <param name="pruneWalSegments">Whether to delete closed WAL segments superseded by this snapshot.</param>
+    /// <param name="pruneWalSegments">Whether to delete closed or fully checkpointed WAL segments superseded by this snapshot.</param>
     /// <returns>The <see cref="LogSequenceNumber"/> captured by the snapshot.</returns>
     public LogSequenceNumber CreateSnapshot(bool pruneWalSegments = true)
+        => this.CreateSnapshot(pruneWalSegments, purgeRetainedSnapshots: false);
+
+    /// <summary>
+    /// Captures a streaming point-in-time snapshot at <see cref="CurrentLsn"/> without blocking concurrent readers,
+    /// then optionally prunes superseded WAL segments and retained older snapshot files.
+    /// </summary>
+    /// <param name="pruneWalSegments">Whether to delete closed or fully checkpointed WAL segments superseded by this snapshot.</param>
+    /// <param name="purgeRetainedSnapshots">Whether to delete all older snapshots so only the newly created snapshot remains.</param>
+    /// <returns>The <see cref="LogSequenceNumber"/> captured by the snapshot.</returns>
+    public LogSequenceNumber CreateSnapshot(bool pruneWalSegments, bool purgeRetainedSnapshots)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
         this.ThrowIfStateLockHeld();
@@ -582,14 +619,21 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             {
                 ObjectDisposedException.ThrowIf(this.IsDisposed, this);
                 snapLsn = _currentLsn;
-                _snapshots.WriteSnapshotToTempFile(snapLsn, _orderedTables, this.Options.CompressSnapshots, out tempName, out finalName);
+                _snapshots.WriteSnapshotToTempFile(
+                    snapLsn,
+                    _orderedTables,
+                    this.Options.CompressSnapshots,
+                    out tempName,
+                    out finalName,
+                    this.Options.SchemaVersion);
             }
             finally
             {
                 _stateLock.ExitReadLock();
             }
 
-            _snapshots.CommitTempSnapshot(tempName, finalName, this.Options.RetainedSnapshotCount);
+            int retainCount = purgeRetainedSnapshots ? 1 : this.Options.RetainedSnapshotCount;
+            _snapshots.CommitTempSnapshot(tempName, finalName, retainCount);
             if (pruneWalSegments)
             {
                 _ = _wal.PruneSegmentsBefore(snapLsn);

@@ -1,0 +1,740 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using System.Buffers.Binary;
+using Nalix.Abstractions.Primitives;
+using Nalix.Abstractions.Security;
+using Nalix.Codec.Security;
+using Nalix.Codec.Security.Primitives;
+using Nalix.Database.Abstractions.Exceptions;
+using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Storage;
+using Nalix.Environment.Memory;
+using Nalix.Environment.Random;
+
+namespace Nalix.Database.Internal.Security;
+
+/// <summary>
+/// Crash-safe, append-only AEAD log file (<c>"NLXA"</c>) used for <c>wal_*.seg</c> under <see cref="CipherStorageDevice"/>.
+/// Writes an immutable 96-byte header once and seals each appended write as an independent AEAD record at EOF
+/// so torn tail writes or block reordering never corrupt previously acknowledged commits.
+/// </summary>
+internal sealed class CipherAppendLogFile : IStorageFile
+{
+    public const int AppendHeaderSize = 96;
+    private const int PrefixSize = 24;
+    private const int HeaderPlaintextSize = 8;
+    private const int RecordPrefixSize = 8;
+    private const int RecordAadSize = EncryptedFileHeader.FileSaltSize + sizeof(long) + sizeof(long) + sizeof(int);
+    private const byte FormatVersion = 1;
+
+    private static ReadOnlySpan<byte> AppendMagic => "NLXA"u8;
+    private static ReadOnlySpan<byte> HeaderCanary => "NLXALOG1"u8;
+
+    private readonly struct AppendRecord(long logicalOffset, long physicalOffset, int plainLength, int physicalLength)
+    {
+        public long LogicalOffset { get; } = logicalOffset;
+        public long PhysicalOffset { get; } = physicalOffset;
+        public int PlainLength { get; } = plainLength;
+        public int PhysicalLength { get; } = physicalLength;
+    }
+
+    private readonly IStorageFile _inner;
+    private readonly CipherStorageDevice? _owner;
+    private readonly bool _writable;
+    private readonly bool _ownsInnerFile;
+    private CipherSuiteType _cipherSuite;
+    private readonly int _envelopeOverhead;
+    private readonly byte[] _fileSalt;
+    private readonly List<AppendRecord> _records = [];
+    private Bytes32 _headerKey;
+    private Bytes32 _pageKey;
+    private long _logicalLength;
+    private long _physicalLength;
+    private uint _recordSeq;
+    private int _cachedRecordIndex = -1;
+    private byte[]? _cachedPlainBuf;
+    private int _disposed;
+
+    public CipherAppendLogFile(
+        IStorageFile inner,
+        CipherStorageDevice? owner,
+        bool writable,
+        Bytes32 dek,
+        CipherSuiteType defaultSuite,
+        bool forceInitializeNew,
+        bool ownsInnerFile = true)
+    {
+        _inner = inner;
+        _owner = owner;
+        _writable = writable;
+        _ownsInnerFile = ownsInnerFile;
+        _fileSalt = new byte[EncryptedFileHeader.FileSaltSize];
+
+        try
+        {
+            if (forceInitializeNew || (writable && inner.Length == 0L))
+            {
+                _cipherSuite = defaultSuite;
+                _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
+                this.InitializeNewHeader(dek);
+            }
+            else if (writable && inner.Length < AppendHeaderSize)
+            {
+                // Torn header on a newly created last WAL segment: reset to empty so WAL recovery deletes it cleanly.
+                _cipherSuite = defaultSuite;
+                _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
+                _inner.SetLength(0L);
+                _inner.Flush(flushToDisk: true);
+                _logicalLength = 0L;
+                _physicalLength = 0L;
+            }
+            else
+            {
+                this.ReadHeader(dek);
+                _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
+                this.ScanRecords();
+            }
+        }
+        catch
+        {
+            Bytes32.Wipe(ref _headerKey);
+            Bytes32.Wipe(ref _pageKey);
+            MemorySecurity.ZeroMemory(_fileSalt);
+            throw;
+        }
+    }
+
+    public static bool HasAppendMagic(ReadOnlySpan<byte> magic)
+        => magic.Length >= 4 && EncryptionKeyGuards.ConstantTimeEquals(magic[..4], AppendMagic);
+
+    public static bool TryValidateWithDek(IStorageDevice inner, string relativePath, Bytes32 dek)
+    {
+        Bytes32 headerKey = default;
+        Bytes32 pageKey = default;
+        Span<byte> fileSalt = stackalloc byte[EncryptedFileHeader.FileSaltSize];
+        try
+        {
+            using IStorageFile file = inner.OpenFile(relativePath, writable: false);
+            if (file.Length < AppendHeaderSize)
+            {
+                return false;
+            }
+
+            ReadHeaderStatic(file, dek, fileSalt, out _, out headerKey, out pageKey);
+            return true;
+        }
+        catch (Exception ex) when (ex is DatabaseEncryptionException or IOException)
+        {
+            return false;
+        }
+        finally
+        {
+            Bytes32.Wipe(ref headerKey);
+            Bytes32.Wipe(ref pageKey);
+            MemorySecurity.ZeroMemory(fileSalt);
+        }
+    }
+
+    public long Length
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return _logicalLength;
+        }
+    }
+
+    public int ReadAt(long offset, Span<byte> destination)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+
+        if (destination.IsEmpty || offset >= _logicalLength)
+        {
+            return 0;
+        }
+
+        int totalToRead = (int)Math.Min(destination.Length, _logicalLength - offset);
+        int recordIndex = this.FindRecordIndex(offset);
+        int copied = 0;
+
+        while (copied < totalToRead && recordIndex < _records.Count)
+        {
+            AppendRecord rec = _records[recordIndex];
+            Span<byte> plainRecord = this.GetOrDecryptRecord(recordIndex, rec);
+
+            int offsetInRecord = (int)(offset + copied - rec.LogicalOffset);
+            int take = Math.Min(rec.PlainLength - offsetInRecord, totalToRead - copied);
+            plainRecord.Slice(offsetInRecord, take).CopyTo(destination.Slice(copied, take));
+
+            copied += take;
+            recordIndex++;
+        }
+
+        return copied;
+    }
+
+    public void WriteAt(long offset, ReadOnlySpan<byte> source)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+
+        if (!_writable)
+        {
+            throw new NotSupportedException("Cannot write to a read-only encrypted WAL file.");
+        }
+
+        if (offset != _logicalLength)
+        {
+            throw new NotSupportedException(
+                $"Append-only encrypted WAL requires sequential writes at EOF (expected offset {_logicalLength}, got {offset}).");
+        }
+
+        if (source.IsEmpty)
+        {
+            return;
+        }
+
+        if (_physicalLength == 0L)
+        {
+            this.InitializeNewHeaderStaticKey();
+        }
+
+        int totalPhysLen = checked(RecordPrefixSize + source.Length + _envelopeOverhead);
+        byte[] recordBuf = BufferLease.ByteArrayPool.Rent(totalPhysLen);
+        try
+        {
+            Span<byte> dst = recordBuf.AsSpan(0, totalPhysLen);
+            BinaryPrimitives.WriteInt32LittleEndian(dst[..4], source.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(4, 4), ~unchecked((uint)source.Length));
+
+            Span<byte> aad = stackalloc byte[RecordAadSize];
+            this.BuildRecordAad(_records.Count, offset, source.Length, aad);
+
+            _recordSeq++;
+            EnvelopeCipher.Encrypt(
+                _pageKey.AsSpan(),
+                source,
+                dst[RecordPrefixSize..],
+                aad,
+                _recordSeq,
+                _cipherSuite,
+                out int written);
+
+            int actualPhysLen = RecordPrefixSize + written;
+            _inner.WriteAt(_physicalLength, dst[..actualPhysLen]);
+
+            _records.Add(new AppendRecord(offset, _physicalLength, source.Length, actualPhysLen));
+            _logicalLength = checked(offset + source.Length);
+            _physicalLength = checked(_physicalLength + actualPhysLen);
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(recordBuf);
+        }
+    }
+
+    public void SetLength(long length)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+
+        if (!_writable)
+        {
+            throw new NotSupportedException("Cannot resize a read-only encrypted WAL file.");
+        }
+
+        if (length == _logicalLength)
+        {
+            return;
+        }
+
+        if (length > _logicalLength)
+        {
+            throw new NotSupportedException("Append-only encrypted WAL does not support extending length via SetLength.");
+        }
+
+        this.InvalidateCache();
+
+        if (length == 0L)
+        {
+            _records.Clear();
+            _logicalLength = 0L;
+            _physicalLength = AppendHeaderSize;
+            _inner.SetLength(AppendHeaderSize);
+            return;
+        }
+
+        int keepCount = 0;
+        while (keepCount < _records.Count &&
+               _records[keepCount].LogicalOffset + _records[keepCount].PlainLength <= length)
+        {
+            keepCount++;
+        }
+
+        long boundaryLogicalEnd = keepCount > 0
+            ? _records[keepCount - 1].LogicalOffset + _records[keepCount - 1].PlainLength
+            : 0L;
+
+        if (boundaryLogicalEnd == length)
+        {
+            _records.RemoveRange(keepCount, _records.Count - keepCount);
+            _logicalLength = length;
+            _physicalLength = keepCount > 0
+                ? _records[keepCount - 1].PhysicalOffset + _records[keepCount - 1].PhysicalLength
+                : AppendHeaderSize;
+            _inner.SetLength(_physicalLength);
+            return;
+        }
+
+        // Mid-record truncation: re-seal the prefix of the boundary record.
+        AppendRecord splitRec = _records[keepCount];
+        int prefixLen = checked((int)(length - splitRec.LogicalOffset));
+        byte[] prefixCopy = BufferLease.ByteArrayPool.Rent(prefixLen);
+        byte[] newRecordBuf = BufferLease.ByteArrayPool.Rent(RecordPrefixSize + prefixLen + _envelopeOverhead);
+        try
+        {
+            Span<byte> plainRecord = this.GetOrDecryptRecord(keepCount, splitRec);
+            plainRecord[..prefixLen].CopyTo(prefixCopy.AsSpan(0, prefixLen));
+            this.InvalidateCache();
+
+            Span<byte> dst = newRecordBuf.AsSpan(0, RecordPrefixSize + prefixLen + _envelopeOverhead);
+            BinaryPrimitives.WriteInt32LittleEndian(dst[..4], prefixLen);
+            BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(4, 4), ~unchecked((uint)prefixLen));
+
+            Span<byte> aad = stackalloc byte[RecordAadSize];
+            this.BuildRecordAad(keepCount, splitRec.LogicalOffset, prefixLen, aad);
+
+            _recordSeq++;
+            EnvelopeCipher.Encrypt(
+                _pageKey.AsSpan(),
+                prefixCopy.AsSpan(0, prefixLen),
+                dst[RecordPrefixSize..],
+                aad,
+                _recordSeq,
+                _cipherSuite,
+                out int written);
+
+            int newPhysLen = RecordPrefixSize + written;
+            _inner.WriteAt(splitRec.PhysicalOffset, dst[..newPhysLen]);
+
+            _records.RemoveRange(keepCount, _records.Count - keepCount);
+            _records.Add(new AppendRecord(splitRec.LogicalOffset, splitRec.PhysicalOffset, prefixLen, newPhysLen));
+            _logicalLength = length;
+            _physicalLength = splitRec.PhysicalOffset + newPhysLen;
+            _inner.SetLength(_physicalLength);
+        }
+        finally
+        {
+            MemorySecurity.ZeroMemory(prefixCopy.AsSpan(0, prefixLen));
+            BufferLease.ByteArrayPool.Return(prefixCopy);
+            BufferLease.ByteArrayPool.Return(newRecordBuf);
+        }
+    }
+
+    public void Flush(bool flushToDisk)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        _inner.Flush(flushToDisk);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        Bytes32.Wipe(ref _headerKey);
+        Bytes32.Wipe(ref _pageKey);
+        MemorySecurity.ZeroMemory(_fileSalt);
+        this.InvalidateCache();
+
+        _owner?.NotifyFileClosed();
+        if (_ownsInnerFile)
+        {
+            _inner.Dispose();
+        }
+    }
+
+    private void InitializeNewHeader(Bytes32 dek)
+    {
+        Csprng.Fill(_fileSalt);
+        EncryptedFileHeader.DeriveFileKeys(dek, _fileSalt, out _headerKey, out _pageKey);
+        this.InitializeNewHeaderStaticKey();
+    }
+
+    private void InitializeNewHeaderStaticKey()
+    {
+        Span<byte> header = stackalloc byte[AppendHeaderSize];
+        Span<byte> plaintext = stackalloc byte[HeaderPlaintextSize];
+        header.Clear();
+
+        try
+        {
+            AppendMagic.CopyTo(header[..4]);
+            header[4] = FormatVersion;
+            header[5] = (byte)_cipherSuite;
+            BinaryPrimitives.WriteUInt16LittleEndian(header.Slice(6, 2), 0);
+            _fileSalt.AsSpan().CopyTo(header.Slice(8, EncryptedFileHeader.FileSaltSize));
+
+            HeaderCanary.CopyTo(plaintext);
+            EnvelopeCipher.Encrypt(
+                _headerKey.AsSpan(),
+                plaintext,
+                header[28..],
+                header[..PrefixSize],
+                1U,
+                _cipherSuite,
+                out int written);
+
+            BinaryPrimitives.WriteInt32LittleEndian(header.Slice(24, 4), written);
+            _inner.WriteAt(0L, header);
+            _inner.Flush(flushToDisk: true);
+            _logicalLength = 0L;
+            _physicalLength = AppendHeaderSize;
+            _recordSeq = 0U;
+        }
+        finally
+        {
+            MemorySecurity.ZeroMemory(plaintext);
+            MemorySecurity.ZeroMemory(header);
+        }
+    }
+
+    private void ReadHeader(Bytes32 dek)
+        => ReadHeaderStatic(_inner, dek, _fileSalt, out _cipherSuite, out _headerKey, out _pageKey);
+
+    private static void ReadHeaderStatic(
+        IStorageFile file,
+        Bytes32 dek,
+        Span<byte> fileSaltOut,
+        out CipherSuiteType suite,
+        out Bytes32 headerKey,
+        out Bytes32 pageKey)
+    {
+        headerKey = default;
+        pageKey = default;
+
+        if (file.Length < AppendHeaderSize)
+        {
+            throw new DatabaseEncryptionException(
+                DatabaseEncryptionErrorCode.CorruptedFileHeader,
+                $"Encrypted WAL header is truncated ({file.Length} bytes).");
+        }
+
+        Span<byte> header = stackalloc byte[AppendHeaderSize];
+        int totalRead = 0;
+        while (totalRead < AppendHeaderSize)
+        {
+            int read = file.ReadAt(totalRead, header[totalRead..]);
+            if (read == 0)
+            {
+                break;
+            }
+
+            totalRead += read;
+        }
+
+        if (totalRead != AppendHeaderSize || !EncryptionKeyGuards.ConstantTimeEquals(header[..4], AppendMagic))
+        {
+            throw new DatabaseEncryptionException(
+                DatabaseEncryptionErrorCode.CorruptedFileHeader,
+                "Encrypted WAL file is missing the expected magic header.");
+        }
+
+        byte version = header[4];
+        if (version != FormatVersion)
+        {
+            throw new DatabaseEncryptionException(
+                DatabaseEncryptionErrorCode.UnsupportedFormatVersion,
+                $"Encrypted WAL file declares unsupported format version {version}.");
+        }
+
+        suite = (CipherSuiteType)header[5];
+        if (!EncryptionKeyGuards.IsSupportedAeadSuite(suite))
+        {
+            throw new DatabaseEncryptionException(
+                DatabaseEncryptionErrorCode.CorruptedFileHeader,
+                $"Encrypted WAL file declares unsupported cipher suite '{suite}'.");
+        }
+
+        int envelopeLen = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(24, 4));
+        int expectedEnvelopeLen = HeaderPlaintextSize + EncryptionKeyGuards.GetEnvelopeOverhead(suite);
+        if (envelopeLen != expectedEnvelopeLen || 28 + envelopeLen > AppendHeaderSize)
+        {
+            throw new DatabaseEncryptionException(
+                DatabaseEncryptionErrorCode.CorruptedFileHeader,
+                $"Encrypted WAL header envelope length ({envelopeLen}) is invalid.");
+        }
+
+        header.Slice(8, EncryptedFileHeader.FileSaltSize).CopyTo(fileSaltOut);
+        EncryptedFileHeader.DeriveFileKeys(dek, fileSaltOut, out headerKey, out pageKey);
+
+        Span<byte> plaintext = stackalloc byte[HeaderPlaintextSize];
+        try
+        {
+            if (!EnvelopeCipher.TryDecrypt(
+                headerKey.AsSpan(),
+                header.Slice(28, envelopeLen),
+                plaintext,
+                header[..PrefixSize],
+                suite,
+                out int written,
+                out _) ||
+                written != HeaderPlaintextSize ||
+                !EncryptionKeyGuards.ConstantTimeEquals(plaintext, HeaderCanary))
+            {
+                Bytes32.Wipe(ref headerKey);
+                Bytes32.Wipe(ref pageKey);
+                throw new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.AuthenticationFailed,
+                    "Encrypted WAL header failed AEAD authentication.");
+            }
+        }
+        finally
+        {
+            MemorySecurity.ZeroMemory(plaintext);
+        }
+    }
+
+    private void ScanRecords()
+    {
+        long physFileLen = _inner.Length;
+        long physOffset = AppendHeaderSize;
+        long logicalOffset = 0L;
+        Span<byte> prefix = stackalloc byte[RecordPrefixSize];
+        Span<byte> aad = stackalloc byte[RecordAadSize];
+
+        while (physOffset < physFileLen)
+        {
+            long remaining = physFileLen - physOffset;
+            if (remaining < RecordPrefixSize)
+            {
+                if (_writable)
+                {
+                    _inner.SetLength(physOffset);
+                    _inner.Flush(flushToDisk: true);
+                    break;
+                }
+
+                throw new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.AuthenticationFailed,
+                    $"Encrypted WAL record prefix at offset {physOffset} is truncated.");
+            }
+
+            if (_inner.ReadAt(physOffset, prefix) != RecordPrefixSize)
+            {
+                throw new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.AuthenticationFailed,
+                    $"Encrypted WAL failed reading record prefix at offset {physOffset}.");
+            }
+
+            int plainLen = BinaryPrimitives.ReadInt32LittleEndian(prefix[..4]);
+            uint invPlainLen = BinaryPrimitives.ReadUInt32LittleEndian(prefix.Slice(4, 4));
+            if (plainLen <= 0 ||
+                unchecked((uint)plainLen) != ~invPlainLen ||
+                plainLen > int.MaxValue - RecordPrefixSize - _envelopeOverhead)
+            {
+                if (_writable)
+                {
+                    _inner.SetLength(physOffset);
+                    _inner.Flush(flushToDisk: true);
+                    break;
+                }
+
+                throw new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.AuthenticationFailed,
+                    $"Encrypted WAL record at offset {physOffset} has an invalid length prefix.");
+            }
+
+            int totalPhysLen = RecordPrefixSize + plainLen + _envelopeOverhead;
+            if (physOffset + totalPhysLen > physFileLen)
+            {
+                if (_writable)
+                {
+                    _inner.SetLength(physOffset);
+                    _inner.Flush(flushToDisk: true);
+                    break;
+                }
+
+                throw new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.AuthenticationFailed,
+                    $"Encrypted WAL record at offset {physOffset} is truncated.");
+            }
+
+            int envelopeLen = plainLen + _envelopeOverhead;
+            byte[] cipherBuf = BufferLease.ByteArrayPool.Rent(envelopeLen);
+            byte[] plainBuf = BufferLease.ByteArrayPool.Rent(plainLen);
+            try
+            {
+                Span<byte> envelope = cipherBuf.AsSpan(0, envelopeLen);
+                if (!ReadExact(_inner, physOffset + RecordPrefixSize, envelope))
+                {
+                    throw new DatabaseEncryptionException(
+                        DatabaseEncryptionErrorCode.AuthenticationFailed,
+                        $"Encrypted WAL record at offset {physOffset} could not be read.");
+                }
+
+                this.BuildRecordAad(_records.Count, logicalOffset, plainLen, aad);
+
+                if (!EnvelopeCipher.TryDecrypt(
+                    _pageKey.AsSpan(),
+                    envelope,
+                    plainBuf.AsSpan(0, plainLen),
+                    aad,
+                    _cipherSuite,
+                    out int written,
+                    out uint seq) || written != plainLen)
+                {
+                    if (_writable && physOffset + totalPhysLen == physFileLen)
+                    {
+                        _inner.SetLength(physOffset);
+                        _inner.Flush(flushToDisk: true);
+                        break;
+                    }
+
+                    throw new DatabaseEncryptionException(
+                        DatabaseEncryptionErrorCode.AuthenticationFailed,
+                        $"Encrypted WAL record {_records.Count} at offset {physOffset} failed AEAD authentication.");
+                }
+
+                if (seq > _recordSeq)
+                {
+                    _recordSeq = seq;
+                }
+
+                _records.Add(new AppendRecord(logicalOffset, physOffset, plainLen, totalPhysLen));
+                logicalOffset = checked(logicalOffset + plainLen);
+                physOffset = checked(physOffset + totalPhysLen);
+            }
+            finally
+            {
+                MemorySecurity.ZeroMemory(plainBuf.AsSpan(0, plainLen));
+                BufferLease.ByteArrayPool.Return(plainBuf);
+                BufferLease.ByteArrayPool.Return(cipherBuf);
+            }
+        }
+
+        _logicalLength = logicalOffset;
+        _physicalLength = physOffset;
+    }
+
+    private Span<byte> GetOrDecryptRecord(int recordIndex, AppendRecord rec)
+    {
+        if (_cachedRecordIndex == recordIndex && _cachedPlainBuf is not null)
+        {
+            return _cachedPlainBuf.AsSpan(0, rec.PlainLength);
+        }
+
+        int envelopeLen = rec.PhysicalLength - RecordPrefixSize;
+        byte[] cipherBuf = BufferLease.ByteArrayPool.Rent(envelopeLen);
+        byte[] plainBuf = BufferLease.ByteArrayPool.Rent(rec.PlainLength);
+        try
+        {
+            Span<byte> envelope = cipherBuf.AsSpan(0, envelopeLen);
+            if (!ReadExact(_inner, rec.PhysicalOffset + RecordPrefixSize, envelope))
+            {
+                throw new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.AuthenticationFailed,
+                    $"Encrypted WAL record {recordIndex} is truncated.");
+            }
+
+            Span<byte> aad = stackalloc byte[RecordAadSize];
+            this.BuildRecordAad(recordIndex, rec.LogicalOffset, rec.PlainLength, aad);
+
+            if (!EnvelopeCipher.TryDecrypt(
+                _pageKey.AsSpan(),
+                envelope,
+                plainBuf.AsSpan(0, rec.PlainLength),
+                aad,
+                _cipherSuite,
+                out int written,
+                out _) || written != rec.PlainLength)
+            {
+                throw new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.AuthenticationFailed,
+                    $"Encrypted WAL record {recordIndex} failed AEAD authentication.");
+            }
+
+            this.InvalidateCache();
+            _cachedPlainBuf = plainBuf;
+            _cachedRecordIndex = recordIndex;
+            plainBuf = [];
+            return _cachedPlainBuf.AsSpan(0, rec.PlainLength);
+        }
+        finally
+        {
+            if (plainBuf.Length > 0)
+            {
+                MemorySecurity.ZeroMemory(plainBuf.AsSpan(0, rec.PlainLength));
+                BufferLease.ByteArrayPool.Return(plainBuf);
+            }
+
+            BufferLease.ByteArrayPool.Return(cipherBuf);
+        }
+    }
+
+    private int FindRecordIndex(long logicalOffset)
+    {
+        int lo = 0;
+        int hi = _records.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            AppendRecord rec = _records[mid];
+            if (logicalOffset < rec.LogicalOffset)
+            {
+                hi = mid - 1;
+            }
+            else if (logicalOffset >= rec.LogicalOffset + rec.PlainLength)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                return mid;
+            }
+        }
+
+        return _records.Count;
+    }
+
+    private void BuildRecordAad(int recordIndex, long logicalOffset, int plainLength, Span<byte> aad)
+    {
+        _fileSalt.AsSpan().CopyTo(aad[..EncryptedFileHeader.FileSaltSize]);
+        BinaryPrimitives.WriteInt64LittleEndian(aad.Slice(EncryptedFileHeader.FileSaltSize, 8), recordIndex);
+        BinaryPrimitives.WriteInt64LittleEndian(aad.Slice(EncryptedFileHeader.FileSaltSize + 8, 8), logicalOffset);
+        BinaryPrimitives.WriteInt32LittleEndian(aad.Slice(EncryptedFileHeader.FileSaltSize + 16, 4), plainLength);
+    }
+
+    private void InvalidateCache()
+    {
+        if (_cachedPlainBuf is not null)
+        {
+            MemorySecurity.ZeroMemory(_cachedPlainBuf);
+            BufferLease.ByteArrayPool.Return(_cachedPlainBuf);
+            _cachedPlainBuf = null;
+        }
+
+        _cachedRecordIndex = -1;
+    }
+
+    private static bool ReadExact(IStorageFile file, long offset, Span<byte> destination)
+    {
+        int totalRead = 0;
+        while (totalRead < destination.Length)
+        {
+            int read = file.ReadAt(offset + totalRead, destination[totalRead..]);
+            if (read == 0)
+            {
+                return false;
+            }
+
+            totalRead += read;
+        }
+
+        return true;
+    }
+}

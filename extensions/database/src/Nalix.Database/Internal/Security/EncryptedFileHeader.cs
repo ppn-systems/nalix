@@ -55,7 +55,9 @@ internal static class EncryptedFileHeader
 
             Span<byte> magic = stackalloc byte[4];
             int read = file.ReadAt(0L, magic);
-            return read == 4 && EncryptionKeyGuards.ConstantTimeEquals(magic, FileMagic);
+            return read == 4 &&
+                   (EncryptionKeyGuards.ConstantTimeEquals(magic, FileMagic) ||
+                    CipherAppendLogFile.HasAppendMagic(magic));
         }
         catch (IOException)
         {
@@ -71,6 +73,15 @@ internal static class EncryptedFileHeader
         try
         {
             using IStorageFile file = inner.OpenFile(relativePath, writable: false);
+            if (file.Length >= 4)
+            {
+                Span<byte> magic = stackalloc byte[4];
+                if (file.ReadAt(0L, magic) == 4 && CipherAppendLogFile.HasAppendMagic(magic))
+                {
+                    return CipherAppendLogFile.TryValidateWithDek(inner, relativePath, dek);
+                }
+            }
+
             ReadHeader(
                 file,
                 dek,

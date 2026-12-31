@@ -248,14 +248,13 @@ public sealed class CipherStorageDevice : IStorageDevice
             IStorageFile innerFile = _inner.OpenFile(relativePath, writable, truncate);
             try
             {
-                return new CipherStorageFile(
+                return this.WrapOpenedFile(
                     innerFile,
-                    this,
+                    relativePath,
                     writable,
+                    truncate,
                     dekCopy,
-                    _cipherSuite,
-                    _pageSize,
-                    forceInitializeNew: writable && truncate,
+                    owner: this,
                     ownsInnerFile: true);
             }
             catch
@@ -320,25 +319,23 @@ public sealed class CipherStorageDevice : IStorageDevice
                     tempFiles.Add(tempName);
 
                     using IStorageFile srcInner = _inner.OpenFile(file, writable: false);
-                    using CipherStorageFile srcCipher = new(
+                    using IStorageFile srcCipher = this.WrapOpenedFile(
                         srcInner,
-                        owner: null,
+                        file,
                         writable: false,
+                        truncate: false,
                         _dek,
-                        _cipherSuite,
-                        _pageSize,
-                        forceInitializeNew: false,
+                        owner: null,
                         ownsInnerFile: false);
 
                     using IStorageFile dstInner = _inner.OpenFile(tempName, writable: true, truncate: true);
-                    using CipherStorageFile dstCipher = new(
+                    using IStorageFile dstCipher = this.WrapOpenedFile(
                         dstInner,
-                        owner: null,
+                        tempName,
                         writable: true,
+                        truncate: true,
                         newDek,
-                        _cipherSuite,
-                        _pageSize,
-                        forceInitializeNew: true,
+                        owner: null,
                         ownsInnerFile: false);
 
                     CopyStream(srcCipher, dstCipher);
@@ -403,6 +400,65 @@ public sealed class CipherStorageDevice : IStorageDevice
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         return _inner;
+    }
+
+    private IStorageFile WrapOpenedFile(
+        IStorageFile innerFile,
+        string relativePath,
+        bool writable,
+        bool truncate,
+        Bytes32 dek,
+        CipherStorageDevice? owner,
+        bool ownsInnerFile)
+    {
+        bool forceNew = writable && truncate;
+        if (!forceNew && innerFile.Length >= 4L)
+        {
+            Span<byte> magic = stackalloc byte[4];
+            if (innerFile.ReadAt(0L, magic) == 4 && CipherAppendLogFile.HasAppendMagic(magic))
+            {
+                return new CipherAppendLogFile(
+                    innerFile,
+                    owner,
+                    writable,
+                    dek,
+                    _cipherSuite,
+                    forceInitializeNew: false,
+                    ownsInnerFile);
+            }
+
+            return new CipherStorageFile(
+                innerFile,
+                owner,
+                writable,
+                dek,
+                _cipherSuite,
+                _pageSize,
+                forceInitializeNew: false,
+                ownsInnerFile);
+        }
+
+        if (DatabaseVaultFile.IsWalSegmentFileName(relativePath))
+        {
+            return new CipherAppendLogFile(
+                innerFile,
+                owner,
+                writable,
+                dek,
+                _cipherSuite,
+                forceInitializeNew: forceNew,
+                ownsInnerFile);
+        }
+
+        return new CipherStorageFile(
+            innerFile,
+            owner,
+            writable,
+            dek,
+            _cipherSuite,
+            _pageSize,
+            forceInitializeNew: forceNew,
+            ownsInnerFile);
     }
 
     private static Bytes32 CreateValidatedKey(ReadOnlySpan<byte> masterKey)
@@ -531,14 +587,13 @@ public sealed class CipherStorageDevice : IStorageDevice
 
                 using IStorageFile srcFile = _inner.OpenFile(srcName, writable: false);
                 using IStorageFile dstInner = _inner.OpenFile(tempName, writable: true, truncate: true);
-                using CipherStorageFile dstCipher = new(
+                using IStorageFile dstCipher = this.WrapOpenedFile(
                     dstInner,
-                    owner: null,
+                    tempName,
                     writable: true,
+                    truncate: true,
                     newDek,
-                    suite,
-                    pageSize,
-                    forceInitializeNew: true,
+                    owner: null,
                     ownsInnerFile: false);
 
                 CopyStream(srcFile, dstCipher);
