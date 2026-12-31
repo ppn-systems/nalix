@@ -34,6 +34,13 @@ public static class ResumeExtensions
     /// <param name="ct">The cancellation token to observe.</param>
     /// <returns>The <see cref="ProtocolReason"/> reported by the server. <see cref="ProtocolReason.NONE"/> indicates success.</returns>
     public static async ValueTask<ProtocolReason> ResumeSessionAsync(this ITransportSession session, CancellationToken ct = default)
+        => (await ResumeAsync(session, ct).ConfigureAwait(false)).Reason;
+
+    /// <summary>
+    /// Attempts the resume. Besides the reason it returns the failed proof of the server, which the reason alone
+    /// (<see cref="ProtocolReason.NETWORK_ERROR"/>) does not tell apart from a dropped connection.
+    /// </summary>
+    private static async ValueTask<(ProtocolReason Reason, ServerIdentityException? IdentityFailure)> ResumeAsync(ITransportSession session, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(session);
 
@@ -44,7 +51,7 @@ public static class ResumeExtensions
 
         if (!HasResumeState(session.State))
         {
-            return ProtocolReason.SESSION_NOT_FOUND;
+            return (ProtocolReason.SESSION_NOT_FOUND, null);
         }
 
         using SessionResume request = new();
@@ -84,7 +91,7 @@ public static class ResumeExtensions
                 {
                     DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.Declined, new DiagnosticLog("SDK.ResumeExtensions:Resume", $"resume-declined reason={response.Reason}"));
                 }
-                return response.Reason;
+                return (response.Reason, null);
             }
 
             // The response proof is HMAC-Keccak256(Secret, label || NewToken || TimeWindow). The label keeps it apart
@@ -116,7 +123,7 @@ public static class ResumeExtensions
                 {
                     DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.ProofInvalid, new DiagnosticLog("SDK.ResumeExtensions:Resume", "resume-proof-invalid"));
                 }
-                throw new NetworkException("Session resume response proof is invalid. Possible Man-in-the-Middle attack or clock skew.");
+                throw new ServerIdentityException("Session resume response proof is invalid. Possible Man-in-the-Middle attack or clock skew.");
             }
 
             session.State.SessionToken = response.SessionToken;
@@ -126,7 +133,7 @@ public static class ResumeExtensions
                 DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.Resumed, new DiagnosticLog("SDK.ResumeExtensions:Resume", "resumed"));
             }
             negotiation.NotifyReady();
-            return ProtocolReason.NONE;
+            return (ProtocolReason.NONE, null);
         }
         catch (OperationCanceledException ex)
         {
@@ -134,7 +141,7 @@ public static class ResumeExtensions
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.Failed, new DiagnosticLog("SDK.ResumeExtensions:Resume", "resume-failed reason=canceled", ex));
             }
-            return ProtocolReason.CANCELLED;
+            return (ProtocolReason.CANCELLED, null);
         }
         catch (TimeoutException ex)
         {
@@ -142,7 +149,7 @@ public static class ResumeExtensions
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.Failed, new DiagnosticLog("SDK.ResumeExtensions:Resume", "resume-failed reason=timeout", ex));
             }
-            return ProtocolReason.TIMEOUT;
+            return (ProtocolReason.TIMEOUT, null);
         }
         catch (NetworkException ex)
         {
@@ -150,7 +157,7 @@ public static class ResumeExtensions
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.Failed, new DiagnosticLog("SDK.ResumeExtensions:Resume", "resume-failed reason=network-error", ex));
             }
-            return ProtocolReason.NETWORK_ERROR;
+            return (ProtocolReason.NETWORK_ERROR, ex as ServerIdentityException);
         }
         catch (InvalidOperationException ex)
         {
@@ -158,7 +165,7 @@ public static class ResumeExtensions
             {
                 DiagnosticsEvents.Write(DiagnosticsEvents.Resumption.Failed, new DiagnosticLog("SDK.ResumeExtensions:Resume", "resume-failed reason=invalid-state", ex));
             }
-            return ProtocolReason.STATE_VIOLATION;
+            return (ProtocolReason.STATE_VIOLATION, null);
         }
     }
 
@@ -187,6 +194,11 @@ public static class ResumeExtensions
     /// <returns>
     /// <see cref="ProtocolReason.NONE"/> when resume succeeded; otherwise the reason resume was skipped or rejected before fallback handshake completed.
     /// </returns>
+    /// <exception cref="ServerIdentityException">
+    /// The server could not prove its key in the fallback handshake, or its resume proof is invalid and
+    /// <see cref="Options.TransportOptions.ResumeFallbackToHandshake"/> is off. With the fallback on, an invalid resume
+    /// proof (which a wrong clock causes too) leads to a handshake, which checks the server's key.
+    /// </exception>
     public static async ValueTask<ProtocolReason> ConnectWithResumeDetailedAsync(
         this ITransportSession session,
         string? host = null,
@@ -210,7 +222,7 @@ public static class ResumeExtensions
         {
             using (session.Options.ResumeFallbackToHandshake ? session.SuppressDisconnects() : default)
             {
-                reason = await session.ResumeSessionAsync(ct).ConfigureAwait(false);
+                (reason, ServerIdentityException? identityFailure) = await ResumeAsync(session, ct).ConfigureAwait(false);
                 if (reason == ProtocolReason.NONE)
                 {
                     return ProtocolReason.NONE;
@@ -222,7 +234,7 @@ public static class ResumeExtensions
 
                 if (!session.Options.ResumeFallbackToHandshake)
                 {
-                    throw new NetworkException($"Session resume failed: {reason}");
+                    throw identityFailure ?? new NetworkException($"Session resume failed: {reason}");
                 }
 
                 if (DiagnosticsEvents.Source.IsEnabled(DiagnosticsEvents.Resumption.Fallback))

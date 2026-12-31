@@ -7,6 +7,7 @@ using Nalix.Abstractions.Networking.Protocols;
 using Nalix.Abstractions.Primitives;
 using Nalix.Codec.DataFrames;
 using Nalix.Codec.ProtocolFrames;
+using Nalix.Codec.Security;
 using Nalix.Codec.Security.Asymmetric;
 using Nalix.Framework.Memory.Objects;
 using Nalix.SDK.Tests.TestSupport;
@@ -41,7 +42,7 @@ public sealed class HandshakeExtensionsPoolingTests
             Task handshake = session.HandshakeAsync(TestContext.Current.CancellationToken).AsTask();
             session.RaiseMessage();
 
-            NetworkException error = await Assert.ThrowsAsync<NetworkException>(() => handshake);
+            ServerIdentityException error = await Assert.ThrowsAsync<ServerIdentityException>(() => handshake);
 
             Assert.Contains("proof is invalid", error.Message, StringComparison.Ordinal);
             Assert.Equal(0L, (long)pools.GetTypeInfo<SessionChallenge>()["Outstanding"]);
@@ -116,7 +117,7 @@ public sealed class HandshakeExtensionsPoolingTests
             Task handshake = session.HandshakeAsync(TestContext.Current.CancellationToken).AsTask();
             session.RaiseMessagesBackToBack(challenge, powRequired);
 
-            _ = await Assert.ThrowsAsync<NetworkException>(() => handshake);
+            _ = await Assert.ThrowsAsync<ServerIdentityException>(() => handshake);
 
             Assert.Equal(0L, (long)pools.GetTypeInfo<Control>()["Outstanding"]);
         }
@@ -124,6 +125,50 @@ public sealed class HandshakeExtensionsPoolingTests
         {
             PacketRegistry.Configure(previous);
         }
+    }
+
+    [Fact]
+    public async Task HandshakeAsync_WhenEstablishedProofIsInvalid_ThrowsServerIdentityExceptionAndTakesTheKeyBack()
+    {
+        if (!PacketRegistry.IsBuilt)
+        {
+            PacketRegistry.Build();
+        }
+
+        X25519.X25519KeyPair staticKey = X25519.GenerateKeyPair();
+        X25519.X25519KeyPair ephemeralKey = X25519.GenerateKeyPair();
+        using RaisableFakeSession session = new();
+        session.Options.ServerPublicKey = staticKey.PublicKey.ToString();
+
+        // A server that holds the pinned key but ends the handshake with a proof that does not match it.
+        session.Sent = packet =>
+        {
+            if (packet is SessionInit hello)
+            {
+                Bytes32 serverNonce = Filled(0x11);
+                Bytes32 master = HandshakeX25519.ComputeMasterSecret(
+                    X25519.Agreement(ephemeralKey.PrivateKey, hello.PublicKey),
+                    X25519.Agreement(staticKey.PrivateKey, hello.PublicKey));
+                Bytes32 transcript = HandshakeX25519.ComputeTranscriptHash(hello.PublicKey, hello.Nonce, ephemeralKey.PublicKey, serverNonce);
+                SessionChallenge challenge = new();
+                challenge.Initialize(ephemeralKey.PublicKey, serverNonce, HandshakeX25519.ComputeServerProof(master, transcript));
+                session.RaiseMessagesBackToBack(challenge);
+            }
+            else if (packet is SessionProof clientFinish)
+            {
+                SessionEstablished established = new();
+                established.Initialize(Filled(0x22), sessionToken: 1);
+                established.SequenceId = clientFinish.SequenceId;
+                session.RaiseMessagesBackToBack(established);
+            }
+        };
+
+        ServerIdentityException error = await Assert.ThrowsAsync<ServerIdentityException>(
+            () => session.HandshakeAsync(TestContext.Current.CancellationToken).AsTask());
+
+        Assert.Contains("SessionEstablished", error.Message, StringComparison.Ordinal);
+        Assert.Equal(Bytes32.Zero, session.State.Secret);
+        Assert.False(session.State.EncryptionEnabled);
     }
 
     private static Bytes32 Filled(byte value)

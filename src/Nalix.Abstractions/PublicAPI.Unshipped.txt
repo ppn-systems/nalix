@@ -1,4 +1,8 @@
 #nullable enable
+Nalix.Abstractions.Exceptions.ServerIdentityException
+Nalix.Abstractions.Exceptions.ServerIdentityException.ServerIdentityException() -> void
+Nalix.Abstractions.Exceptions.ServerIdentityException.ServerIdentityException(string! message) -> void
+Nalix.Abstractions.Exceptions.ServerIdentityException.ServerIdentityException(string! message, System.Exception! innerException) -> void
 Nalix.Abstractions.Networking.IConnection.IsClosing.get -> bool
 Nalix.Abstractions.Networking.IConnection.ResetIdleTimeout() -> void
 Nalix.Abstractions.Networking.IConnectionPendingPackets

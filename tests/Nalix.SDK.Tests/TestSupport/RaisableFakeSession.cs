@@ -24,6 +24,9 @@ internal sealed class RaisableFakeSession : TransportSession
     /// <summary>Runs at the start of <see cref="SendAsync(IPacket, bool?, CancellationToken)"/>, before it completes. Null by default.</summary>
     public Action? BeforeSend { get; set; }
 
+    /// <summary>Gets each packet given to <see cref="SendAsync(IPacket, bool?, CancellationToken)"/>, so a test can answer as the server. Null by default.</summary>
+    public Action<IPacket>? Sent { get; set; }
+
     public override bool IsConnected => this.Connected;
 
     public override event EventHandler? OnConnected
@@ -54,6 +57,7 @@ internal sealed class RaisableFakeSession : TransportSession
     public override Task SendAsync(IPacket packet, bool? encrypt = null, CancellationToken ct = default)
     {
         this.BeforeSend?.Invoke();
+        this.Sent?.Invoke(packet);
         return Task.CompletedTask;
     }
 
