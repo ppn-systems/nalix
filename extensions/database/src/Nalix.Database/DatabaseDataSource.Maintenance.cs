@@ -66,6 +66,7 @@ public sealed partial class DatabaseDataSource
     public int Migrate()
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfReadOnly();
         this.ThrowIfStateLockHeld();
 
         int appliedCount = 0;
@@ -228,7 +229,8 @@ public sealed partial class DatabaseDataSource
             earliestWalLsn,
             this.Options.AllowAutomaticSchemaUpgrade,
             this.Options.SchemaVersion,
-            out LogSequenceNumber snapshotLsn))
+            out LogSequenceNumber snapshotLsn,
+            _rescue))
         {
             afterLsn = snapshotLsn;
             _currentLsn = snapshotLsn;
@@ -243,6 +245,7 @@ public sealed partial class DatabaseDataSource
             {
                 _currentLsn = commitLsn;
                 Volatile.Write(ref _currentLsnValue, commitLsn.Value);
+                _rescue?.NoteReplayedCommit(commitLsn);
             },
             (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
             {
@@ -273,12 +276,27 @@ public sealed partial class DatabaseDataSource
                     writerSchemaHash,
                     writerColumns,
                     this.Options.AllowAutomaticSchemaUpgrade);
-            });
+            },
+            _rescue);
 
         _openWalReplayTime = Stopwatch.GetElapsedTime(phaseStart);
         phaseStart = Stopwatch.GetTimestamp();
-        _tieredManager.EvictIfOverBudget();
+        if (_rescue is null)
+        {
+            _tieredManager.EvictIfOverBudget();
+        }
+
         _openTieredEvictTime = Stopwatch.GetElapsedTime(phaseStart);
+    }
+
+    internal DatabaseRescueReport CreateRescueReport()
+    {
+        if (_rescue is null)
+        {
+            throw new InvalidOperationException("Only a data source created by a rescue open has a rescue report.");
+        }
+
+        return _rescue.CreateReport(_orderedTables, this.CurrentLsn);
     }
 
     private ITableStorage? ResolveReplayTable(TableId tableId)
@@ -360,6 +378,7 @@ public sealed partial class DatabaseDataSource
     internal int ReclaimOrphanedFilesCore(TimeSpan gracePeriod)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfReadOnly();
         this.ThrowIfStateLockHeld();
 
         int reclaimed = 0;

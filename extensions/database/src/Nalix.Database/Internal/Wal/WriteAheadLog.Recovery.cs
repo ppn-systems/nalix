@@ -7,6 +7,7 @@ using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Options;
 using Nalix.Environment.Hashing;
@@ -21,12 +22,14 @@ internal sealed partial class WriteAheadLog
         Action<LogSequenceNumber> onCommitLsn,
         WalOperationCallback onOperation,
         WalOperationCallback? onPrepareBatchOperation = null,
-        WalOperationCallback? onCommitBatchOperation = null)
+        WalOperationCallback? onCommitBatchOperation = null,
+        RescueRecorder? rescue = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(onCommitLsn);
         ArgumentNullException.ThrowIfNull(onOperation);
 
+        _readOnly = rescue is not null;
         _segments.Clear();
         _activeFile?.Dispose();
         _activeFile = null;
@@ -48,9 +51,11 @@ internal sealed partial class WriteAheadLog
         List<SegmentPreamble> emptyTailPreambles = [];
         IStorageFile? lastSegmentFile = null;
         SegmentPreamble lastSegmentPreamble = default;
+        ulong expectedContinuityLsn = afterLsn.Value;
+        int currentSegmentIndex = 0;
         try
         {
-            this.SetAsideEmptyTailSegments(discovered, emptyTail, emptyTailPreambles, out lastSegmentFile, out lastSegmentPreamble);
+            this.SetAsideEmptyTailSegments(discovered, emptyTail, emptyTailPreambles, rescue is not null, out lastSegmentFile, out lastSegmentPreamble);
 
             ulong requiredTailLsn = 0UL;
             for (int i = 0; i < emptyTailPreambles.Count; i++)
@@ -59,7 +64,6 @@ internal sealed partial class WriteAheadLog
             }
 
             Span<byte> frameHdr = stackalloc byte[CommitHeaderSize];
-            ulong expectedContinuityLsn = afterLsn.Value;
             Dictionary<TableId, WalTableSchemaEntry>? lastSegmentSchemas = null;
             int lastSegmentSchemaVersion = 0;
 
@@ -67,6 +71,7 @@ internal sealed partial class WriteAheadLog
             {
                 bool isLastSegment = s == discovered.Count - 1;
                 SegmentRecord seg = discovered[s];
+                currentSegmentIndex = s;
 
                 if (!isLastSegment &&
                     seg.BaseLsn <= afterLsn &&
@@ -79,6 +84,7 @@ internal sealed partial class WriteAheadLog
                     seg.IsUnverified = true;
                     seg.IsSealed = true;
                     _segments.Add(seg);
+                    rescue?.NoteCoveredSegment(seg.FileName);
                     continue;
                 }
 
@@ -101,7 +107,8 @@ internal sealed partial class WriteAheadLog
                         $"Missing WAL segment or snapshot covering LSNs {expectedContinuityLsn + 1UL}..{segmentPrevMaxLsn} before '{seg.FileName}'.");
                 }
 
-                if (WalSegmentIndex.TryLoad(_device, seg.FileName, seg.BaseLsn, cursor, fileLength, out WalSegmentIndex? loadedIdx) &&
+                if (rescue is null &&
+                    WalSegmentIndex.TryLoad(_device, seg.FileName, seg.BaseLsn, cursor, fileLength, out WalSegmentIndex? loadedIdx) &&
                     loadedIdx is not null &&
                     this.IsIndexCompleteForSegment(file, loadedIdx, cursor, fileLength, frameHdr))
                 {
@@ -166,7 +173,8 @@ internal sealed partial class WriteAheadLog
                             lastGoodLsn,
                             requiredTailLsn,
                             ref fileLength,
-                            "contains a truncated commit header");
+                            "contains a truncated commit header",
+                            rescue);
                         break;
                     }
 
@@ -186,7 +194,8 @@ internal sealed partial class WriteAheadLog
                             lastGoodLsn,
                             requiredTailLsn,
                             ref fileLength,
-                            "has an invalid commit frame magic");
+                            "has an invalid commit frame magic",
+                            rescue);
                         break;
                     }
 
@@ -207,7 +216,8 @@ internal sealed partial class WriteAheadLog
                             lastGoodLsn,
                             requiredTailLsn,
                             ref fileLength,
-                            "contains a truncated commit payload");
+                            "contains a truncated commit payload",
+                            rescue);
                         break;
                     }
 
@@ -233,7 +243,8 @@ internal sealed partial class WriteAheadLog
                                 lastGoodLsn,
                                 requiredTailLsn,
                                 ref fileLength,
-                                $"checksum mismatch at LSN {lsnVal}");
+                                $"checksum mismatch at LSN {lsnVal}",
+                                rescue);
                             break;
                         }
 
@@ -304,7 +315,19 @@ internal sealed partial class WriteAheadLog
                     }
                 }
 
-                if (fileLength < scannedFileLength)
+                if (rescue is not null &&
+                    (rescue.WalReplayStopped || rescue.IsWalSegmentDamaged(seg.FileName)))
+                {
+                    rescue.StopWalReplay();
+                    for (int later = s + 1; later < discovered.Count; later++)
+                    {
+                        rescue.AddLostCommits(this.CountIntactCommits(discovered[later].FileName));
+                    }
+
+                    break;
+                }
+
+                if (rescue is null && fileLength < scannedFileLength)
                 {
                     // A torn tail was cut off; an index loaded from the .idx file may still list the
                     // frames that were dropped, so trim it back to the surviving frames.
@@ -316,12 +339,16 @@ internal sealed partial class WriteAheadLog
 
                 if (deleteEmptyTornSegment)
                 {
-                    file.Dispose();
-                    this.DeleteSegmentFiles(seg.FileName);
+                    if (rescue is null)
+                    {
+                        file.Dispose();
+                        this.DeleteSegmentFiles(seg.FileName);
+                    }
+
                     continue;
                 }
 
-                if (seg.Index.Count > 0)
+                if (rescue is null && seg.Index.Count > 0)
                 {
                     seg.Index.FlushToDevice(_device, seg.FileName, flushToDisk: false);
                 }
@@ -349,7 +376,20 @@ internal sealed partial class WriteAheadLog
 
             for (int i = 0; i < emptyTail.Count; i++)
             {
-                this.DeleteSegmentFiles(emptyTail[i].FileName);
+                if (rescue is null)
+                {
+                    this.DeleteSegmentFiles(emptyTail[i].FileName);
+                }
+                else
+                {
+                    rescue.NoteCommitlessTailSegment(emptyTail[i].FileName);
+                }
+            }
+
+            if (rescue is not null)
+            {
+                // A rescue open is read-only: never reopen the tail for appending or flush it.
+                return;
             }
 
             if (_segments.Count > 0)
@@ -376,6 +416,21 @@ internal sealed partial class WriteAheadLog
 
             _lastKnownDurableLsn = Math.Max(afterLsn.Value, expectedContinuityLsn);
             _lastSyncedLsn = _lastKnownDurableLsn;
+        }
+        catch (Exception ex) when (rescue is not null && RescueRecorder.IsDamage(ex))
+        {
+            string damagedFile = currentSegmentIndex < discovered.Count ? discovered[currentSegmentIndex].FileName : string.Empty;
+            rescue.RecordWalDamage(
+                damagedFile,
+                0L,
+                null,
+                new LogSequenceNumber(expectedContinuityLsn + 1UL),
+                ex.Message,
+                0);
+            for (int later = currentSegmentIndex + 1; later < discovered.Count; later++)
+            {
+                rescue.AddLostCommits(this.CountIntactCommits(discovered[later].FileName));
+            }
         }
         finally
         {
@@ -513,8 +568,36 @@ internal sealed partial class WriteAheadLog
         ulong lastGoodLsn,
         ulong requiredTailLsn,
         ref long fileLength,
-        string detail)
+        string detail,
+        RescueRecorder? rescue)
     {
+        if (rescue is not null)
+        {
+            // Read-only rescue: classify like a normal open, but record instead of throwing or truncating.
+            _ = ScanForwardForValidPlainFrame(
+                file,
+                cursor + 1L,
+                fileLength,
+                out bool laterFrameFound,
+                out ulong laterFrameSyncedLsn,
+                out int laterFrameCount);
+            rescue.StopWalReplay();
+            if (!isLastSegment ||
+                lastGoodLsn < requiredTailLsn ||
+                (laterFrameFound && laterFrameSyncedLsn > lastGoodLsn))
+            {
+                rescue.RecordWalDamage(
+                    fileName,
+                    cursor,
+                    fileLength - cursor,
+                    new LogSequenceNumber(lastGoodLsn + 1UL),
+                    $"WAL segment '{fileName}' {detail}.",
+                    1 + laterFrameCount);
+            }
+
+            return;
+        }
+
         if (!isLastSegment)
         {
             throw new DatabaseCorruptionException($"WAL segment '{fileName}' {detail}.");
@@ -526,7 +609,7 @@ internal sealed partial class WriteAheadLog
                 $"WAL segment '{fileName}' {detail} before commit {requiredTailLsn} that the next segment depends on.");
         }
 
-        if (ScanForwardForValidPlainFrame(file, cursor + 1L, fileLength, out bool foundLater, out ulong laterSyncedLsn) &&
+        if (ScanForwardForValidPlainFrame(file, cursor + 1L, fileLength, out bool foundLater, out ulong laterSyncedLsn, out _) &&
             foundLater &&
             laterSyncedLsn > lastGoodLsn)
         {
@@ -536,6 +619,20 @@ internal sealed partial class WriteAheadLog
         file.SetLength(cursor);
         file.Flush(flushToDisk: true);
         fileLength = cursor;
+    }
+
+    private int CountIntactCommits(string fileName)
+    {
+        try
+        {
+            using IStorageFile file = _device.OpenFile(fileName, writable: false);
+            _ = ScanForwardForValidPlainFrame(file, SegmentHeaderSize, file.Length, out _, out _, out int count);
+            return count;
+        }
+        catch (Exception ex) when (ex is DatabaseException or IOException)
+        {
+            return 0;
+        }
     }
 
     private bool MatchesCurrentSchema(
@@ -638,10 +735,12 @@ internal sealed partial class WriteAheadLog
         long startOffset,
         long fileLength,
         out bool foundLater,
-        out ulong laterSyncedLsn)
+        out ulong laterSyncedLsn,
+        out int validFrameCount)
     {
         foundLater = false;
         laterSyncedLsn = 0UL;
+        validFrameCount = 0;
 
         if (fileLength - startOffset < CommitHeaderSize)
         {
@@ -699,6 +798,7 @@ internal sealed partial class WriteAheadLog
                                         // Frames buffered in the same sync window share an older synced LSN, so keep
                                         // scanning: any later frame may prove the damaged region was synced.
                                         foundLater = true;
+                                        validFrameCount++;
                                         laterSyncedLsn = Math.Max(laterSyncedLsn, syncedLsn);
                                     }
                                 }

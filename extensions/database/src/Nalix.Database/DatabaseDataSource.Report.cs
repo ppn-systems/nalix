@@ -146,6 +146,7 @@ public sealed partial class DatabaseDataSource
     private void WriteCheckpointOnDispose()
     {
         if (!_initialized ||
+            _rescue is not null ||
             !this.Options.CheckpointOnDispose ||
             this.Options.SyncMode == WalSyncMode.Disabled ||
             _currentLsn.Value == 0UL)
@@ -201,8 +202,11 @@ public sealed partial class DatabaseDataSource
 
                 _tables.Clear();
                 _wal.Dispose();
-                _tieredManager.PurgeSwapFiles();
-                this.Files.CleanTempSpools();
+                if (_rescue is null)
+                {
+                    _tieredManager.PurgeSwapFiles();
+                    this.Files.CleanTempSpools();
+                }
             }
             finally
             {

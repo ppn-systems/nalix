@@ -176,6 +176,7 @@ internal sealed partial class WriteAheadLog
         List<SegmentRecord> discovered,
         List<SegmentRecord> emptyTail,
         List<SegmentPreamble> emptyTailPreambles,
+        bool readOnly,
         out IStorageFile? lastSegmentFile,
         out SegmentPreamble lastSegmentPreamble)
     {
@@ -185,7 +186,7 @@ internal sealed partial class WriteAheadLog
         while (discovered.Count > 0)
         {
             SegmentRecord candidate = discovered[^1];
-            IStorageFile file = _device.OpenFile(candidate.FileName, writable: true);
+            IStorageFile file = _device.OpenFile(candidate.FileName, writable: !readOnly);
             bool keepOpen = false;
             try
             {
@@ -198,7 +199,7 @@ internal sealed partial class WriteAheadLog
                 else
                 {
                     // A damaged preamble is only forgiven when no commit can be found anywhere in the file.
-                    if (ScanForwardForValidPlainFrame(file, 0L, file.Length, out bool foundCommit, out _) && foundCommit)
+                    if (ScanForwardForValidPlainFrame(file, 0L, file.Length, out bool foundCommit, out _, out _) && foundCommit)
                     {
                         throw new DatabaseCorruptionException($"WAL segment '{candidate.FileName}' {preamble.Detail}.");
                     }

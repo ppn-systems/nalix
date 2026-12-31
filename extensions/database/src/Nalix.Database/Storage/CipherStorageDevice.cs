@@ -7,6 +7,7 @@ using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Security;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Security;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Options;
@@ -30,6 +31,7 @@ public sealed class CipherStorageDevice : IStorageDevice
     private readonly int _pageSize;
     private Bytes32 _dek;
     private ulong _keyGeneration;
+    private readonly RescueRecorder? _rescue;
     private int _openFileCount;
     private int _disposed;
 
@@ -60,6 +62,21 @@ public sealed class CipherStorageDevice : IStorageDevice
         Bytes32 masterKey,
         DatabaseEncryptionOptions? options = null,
         bool ownsInnerDevice = false)
+        : this(innerDevice, masterKey, options, ownsInnerDevice, rescue: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a device that, when <paramref name="rescue"/> is set, only reads: it requires an existing
+    /// <c>db.vault</c>, never deletes or migrates anything, refuses writable opens and reports damaged log records
+    /// to <paramref name="rescue"/> instead of failing on them. A wrong key still fails.
+    /// </summary>
+    internal CipherStorageDevice(
+        IStorageDevice innerDevice,
+        Bytes32 masterKey,
+        DatabaseEncryptionOptions? options,
+        bool ownsInnerDevice,
+        RescueRecorder? rescue)
     {
         ArgumentNullException.ThrowIfNull(innerDevice);
         if (innerDevice is CipherStorageDevice)
@@ -76,12 +93,13 @@ public sealed class CipherStorageDevice : IStorageDevice
 
         _inner = innerDevice;
         _ownsInnerDevice = ownsInnerDevice;
+        _rescue = rescue;
 
         try
         {
             if (_inner.FileExists(DatabaseVaultFile.VaultFileName))
             {
-                if (_inner.FileExists(DatabaseVaultFile.VaultTempFileName))
+                if (rescue is null && _inner.FileExists(DatabaseVaultFile.VaultTempFileName))
                 {
                     _inner.DeleteFile(DatabaseVaultFile.VaultTempFileName);
                 }
@@ -92,7 +110,16 @@ public sealed class CipherStorageDevice : IStorageDevice
                 _cipherSuite = vault.CipherSuite;
                 _pageSize = vault.PageSize;
 
-                this.RecoverIncompleteMigration(_dek);
+                if (rescue is null)
+                {
+                    this.RecoverIncompleteMigration(_dek);
+                }
+            }
+            else if (rescue is not null)
+            {
+                throw new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.InvalidConfiguration,
+                    $"A rescue open of an encrypted store requires an existing key vault ('{DatabaseVaultFile.VaultFileName}').");
             }
             else
             {
@@ -234,6 +261,11 @@ public sealed class CipherStorageDevice : IStorageDevice
         if (DatabaseVaultFile.IsReservedFileName(relativePath))
         {
             throw new UnauthorizedAccessException($"Access to reserved encryption file '{relativePath}' is denied.");
+        }
+
+        if (_rescue is not null && (writable || truncate))
+        {
+            throw new NotSupportedException("The encrypted store was opened read-only for a rescue open and cannot be modified.");
         }
 
         Bytes32 dekCopy;
@@ -425,7 +457,9 @@ public sealed class CipherStorageDevice : IStorageDevice
                     dek,
                     _cipherSuite,
                     forceInitializeNew: false,
-                    ownsInnerFile);
+                    ownsInnerFile,
+                    _rescue,
+                    relativePath);
             }
 
             if (writable &&
@@ -440,7 +474,9 @@ public sealed class CipherStorageDevice : IStorageDevice
                     dek,
                     _cipherSuite,
                     forceInitializeNew: false,
-                    ownsInnerFile);
+                    ownsInnerFile,
+                    _rescue,
+                    relativePath);
             }
 
             return new CipherStorageFile(
@@ -463,7 +499,9 @@ public sealed class CipherStorageDevice : IStorageDevice
                 dek,
                 _cipherSuite,
                 forceInitializeNew: forceNew,
-                ownsInnerFile);
+                ownsInnerFile,
+                _rescue,
+                relativePath);
         }
 
         return new CipherStorageFile(
