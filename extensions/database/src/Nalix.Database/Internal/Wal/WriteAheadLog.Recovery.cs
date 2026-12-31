@@ -442,6 +442,78 @@ internal sealed partial class WriteAheadLog
         }
     }
 
+    public LogSequenceNumber GetReplayCoverageStartLsn()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        List<SegmentRecord> discovered = this.DiscoverSegments();
+        if (discovered.Count == 0)
+        {
+            return LogSequenceNumber.Zero;
+        }
+
+        SegmentRecord first = discovered[0];
+        try
+        {
+            if (this.TryReadSegmentPrevMaxLsn(first, out ulong prevMaxLsn) && prevMaxLsn < first.BaseLsn.Value)
+            {
+                return new LogSequenceNumber(prevMaxLsn + 1UL);
+            }
+        }
+        catch (Exception ex) when (ex is DatabaseException or IOException)
+        {
+            // Unreadable preamble: fall back to the base LSN; replay reports the damage itself.
+        }
+
+        return first.BaseLsn;
+    }
+
+    private bool TryReadSegmentPrevMaxLsn(SegmentRecord seg, out ulong prevMaxLsn)
+    {
+        prevMaxLsn = 0UL;
+        using IStorageFile file = _device.OpenFile(seg.FileName, writable: false);
+
+        Span<byte> segHeader = stackalloc byte[SegmentHeaderSize];
+        Span<byte> schemaFrameHdr = stackalloc byte[SchemaFrameHeaderSize];
+        if (file.ReadAt(0L, segHeader) != SegmentHeaderSize ||
+            !segHeader[..6].SequenceEqual(SegmentMagic) ||
+            segHeader[6] != LogVersion ||
+            segHeader[7] != ChecksumAlgXxHash32 ||
+            BinaryPrimitives.ReadUInt64LittleEndian(segHeader.Slice(8, 8)) != seg.BaseLsn.Value ||
+            file.ReadAt(SegmentHeaderSize, schemaFrameHdr) != SchemaFrameHeaderSize)
+        {
+            return false;
+        }
+
+        int schemaPayloadLen = BinaryPrimitives.ReadInt32LittleEndian(schemaFrameHdr[..4]);
+        uint invLen = BinaryPrimitives.ReadUInt32LittleEndian(schemaFrameHdr.Slice(4, 4));
+        uint expectedSchemaHash = BinaryPrimitives.ReadUInt32LittleEndian(schemaFrameHdr.Slice(8, 4));
+        if (schemaPayloadLen < 0 ||
+            unchecked((uint)schemaPayloadLen) != ~invLen ||
+            file.Length < SegmentHeaderSize + SchemaFrameHeaderSize + (long)schemaPayloadLen)
+        {
+            return false;
+        }
+
+        byte[] schemaBuf = BufferLease.ByteArrayPool.Rent(schemaPayloadLen);
+        try
+        {
+            Span<byte> payload = schemaBuf.AsSpan(0, schemaPayloadLen);
+            if (file.ReadAt(SegmentHeaderSize + SchemaFrameHeaderSize, payload) != schemaPayloadLen ||
+                XxHash32.Compute(payload) != expectedSchemaHash)
+            {
+                return false;
+            }
+
+            _ = WalSchemaDirectoryCodec.Parse(payload, seg.FileName, out _, out prevMaxLsn);
+            return true;
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(schemaBuf);
+        }
+    }
+
     public int StreamCommitsFrom(LogSequenceNumber afterLsn, WalCommitReplayCallback callback)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
