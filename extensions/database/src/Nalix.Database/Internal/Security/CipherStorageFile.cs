@@ -168,6 +168,7 @@ internal sealed class CipherStorageFile : IStorageFile
             return;
         }
 
+        long newEnd = checked(offset + source.Length);
         long oldPageCount = this.GetPageCount(_logicalLength);
         long firstWritePage = offset / _pageSize;
 
@@ -222,7 +223,6 @@ internal sealed class CipherStorageFile : IStorageFile
                 writtenBytes += chunk;
             }
 
-            long newEnd = offset + source.Length;
             if (newEnd > _logicalLength)
             {
                 this.PersistHeader(newEnd);
@@ -288,11 +288,16 @@ internal sealed class CipherStorageFile : IStorageFile
 
             if (_cachedPageIndex >= newPageCount)
             {
+                if (_cachedPlainPage is not null)
+                {
+                    MemorySecurity.ZeroMemory(_cachedPlainPage.AsSpan(0, _pageSize));
+                }
+
                 _cachedPageIndex = -1L;
             }
 
             this.PersistHeader(length);
-            _inner.SetLength(EncryptedFileHeader.FileHeaderSize + (newPageCount * _physicalPageSize));
+            _inner.SetLength(checked(EncryptedFileHeader.FileHeaderSize + (newPageCount * _physicalPageSize)));
         }
         else
         {
@@ -377,7 +382,7 @@ internal sealed class CipherStorageFile : IStorageFile
 
     private void ReadAndDecryptPage(long pageIndex, Span<byte> destinationPlainPage)
     {
-        long physicalOffset = EncryptedFileHeader.FileHeaderSize + (pageIndex * _physicalPageSize);
+        long physicalOffset = checked(EncryptedFileHeader.FileHeaderSize + (pageIndex * _physicalPageSize));
         byte[] cipherBuf = BufferLease.ByteArrayPool.Rent(_physicalPageSize);
         try
         {
@@ -439,7 +444,7 @@ internal sealed class CipherStorageFile : IStorageFile
             _cipherSuite,
             out int written);
 
-        long physicalOffset = EncryptedFileHeader.FileHeaderSize + (pageIndex * _physicalPageSize);
+        long physicalOffset = checked(EncryptedFileHeader.FileHeaderSize + (pageIndex * _physicalPageSize));
         _inner.WriteAt(physicalOffset, cipherSlot[..written]);
     }
 

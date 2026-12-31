@@ -73,7 +73,11 @@ public static class DatabaseEncryption
         ArgumentNullException.ThrowIfNull(device);
         EncryptionKeyGuards.ValidateMasterKey(masterKey);
 
-        return DatabaseVaultFile.TryVerifyKey(device, masterKey);
+        IStorageDevice target = device is CipherStorageDevice cipher
+            ? cipher.GetInnerDeviceForVerification()
+            : device;
+
+        return DatabaseVaultFile.TryVerifyKey(target, masterKey);
     }
 
     /// <summary>

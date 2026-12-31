@@ -240,6 +240,7 @@ public sealed class CipherStorageDevice : IStorageDevice
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             dekCopy = _dek;
+            _ = Interlocked.Increment(ref _openFileCount);
         }
 
         try
@@ -247,7 +248,7 @@ public sealed class CipherStorageDevice : IStorageDevice
             IStorageFile innerFile = _inner.OpenFile(relativePath, writable, truncate);
             try
             {
-                CipherStorageFile cipherFile = new(
+                return new CipherStorageFile(
                     innerFile,
                     this,
                     writable,
@@ -256,15 +257,17 @@ public sealed class CipherStorageDevice : IStorageDevice
                     _pageSize,
                     forceInitializeNew: writable && truncate,
                     ownsInnerFile: true);
-
-                _ = Interlocked.Increment(ref _openFileCount);
-                return cipherFile;
             }
             catch
             {
                 innerFile.Dispose();
                 throw;
             }
+        }
+        catch
+        {
+            this.NotifyFileClosed();
+            throw;
         }
         finally
         {
@@ -395,6 +398,12 @@ public sealed class CipherStorageDevice : IStorageDevice
 
     internal void NotifyFileClosed()
         => _ = Interlocked.Decrement(ref _openFileCount);
+
+    internal IStorageDevice GetInnerDeviceForVerification()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        return _inner;
+    }
 
     private static Bytes32 CreateValidatedKey(ReadOnlySpan<byte> masterKey)
     {

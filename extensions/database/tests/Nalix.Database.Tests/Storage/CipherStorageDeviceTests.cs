@@ -1243,4 +1243,68 @@ public sealed class CipherStorageDeviceTests
         Assert.Equal(payloadLength, readBack.ReadAt(0L, actual));
         Assert.Equal(expected, actual);
     }
+
+    [Fact]
+    public void DatabaseEncryption_VerifyKeyOnCipherStorageDeviceInstance_ReturnsExpectedResult()
+    {
+        using InMemoryStorageDevice inner = new();
+        Bytes32 validKey = CreateKey(0xEA);
+        Bytes32 wrongKey = CreateKey(0xEB);
+        using CipherStorageDevice cipher = new(inner, validKey);
+
+        Assert.True(DatabaseEncryption.IsEncryptedStorage(cipher));
+        Assert.True(DatabaseEncryption.VerifyKey(cipher, validKey));
+        Assert.False(DatabaseEncryption.VerifyKey(cipher, wrongKey));
+    }
+
+    [Fact]
+    public void WriteAt_WithOverflowingOffset_ThrowsOverflowException()
+    {
+        using InMemoryStorageDevice inner = new();
+        Bytes32 key = CreateKey(0xEC);
+        using CipherStorageDevice cipher = new(inner, key);
+        using IStorageFile file = cipher.OpenFile("overflow.dat", writable: true, truncate: true);
+
+        _ = Assert.Throws<OverflowException>(() => file.WriteAt(long.MaxValue - 2L, "12345"u8));
+        Assert.Equal(0L, file.Length);
+    }
+
+    [Fact]
+    public void MigratePlaintextInPlace_WithEmptyZeroByteFile_MigratesAndReadsBackZeroLength()
+    {
+        using InMemoryStorageDevice inner = new();
+        using (IStorageFile empty = inner.OpenFile("empty.dat", writable: true, truncate: true))
+        {
+            Assert.Equal(0L, empty.Length);
+        }
+
+        using (IStorageFile nonEmpty = inner.OpenFile("nonempty.dat", writable: true, truncate: true))
+        {
+            nonEmpty.WriteAt(0L, "HelloMigration"u8);
+        }
+
+        Bytes32 key = CreateKey(0xED);
+        DatabaseEncryptionOptions opts = new()
+        {
+            PlaintextPolicy = DatabasePlaintextPolicy.EncryptInPlace
+        };
+
+        using (CipherStorageDevice cipher = new(inner, key, opts))
+        {
+            using (IStorageFile emptyRead = cipher.OpenFile("empty.dat", writable: false))
+            {
+                Assert.Equal(0L, emptyRead.Length);
+            }
+
+            using (IStorageFile nonEmptyRead = cipher.OpenFile("nonempty.dat", writable: false))
+            {
+                byte[] buf = new byte[14];
+                Assert.Equal(14, nonEmptyRead.ReadAt(0L, buf));
+                Assert.Equal("HelloMigration"u8.ToArray(), buf);
+            }
+        }
+
+        using IStorageFile rawEmpty = inner.OpenFile("empty.dat", writable: false);
+        Assert.Equal(EncryptedFileHeader.FileHeaderSize, rawEmpty.Length);
+    }
 }
