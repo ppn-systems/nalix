@@ -17,6 +17,9 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
     /// <summary>Gets or sets a value indicating whether every <c>WriteAt</c> throws <see cref="IOException"/> and stores nothing.</summary>
     public bool FailWrites { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether every <c>SetLength</c> throws <see cref="IOException"/>.</summary>
+    public bool FailSetLength { get; set; }
+
     public bool FileExists(string relativePath) => inner.FileExists(relativePath);
 
     public IReadOnlyList<string> ListFiles() => inner.ListFiles();
@@ -51,7 +54,15 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
             file.WriteAt(offset, source);
         }
 
-        public void SetLength(long length) => file.SetLength(length);
+        public void SetLength(long length)
+        {
+            if (owner.FailSetLength)
+            {
+                throw new IOException("Simulated set-length failure.");
+            }
+
+            file.SetLength(length);
+        }
 
         public void Flush(bool flushToDisk) => file.Flush(flushToDisk);
 

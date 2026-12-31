@@ -100,17 +100,61 @@ public sealed class BufferedFlushFailureTests
         Assert.True(Has(reopened, 4UL));
     }
 
-    private static DatabaseDataSource Open(FaultyStorageDevice device)
+    [Fact]
+    public void ExecuteTransaction_WhenCommitAppendWriteFailsAfterSavepoint_RestoresWalAndRetrySucceeds()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit))
+        {
+            Insert(db, 1UL);
+            Insert(db, 2UL);
+
+            // Nothing is buffered, so the savepoint succeeds and only the commit append write fails.
+            device.FailWrites = true;
+            _ = Assert.Throws<IOException>(() => Insert(db, 3UL));
+
+            Assert.False(Has(db, 3UL));
+            Assert.Equal(2UL, db.CurrentLsn.Value);
+
+            device.FailWrites = false;
+            Insert(db, 3UL);
+            Assert.Equal(3UL, db.CurrentLsn.Value);
+        }
+
+        using DatabaseDataSource reopened = Open(device, WalSyncMode.FlushPerCommit);
+        Assert.True(Has(reopened, 1UL));
+        Assert.True(Has(reopened, 2UL));
+        Assert.True(Has(reopened, 3UL));
+    }
+
+    [Fact]
+    public void ExecuteTransaction_WhenWalRollbackItselfFails_SwallowsItAndStillRollsBackMemory()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit);
+        Insert(db, 1UL);
+
+        device.FailWrites = true;
+        device.FailSetLength = true;
+        IOException ex = Assert.Throws<IOException>(() => Insert(db, 2UL));
+
+        Assert.Contains("write failure", ex.Message, StringComparison.Ordinal);
+        Assert.False(Has(db, 2UL));
+        Assert.True(Has(db, 1UL));
+    }
+
+    private static DatabaseDataSource Open(FaultyStorageDevice device, WalSyncMode mode = WalSyncMode.Buffered)
         => new DatabaseDataSourceBuilder()
             .UseStorageDevice(device)
-            .Configure(static opts =>
+            .Configure(opts =>
             {
-                opts.SyncMode = WalSyncMode.Buffered;
+                opts.SyncMode = mode;
                 opts.WalFlushIntervalMs = 0;
             })
             .RegisterTable<IssueMsg>()
             .Build();
-
     private static void SeedPendingBuffer(DatabaseDataSource db)
     {
         Insert(db, 1UL);
