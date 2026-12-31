@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Diagnostics;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Files;
@@ -221,6 +222,7 @@ public sealed partial class DatabaseDataSource
         LogSequenceNumber earliestWalLsn = _wal.GetReplayCoverageStartLsn();
 
         LogSequenceNumber afterLsn = LogSequenceNumber.Zero;
+        long phaseStart = Stopwatch.GetTimestamp();
         if (_snapshots.TryLoadLatestValidSnapshot(
             _tables.AsDictionary,
             earliestWalLsn,
@@ -233,6 +235,8 @@ public sealed partial class DatabaseDataSource
             Volatile.Write(ref _currentLsnValue, snapshotLsn.Value);
         }
 
+        _openSnapshotLoadTime = Stopwatch.GetElapsedTime(phaseStart);
+        phaseStart = Stopwatch.GetTimestamp();
         _wal.ReplayFrom(
             afterLsn,
             commitLsn =>
@@ -271,7 +275,10 @@ public sealed partial class DatabaseDataSource
                     this.Options.AllowAutomaticSchemaUpgrade);
             });
 
+        _openWalReplayTime = Stopwatch.GetElapsedTime(phaseStart);
+        phaseStart = Stopwatch.GetTimestamp();
         _tieredManager.EvictIfOverBudget();
+        _openTieredEvictTime = Stopwatch.GetElapsedTime(phaseStart);
     }
 
     private ITableStorage? ResolveReplayTable(TableId tableId)

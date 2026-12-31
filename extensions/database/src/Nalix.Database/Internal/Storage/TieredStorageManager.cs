@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Diagnostics;
 using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
@@ -24,10 +25,34 @@ internal sealed class TieredStorageManager(
     private readonly IReadOnlyList<ITableStorage> _orderedTables = orderedTables;
     private long _residentBytes;
     private int _evictedPageCount;
+    private long _swapWriteCount;
+    private long _swapWriteTicks;
+    private long _swapReadCount;
+    private long _swapReadTicks;
 
     public long ResidentBytes => Math.Max(0L, Volatile.Read(ref _residentBytes));
 
     public int EvictedPageCount => Math.Max(0, Volatile.Read(ref _evictedPageCount));
+
+    public long SwapWriteCount => Volatile.Read(ref _swapWriteCount);
+
+    public TimeSpan SwapWriteTime => TimeSpan.FromTicks(Volatile.Read(ref _swapWriteTicks));
+
+    public long SwapReadCount => Volatile.Read(ref _swapReadCount);
+
+    public TimeSpan SwapReadTime => TimeSpan.FromTicks(Volatile.Read(ref _swapReadTicks));
+
+    public void RecordSwapWrite(long startTimestamp)
+    {
+        _ = Interlocked.Increment(ref _swapWriteCount);
+        _ = Interlocked.Add(ref _swapWriteTicks, Stopwatch.GetElapsedTime(startTimestamp).Ticks);
+    }
+
+    public void RecordSwapRead(long startTimestamp)
+    {
+        _ = Interlocked.Increment(ref _swapReadCount);
+        _ = Interlocked.Add(ref _swapReadTicks, Stopwatch.GetElapsedTime(startTimestamp).Ticks);
+    }
 
     public void AddResidentBytes(long delta)
         => _ = Interlocked.Add(ref _residentBytes, delta);

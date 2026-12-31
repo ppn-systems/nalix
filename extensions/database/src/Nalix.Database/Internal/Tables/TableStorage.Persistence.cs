@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nalix.Database.Abstractions.Exceptions;
@@ -625,12 +626,18 @@ internal sealed partial class TableStorage<TKey, TRow>
         _compressTieredSwap = compressSwap;
         _tieredFaultLoader = pageId =>
         {
+            long start = Stopwatch.GetTimestamp();
             TRow[] hydrated = TieredPageCodec.ReadPage<TRow>(device, this.Schema.Id, pageId, _pageSlotCapacity);
             manager.IncrementEvictedPageCount(-1);
+            manager.RecordSwapRead(start);
             return hydrated;
         };
-        _tieredEvictor = (pageId, slots, occupiedBits, liveCount)
-            => TieredPageCodec.WritePage(device, this.Schema.Id, pageId, _pageSlotCapacity, slots, occupiedBits, liveCount, compressSwap);
+        _tieredEvictor = (pageId, slots, occupiedBits, liveCount) =>
+        {
+            long start = Stopwatch.GetTimestamp();
+            TieredPageCodec.WritePage(device, this.Schema.Id, pageId, _pageSlotCapacity, slots, occupiedBits, liveCount, compressSwap);
+            manager.RecordSwapWrite(start);
+        };
         _tieredBytesDelta = manager.AddResidentBytes;
         _tieredSwapDeleter = pageId => device.DeleteFile(TieredPageCodec.GetSwapFileName(this.Schema.Id, pageId));
         _tieredEvictedDelta = manager.IncrementEvictedPageCount;
