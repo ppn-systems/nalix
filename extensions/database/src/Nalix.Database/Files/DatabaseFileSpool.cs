@@ -162,6 +162,7 @@ public sealed class DatabaseFileSpool : IDisposable
 
         _store.CompleteSpool(_tempFileName, blobId, _totalBytes, storedBytes, _compress, _name);
         _committed = true;
+        _store.ReleaseSpool(_tempFileName);
         return blobId;
     }
 
@@ -201,6 +202,8 @@ public sealed class DatabaseFileSpool : IDisposable
             {
             }
         }
+
+        _store.ReleaseSpool(_tempFileName);
     }
 
     private void FlushCompressedChunk()
