@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Nalix.Database.Abstractions.Attributes;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Collections;
 using Nalix.Database.Internal.Tables;
@@ -60,7 +61,7 @@ internal sealed class TieredStorageManager(
         {
             _ = this.EvictToTarget(budget, _options.MinResidentPagesPerTieredTable);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or DatabaseException or InvalidOperationException or ArgumentOutOfRangeException)
         {
         }
     }

@@ -31,9 +31,10 @@ internal sealed class SnapshotChunkWriter : IDisposable
     private uint _chainHash;
     private bool _disposed;
 
-    public SnapshotChunkWriter(IStorageFile file, LogSequenceNumber lsn, int persistentTableCount, bool compress)
+    public SnapshotChunkWriter(IStorageFile file, LogSequenceNumber lsn, int persistentTableCount, bool compress, int schemaVersion = 0)
     {
         ArgumentNullException.ThrowIfNull(file);
+        ArgumentOutOfRangeException.ThrowIfNegative(schemaVersion);
 
         _file = file;
         _compress = compress;
@@ -50,7 +51,7 @@ internal sealed class SnapshotChunkWriter : IDisposable
             hdr[7] = ChecksumAlgXxHash32;
             BinaryPrimitives.WriteUInt64LittleEndian(hdr.Slice(8, 8), lsn.Value);
             BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(16, 4), persistentTableCount);
-            BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(20, 4), 0);
+            BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(20, 4), schemaVersion);
 
             _chainHash = XxHash32.Compute(hdr);
             _file.WriteAt(0L, hdr);

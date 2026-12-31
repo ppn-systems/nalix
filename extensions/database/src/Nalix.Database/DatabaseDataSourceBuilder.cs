@@ -55,6 +55,7 @@ public sealed class DatabaseDataSourceBuilder
     private Bytes32 _encryptionMasterKey;
     private bool _hasEncryptionKey;
     private bool _hasExplicitSchemaUpgrade;
+    private bool _hasExplicitSchemaVersion;
     private TimeProvider _timeProvider = Clock.TimeProvider;
 
     internal bool HasExplicitSchemaUpgrade => _hasExplicitSchemaUpgrade;
@@ -224,6 +225,19 @@ public sealed class DatabaseDataSourceBuilder
     }
 
     /// <summary>
+    /// Sets the monotonic application schema version (<c>0</c> = unversioned) to guard against opening databases written by newer application versions.
+    /// </summary>
+    /// <param name="schemaVersion">The non-negative schema version.</param>
+    /// <returns>This builder instance.</returns>
+    public DatabaseDataSourceBuilder UseSchemaVersion(int schemaVersion)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(schemaVersion);
+        _hasExplicitSchemaVersion = true;
+        _options.SchemaVersion = schemaVersion;
+        return this;
+    }
+
+    /// <summary>
     /// Registers an <see cref="IDatabaseMigration"/> step and enables automatic schema evolution and <see cref="MigrationHistoryRow"/> tracking.
     /// </summary>
     /// <typeparam name="TMigration">The migration type.</typeparam>
@@ -319,6 +333,7 @@ public sealed class DatabaseDataSourceBuilder
             resolved.TieredMemoryBudgetBytes = fb.TieredMemoryBudgetBytes;
             resolved.MinResidentPagesPerTieredTable = fb.MinResidentPagesPerTieredTable;
             resolved.SchedulerTickIntervalMs = fb.SchedulerTickIntervalMs;
+            resolved.SchemaVersion = fb.SchemaVersion;
         }
 
         for (int i = 0; i < _configureCallbacks.Count; i++)
@@ -329,6 +344,11 @@ public sealed class DatabaseDataSourceBuilder
         if (_hasExplicitSchemaUpgrade)
         {
             resolved.AllowAutomaticSchemaUpgrade = _options.AllowAutomaticSchemaUpgrade;
+        }
+
+        if (_hasExplicitSchemaVersion)
+        {
+            resolved.SchemaVersion = _options.SchemaVersion;
         }
 
         if (_storageMode == StorageMode.VolatileMemory)

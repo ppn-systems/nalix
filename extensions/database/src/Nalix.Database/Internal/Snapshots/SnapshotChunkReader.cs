@@ -30,6 +30,8 @@ internal sealed class SnapshotChunkReader : IDisposable
 
     public int PersistentTableCount { get; }
 
+    public int SchemaVersion { get; }
+
     public SnapshotChunkReader(IStorageFile file, string fileName)
     {
         ArgumentNullException.ThrowIfNull(file);
@@ -55,9 +57,10 @@ internal sealed class SnapshotChunkReader : IDisposable
             _chainHash = XxHash32.Compute(hdr);
             this.Lsn = new LogSequenceNumber(BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(8, 8)));
             this.PersistentTableCount = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(16, 4));
-            if (this.PersistentTableCount < 0)
+            this.SchemaVersion = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(20, 4));
+            if (this.PersistentTableCount < 0 || this.SchemaVersion < 0)
             {
-                throw new DatabaseCorruptionException($"Snapshot '{fileName}' has a negative table count.");
+                throw new DatabaseCorruptionException($"Snapshot '{fileName}' has invalid header metadata.");
             }
 
             _fileOffset = SnapshotChunkWriter.HeaderSize;

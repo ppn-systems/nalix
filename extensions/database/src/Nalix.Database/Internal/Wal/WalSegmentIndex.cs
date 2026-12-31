@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers.Binary;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Environment.Hashing;
@@ -178,86 +179,98 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
             return false;
         }
 
-        using IStorageFile file = device.OpenFile(idxFileName, writable: false);
-        long fileLen = file.Length;
-        if (fileLen < HeaderSize || ((fileLen - HeaderSize) % EntrySize) != 0L)
+        try
         {
-            return false;
-        }
-
-        Span<byte> hdr = stackalloc byte[HeaderSize];
-        if (file.ReadAt(0L, hdr) != HeaderSize ||
-            !hdr[..6].SequenceEqual(IndexMagic) ||
-            hdr[6] != IndexVersion)
-        {
-            return false;
-        }
-
-        uint expectedHdrHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4));
-        if (XxHash32.Compute(hdr[..16]) != expectedHdrHash)
-        {
-            return false;
-        }
-
-        ulong baseLsnVal = BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(8, 8));
-        if (baseLsnVal != expectedBaseLsn.Value)
-        {
-            return false;
-        }
-
-        int entryCount = (int)((fileLen - HeaderSize) / EntrySize);
-        WalSegmentIndex index = new(expectedBaseLsn);
-        if (entryCount > 0)
-        {
-            int payloadBytes = entryCount * EntrySize;
-            byte[] buf = BufferLease.ByteArrayPool.Rent(payloadBytes);
-            try
+            using IStorageFile file = device.OpenFile(idxFileName, writable: false);
+            long fileLen = file.Length;
+            if (fileLen < HeaderSize || ((fileLen - HeaderSize) % EntrySize) != 0L)
             {
-                if (file.ReadAt(HeaderSize, buf.AsSpan(0, payloadBytes)) != payloadBytes)
-                {
-                    return false;
-                }
+                return false;
+            }
 
-                index._entries = new WalIndexEntry[entryCount];
-                ulong prevLsn = 0UL;
-                long prevOffset = 0L;
-                Span<byte> hashInput = stackalloc byte[20];
-                for (int i = 0; i < entryCount; i++)
-                {
-                    ReadOnlySpan<byte> src = buf.AsSpan(i * EntrySize, EntrySize);
-                    ulong lsn = BinaryPrimitives.ReadUInt64LittleEndian(src[..8]);
-                    long byteOffset = BinaryPrimitives.ReadInt64LittleEndian(src.Slice(8, 8));
-                    uint expectedEntryHash = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(16, 4));
+            Span<byte> hdr = stackalloc byte[HeaderSize];
+            if (file.ReadAt(0L, hdr) != HeaderSize ||
+                !hdr[..6].SequenceEqual(IndexMagic) ||
+                hdr[6] != IndexVersion)
+            {
+                return false;
+            }
 
-                    BinaryPrimitives.WriteInt32LittleEndian(hashInput[..4], i);
-                    src[..16].CopyTo(hashInput.Slice(4, 16));
-                    if (XxHash32.Compute(hashInput) != expectedEntryHash)
+            uint expectedHdrHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4));
+            if (XxHash32.Compute(hdr[..16]) != expectedHdrHash)
+            {
+                return false;
+            }
+
+            ulong baseLsnVal = BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(8, 8));
+            if (baseLsnVal != expectedBaseLsn.Value)
+            {
+                return false;
+            }
+
+            int entryCount = (int)((fileLen - HeaderSize) / EntrySize);
+            WalSegmentIndex index = new(expectedBaseLsn);
+            if (entryCount > 0)
+            {
+                int payloadBytes = entryCount * EntrySize;
+                byte[] buf = BufferLease.ByteArrayPool.Rent(payloadBytes);
+                try
+                {
+                    if (file.ReadAt(HeaderSize, buf.AsSpan(0, payloadBytes)) != payloadBytes)
                     {
                         return false;
                     }
 
-                    bool validOffset = i == 0 ? byteOffset == preambleEnd : byteOffset > prevOffset;
-                    if (lsn <= prevLsn || !validOffset || byteOffset >= segmentFileLength)
+                    index._entries = new WalIndexEntry[entryCount];
+                    ulong prevLsn = 0UL;
+                    long prevOffset = 0L;
+                    Span<byte> hashInput = stackalloc byte[20];
+                    for (int i = 0; i < entryCount; i++)
                     {
-                        return false;
+                        ReadOnlySpan<byte> src = buf.AsSpan(i * EntrySize, EntrySize);
+                        ulong lsn = BinaryPrimitives.ReadUInt64LittleEndian(src[..8]);
+                        long byteOffset = BinaryPrimitives.ReadInt64LittleEndian(src.Slice(8, 8));
+                        uint expectedEntryHash = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(16, 4));
+
+                        BinaryPrimitives.WriteInt32LittleEndian(hashInput[..4], i);
+                        src[..16].CopyTo(hashInput.Slice(4, 16));
+                        if (XxHash32.Compute(hashInput) != expectedEntryHash)
+                        {
+                            return false;
+                        }
+
+                        bool validOffset = i == 0 ? byteOffset == preambleEnd : byteOffset > prevOffset;
+                        if (lsn <= prevLsn || !validOffset || byteOffset >= segmentFileLength)
+                        {
+                            return false;
+                        }
+
+                        index._entries[i] = new WalIndexEntry(lsn, byteOffset);
+                        prevLsn = lsn;
+                        prevOffset = byteOffset;
                     }
 
-                    index._entries[i] = new WalIndexEntry(lsn, byteOffset);
-                    prevLsn = lsn;
-                    prevOffset = byteOffset;
+                    index._count = entryCount;
+                    index._flushedCount = entryCount;
+                    index._isDiskSynced = true;
                 }
+                finally
+                {
+                    BufferLease.ByteArrayPool.Return(buf);
+                }
+            }
 
-                index._count = entryCount;
-                index._flushedCount = entryCount;
-                index._isDiskSynced = true;
-            }
-            finally
-            {
-                BufferLease.ByteArrayPool.Return(buf);
-            }
+            loaded = index;
+            return true;
         }
-
-        loaded = index;
-        return true;
+        catch (DatabaseEncryptionException ex)
+            when (ex.ErrorCode is DatabaseEncryptionErrorCode.AuthenticationFailed or DatabaseEncryptionErrorCode.CorruptedFileHeader)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
     }
 }

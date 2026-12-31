@@ -33,6 +33,7 @@ internal sealed partial class WriteAheadLog : IDisposable
     private readonly long _maxSegmentBytes;
     private readonly WalSyncMode _syncMode;
     private readonly IReadOnlyList<ITableStorage> _orderedTables;
+    private readonly int _schemaVersion;
     private readonly List<SegmentRecord> _segments = [];
     private byte[] _writeBuffer;
     private int _bufferedCount;
@@ -59,17 +60,20 @@ internal sealed partial class WriteAheadLog : IDisposable
         long maxSegmentBytes,
         int writeBufferBytes,
         WalSyncMode syncMode,
-        IReadOnlyList<ITableStorage> orderedTables)
+        IReadOnlyList<ITableStorage> orderedTables,
+        int schemaVersion = 0)
     {
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(orderedTables);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxSegmentBytes, 4096L);
         ArgumentOutOfRangeException.ThrowIfLessThan(writeBufferBytes, 4096);
+        ArgumentOutOfRangeException.ThrowIfNegative(schemaVersion);
 
         _device = device;
         _maxSegmentBytes = maxSegmentBytes;
         _syncMode = syncMode;
         _orderedTables = orderedTables;
+        _schemaVersion = schemaVersion;
         _writeBuffer = syncMode == WalSyncMode.Disabled
             ? []
             : BufferLease.ByteArrayPool.Rent(writeBufferBytes);
@@ -245,11 +249,23 @@ internal sealed partial class WriteAheadLog : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         int removed = 0;
-        for (int i = _segments.Count - 2; i >= 0; i--)
+        for (int i = _segments.Count - 1; i >= 0; i--)
         {
             SegmentRecord seg = _segments[i];
             if (seg.MaxLsn <= snapshotLsn)
             {
+                if (i == _segments.Count - 1)
+                {
+                    if (Volatile.Read(ref _bufferedCount) != 0)
+                    {
+                        continue;
+                    }
+
+                    _activeFile?.Dispose();
+                    _activeFile = null;
+                    _activeWriteOffset = 0L;
+                }
+
                 _device.DeleteFile(seg.FileName);
                 _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
                 _segments.RemoveAt(i);
@@ -323,7 +339,7 @@ internal sealed partial class WriteAheadLog : IDisposable
         _activeFile = null;
 
         string fileName = string.Format(CultureInfo.InvariantCulture, "wal_{0:D20}.seg", lsn.Value);
-        byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables);
+        byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables, _schemaVersion);
         int preambleBytes = SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayload.Length;
 
         IStorageFile file = _device.OpenFile(fileName, writable: true, truncate: true);

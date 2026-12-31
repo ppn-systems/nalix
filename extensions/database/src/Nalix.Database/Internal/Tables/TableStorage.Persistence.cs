@@ -49,10 +49,15 @@ internal sealed partial class TableStorage<TKey, TRow>
         for (int p = 0; p < _pages.Count; p++)
         {
             DataPage<TRow> page = _pages[p];
+            if (page.LiveRowCount == 0)
+            {
+                continue;
+            }
+
             TRow[]? tempTieredSlots = null;
             try
             {
-                if (!page.IsResident && _tieredDevice is not null)
+                if (!page.IsResident && page.HasSwapFile && _tieredDevice is not null)
                 {
                     tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredDevice, this.Schema.Id, page.PageId, _pageSlotCapacity);
                 }
@@ -93,10 +98,15 @@ internal sealed partial class TableStorage<TKey, TRow>
         for (int p = 0; p < _pages.Count; p++)
         {
             DataPage<TRow> page = _pages[p];
+            if (page.LiveRowCount == 0)
+            {
+                continue;
+            }
+
             TRow[]? tempTieredSlots = null;
             try
             {
-                if (!page.IsResident && _tieredDevice is not null)
+                if (!page.IsResident && page.HasSwapFile && _tieredDevice is not null)
                 {
                     tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredDevice, this.Schema.Id, page.PageId, _pageSlotCapacity);
                 }
@@ -155,10 +165,15 @@ internal sealed partial class TableStorage<TKey, TRow>
             for (int p = 0; p < _pages.Count; p++)
             {
                 DataPage<TRow> page = _pages[p];
+                if (page.LiveRowCount == 0)
+                {
+                    continue;
+                }
+
                 TRow[]? tempTieredSlots = null;
                 try
                 {
-                    if (!page.IsResident && _tieredDevice is not null)
+                    if (!page.IsResident && page.HasSwapFile && _tieredDevice is not null)
                     {
                         tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredDevice, this.Schema.Id, page.PageId, _pageSlotCapacity);
                     }

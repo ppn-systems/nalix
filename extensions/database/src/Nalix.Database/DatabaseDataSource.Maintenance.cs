@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Globalization;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Files;
 using Nalix.Database.Internal.Tables;
@@ -239,6 +240,7 @@ public sealed partial class DatabaseDataSource
             _tables.AsDictionary,
             earliestWalLsn,
             this.Options.AllowAutomaticSchemaUpgrade,
+            this.Options.SchemaVersion,
             out LogSequenceNumber snapshotLsn))
         {
             afterLsn = snapshotLsn;
@@ -255,7 +257,13 @@ public sealed partial class DatabaseDataSource
             },
             (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
             {
-                if (_tables.TryGetValue(tableId, out ITableStorage? storage) && !storage.Schema.IsEphemeral)
+                if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
+                {
+                    throw new DatabaseSchemaMismatchException(
+                        $"WAL contains operations for unregistered table 0x{tableId.Value:X8}.");
+                }
+
+                if (!storage.Schema.IsEphemeral)
                 {
                     storage.ApplyWalOperation(
                         action,
@@ -267,7 +275,13 @@ public sealed partial class DatabaseDataSource
             },
             onPrepareBatchOperation: (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
             {
-                if (_tables.TryGetValue(tableId, out ITableStorage? storage) && !storage.Schema.IsEphemeral)
+                if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
+                {
+                    throw new DatabaseSchemaMismatchException(
+                        $"WAL contains operations for unregistered table 0x{tableId.Value:X8}.");
+                }
+
+                if (!storage.Schema.IsEphemeral)
                 {
                     storage.PrepareWalBatchOperation(
                         action,
@@ -279,7 +293,13 @@ public sealed partial class DatabaseDataSource
             },
             onCommitBatchOperation: (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
             {
-                if (_tables.TryGetValue(tableId, out ITableStorage? storage) && !storage.Schema.IsEphemeral)
+                if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
+                {
+                    throw new DatabaseSchemaMismatchException(
+                        $"WAL contains operations for unregistered table 0x{tableId.Value:X8}.");
+                }
+
+                if (!storage.Schema.IsEphemeral)
                 {
                     storage.CommitWalBatchOperation(
                         action,

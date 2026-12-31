@@ -30,8 +30,8 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     /// <summary>
     /// Gets or sets the maximum size in bytes of a single Write-Ahead Log (WAL) segment before rolling over.
     /// </summary>
-    [IniComment("Maximum WAL segment size in bytes (default 1 GiB)")]
-    public long MaxWalSegmentBytes { get; set; } = 1073741824L;
+    [IniComment("Maximum WAL segment size in bytes (default 64 MiB)")]
+    public long MaxWalSegmentBytes { get; set; } = 67108864L;
 
     /// <summary>
     /// Gets or sets the size in bytes of the pooled Write-Ahead Log (WAL) write buffer (minimum 4096).
@@ -123,6 +123,13 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public int SchedulerTickIntervalMs { get; set; }
 
     /// <summary>
+    /// Gets or sets the monotonic application schema version (<c>0</c> = unversioned).
+    /// Opening a database written by a higher schema version fails with <see cref="Abstractions.Exceptions.DatabaseSchemaMismatchException"/>.
+    /// </summary>
+    [IniComment("Application schema version (0 = unversioned; opening a database from a higher version is rejected)")]
+    public int SchemaVersion { get; set; }
+
+    /// <summary>
     /// Validates the configuration options.
     /// </summary>
     public void Validate()
@@ -181,6 +188,14 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
                 nameof(this.SchedulerTickIntervalMs),
                 this.SchedulerTickIntervalMs,
                 "SchedulerTickIntervalMs cannot be negative.");
+        }
+
+        if (this.SchemaVersion < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(this.SchemaVersion),
+                this.SchemaVersion,
+                "SchemaVersion cannot be negative.");
         }
 
         if (this.PartitionQueueCapacity < 1)

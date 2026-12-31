@@ -131,7 +131,16 @@ internal sealed partial class WriteAheadLog
                                     throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' schema directory checksum mismatch.");
                                 }
 
-                                segmentSchemas = WalSchemaDirectoryCodec.Parse(schemaBuf.AsSpan(0, schemaPayloadLen), seg.FileName);
+                                segmentSchemas = WalSchemaDirectoryCodec.Parse(
+                                    schemaBuf.AsSpan(0, schemaPayloadLen),
+                                    seg.FileName,
+                                    out int segmentSchemaVersion);
+
+                                if (segmentSchemaVersion > _schemaVersion)
+                                {
+                                    throw new DatabaseSchemaMismatchException(
+                                        $"WAL segment '{seg.FileName}' was written by schema version {segmentSchemaVersion}, which is newer than the current application schema version {_schemaVersion}.");
+                                }
                             }
                             finally
                             {
@@ -248,6 +257,16 @@ internal sealed partial class WriteAheadLog
                             uint actualHash = XxHash32.Compute(frameBuf.AsSpan(0, totalFrameBytes));
                             if (actualHash != expectedHash)
                             {
+                                long nextOffset = cursor + totalFrameBytes;
+                                if (isLastSegment &&
+                                    (nextOffset == fileLength || !TryPeekValidFrame(file, nextOffset, fileLength)))
+                                {
+                                    file.SetLength(cursor);
+                                    file.Flush(flushToDisk: true);
+                                    fileLength = cursor;
+                                    break;
+                                }
+
                                 throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' checksum mismatch at LSN {lsnVal}.");
                             }
 
@@ -484,6 +503,48 @@ internal sealed partial class WriteAheadLog
                payloadLen >= 0 &&
                payloadLen <= int.MaxValue - CommitHeaderSize &&
                last.ByteOffset + CommitHeaderSize + payloadLen == fileLength;
+    }
+
+    private static bool TryPeekValidFrame(IStorageFile file, long offset, long fileLength)
+    {
+        if (offset < 0L || fileLength - offset < CommitHeaderSize)
+        {
+            return false;
+        }
+
+        Span<byte> hdr = stackalloc byte[CommitHeaderSize];
+        if (file.ReadAt(offset, hdr) != CommitHeaderSize)
+        {
+            return false;
+        }
+
+        ulong lsnVal = BinaryPrimitives.ReadUInt64LittleEndian(hdr[..8]);
+        int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(20, 4));
+        uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(24, 4));
+        if (lsnVal == 0UL ||
+            payloadLen < 0 ||
+            payloadLen > int.MaxValue - CommitHeaderSize ||
+            offset + CommitHeaderSize + payloadLen > fileLength)
+        {
+            return false;
+        }
+
+        int totalFrameBytes = CommitHeaderSize + payloadLen;
+        byte[] frameBuf = BufferLease.ByteArrayPool.Rent(totalFrameBytes);
+        try
+        {
+            if (file.ReadAt(offset, frameBuf.AsSpan(0, totalFrameBytes)) != totalFrameBytes)
+            {
+                return false;
+            }
+
+            frameBuf.AsSpan(24, 4).Clear();
+            return XxHash32.Compute(frameBuf.AsSpan(0, totalFrameBytes)) == expectedHash;
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(frameBuf);
+        }
     }
 
     private List<SegmentRecord> DiscoverSegments()

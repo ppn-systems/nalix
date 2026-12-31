@@ -29,7 +29,8 @@ internal sealed class SnapshotStore
         IReadOnlyCollection<ITableStorage> tables,
         bool compress,
         out string tempName,
-        out string finalName)
+        out string finalName,
+        int schemaVersion = 0)
     {
         ArgumentNullException.ThrowIfNull(tables);
 
@@ -48,7 +49,7 @@ internal sealed class SnapshotStore
         try
         {
             using IStorageFile file = _device.OpenFile(tempName, writable: true, truncate: true);
-            using SnapshotChunkWriter writer = new(file, lsn, persistentCount, compress);
+            using SnapshotChunkWriter writer = new(file, lsn, persistentCount, compress, schemaVersion);
 
             foreach (ITableStorage table in tables)
             {
@@ -94,6 +95,19 @@ internal sealed class SnapshotStore
         LogSequenceNumber minFallbackWalBaseLsn,
         bool allowAutomaticSchemaUpgrade,
         out LogSequenceNumber snapshotLsn)
+        => this.TryLoadLatestValidSnapshot(
+            tables,
+            minFallbackWalBaseLsn,
+            allowAutomaticSchemaUpgrade,
+            currentSchemaVersion: 0,
+            out snapshotLsn);
+
+    public bool TryLoadLatestValidSnapshot(
+        Dictionary<TableId, ITableStorage> tables,
+        LogSequenceNumber minFallbackWalBaseLsn,
+        bool allowAutomaticSchemaUpgrade,
+        int currentSchemaVersion,
+        out LogSequenceNumber snapshotLsn)
     {
         ArgumentNullException.ThrowIfNull(tables);
 
@@ -104,7 +118,7 @@ internal sealed class SnapshotStore
             return false;
         }
 
-        DatabaseCorruptionException? primaryFailure = null;
+        DatabaseException? primaryFailure = null;
         for (int i = 0; i < candidates.Count; i++)
         {
             (ulong candidateLsn, string fileName) = candidates[i];
@@ -120,10 +134,16 @@ internal sealed class SnapshotStore
 
             try
             {
-                snapshotLsn = this.LoadSingleSnapshot(fileName, tables, allowAutomaticSchemaUpgrade);
+                snapshotLsn = this.LoadSingleSnapshot(fileName, tables, allowAutomaticSchemaUpgrade, currentSchemaVersion);
                 return true;
             }
             catch (DatabaseCorruptionException ex) when (i < candidates.Count - 1)
+            {
+                primaryFailure ??= ex;
+            }
+            catch (DatabaseEncryptionException ex)
+                when (i < candidates.Count - 1 &&
+                      ex.ErrorCode is DatabaseEncryptionErrorCode.AuthenticationFailed or DatabaseEncryptionErrorCode.CorruptedFileHeader)
             {
                 primaryFailure ??= ex;
             }
@@ -135,7 +155,8 @@ internal sealed class SnapshotStore
     private LogSequenceNumber LoadSingleSnapshot(
         string fileName,
         Dictionary<TableId, ITableStorage> tables,
-        bool allowAutomaticSchemaUpgrade)
+        bool allowAutomaticSchemaUpgrade,
+        int currentSchemaVersion)
     {
         foreach (ITableStorage table in tables.Values)
         {
@@ -146,6 +167,12 @@ internal sealed class SnapshotStore
         {
             using IStorageFile file = _device.OpenFile(fileName, writable: false);
             using SnapshotChunkReader reader = new(file, fileName);
+
+            if (reader.SchemaVersion > currentSchemaVersion)
+            {
+                throw new DatabaseSchemaMismatchException(
+                    $"Snapshot '{fileName}' was written by schema version {reader.SchemaVersion}, which is newer than the current application schema version {currentSchemaVersion}.");
+            }
 
             for (int t = 0; t < reader.PersistentTableCount; t++)
             {
@@ -192,11 +219,8 @@ internal sealed class SnapshotStore
                 }
                 else
                 {
-                    for (int r = 0; r < rowCount; r++)
-                    {
-                        int rowLen = reader.ReadInt32();
-                        reader.SkipBytes(rowLen);
-                    }
+                    throw new DatabaseSchemaMismatchException(
+                        $"Snapshot '{fileName}' contains unregistered table 0x{tableId.Value:X8}.");
                 }
             }
 
