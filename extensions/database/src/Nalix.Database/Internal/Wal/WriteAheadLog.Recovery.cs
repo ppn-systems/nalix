@@ -702,9 +702,10 @@ internal sealed partial class WriteAheadLog
                                     frameBuf.AsSpan(36, 4).Clear();
                                     if (XxHash32.Compute(frameBuf.AsSpan(0, totalFrameBytes)) == expectedHash)
                                     {
+                                        // Frames buffered in the same sync window share an older synced LSN, so keep
+                                        // scanning: any later frame may prove the damaged region was synced.
                                         foundLater = true;
-                                        laterSyncedLsn = syncedLsn;
-                                        return true;
+                                        laterSyncedLsn = Math.Max(laterSyncedLsn, syncedLsn);
                                     }
                                 }
                             }
@@ -721,7 +722,7 @@ internal sealed partial class WriteAheadLog
                 cursor += Math.Max(1, read - 3);
             }
 
-            return false;
+            return foundLater;
         }
         finally
         {
