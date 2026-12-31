@@ -173,7 +173,8 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     /// Deletes all rows matching <paramref name="predicate"/> within the current transaction and returns the number of deleted rows.
     /// </summary>
     /// <param name="predicate">The row filter predicate.</param>
-    /// <returns>The number of rows deleted.</returns>
+    /// <returns>The number of matching rows deleted, including matching rows removed earlier in the same call by a
+    /// cascading foreign key; rows removed only through a cascade are not counted.</returns>
     public int ExecuteDelete(RowPredicate<TRow> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
@@ -204,7 +205,8 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     /// <typeparam name="TState">The caller state type.</typeparam>
     /// <param name="state">The caller state forwarded to <paramref name="predicate"/>.</param>
     /// <param name="predicate">The stateful row filter predicate.</param>
-    /// <returns>The number of rows deleted.</returns>
+    /// <returns>The number of matching rows deleted, including matching rows removed earlier in the same call by a
+    /// cascading foreign key; rows removed only through a cascade are not counted.</returns>
     public int ExecuteDelete<TState>(TState state, StatefulRowPredicate<TRow, TState> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
@@ -235,7 +237,8 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     /// <typeparam name="TColumn">The indexed column or composite tuple type.</typeparam>
     /// <param name="index">The source-generated index handle.</param>
     /// <param name="value">The indexed value to match.</param>
-    /// <returns>The number of rows deleted.</returns>
+    /// <returns>The number of matching rows deleted, including matching rows removed earlier in the same call by a
+    /// cascading foreign key; rows removed only through a cascade are not counted.</returns>
     public int ExecuteDeleteByIndex<TColumn>(TableIndexHandle<TRow, TColumn> index, TColumn value)
     {
         TableStorage<TKey, TRow> storage = this.EnsureStorage();
@@ -265,7 +268,8 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
     /// <param name="max">The upper bound key.</param>
     /// <param name="includeMin">Whether <paramref name="min"/> is inclusive.</param>
     /// <param name="includeMax">Whether <paramref name="max"/> is inclusive.</param>
-    /// <returns>The number of rows deleted.</returns>
+    /// <returns>The number of matching rows deleted, including matching rows removed earlier in the same call by a
+    /// cascading foreign key; rows removed only through a cascade are not counted.</returns>
     public int ExecuteDeleteByRange<TColumn>(
         TableIndexHandle<TRow, TColumn> index,
         TColumn min,
@@ -505,7 +509,8 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
         {
             for (int i = 0; i < keys.Length; i++)
             {
-                if (storage.Delete(keys[i], _undoLog, _changeLog))
+                // A matched row already removed by a cascade from an earlier match in this call is still deleted by it.
+                if (storage.Delete(keys[i], _undoLog, _changeLog) || !storage.ContainsKey(keys[i]))
                 {
                     deleted++;
                 }

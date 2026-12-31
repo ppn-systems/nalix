@@ -172,4 +172,72 @@ public sealed class DatabaseTransactionTests
             Assert.Equal(2UL, second.Id);
         });
     }
+
+    [Fact]
+    public void ExecuteDelete_WhenEarlierMatchCascadesToLaterMatchInSameTable_CountsEveryMatchedRow()
+    {
+        using DatabaseDataSource db = CreateNodeChain();
+
+        int deleted = db.ExecuteTransaction(static tx =>
+            tx.Table<uint, HardeningNode>().ExecuteDelete(static (in HardeningNode _) => true), out _);
+
+        Assert.Equal(3, deleted);
+        Assert.Equal(0, db.Read(static s => s.Count<HardeningNode>()));
+
+        using DatabaseDataSource statefulDb = CreateNodeChain();
+        int statefulDeleted = statefulDb.ExecuteTransaction(static tx =>
+            tx.Table<uint, HardeningNode>().ExecuteDelete(
+                10U,
+                static (in HardeningNode n, uint minId) => n.Id >= minId), out _);
+
+        Assert.Equal(3, statefulDeleted);
+        Assert.Equal(0, statefulDb.Read(static s => s.Count<HardeningNode>()));
+    }
+
+    [Fact]
+    public void ExecuteDeleteByIndex_WhenEarlierMatchCascadesToLaterMatch_CountsEveryMatchedRowButNotOtherCascades()
+    {
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .UseVolatileMemory()
+            .RegisterTable<HardeningFaction>()
+            .RegisterTable<HardeningNode>()
+            .Build();
+
+        _ = db.ExecuteTransaction(static tx =>
+        {
+            _ = tx.Insert(new HardeningFaction { Id = 1U, Name = "Alpha" });
+            _ = tx.Insert(new HardeningNode { Id = 20U, ParentId = null, FactionId = 1U });
+            _ = tx.Update(new HardeningNode { Id = 20U, ParentId = 20U, FactionId = 1U });
+            _ = tx.Insert(new HardeningNode { Id = 21U, ParentId = 20U, FactionId = 1U });
+            _ = tx.Insert(new HardeningNode { Id = 22U, ParentId = 21U, FactionId = 1U });
+            _ = tx.Insert(new HardeningNode { Id = 30U, ParentId = null, FactionId = 1U });
+        });
+
+        // Nodes 20 and 21 match ParentId == 20; node 22 is removed only through the cascade from 21.
+        int deleted = db.ExecuteTransaction(static tx =>
+            tx.Table<uint, HardeningNode>().ExecuteDeleteByIndex(HardeningNode.IndexByParentId, (uint?)20U), out _);
+
+        Assert.Equal(2, deleted);
+        Assert.Equal(1, db.Read(static s => s.Count<HardeningNode>()));
+        Assert.True(db.Read(static s => s.TryFindByKey<uint, HardeningNode>(30U, out _)));
+    }
+
+    private static DatabaseDataSource CreateNodeChain()
+    {
+        DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .UseVolatileMemory()
+            .RegisterTable<HardeningFaction>()
+            .RegisterTable<HardeningNode>()
+            .Build();
+
+        _ = db.ExecuteTransaction(static tx =>
+        {
+            _ = tx.Insert(new HardeningFaction { Id = 1U, Name = "Alpha" });
+            _ = tx.Insert(new HardeningNode { Id = 10U, ParentId = null, FactionId = 1U });
+            _ = tx.Insert(new HardeningNode { Id = 11U, ParentId = 10U, FactionId = 1U });
+            _ = tx.Insert(new HardeningNode { Id = 12U, ParentId = 11U, FactionId = 1U });
+        });
+
+        return db;
+    }
 }
