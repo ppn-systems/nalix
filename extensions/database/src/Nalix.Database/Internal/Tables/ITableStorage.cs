@@ -90,4 +90,6 @@ internal interface ITableStorage : IDisposable
     IMvccTableSnapshot CaptureMvccSnapshot();
 
     ITableSubscriptionHub? SubscriptionHub { get; }
+
+    long EstimateIndexResidentBytes();
 }

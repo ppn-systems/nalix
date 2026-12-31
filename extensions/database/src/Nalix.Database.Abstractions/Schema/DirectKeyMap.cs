@@ -67,6 +67,40 @@ public sealed class DirectKeyMap<TKey>
     public int AllocatedDirectPageCount => _allocatedPageCount;
 
     /// <summary>
+    /// Estimates the managed heap held by this map: the allocated (and pooled) direct pages plus the sparse
+    /// dictionary. The value is a model-based estimate, not an exact measurement.
+    /// </summary>
+    /// <returns>The estimated size in bytes.</returns>
+    public long EstimateResidentBytes()
+    {
+        long pageBytes = 24L + ((long)PageSize * Unsafe.SizeOf<RowAddress>());
+        long bytes = (_allocatedPageCount + (_freePages?.Count ?? 0)) * pageBytes;
+        if (_pages is not null)
+        {
+            bytes += 24L + ((long)_pages.Length * IntPtr.Size);
+        }
+
+        if (_pageCounts is not null)
+        {
+            bytes += 24L + ((long)_pageCounts.Length * sizeof(ushort));
+        }
+
+        if (_sparseMap is not null)
+        {
+            bytes += IndexMemoryEstimate.Dictionary(_sparseMap.Count, Unsafe.SizeOf<TKey>(), Unsafe.SizeOf<RowAddress>());
+            if (typeof(TKey) == typeof(string))
+            {
+                foreach (TKey key in _sparseMap.Keys)
+                {
+                    bytes += IndexMemoryEstimate.KeyPayload(key);
+                }
+            }
+        }
+
+        return bytes;
+    }
+
+    /// <summary>
     /// Attempts to look up the <see cref="RowAddress"/> associated with <paramref name="key"/>.
     /// </summary>
     /// <param name="key">The key to locate.</param>

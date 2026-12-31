@@ -16,6 +16,8 @@ internal sealed class RescueRecorder
     private readonly List<DatabaseRescueDamage> _snapshotDamages = [];
     private readonly Dictionary<TableId, long> _snapshotExpectedRows = [];
     private readonly Dictionary<TableId, long> _snapshotLoadedRows = [];
+    private readonly List<string> _coveredSegments = [];
+    private readonly List<string> _commitlessTailSegments = [];
     private DatabaseRescueDamage? _walDamage;
     private string? _snapshotFileName;
     private LogSequenceNumber _snapshotLsn;
@@ -35,6 +37,10 @@ internal sealed class RescueRecorder
            {
                ErrorCode: DatabaseEncryptionErrorCode.AuthenticationFailed or DatabaseEncryptionErrorCode.CorruptedFileHeader
            };
+
+    public void NoteCoveredSegment(string fileName) => _coveredSegments.Add(fileName);
+
+    public void NoteCommitlessTailSegment(string fileName) => _commitlessTailSegments.Add(fileName);
 
     public void StopWalReplay() => this.WalReplayStopped = true;
 
@@ -149,6 +155,8 @@ internal sealed class RescueRecorder
             _replayedCommitCount,
             recoveredLsn,
             damages,
-            tableReports);
+            tableReports,
+            _coveredSegments,
+            _commitlessTailSegments);
     }
 }

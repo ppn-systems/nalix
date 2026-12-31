@@ -19,8 +19,12 @@ public sealed class DatabaseRescueReport
         long replayedCommitCount,
         LogSequenceNumber recoveredLsn,
         IReadOnlyList<DatabaseRescueDamage> damages,
-        IReadOnlyList<DatabaseRescueTableReport> tables)
+        IReadOnlyList<DatabaseRescueTableReport> tables,
+        IReadOnlyList<string> coveredSegments,
+        IReadOnlyList<string> commitlessTailSegments)
     {
+        this.CoveredSegments = coveredSegments;
+        this.CommitlessTailSegments = commitlessTailSegments;
         this.SnapshotFileName = snapshotFileName;
         this.SnapshotLsn = snapshotLsn;
         this.IsSnapshotPartial = isSnapshotPartial;
@@ -77,6 +81,17 @@ public sealed class DatabaseRescueReport
     /// Gets the damaged regions that were found; empty when <see cref="IsComplete"/> is <see langword="true"/>.
     /// </summary>
     public IReadOnlyList<DatabaseRescueDamage> Damages { get; }
+
+    /// <summary>
+    /// Gets the retained log segments that the used snapshot already covers; they were not opened and are not damage.
+    /// </summary>
+    public IReadOnlyList<string> CoveredSegments { get; }
+
+    /// <summary>
+    /// Gets trailing log segments that never held a commit (a torn or empty preamble). They carry no data, so they are
+    /// informational: they neither count as damage nor as lost commits, and a rescue open leaves them on disk.
+    /// </summary>
+    public IReadOnlyList<string> CommitlessTailSegments { get; }
 
     /// <summary>
     /// Gets the per-table recovery counts for every persistent table.

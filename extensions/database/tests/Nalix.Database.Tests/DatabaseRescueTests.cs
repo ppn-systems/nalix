@@ -169,6 +169,31 @@ public sealed class DatabaseRescueTests
     }
 
     [Fact]
+    public void OpenRescue_CommitlessTailSegment_ReportsItWithoutDamageOrLostCommitsAndLeavesItOnDisk()
+    {
+        using TempDirectory temp = new();
+        using (DatabaseDataSource db = Open(temp.Path, encrypted: false))
+        {
+            Fill(db, WalCommitCount);
+        }
+
+        string tail = System.IO.Path.Combine(temp.Path, $"wal_{WalCommitCount + 1:D20}.seg");
+        File.WriteAllBytes(tail, new byte[64]);
+        string before = HashDirectory(temp.Path);
+
+        using (DatabaseRescueResult rescue = OpenRescue(temp.Path, encrypted: false))
+        {
+            Assert.Equal(WalCommitCount, ReadIds(rescue.DataSource).Count);
+            Assert.True(rescue.Report.IsComplete);
+            Assert.Empty(rescue.Report.Damages);
+            Assert.Equal(System.IO.Path.GetFileName(tail), Assert.Single(rescue.Report.CommitlessTailSegments));
+        }
+
+        Assert.True(File.Exists(tail));
+        Assert.Equal(before, HashDirectory(temp.Path));
+    }
+
+    [Fact]
     public void OpenRescue_WrongEncryptionKey_StillFailsWithoutModifyingFiles()
     {
         using TempDirectory temp = new();

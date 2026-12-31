@@ -121,6 +121,26 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         => this.RemoveValue(address, _selector(in row));
 
     /// <inheritdoc/>
+    public long EstimateResidentBytes()
+    {
+        // Every leaf owns a fixed-capacity key array and bucket array regardless of how full it is.
+        long leafBytes = 32L + (2L * 24L) +
+                         ((long)OrderedLeafBlock<TColumn>.Capacity * (Unsafe.SizeOf<TColumn>() + Unsafe.SizeOf<AddressBucket>()));
+        long bytes = (_leaves.Count + _freeLeaves.Count) * leafBytes;
+        for (int i = 0; i < _leaves.Count; i++)
+        {
+            OrderedLeafBlock<TColumn> leaf = _leaves[i];
+            for (int e = 0; e < leaf.Count; e++)
+            {
+                bytes += IndexMemoryEstimate.KeyPayload(leaf.Keys[e]);
+                bytes += IndexMemoryEstimate.BucketOverflow(in leaf.Buckets[e]);
+            }
+        }
+
+        return bytes + IndexMemoryEstimate.BucketOverflow(in _nullBucket);
+    }
+
+    /// <inheritdoc/>
     public void Clear()
     {
         for (int i = 0; i < _leaves.Count; i++)

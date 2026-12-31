@@ -43,6 +43,9 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
     /// <summary>Gets the approximate RAM in bytes currently held by resident tiered data pages.</summary>
     public long TieredResidentBytes => this.DataSource.TieredResidentBytes;
 
+    /// <summary>Gets an estimate of the RAM in bytes held by key maps and secondary indexes; see <see cref="DatabaseDataSource.IndexResidentBytes"/>.</summary>
+    public long IndexResidentBytes => this.DataSource.IndexResidentBytes;
+
     /// <summary>Gets the number of cold tiered data pages currently evicted to disk.</summary>
     public int EvictedPageCount => this.DataSource.EvictedPageCount;
 

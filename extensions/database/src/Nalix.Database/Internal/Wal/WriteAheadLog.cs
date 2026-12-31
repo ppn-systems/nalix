@@ -53,6 +53,7 @@ internal sealed partial class WriteAheadLog : IDisposable
         public LogSequenceNumber MaxLsn = maxLsn;
         public WalSegmentIndex Index = new(baseLsn);
         public bool IsSealed;
+        public bool IsUnverified;
     }
 
     public int BufferedBytes => Volatile.Read(ref _bufferedCount);

@@ -480,27 +480,4 @@ public sealed class DatabasePartitionTests
         Assert.True(partition.WorkerHandle.IsRunning);
         Assert.True(partition.Read(static snap => snap.TryFindByKey<ulong, IssueCold>(5UL, out _)));
     }
-
-    private sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
-    {
-        public Func<string, bool>? FailOpen { get; set; }
-
-        public bool FileExists(string relativePath) => inner.FileExists(relativePath);
-
-        public IReadOnlyList<string> ListFiles() => inner.ListFiles();
-
-        public void DeleteFile(string relativePath) => inner.DeleteFile(relativePath);
-
-        public void MoveFile(string sourceRelativePath, string destinationRelativePath, bool overwrite)
-            => inner.MoveFile(sourceRelativePath, destinationRelativePath, overwrite);
-
-        public IStorageFile OpenFile(string relativePath, bool writable, bool truncate = false)
-            => this.FailOpen?.Invoke(relativePath) == true
-                ? throw new UnauthorizedAccessException("Simulated access denied.")
-                : inner.OpenFile(relativePath, writable, truncate);
-
-        public void Dispose()
-        {
-        }
-    }
 }
