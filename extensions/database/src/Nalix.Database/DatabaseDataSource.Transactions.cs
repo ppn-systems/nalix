@@ -379,21 +379,28 @@ public sealed partial class DatabaseDataSource
         LogSequenceNumber nextLsn = _currentLsn.Next();
         if (writeWal && walOps > 0)
         {
-            WalSavepoint walSavepoint = _wal.CaptureSavepoint();
+            // CaptureSavepoint writes the buffer left by earlier Buffered commits and can fail, so it must sit inside
+            // the rollback scope. A failed write leaves those earlier bytes pending in the buffer (they are retried by the
+            // next flush), so there is no WAL position to restore and only this transaction's in-memory effects are undone.
+            WalSavepoint? walSavepoint = null;
             try
             {
+                walSavepoint = _wal.CaptureSavepoint();
                 long tsUnixMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
                 _wal.AppendCommit(nextLsn, tsUnixMs, records, walOps, walPayloadBytes, deferDiskFlush);
             }
             catch
             {
                 _undoLog.RollbackAll();
-                try
+                if (walSavepoint is not null)
                 {
-                    _wal.RollbackToSavepoint(walSavepoint);
-                }
-                catch
-                {
+                    try
+                    {
+                        _wal.RollbackToSavepoint(walSavepoint.Value);
+                    }
+                    catch
+                    {
+                    }
                 }
 
                 _changeLog.Clear();

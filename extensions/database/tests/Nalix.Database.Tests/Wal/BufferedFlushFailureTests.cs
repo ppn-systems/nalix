@@ -1,0 +1,172 @@
+// Copyright (c) 2026 PPN Corporation. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+
+using Nalix.Database.Options;
+using Nalix.Database.Storage;
+using Nalix.Database.Tests.TestSupport;
+
+namespace Nalix.Database.Tests.Wal;
+
+/// <summary>
+/// Regression tests for issue #1218: in <see cref="WalSyncMode.Buffered"/> a commit first writes the buffer left by
+/// earlier commits; when that write fails the failed transaction must leave no in-memory trace.
+/// </summary>
+public sealed class BufferedFlushFailureTests
+{
+    [Fact]
+    public void ExecuteTransaction_WhenPendingBufferWriteFails_DoesNotExposeFailedRow()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using DatabaseDataSource db = Open(device);
+        SeedPendingBuffer(db);
+
+        device.FailWrites = true;
+        _ = Assert.Throws<IOException>(() => Insert(db, 3UL));
+
+        Assert.False(Has(db, 3UL));
+        Assert.True(Has(db, 1UL));
+        Assert.True(Has(db, 2UL));
+    }
+
+    [Fact]
+    public void ExecuteTransaction_WhenPendingBufferWriteFailedAndDeviceRecovers_RetrySucceedsAndPersistsEarlierCommits()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using (DatabaseDataSource db = Open(device))
+        {
+            SeedPendingBuffer(db);
+
+            device.FailWrites = true;
+            _ = Assert.Throws<IOException>(() => Insert(db, 3UL));
+
+            device.FailWrites = false;
+            Insert(db, 3UL);
+            Insert(db, 4UL);
+            Assert.Equal(4UL, db.CurrentLsn.Value);
+        }
+
+        using DatabaseDataSource reopened = Open(device);
+        Assert.True(Has(reopened, 1UL));
+        Assert.True(Has(reopened, 2UL));
+        Assert.True(Has(reopened, 3UL));
+        Assert.True(Has(reopened, 4UL));
+    }
+
+    [Fact]
+    public void ExecuteTransaction_WhenPendingBufferWriteFailsOnDelete_DoesNotHideRow()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using (DatabaseDataSource db = Open(device))
+        {
+            SeedPendingBuffer(db);
+
+            device.FailWrites = true;
+            _ = Assert.Throws<IOException>(() => db.ExecuteTransaction(static tx =>
+            {
+                _ = tx.Table<ulong, IssueMsg>().Delete(1UL);
+            }));
+
+            Assert.True(Has(db, 1UL));
+        }
+
+        using DatabaseDataSource reopened = Open(device);
+        Assert.True(Has(reopened, 1UL));
+    }
+
+    [Fact]
+    public void CreateSnapshot_AfterPendingBufferWriteFailure_DoesNotMakeFailedTransactionDurable()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using (DatabaseDataSource db = Open(device))
+        {
+            SeedPendingBuffer(db);
+
+            device.FailWrites = true;
+            _ = Assert.Throws<IOException>(() => Insert(db, 3UL));
+
+            device.FailWrites = false;
+            Insert(db, 4UL);
+            _ = db.CreateSnapshot();
+        }
+
+        using DatabaseDataSource reopened = Open(device);
+        Assert.True(Has(reopened, 1UL));
+        Assert.True(Has(reopened, 2UL));
+        Assert.False(Has(reopened, 3UL));
+        Assert.True(Has(reopened, 4UL));
+    }
+
+    [Fact]
+    public void ExecuteTransaction_WhenCommitAppendWriteFailsAfterSavepoint_RestoresWalAndRetrySucceeds()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit))
+        {
+            Insert(db, 1UL);
+            Insert(db, 2UL);
+
+            // Nothing is buffered, so the savepoint succeeds and only the commit append write fails.
+            device.FailWrites = true;
+            _ = Assert.Throws<IOException>(() => Insert(db, 3UL));
+
+            Assert.False(Has(db, 3UL));
+            Assert.Equal(2UL, db.CurrentLsn.Value);
+
+            device.FailWrites = false;
+            Insert(db, 3UL);
+            Assert.Equal(3UL, db.CurrentLsn.Value);
+        }
+
+        using DatabaseDataSource reopened = Open(device, WalSyncMode.FlushPerCommit);
+        Assert.True(Has(reopened, 1UL));
+        Assert.True(Has(reopened, 2UL));
+        Assert.True(Has(reopened, 3UL));
+    }
+
+    [Fact]
+    public void ExecuteTransaction_WhenWalRollbackItselfFails_SwallowsItAndStillRollsBackMemory()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit);
+        Insert(db, 1UL);
+
+        device.FailWrites = true;
+        device.FailSetLength = true;
+        IOException ex = Assert.Throws<IOException>(() => Insert(db, 2UL));
+
+        Assert.Contains("write failure", ex.Message, StringComparison.Ordinal);
+        Assert.False(Has(db, 2UL));
+        Assert.True(Has(db, 1UL));
+    }
+
+    private static DatabaseDataSource Open(FaultyStorageDevice device, WalSyncMode mode = WalSyncMode.Buffered)
+        => new DatabaseDataSourceBuilder()
+            .UseStorageDevice(device)
+            .Configure(opts =>
+            {
+                opts.SyncMode = mode;
+                opts.WalFlushIntervalMs = 0;
+            })
+            .RegisterTable<IssueMsg>()
+            .Build();
+    private static void SeedPendingBuffer(DatabaseDataSource db)
+    {
+        Insert(db, 1UL);
+        Insert(db, 2UL);
+    }
+
+    private static void Insert(DatabaseDataSource db, ulong id)
+        => db.ExecuteTransaction(id, static (tx, key) =>
+        {
+            _ = tx.Insert(new IssueMsg { Id = key, Body = "row " + key });
+        });
+
+    private static bool Has(DatabaseDataSource db, ulong id)
+        => db.Read(id, static (snap, key) => snap.TryFindByKey<ulong, IssueMsg>(key, out _));
+}
