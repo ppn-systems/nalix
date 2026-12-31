@@ -1,6 +1,9 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
+using System.Collections.Immutable;
+
 namespace Nalix.Database.Analyzers.Internal;
 
 internal static class DatabaseKnownNames
@@ -14,6 +17,29 @@ internal static class DatabaseKnownNames
     internal const string DatabaseContextAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.DatabaseContextAttribute";
     internal const string DatabaseContextMetadataName = "Nalix.Database.DatabaseContext";
     internal const string DatabaseTableMetadataName = "Nalix.Database.DatabaseTable`2";
+
+    /// <summary>
+    /// Members that the schema generator emits into every [Table] struct; a user member or a table type with one of
+    /// these names makes the generated code fail with CS0102 or CS0542.
+    /// </summary>
+    internal static readonly ImmutableHashSet<string> GeneratedTableMemberNames = ImmutableHashSet.Create(
+        StringComparer.Ordinal,
+        "s_tableSchema",
+        "Schema",
+        "TableName",
+        "GetKey",
+        "SetKey",
+        "AcceptRowBinder",
+        "CollectReferencedBlobs",
+        "CreateIndexes",
+        "CreateForeignKeys",
+        "GetSerializedSize",
+        "Write",
+        "Read",
+        "ReadCompatible");
+
+    /// <summary>Prefixes of private nested types the schema generator emits, followed by an ordinal.</summary>
+    internal static readonly ImmutableArray<string> GeneratedTableNestedTypePrefixes = ["FkMeta_", "IndexComparer_"];
 
     internal const string GuidMetadataName = "System.Guid";
     internal const string ReadOnlyMemoryMetadataName = "System.ReadOnlyMemory`1";
