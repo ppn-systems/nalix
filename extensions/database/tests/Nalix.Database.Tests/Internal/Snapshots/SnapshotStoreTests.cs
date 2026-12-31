@@ -3,6 +3,7 @@
 
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Options;
 using Nalix.Database.Storage;
 using Nalix.Database.Tests.TestSupport;
@@ -160,5 +161,53 @@ public sealed class SnapshotStoreTests
                 Assert.Equal(9999L, updated.Balance);
             });
         }
+    }
+
+    [Fact]
+    public void Build_WhenNewestSnapshotCorruptAndWalSkipsEphemeralOnlyLsn_FallsBackToOlderSnapshot()
+    {
+        using InMemoryStorageDevice device = new();
+
+        static DatabaseDataSource Open(InMemoryStorageDevice device) => new DatabaseDataSourceBuilder()
+            .Configure(static opts => opts.RetainedSnapshotCount = 2)
+            .UseStorageDevice(device)
+            .RegisterTable<ulong, DstAccount>()
+            .RegisterTable<ulong, TxEvent>()
+            .Build();
+
+        string newestSnapshot;
+        using (DatabaseDataSource db = Open(device))
+        {
+            _ = db.ExecuteTransaction(static tx =>
+                _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount { Handle = "first", Balance = 1L }));
+            Assert.Equal(1UL, db.CreateSnapshot().Value);
+
+            // Consumes LSN 2 without writing a WAL frame, so the next segment starts at LSN 3.
+            _ = db.ExecuteTransaction(static tx =>
+                _ = tx.Table<ulong, TxEvent>().Insert(new TxEvent { Kind = "ephemeral" }));
+
+            _ = db.ExecuteTransaction(static tx =>
+                _ = tx.Table<ulong, DstAccount>().Insert(new DstAccount { Handle = "second", Balance = 2L }));
+            LogSequenceNumber newest = db.CreateSnapshot();
+            Assert.Equal(3UL, newest.Value);
+            newestSnapshot = $"snap_{newest.Value:D20}.dat";
+        }
+
+        Assert.True(device.FileExists("wal_00000000000000000003.seg"));
+        long length;
+        using (IStorageFile file = device.OpenFile(newestSnapshot, writable: false))
+        {
+            length = file.Length;
+        }
+
+        device.CorruptFileByte(newestSnapshot, length - 2L);
+
+        using DatabaseDataSource recovered = Open(device);
+        recovered.Read(static snap =>
+        {
+            Assert.Equal(2, snap.Count<ulong, DstAccount>());
+            Assert.True(snap.TryFindByKey<ulong, DstAccount>(2UL, out DstAccount second));
+            Assert.Equal("second", second.Handle);
+        });
     }
 }
