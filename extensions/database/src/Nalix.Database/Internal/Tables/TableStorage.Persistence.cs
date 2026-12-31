@@ -9,7 +9,6 @@ using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
-using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Collections;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
@@ -58,9 +57,9 @@ internal sealed partial class TableStorage<TKey, TRow>
             TRow[]? tempTieredSlots = null;
             try
             {
-                if (!page.IsResident && page.HasSwapFile && _tieredDevice is not null)
+                if (!page.IsResident && page.HasSwapFile && _tieredSwap is not null)
                 {
-                    tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredDevice, this.Schema.Id, page.PageId, _pageSlotCapacity);
+                    tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredSwap, this.Schema.Id, page.PageId, _pageSlotCapacity);
                 }
 
                 page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
@@ -107,9 +106,9 @@ internal sealed partial class TableStorage<TKey, TRow>
             TRow[]? tempTieredSlots = null;
             try
             {
-                if (!page.IsResident && page.HasSwapFile && _tieredDevice is not null)
+                if (!page.IsResident && page.HasSwapFile && _tieredSwap is not null)
                 {
-                    tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredDevice, this.Schema.Id, page.PageId, _pageSlotCapacity);
+                    tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredSwap, this.Schema.Id, page.PageId, _pageSlotCapacity);
                 }
 
                 page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
@@ -174,9 +173,9 @@ internal sealed partial class TableStorage<TKey, TRow>
                 TRow[]? tempTieredSlots = null;
                 try
                 {
-                    if (!page.IsResident && page.HasSwapFile && _tieredDevice is not null)
+                    if (!page.IsResident && page.HasSwapFile && _tieredSwap is not null)
                     {
-                        tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredDevice, this.Schema.Id, page.PageId, _pageSlotCapacity);
+                        tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredSwap, this.Schema.Id, page.PageId, _pageSlotCapacity);
                     }
 
                     page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
@@ -614,20 +613,21 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    public void BindTieredStorage(IStorageDevice device, TieredStorageManager manager, bool compressSwap)
+    public void BindTieredStorage(TieredStorageManager manager, bool compressSwap)
     {
         if (this.Schema.EvictionPolicy != Abstractions.Attributes.TableEvictionPolicy.Tiered || this.Schema.IsEphemeral)
         {
             return;
         }
 
-        _tieredDevice = device;
+        TieredSwapFile swap = manager.SwapFile;
+        _tieredSwap = swap;
         _tieredManager = manager;
         _compressTieredSwap = compressSwap;
         _tieredFaultLoader = pageId =>
         {
             long start = Stopwatch.GetTimestamp();
-            TRow[] hydrated = TieredPageCodec.ReadPage<TRow>(device, this.Schema.Id, pageId, _pageSlotCapacity);
+            TRow[] hydrated = TieredPageCodec.ReadPage<TRow>(swap, this.Schema.Id, pageId, _pageSlotCapacity);
             manager.IncrementEvictedPageCount(-1);
             manager.RecordSwapRead(start);
             return hydrated;
@@ -635,11 +635,11 @@ internal sealed partial class TableStorage<TKey, TRow>
         _tieredEvictor = (pageId, slots, occupiedBits, liveCount) =>
         {
             long start = Stopwatch.GetTimestamp();
-            TieredPageCodec.WritePage(device, this.Schema.Id, pageId, _pageSlotCapacity, slots, occupiedBits, liveCount, compressSwap);
+            TieredPageCodec.WritePage(swap, this.Schema.Id, pageId, _pageSlotCapacity, slots, occupiedBits, liveCount, compressSwap);
             manager.RecordSwapWrite(start);
         };
         _tieredBytesDelta = manager.AddResidentBytes;
-        _tieredSwapDeleter = pageId => device.DeleteFile(TieredPageCodec.GetSwapFileName(this.Schema.Id, pageId));
+        _tieredSwapDeleter = pageId => swap.Release(this.Schema.Id, pageId);
         _tieredEvictedDelta = manager.IncrementEvictedPageCount;
     }
 

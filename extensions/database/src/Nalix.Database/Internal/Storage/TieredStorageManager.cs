@@ -23,12 +23,15 @@ internal sealed class TieredStorageManager(
     private readonly IStorageDevice _device = device;
     private readonly DatabaseOptions _options = options;
     private readonly IReadOnlyList<ITableStorage> _orderedTables = orderedTables;
+    private readonly TieredSwapFile _swapFile = new(device);
     private long _residentBytes;
     private int _evictedPageCount;
     private long _swapWriteCount;
     private long _swapWriteTicks;
     private long _swapReadCount;
     private long _swapReadTicks;
+
+    public TieredSwapFile SwapFile => _swapFile;
 
     public long ResidentBytes => Math.Max(0L, Volatile.Read(ref _residentBytes));
 
@@ -62,12 +65,12 @@ internal sealed class TieredStorageManager(
 
     public void PurgeSwapFiles()
     {
+        _swapFile.Clear();
         IReadOnlyList<string> files = _device.ListFiles();
         for (int i = 0; i < files.Count; i++)
         {
             string name = files[i];
-            if (name.StartsWith("tier_", StringComparison.Ordinal) &&
-                (name.EndsWith(".pag", StringComparison.Ordinal) || name.EndsWith(".tmp", StringComparison.Ordinal)))
+            if (name.StartsWith("tier_", StringComparison.Ordinal))
             {
                 _device.DeleteFile(name);
             }

@@ -1,15 +1,15 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Buffers;
 using System.Buffers.Binary;
-using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Nalix.Codec.Extensions;
 using Nalix.Codec.LZ4;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
-using Nalix.Database.Abstractions.Storage;
 using Nalix.Environment.Hashing;
 using Nalix.Environment.Memory;
 
@@ -17,24 +17,21 @@ namespace Nalix.Database.Internal.Storage;
 
 /// <summary>
 /// Serializes and restores evicted cold <see cref="DataPage{TRow}"/> arrays as checksummed,
-/// optionally LZ4-compressed swap files (<c>tier_&lt;tableId&gt;_&lt;pageId&gt;.pag</c>) on <see cref="IStorageDevice"/>.
+/// optionally LZ4-compressed records inside the shared <see cref="TieredSwapFile"/>.
 /// </summary>
+/// <remarks>
+/// Record layout (little-endian): magic <c>NSWP</c>, table id, page id, live row count, raw length,
+/// stored length, XxHash32 of the raw payload, then 64 KiB chunks framed as <c>[int stored][int raw][bytes]</c> (LZ4 when stored differs from raw).
+/// Each raw entry is <c>[ushort slot][int rowLength][row bytes]</c>.
+/// </remarks>
 internal static class TieredPageCodec
 {
-    private const int HeaderSize = 20;
-    private const byte FormatVersion = 2;
-    private const byte FlagCompressed = 1;
-
-    private static ReadOnlySpan<byte> PageMagic => "NLXPAG"u8;
-
-    public static string GetSwapFileName(TableId tableId, uint pageId)
-        => string.Format(CultureInfo.InvariantCulture, "tier_{0:X8}_{1:D8}.pag", tableId.Value, pageId);
-
-    public static string GetTempSwapFileName(TableId tableId, uint pageId)
-        => string.Format(CultureInfo.InvariantCulture, "tier_{0:X8}_{1:D8}.tmp", tableId.Value, pageId);
+    private const int HeaderSize = 28;
+    private const int ChunkHeaderSize = 8;
+    private const uint RecordMagic = 0x5057534EU; // "NSWP"
 
     public static void WritePage<TRow>(
-        IStorageDevice device,
+        TieredSwapFile swap,
         TableId tableId,
         uint pageId,
         int capacitySlots,
@@ -44,223 +41,177 @@ internal static class TieredPageCodec
         bool compress)
         where TRow : struct, ITableRow<TRow>
     {
-        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(swap);
 
-        int uncompressedBytes = 0;
+        int rawLength = 0;
         for (int w = 0; w < occupiedBits.Length; w++)
         {
             ulong word = occupiedBits[w];
             while (word != 0UL)
             {
-                int bit = System.Numerics.BitOperations.TrailingZeroCount(word);
+                int slotIndex = (w << 6) + BitOperations.TrailingZeroCount(word);
                 word &= word - 1UL;
-                int slotIndex = (w << 6) + bit;
                 if (slotIndex < capacitySlots)
                 {
-                    uncompressedBytes += sizeof(ushort) + sizeof(int) + TRow.GetSerializedSize(in slots[slotIndex]);
+                    rawLength += sizeof(ushort) + sizeof(int) + TRow.GetSerializedSize(in slots[slotIndex]);
                 }
             }
         }
 
-        byte[] rawBuf = uncompressedBytes > 0 ? BufferLease.ByteArrayPool.Rent(uncompressedBytes) : [];
-        byte[] compBuf = [];
+        byte[] rawBuf = BufferLease.ByteArrayPool.Rent(Math.Max(1, rawLength));
+        int chunkCount = (rawLength + Lz4ChunkCodec.ChunkSize - 1) / Lz4ChunkCodec.ChunkSize;
+        byte[] recordBuf = BufferLease.ByteArrayPool.Rent(
+            HeaderSize + (chunkCount * (ChunkHeaderSize + LZ4BlockEncoder.GetMaxLength(Lz4ChunkCodec.ChunkSize))));
         try
         {
-            if (uncompressedBytes > 0)
+            DataWriter writer = new(rawBuf.AsSpan(0, rawLength));
+            try
             {
-                DataWriter writer = new(rawBuf.AsSpan(0, uncompressedBytes));
-                try
+                for (int w = 0; w < occupiedBits.Length; w++)
                 {
-                    for (int w = 0; w < occupiedBits.Length; w++)
+                    ulong word = occupiedBits[w];
+                    while (word != 0UL)
                     {
-                        ulong word = occupiedBits[w];
-                        while (word != 0UL)
+                        int slotIndex = (w << 6) + BitOperations.TrailingZeroCount(word);
+                        word &= word - 1UL;
+                        if (slotIndex < capacitySlots)
                         {
-                            int bit = System.Numerics.BitOperations.TrailingZeroCount(word);
-                            word &= word - 1UL;
-                            int slotIndex = (w << 6) + bit;
-                            if (slotIndex < capacitySlots)
-                            {
-                                ref TRow rowRef = ref slots[slotIndex];
-                                int rowLen = TRow.GetSerializedSize(in rowRef);
-                                writer.Write((ushort)slotIndex);
-                                writer.Write(rowLen);
-                                TRow.Write(ref writer, in rowRef);
-                            }
+                            ref TRow rowRef = ref slots[slotIndex];
+                            writer.Write((ushort)slotIndex);
+                            writer.Write(TRow.GetSerializedSize(in rowRef));
+                            TRow.Write(ref writer, in rowRef);
                         }
                     }
                 }
-                finally
-                {
-                    writer.Dispose();
-                }
+            }
+            finally
+            {
+                writer.Dispose();
             }
 
-            ReadOnlySpan<byte> rawSpan = rawBuf.AsSpan(0, uncompressedBytes);
-            uint hash = XxHash32.Compute(rawSpan);
-
-            byte flags = 0;
-            if (compress)
+            ReadOnlySpan<byte> raw = rawBuf.AsSpan(0, rawLength);
+            int position = HeaderSize;
+            for (int rawOffset = 0; rawOffset < rawLength; rawOffset += Lz4ChunkCodec.ChunkSize)
             {
-                flags = FlagCompressed;
-                compBuf = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(Lz4ChunkCodec.ChunkSize));
-            }
-
-            string tempName = GetTempSwapFileName(tableId, pageId);
-            string finalName = GetSwapFileName(tableId, pageId);
-
-            using (IStorageFile file = device.OpenFile(tempName, writable: true, truncate: true))
-            {
-                Span<byte> hdr = stackalloc byte[HeaderSize];
-                PageMagic.CopyTo(hdr[..6]);
-                hdr[6] = FormatVersion;
-                hdr[7] = flags;
-                BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(8, 4), liveRowCount);
-                BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(12, 4), uncompressedBytes);
-                BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(16, 4), hash);
-
-                file.WriteAt(0L, hdr);
-                long fileOffset = HeaderSize;
-                uint chainHash = XxHash32.Compute(hdr);
-
-                int rawOffset = 0;
-                while (rawOffset < uncompressedBytes)
+                ReadOnlySpan<byte> chunk = raw.Slice(rawOffset, Math.Min(Lz4ChunkCodec.ChunkSize, rawLength - rawOffset));
+                Span<byte> destination = recordBuf.AsSpan(position + ChunkHeaderSize);
+                int storedChunk = Lz4ChunkCodec.CompressOrRaw(chunk, destination, compress, out bool isCompressed).Length;
+                if (!isCompressed)
                 {
-                    int chunkLen = Math.Min(Lz4ChunkCodec.ChunkSize, uncompressedBytes - rawOffset);
-                    fileOffset = Lz4ChunkCodec.WriteChunkFrame(
-                        file,
-                        fileOffset,
-                        rawSpan.Slice(rawOffset, chunkLen),
-                        compBuf,
-                        compress,
-                        ref chainHash);
-                    rawOffset += chunkLen;
+                    chunk.CopyTo(destination);
                 }
 
-                Span<byte> eof = stackalloc byte[Lz4ChunkCodec.ChunkHeaderSize];
-                BinaryPrimitives.WriteInt32LittleEndian(eof[..4], 0);
-                BinaryPrimitives.WriteInt32LittleEndian(eof.Slice(4, 4), 0);
-                BinaryPrimitives.WriteUInt32LittleEndian(eof.Slice(8, 4), chainHash);
-                file.WriteAt(fileOffset, eof);
-
-                file.Flush(flushToDisk: false);
+                BinaryPrimitives.WriteInt32LittleEndian(recordBuf.AsSpan(position, 4), storedChunk);
+                BinaryPrimitives.WriteInt32LittleEndian(recordBuf.AsSpan(position + 4, 4), chunk.Length);
+                position += ChunkHeaderSize + storedChunk;
             }
 
-            device.MoveFile(tempName, finalName, overwrite: true);
+            int storedLength = position - HeaderSize;
+            Span<byte> header = recordBuf.AsSpan(0, HeaderSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[..4], RecordMagic);
+            BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(4, 4), tableId.Value);
+            BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(8, 4), pageId);
+            BinaryPrimitives.WriteInt32LittleEndian(header.Slice(12, 4), liveRowCount);
+            BinaryPrimitives.WriteInt32LittleEndian(header.Slice(16, 4), rawLength);
+            BinaryPrimitives.WriteInt32LittleEndian(header.Slice(20, 4), storedLength);
+            BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(24, 4), XxHash32.Compute(raw));
+
+            swap.Write(tableId, pageId, recordBuf.AsSpan(0, position));
         }
         finally
         {
-            if (rawBuf.Length > 0)
-            {
-                BufferLease.ByteArrayPool.Return(rawBuf);
-            }
-
-            if (compBuf.Length > 0)
-            {
-                BufferLease.ByteArrayPool.Return(compBuf);
-            }
+            BufferLease.ByteArrayPool.Return(rawBuf);
+            BufferLease.ByteArrayPool.Return(recordBuf);
         }
     }
 
     public static TRow[] ReadPage<TRow>(
-        IStorageDevice device,
+        TieredSwapFile swap,
         TableId tableId,
         uint pageId,
         int capacitySlots)
         where TRow : struct, ITableRow<TRow>
     {
-        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(swap);
 
-        string fileName = GetSwapFileName(tableId, pageId);
-        using IStorageFile file = device.OpenFile(fileName, writable: false);
-
-        if (file.Length < HeaderSize)
-        {
-            throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' has a truncated header.");
-        }
-
-        Span<byte> hdr = stackalloc byte[HeaderSize];
-        if (file.ReadAt(0L, hdr) != HeaderSize ||
-            !hdr[..6].SequenceEqual(PageMagic) ||
-            hdr[6] != FormatVersion)
-        {
-            throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' has an invalid header.");
-        }
-
-        int liveRowCount = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(8, 4));
-        int uncompressedBytes = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(12, 4));
-        uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4));
-
-        if (liveRowCount <= 0 || uncompressedBytes <= 0)
-        {
-            throw new DatabaseCorruptionException(
-                $"Tiered swap file '{fileName}' contains invalid metadata (liveRowCount={liveRowCount}, uncompressedBytes={uncompressedBytes}).");
-        }
-
-        TRow[] slots = System.Buffers.ArrayPool<TRow>.Shared.Rent(capacitySlots);
-
-        byte[] rawBuf = BufferLease.ByteArrayPool.Rent(uncompressedBytes);
-        byte[] compBuf = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(Lz4ChunkCodec.ChunkSize));
+        byte[] recordBuf = swap.RentRead(tableId, pageId, out int recordLength);
+        byte[] rawBuf = [];
+        TRow[] slots = ArrayPool<TRow>.Shared.Rent(capacitySlots);
         try
         {
-            long fileOffset = HeaderSize;
-            uint chainHash = XxHash32.Compute(hdr);
+            ReadOnlySpan<byte> record = recordBuf.AsSpan(0, recordLength);
+            if (record.Length < HeaderSize ||
+                BinaryPrimitives.ReadUInt32LittleEndian(record[..4]) != RecordMagic ||
+                BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(4, 4)) != tableId.Value ||
+                BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(8, 4)) != pageId)
+            {
+                throw Corrupt(tableId, pageId, "has an invalid header");
+            }
+
+            int liveRowCount = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(12, 4));
+            int rawLength = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(16, 4));
+            int storedLength = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(20, 4));
+            uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(24, 4));
+            if (liveRowCount <= 0 ||
+                liveRowCount > capacitySlots ||
+                storedLength <= 0 ||
+                storedLength != record.Length - HeaderSize ||
+                rawLength <= 0 ||
+                rawLength > storedLength * 256L)
+            {
+                throw Corrupt(tableId, pageId, "contains invalid metadata");
+            }
+
+            rawBuf = BufferLease.ByteArrayPool.Rent(rawLength);
+            Span<byte> rawSpan = rawBuf.AsSpan(0, rawLength);
+            int position = HeaderSize;
             int rawOffset = 0;
-
-            while (true)
+            while (position < record.Length)
             {
-                bool hasChunk = Lz4ChunkCodec.TryReadChunkHeader(
-                    file,
-                    fileName,
-                    ref fileOffset,
-                    out int chunkStoredLen,
-                    out int chunkRawLen,
-                    out uint chunkHash);
-
-                if (!hasChunk)
+                if (record.Length - position < ChunkHeaderSize)
                 {
-                    // EOF sentinel carries the running chain hash in its hash slot.
-                    if (chunkHash != chainHash || rawOffset != uncompressedBytes || fileOffset != file.Length)
-                    {
-                        throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' failed chunk chain verification.");
-                    }
-
-                    break;
+                    throw Corrupt(tableId, pageId, "has a truncated chunk header");
                 }
 
-                if (chunkRawLen <= 0 ||
-                    chunkRawLen > Lz4ChunkCodec.ChunkSize ||
-                    rawOffset + chunkRawLen > uncompressedBytes ||
-                    chunkStoredLen <= 0 ||
-                    chunkStoredLen > compBuf.Length)
+                int storedChunk = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(position, 4));
+                int rawChunk = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(position + 4, 4));
+                position += ChunkHeaderSize;
+                if (rawChunk <= 0 ||
+                    rawChunk > Lz4ChunkCodec.ChunkSize ||
+                    rawChunk > rawLength - rawOffset ||
+                    storedChunk <= 0 ||
+                    storedChunk > record.Length - position)
                 {
-                    throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' has invalid chunk lengths.");
+                    throw Corrupt(tableId, pageId, "has invalid chunk lengths");
                 }
 
-                Span<byte> rawSlice = rawBuf.AsSpan(rawOffset, chunkRawLen);
-                Lz4ChunkCodec.DecompressAndVerify(
-                    file,
-                    fileName,
-                    fileOffset,
-                    chunkStoredLen,
-                    chunkRawLen,
-                    chunkHash,
-                    rawSlice,
-                    compBuf);
+                ReadOnlySpan<byte> stored = record.Slice(position, storedChunk);
+                Span<byte> destination = rawSpan.Slice(rawOffset, rawChunk);
+                if (storedChunk == rawChunk)
+                {
+                    stored.CopyTo(destination);
+                }
+                else if (!LZ4Codec.TryDecode(stored, destination, out int decoded) || decoded != rawChunk)
+                {
+                    throw Corrupt(tableId, pageId, "failed LZ4 decompression");
+                }
 
-                chainHash = XxHash32.Compute(rawSlice, chainHash);
-                fileOffset += chunkStoredLen;
-                rawOffset += chunkRawLen;
+                position += storedChunk;
+                rawOffset += rawChunk;
             }
 
-            if (XxHash32.Compute(rawBuf.AsSpan(0, uncompressedBytes)) != expectedHash)
+            if (rawOffset != rawLength)
             {
-                throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' failed XxHash32 integrity check.");
+                throw Corrupt(tableId, pageId, "has a payload length mismatch");
             }
 
-            ReadOnlySpan<byte> rawSpan = rawBuf.AsSpan(0, uncompressedBytes);
+            ReadOnlySpan<byte> raw = rawSpan;
+            if (XxHash32.Compute(raw) != expectedHash)
+            {
+                throw Corrupt(tableId, pageId, "failed XxHash32 integrity check");
+            }
 
-            DataReader reader = new(rawSpan);
+            DataReader reader = new(raw);
             try
             {
                 for (int i = 0; i < liveRowCount; i++)
@@ -269,20 +220,20 @@ internal static class TieredPageCodec
                     int rowLen = reader.ReadInt32();
                     if (reader.IsFailed || slotIndex >= capacitySlots || rowLen < 0 || rowLen > reader.BytesRemaining)
                     {
-                        throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' contains a corrupt row entry.");
+                        throw Corrupt(tableId, pageId, "contains a corrupt row entry");
                     }
 
                     int rowEnd = reader.BytesRead + rowLen;
                     slots[slotIndex] = TRow.Read(ref reader);
                     if (reader.IsFailed || reader.BytesRead != rowEnd)
                     {
-                        throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' row byte length mismatch.");
+                        throw Corrupt(tableId, pageId, "has a row byte length mismatch");
                     }
                 }
 
                 if (reader.BytesRemaining != 0)
                 {
-                    throw new DatabaseCorruptionException($"Tiered swap file '{fileName}' contains unexpected trailing bytes.");
+                    throw Corrupt(tableId, pageId, "contains unexpected trailing bytes");
                 }
             }
             finally
@@ -294,13 +245,19 @@ internal static class TieredPageCodec
         }
         catch
         {
-            System.Buffers.ArrayPool<TRow>.Shared.Return(slots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+            ArrayPool<TRow>.Shared.Return(slots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
             throw;
         }
         finally
         {
-            BufferLease.ByteArrayPool.Return(rawBuf);
-            BufferLease.ByteArrayPool.Return(compBuf);
+            BufferLease.ByteArrayPool.Return(recordBuf);
+            if (rawBuf.Length > 0)
+            {
+                BufferLease.ByteArrayPool.Return(rawBuf);
+            }
         }
     }
+
+    private static DatabaseCorruptionException Corrupt(TableId tableId, uint pageId, string reason)
+        => new($"Tiered swap image for table {tableId.Value} page {pageId} {reason}.");
 }

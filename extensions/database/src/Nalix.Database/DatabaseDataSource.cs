@@ -196,7 +196,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
         for (int i = 0; i < _orderedTables.Length; i++)
         {
-            _orderedTables[i].BindTieredStorage(_storageDevice, _tieredManager, options.CompressSnapshots);
+            _orderedTables[i].BindTieredStorage(_tieredManager, options.CompressSnapshots);
         }
 
         _directoryLock = preAcquiredDirectoryLock ?? TryAcquireDirectoryLock(_storageDevice);

@@ -1240,7 +1240,7 @@ public sealed class DatabaseIssueRegressionTests
         string dir = Path.Combine(Path.GetTempPath(), $"nalix_issue1193_{Guid.NewGuid():N}");
         try
         {
-            const long budget = 2L * 1024L * 1024L;
+            const long budget = 4L * 1024L * 1024L;
             using DatabaseDataSource db = OpenTestDb(dir, encrypted: false, static opts => opts.TieredMemoryBudgetBytes = budget);
 
             string payload = new('m', 500);

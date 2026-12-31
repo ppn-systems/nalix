@@ -34,6 +34,7 @@ internal static class DatabaseKnownNames
         "CreateIndexes",
         "CreateForeignKeys",
         "GetSerializedSize",
+        "GetHeapSize",
         "Write",
         "Read",
         "ReadCompatible");
