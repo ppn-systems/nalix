@@ -9,6 +9,7 @@ using Nalix.Codec.Security;
 using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Options;
 
 namespace Nalix.Database.Internal.Security;
@@ -175,23 +176,11 @@ internal static class EncryptedFileHeader
         }
 
         Span<byte> header = stackalloc byte[FileHeaderSize];
-        int totalRead = 0;
-        while (totalRead < FileHeaderSize)
-        {
-            int read = inner.ReadAt(totalRead, header[totalRead..]);
-            if (read == 0)
-            {
-                break;
-            }
-
-            totalRead += read;
-        }
-
-        if (totalRead != FileHeaderSize)
+        if (!StorageFileIO.TryReadExactly(inner, 0L, header))
         {
             throw new DatabaseEncryptionException(
                 DatabaseEncryptionErrorCode.CorruptedFileHeader,
-                $"Encrypted file header could not be read completely ({totalRead}/{FileHeaderSize} bytes).");
+                "Encrypted file header could not be read completely.");
         }
 
         if (!EncryptionKeyGuards.ConstantTimeEquals(header[..4], FileMagic))

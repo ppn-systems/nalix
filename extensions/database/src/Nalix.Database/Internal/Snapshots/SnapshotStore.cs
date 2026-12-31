@@ -30,7 +30,7 @@ internal sealed class SnapshotStore
         bool compress,
         out string tempName,
         out string finalName,
-        int schemaVersion = 0)
+        int schemaVersion)
     {
         ArgumentNullException.ThrowIfNull(tables);
 
@@ -92,18 +92,6 @@ internal sealed class SnapshotStore
 
         return new LogSequenceNumber(candidates[keepCount - 1].Lsn);
     }
-
-    public bool TryLoadLatestValidSnapshot(
-        Dictionary<TableId, ITableStorage> tables,
-        LogSequenceNumber minFallbackWalBaseLsn,
-        bool allowAutomaticSchemaUpgrade,
-        out LogSequenceNumber snapshotLsn)
-        => this.TryLoadLatestValidSnapshot(
-            tables,
-            minFallbackWalBaseLsn,
-            allowAutomaticSchemaUpgrade,
-            currentSchemaVersion: 0,
-            out snapshotLsn);
 
     public bool TryLoadLatestValidSnapshot(
         Dictionary<TableId, ITableStorage> tables,

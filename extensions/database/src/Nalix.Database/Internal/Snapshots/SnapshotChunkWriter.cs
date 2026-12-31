@@ -31,7 +31,7 @@ internal sealed class SnapshotChunkWriter : IDisposable
     private uint _chainHash;
     private bool _disposed;
 
-    public SnapshotChunkWriter(IStorageFile file, LogSequenceNumber lsn, int persistentTableCount, bool compress, int schemaVersion = 0)
+    public SnapshotChunkWriter(IStorageFile file, LogSequenceNumber lsn, int persistentTableCount, bool compress, int schemaVersion)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentOutOfRangeException.ThrowIfNegative(schemaVersion);

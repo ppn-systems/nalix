@@ -1189,6 +1189,51 @@ public sealed class DatabaseIssueRegressionTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Recovery_WhenWalSegmentRenamedToDifferentBaseLsn_ThrowsDatabaseCorruptionException(bool encrypted)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"nalix_walrename_{encrypted}_{Guid.NewGuid():N}");
+        try
+        {
+            Action<DatabaseOptions> configure = static opts => opts.MaxWalSegmentBytes = 4096L;
+            using (DatabaseDataSource db = OpenTestDb(dir, encrypted, configure))
+            {
+                for (ulong i = 1UL; i <= 80UL; i++)
+                {
+                    _ = db.ExecuteTransaction(i, static (tx, id) =>
+                    {
+                        _ = tx.Insert(new IssueMsg { Id = id, Body = new string('r', 80) });
+                    });
+                }
+            }
+
+            string[] segs = Directory.GetFiles(dir, "wal_*.seg").OrderBy(static p => p, StringComparer.Ordinal).ToArray();
+            Assert.True(segs.Length >= 2);
+
+            string renamed = Path.Combine(dir, "wal_00000000000000099999.seg");
+            File.Move(segs[^1], renamed);
+            string idx = Path.ChangeExtension(segs[^1], ".idx");
+            if (File.Exists(idx))
+            {
+                File.Delete(idx);
+            }
+
+            _ = Assert.Throws<DatabaseCorruptionException>(() =>
+            {
+                using DatabaseDataSource _ = OpenTestDb(dir, encrypted, configure);
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
     [Fact]
     public void Issue1193_TieredMemoryBudgetWithStringAndByteArrayColumns_EvictsPagesUnderBudget()
     {

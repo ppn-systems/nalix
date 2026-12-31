@@ -65,7 +65,7 @@ internal sealed partial class WriteAheadLog : IDisposable
         int writeBufferBytes,
         WalSyncMode syncMode,
         IReadOnlyList<ITableStorage> orderedTables,
-        int schemaVersion = 0)
+        int schemaVersion)
     {
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(orderedTables);
@@ -241,7 +241,11 @@ internal sealed partial class WriteAheadLog : IDisposable
 
     internal void ResumeActiveFile()
     {
-        if (_disposed || _syncMode == WalSyncMode.Disabled || _activeFile is not null || _segments.Count == 0)
+        if (_disposed ||
+            _syncMode == WalSyncMode.Disabled ||
+            _activeFile is not null ||
+            _segments.Count == 0 ||
+            _segments[^1].IsSealed)
         {
             return;
         }
@@ -261,10 +265,6 @@ internal sealed partial class WriteAheadLog : IDisposable
             _activeFile = null;
             _activeWriteOffset = 0L;
             _segments[^1].IsSealed = true;
-            if (snapshotLsn.Value > _lastKnownDurableLsn)
-            {
-                _lastKnownDurableLsn = snapshotLsn.Value;
-            }
         }
     }
 
@@ -372,8 +372,10 @@ internal sealed partial class WriteAheadLog : IDisposable
         _activeFile?.Dispose();
         _activeFile = null;
 
+        // Continuity anchor: the highest LSN actually framed in the previous segment (commits that touched
+        // only ephemeral tables consume an LSN without a WAL frame, so snapshot LSNs are not used here).
         ulong prevMaxLsn = _segments.Count > 0
-            ? Math.Max(_lastKnownDurableLsn, _segments[^1].MaxLsn.Value)
+            ? _segments[^1].MaxLsn.Value
             : _lastKnownDurableLsn;
 
         string fileName = string.Format(CultureInfo.InvariantCulture, "wal_{0:D20}.seg", lsn.Value);

@@ -7,6 +7,7 @@ using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Tables;
 using Nalix.Database.Options;
 using Nalix.Environment.Hashing;
@@ -80,7 +81,7 @@ internal sealed partial class WriteAheadLog
                         segHeader[6] != LogVersion ||
                         segHeader[7] != ChecksumAlgXxHash32)
                     {
-                        if (isLastSegment && IsAllZeroBytes(file))
+                        if (isLastSegment && StorageFileIO.IsAllZero(file))
                         {
                             deleteEmptyTornSegment = true;
                         }
@@ -88,6 +89,10 @@ internal sealed partial class WriteAheadLog
                         {
                             throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has an invalid segment header.");
                         }
+                    }
+                    else if (BinaryPrimitives.ReadUInt64LittleEndian(segHeader.Slice(8, 8)) != seg.BaseLsn.Value)
+                    {
+                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' header base LSN does not match its file name.");
                     }
 
                     if (!deleteEmptyTornSegment)
@@ -228,6 +233,7 @@ internal sealed partial class WriteAheadLog
                     }
 
                     ulong lastGoodLsn = expectedContinuityLsn;
+                    ulong prevFrameLsn = segmentPrevMaxLsn;
 
                     while (cursor < fileLength)
                     {
@@ -309,6 +315,13 @@ internal sealed partial class WriteAheadLog
                                 break;
                             }
 
+                            if (lsnVal <= prevFrameLsn || lsnVal < seg.BaseLsn.Value)
+                            {
+                                throw new DatabaseCorruptionException(
+                                    $"WAL segment '{seg.FileName}' contains out-of-order LSN {lsnVal} (previous {prevFrameLsn}).");
+                            }
+
+                            prevFrameLsn = lsnVal;
                             LogSequenceNumber commitLsn = new(lsnVal);
                             if (commitLsn > seg.MaxLsn)
                             {
@@ -558,43 +571,6 @@ internal sealed partial class WriteAheadLog
         }
 
         return persistentCount == segmentSchemas.Count;
-    }
-
-    private static bool IsAllZeroBytes(IStorageFile file)
-    {
-        long total = file.Length;
-        if (total == 0L)
-        {
-            return true;
-        }
-
-        byte[] buf = BufferLease.ByteArrayPool.Rent(4096);
-        try
-        {
-            long offset = 0L;
-            while (offset < total)
-            {
-                int toRead = (int)Math.Min(4096L, total - offset);
-                int read = file.ReadAt(offset, buf.AsSpan(0, toRead));
-                if (read == 0)
-                {
-                    break;
-                }
-
-                if (buf.AsSpan(0, read).IndexOfAnyExcept((byte)0) >= 0)
-                {
-                    return false;
-                }
-
-                offset += read;
-            }
-
-            return true;
-        }
-        finally
-        {
-            BufferLease.ByteArrayPool.Return(buf);
-        }
     }
 
     private static void ReplayPayloadOperations(

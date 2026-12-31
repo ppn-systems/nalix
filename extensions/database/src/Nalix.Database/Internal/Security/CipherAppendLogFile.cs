@@ -8,6 +8,7 @@ using Nalix.Codec.Security;
 using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Storage;
 using Nalix.Environment.Memory;
 using Nalix.Environment.Random;
@@ -82,7 +83,7 @@ internal sealed class CipherAppendLogFile : IStorageFile
                 _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
                 this.InitializeNewHeader(dek);
             }
-            else if (writable && (inner.Length < AppendHeaderSize || IsAllZeroBytes(inner)))
+            else if (writable && (inner.Length < AppendHeaderSize || StorageFileIO.IsAllZero(inner)))
             {
                 // Torn header or zero-filled new last WAL segment: reset to empty so WAL recovery deletes it cleanly.
                 _cipherSuite = defaultSuite;
@@ -112,43 +113,6 @@ internal sealed class CipherAppendLogFile : IStorageFile
 
     public static bool HasAppendMagic(ReadOnlySpan<byte> magic)
         => magic.Length >= 4 && EncryptionKeyGuards.ConstantTimeEquals(magic[..4], AppendMagic);
-
-    public static bool IsAllZeroBytes(IStorageFile file)
-    {
-        long total = file.Length;
-        if (total == 0L)
-        {
-            return true;
-        }
-
-        byte[] buf = BufferLease.ByteArrayPool.Rent(4096);
-        try
-        {
-            long offset = 0L;
-            while (offset < total)
-            {
-                int toRead = (int)Math.Min(4096L, total - offset);
-                int read = file.ReadAt(offset, buf.AsSpan(0, toRead));
-                if (read == 0)
-                {
-                    break;
-                }
-
-                if (buf.AsSpan(0, read).IndexOfAnyExcept((byte)0) >= 0)
-                {
-                    return false;
-                }
-
-                offset += read;
-            }
-
-            return true;
-        }
-        finally
-        {
-            BufferLease.ByteArrayPool.Return(buf);
-        }
-    }
 
     public static bool TryValidateWithDek(IStorageDevice inner, string relativePath, Bytes32 dek)
     {
@@ -516,19 +480,8 @@ internal sealed class CipherAppendLogFile : IStorageFile
         }
 
         Span<byte> header = stackalloc byte[AppendHeaderSize];
-        int totalRead = 0;
-        while (totalRead < AppendHeaderSize)
-        {
-            int read = file.ReadAt(totalRead, header[totalRead..]);
-            if (read == 0)
-            {
-                break;
-            }
-
-            totalRead += read;
-        }
-
-        if (totalRead != AppendHeaderSize || !EncryptionKeyGuards.ConstantTimeEquals(header[..4], AppendMagic))
+        if (!StorageFileIO.TryReadExactly(file, 0L, header) ||
+            !EncryptionKeyGuards.ConstantTimeEquals(header[..4], AppendMagic))
         {
             throw new DatabaseEncryptionException(
                 DatabaseEncryptionErrorCode.CorruptedFileHeader,
@@ -639,7 +592,7 @@ internal sealed class CipherAppendLogFile : IStorageFile
             try
             {
                 Span<byte> envelope = cipherBuf.AsSpan(0, envelopeLen);
-                if (!ReadExact(_inner, physOffset + RecordPrefixSize, envelope))
+                if (!StorageFileIO.TryReadExactly(_inner, physOffset + RecordPrefixSize, envelope))
                 {
                     throw new DatabaseEncryptionException(
                         DatabaseEncryptionErrorCode.AuthenticationFailed,
@@ -772,7 +725,7 @@ internal sealed class CipherAppendLogFile : IStorageFile
                             try
                             {
                                 Span<byte> envSpan = cipherBuf.AsSpan(0, envLen);
-                                if (ReadExact(_inner, candidateOffset + RecordPrefixSize, envSpan))
+                                if (StorageFileIO.TryReadExactly(_inner, candidateOffset + RecordPrefixSize, envSpan))
                                 {
                                     this.BuildRecordAad(prefix, aad);
                                     if (EnvelopeCipher.TryDecrypt(
@@ -834,7 +787,7 @@ internal sealed class CipherAppendLogFile : IStorageFile
             }
 
             Span<byte> envelope = cipherBuf.AsSpan(0, envelopeLen);
-            if (!ReadExact(_inner, rec.PhysicalOffset + RecordPrefixSize, envelope))
+            if (!StorageFileIO.TryReadExactly(_inner, rec.PhysicalOffset + RecordPrefixSize, envelope))
             {
                 throw new DatabaseEncryptionException(
                     DatabaseEncryptionErrorCode.AuthenticationFailed,
@@ -960,22 +913,5 @@ internal sealed class CipherAppendLogFile : IStorageFile
         }
 
         _cachedRecordIndex = -1;
-    }
-
-    private static bool ReadExact(IStorageFile file, long offset, Span<byte> destination)
-    {
-        int totalRead = 0;
-        while (totalRead < destination.Length)
-        {
-            int read = file.ReadAt(offset + totalRead, destination[totalRead..]);
-            if (read == 0)
-            {
-                return false;
-            }
-
-            totalRead += read;
-        }
-
-        return true;
     }
 }

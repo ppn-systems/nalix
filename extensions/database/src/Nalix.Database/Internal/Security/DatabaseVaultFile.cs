@@ -9,6 +9,7 @@ using Nalix.Codec.Security;
 using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Options;
 using Nalix.Database.Storage;
 using Nalix.Environment.Random;
@@ -142,19 +143,7 @@ internal static class DatabaseVaultFile
             }
 
             raw = new byte[(int)len];
-            int totalRead = 0;
-            while (totalRead < raw.Length)
-            {
-                int read = file.ReadAt(totalRead, raw.AsSpan(totalRead));
-                if (read == 0)
-                {
-                    break;
-                }
-
-                totalRead += read;
-            }
-
-            if (totalRead != raw.Length)
+            if (!StorageFileIO.TryReadExactly(file, 0L, raw))
             {
                 throw new DatabaseEncryptionException(
                     DatabaseEncryptionErrorCode.CorruptedVault,

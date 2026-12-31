@@ -8,6 +8,7 @@ using Nalix.Codec.Security;
 using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Storage;
 using Nalix.Environment.Memory;
 using Nalix.Environment.Random;
@@ -403,23 +404,11 @@ internal sealed class CipherStorageFile : IStorageFile
         try
         {
             Span<byte> envelope = cipherBuf.AsSpan(0, _physicalPageSize);
-            int totalRead = 0;
-            while (totalRead < _physicalPageSize)
-            {
-                int read = _inner.ReadAt(physicalOffset + totalRead, envelope[totalRead..]);
-                if (read == 0)
-                {
-                    break;
-                }
-
-                totalRead += read;
-            }
-
-            if (totalRead != _physicalPageSize)
+            if (!StorageFileIO.TryReadExactly(_inner, physicalOffset, envelope))
             {
                 throw new DatabaseEncryptionException(
                     DatabaseEncryptionErrorCode.AuthenticationFailed,
-                    $"Encrypted page {pageIndex} is truncated ({totalRead}/{_physicalPageSize} bytes).");
+                    $"Encrypted page {pageIndex} is truncated.");
             }
 
             Span<byte> aad = stackalloc byte[PageAadSize];
