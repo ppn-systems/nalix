@@ -20,14 +20,14 @@
       "nalix.environment": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )"
         }
       },
       "nalix.framework": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Environment": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Environment": "[14.4.7, )"
         }
       }
     },
@@ -52,14 +52,14 @@
       "nalix.environment": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )"
         }
       },
       "nalix.framework": {
         "type": "Project",
         "dependencies": {
-          "Nalix.Abstractions": "[14.4.5, )",
-          "Nalix.Environment": "[14.4.5, )"
+          "Nalix.Abstractions": "[14.4.7, )",
+          "Nalix.Environment": "[14.4.7, )"
         }
       }
     },

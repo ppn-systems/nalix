@@ -303,3 +303,126 @@ jobs:
             ./out/SHA256SUMS.txt \
             ./out/SHA256SUMS.txt.sigstore.json \
             --clobber
+
+  sync-version:
+    name: "Sync Version PR"
+    needs: [pack, publish]
+    if: "!contains(needs.pack.outputs.version, '-')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Update Nalix version references
+        shell: bash
+        env:
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          version = os.environ["VERSION"]
+
+          def sub_file(path_str: str, pattern: str, repl: str) -> None:
+              p = pathlib.Path(path_str)
+              text = p.read_text(encoding="utf-8")
+              updated, count = re.subn(pattern, repl, text)
+              if count == 0:
+                  raise SystemExit(f"Expected pattern not found in {path_str}")
+              p.write_text(updated, encoding="utf-8")
+
+          sub_file("src/Version.props", r"(<Version>)[^<]+(</Version>)", rf"\g<1>{version}\g<2>")
+          sub_file(
+              "extensions/Directory.Build.props",
+              r"(<NalixPackageVersion\s+Condition=\"'\$\(NalixPackageVersion\)'\s*==\s*''\">)[^<]+(</NalixPackageVersion>)",
+              rf"\g<1>{version}\g<2>",
+          )
+          sub_file(
+              "lab/Directory.Packages.props",
+              r"(<PackageVersion\s+Include=\"Nalix\.[^\"]+\"\s+Version=\")[^\"]+(\")",
+              rf"\g<1>{version}\g<2>",
+          )
+          sub_file(
+              "lab/README.md",
+              r"(via NuGet \(`)[^`]+(`\))",
+              rf"\g<1>{version}\g<2>",
+          )
+
+          for csproj in sorted(pathlib.Path("samples").rglob("*.csproj")):
+              text = csproj.read_text(encoding="utf-8")
+              updated = re.sub(
+                  r"(<PackageReference\s+Include=\"Nalix\.[^\"]+\"\s+Version=\")[^\"]+(\")",
+                  rf"\g<1>{version}\g<2>",
+                  text,
+              )
+              if updated != text:
+                  csproj.write_text(updated, encoding="utf-8")
+          PY
+
+          dotnet restore ./src/Nalix.sln --force-evaluate
+
+      - name: Push branch and open or update PR
+        shell: bash
+        env:
+          VERSION: ${{ needs.pack.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Repository is already synced to ${VERSION}."
+            exit 0
+          fi
+
+          branch="chore/sync-nalix-${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add src/Version.props src/*/packages.lock.json analyzers/*/packages.lock.json extensions/Directory.Build.props lab/Directory.Packages.props lab/README.md samples
+          if git diff --cached --quiet; then
+            echo "No tracked version files changed for ${VERSION}."
+            exit 0
+          fi
+          git commit -m "chore(version): sync Nalix references to ${VERSION}"
+
+          auth_header="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" push --force origin "HEAD:refs/heads/${branch}"
+
+          existing_pr="$(gh pr list --repo "$GH_REPO" --head "$branch" --base master --state open --json url --jq '.[0].url // empty')"
+          if [ -z "$existing_pr" ]; then
+            gh pr create \
+              --repo "$GH_REPO" \
+              --base master \
+              --head "$branch" \
+              --title "chore(version): sync Nalix references to ${VERSION}" \
+              --body "$(cat <<EOF
+          Automated version sync after publishing \`Nalix.*\` \`${VERSION}\`.
+
+          Updates:
+          - \`src/Version.props\` and \`src/*/packages.lock.json\`
+          - \`extensions/Directory.Build.props\` (\`NalixPackageVersion\`)
+          - \`lab/Directory.Packages.props\` and \`lab/README.md\`
+          - \`samples/*/*/*.csproj\`
+
+          > Note: PRs created with \`GITHUB_TOKEN\` do not trigger CI workflows automatically (which also avoids racing NuGet.org package indexing). Close and reopen the PR or push a commit to trigger checks once \`${VERSION}\` is indexed.
+          EOF
+          )"
+          else
+            echo "Updated existing PR: $existing_pr"
+          fi

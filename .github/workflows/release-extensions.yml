@@ -13,6 +13,11 @@ on:
         description: "Version to publish (without v prefix, e.g., 1.0.0)"
         required: true
         type: string
+      nalix_version:
+        description: "Nalix.* core NuGet version to build against (leave blank for latest stable on NuGet.org)"
+        required: false
+        default: ""
+        type: string
       database:
         description: "Publish Nalix.Database (.Abstractions, .Database, .Hosting)"
         required: false
@@ -57,6 +62,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.validate.outputs.version }}
+      nalix_version: ${{ steps.validate.outputs.nalix_version }}
 
     steps:
       - name: Checkout repository
@@ -81,6 +87,7 @@ jobs:
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NALIX_VERSION: ${{ inputs.nalix_version }}
           IN_DATABASE: ${{ inputs.database }}
           IN_IDENTITY: ${{ inputs.identity }}
           IN_OBSERVABILITY: ${{ inputs.observability }}
@@ -99,7 +106,31 @@ jobs:
             exit 1
           fi
 
+          if [[ -n "$INPUT_NALIX_VERSION" ]]; then
+            if ! [[ "$INPUT_NALIX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid nalix_version '$INPUT_NALIX_VERSION' (expected SemVer, e.g. 14.4.7)."
+              exit 1
+            fi
+            nalix_version="$INPUT_NALIX_VERSION"
+          else
+            nalix_version="$(curl -fsSL "https://api.nuget.org/v3-flatcontainer/nalix.abstractions/index.json" | python3 -c '
+          import json, re, sys
+          data = json.load(sys.stdin)
+          stable = [v for v in data.get("versions", []) if re.fullmatch(r"\d+\.\d+\.\d+", v)]
+          if not stable:
+              raise SystemExit("No stable Nalix.Abstractions version found on NuGet.org")
+          latest = max(stable, key=lambda v: tuple(int(p) for p in v.split(".")))
+          print(latest)
+          ')"
+            if [[ -z "$nalix_version" ]]; then
+              echo "::error::Failed to resolve latest stable Nalix.Abstractions version from NuGet.org."
+              exit 1
+            fi
+          fi
+
+          echo "Resolved Nalix.* core version: $nalix_version"
           echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "nalix_version=$nalix_version" >> "$GITHUB_OUTPUT"
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -127,6 +158,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ steps.validate.outputs.version }}
+          NALIX_VERSION: ${{ steps.validate.outputs.nalix_version }}
           IN_DATABASE: ${{ inputs.database }}
           IN_IDENTITY: ${{ inputs.identity }}
           IN_OBSERVABILITY: ${{ inputs.observability }}
@@ -193,12 +225,12 @@ jobs:
             dotnet build extensions/database/analyzers/Nalix.Database.Generators/Nalix.Database.Generators.csproj --configuration Release --no-restore
           fi
 
-          dotnet restore release-extensions.slnx
-          dotnet build release-extensions.slnx --configuration Release --no-restore -m -warnaserror /p:ExtensionVersion="$VERSION" /p:NalixInternalsVisibleTo=false
+          dotnet restore release-extensions.slnx /p:NalixPackageVersion="$NALIX_VERSION"
+          dotnet build release-extensions.slnx --configuration Release --no-restore -m -warnaserror /p:ExtensionVersion="$VERSION" /p:NalixPackageVersion="$NALIX_VERSION" /p:NalixInternalsVisibleTo=false
 
           mkdir -p ./out
           for proj in "${PROJECTS[@]}"; do
-            dotnet pack "$proj" --configuration Release --no-build --output ./out /p:ExtensionVersion="$VERSION" /p:NalixInternalsVisibleTo=false
+            dotnet pack "$proj" --configuration Release --no-build --output ./out /p:ExtensionVersion="$VERSION" /p:NalixPackageVersion="$NALIX_VERSION" /p:NalixInternalsVisibleTo=false
           done
 
       - name: Remove strong-name key
@@ -209,6 +241,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ steps.validate.outputs.version }}
+          NALIX_VERSION: ${{ steps.validate.outputs.nalix_version }}
           IN_DATABASE: ${{ inputs.database }}
           IN_IDENTITY: ${{ inputs.identity }}
           IN_OBSERVABILITY: ${{ inputs.observability }}
@@ -221,6 +254,7 @@ jobs:
           import os, pathlib, sys, xml.etree.ElementTree as ET, zipfile
 
           version = os.environ["VERSION"]
+          nalix_version = os.environ["NALIX_VERSION"]
           expected = []
           if os.environ["IN_DATABASE"] == "true":
               expected += ["Nalix.Database.Abstractions", "Nalix.Database", "Nalix.Database.Hosting"]
@@ -264,8 +298,8 @@ jobs:
                           if dep_ver != version:
                               raise SystemExit(f"{pkg_path.name}: intra-extension dep {dep_id} expected '{version}', got '{dep_ver}'")
                       elif dep_id.startswith("Nalix."):
-                          if dep_ver == version and version == "1.0.0":
-                              raise SystemExit(f"{pkg_path.name}: core dep {dep_id} unexpectedly got extension version '{dep_ver}'")
+                          if dep_ver != nalix_version:
+                              raise SystemExit(f"{pkg_path.name}: core dep {dep_id} expected '{nalix_version}', got '{dep_ver}'")
                   if pkg_id == "Nalix.Database.Abstractions":
                       required_analyzers = {
                           "analyzers/dotnet/cs/Nalix.Database.Analyzers.dll",
