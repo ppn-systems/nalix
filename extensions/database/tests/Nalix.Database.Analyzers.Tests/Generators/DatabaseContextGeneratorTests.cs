@@ -147,6 +147,39 @@ public sealed class DatabaseContextGeneratorTests
     }
 
     [Fact]
+    public void Execute_WithUserThreeArgConstructor_DoesNotGenerateDuplicateConstructor()
+    {
+        const string OneArgCtor = """
+                    public MyCtx(Nalix.Database.DatabaseDataSource ds)
+                        : base(ds)
+            """;
+        const string ThreeArgCtor = """
+                    public MyCtx(
+                        Nalix.Database.DatabaseDataSource ds,
+                        Nalix.Database.Concurrency.DatabasePartition? partition,
+                        bool ownsDataSource)
+                        : base(ds, partition, ownsDataSource)
+            """;
+
+        Assert.Contains(OneArgCtor, StubRuntimeAndTableSource, StringComparison.Ordinal);
+        string source = "#nullable enable\n" + StubRuntimeAndTableSource.Replace(OneArgCtor, ThreeArgCtor, StringComparison.Ordinal);
+
+        CSharpCompilation compilation = CreateCompilation([CSharpSyntaxTree.ParseText(source)]);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new DatabaseContextGenerator());
+
+        GeneratorDriver runDriver = driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out Compilation outputCompilation,
+            out ImmutableArray<Diagnostic> generatorDiagnostics);
+
+        Assert.Empty(generatorDiagnostics);
+        Assert.Single(runDriver.GetRunResult().GeneratedTrees);
+        Assert.DoesNotContain(
+            outputCompilation.GetDiagnostics(),
+            static d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public void Execute_WithUnrelatedSyntaxEdit_HitsCachedOrUnchanged()
     {
         const string UpdatedSource = StubRuntimeAndTableSource + """
