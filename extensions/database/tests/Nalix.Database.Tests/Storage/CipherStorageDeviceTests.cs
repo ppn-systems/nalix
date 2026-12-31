@@ -1308,6 +1308,56 @@ public sealed class CipherStorageDeviceTests
         Assert.Equal(EncryptedFileHeader.FileHeaderSize, rawEmpty.Length);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpenFile_WalSegmentResetFromZeroFillOrTornHeader_SealsWithFreshKeysAndRoundTrips(bool tornHeader)
+    {
+        const string walName = "wal_00000000000000000001.seg";
+        using InMemoryStorageDevice inner = new();
+        Bytes32 key = CreateKey(0x6D);
+        using (CipherStorageDevice vaultOnly = new(inner, key))
+        {
+        }
+
+        using (IStorageFile seeded = inner.OpenFile(walName, writable: true, truncate: true))
+        {
+            byte[] leftover = tornHeader ? new byte[40] : new byte[4096];
+            if (tornHeader)
+            {
+                "NLXA"u8.CopyTo(leftover);
+            }
+
+            seeded.WriteAt(0L, leftover);
+            seeded.Flush(flushToDisk: true);
+        }
+
+        byte[] payload = Encoding.UTF8.GetBytes("RESET_SEGMENT_PAYLOAD_MUST_STAY_SECRET_0123456789");
+        using (CipherStorageDevice cipher = new(inner, key))
+        using (IStorageFile wal = cipher.OpenFile(walName, writable: true))
+        {
+            Assert.Equal(0L, wal.Length);
+            wal.WriteAt(0L, payload);
+            wal.Flush(flushToDisk: true);
+        }
+
+        using (CipherStorageDevice reopenedCipher = new(inner, key))
+        using (IStorageFile reopened = reopenedCipher.OpenFile(walName, writable: false))
+        {
+            Assert.Equal(payload.Length, reopened.Length);
+            byte[] actual = new byte[payload.Length];
+            Assert.Equal(payload.Length, reopened.ReadAt(0L, actual));
+            Assert.Equal(payload, actual);
+        }
+
+        // The payload must not sit in clear on the backing device, and the header salt must be random.
+        using IStorageFile raw = inner.OpenFile(walName, writable: false);
+        byte[] rawBytes = new byte[raw.Length];
+        _ = raw.ReadAt(0L, rawBytes);
+        Assert.Equal(-1, rawBytes.AsSpan().IndexOf(payload));
+        Assert.True(rawBytes.AsSpan(8, EncryptedFileHeader.FileSaltSize).IndexOfAnyExcept((byte)0) >= 0);
+    }
+
     [Fact]
     public void OpenFile_WalRecordCorruptedBeforeRecordProvingLaterSync_ThrowsInsteadOfTruncating()
     {

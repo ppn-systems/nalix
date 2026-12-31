@@ -88,6 +88,9 @@ internal sealed class CipherAppendLogFile : IStorageFile
                 // Torn header or zero-filled new last WAL segment: reset to empty so WAL recovery deletes it cleanly.
                 _cipherSuite = defaultSuite;
                 _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
+                // Derive fresh keys now so the header written by the first append is sealed under a random salt.
+                Csprng.Fill(_fileSalt);
+                EncryptedFileHeader.DeriveFileKeys(dek, _fileSalt, out _headerKey, out _pageKey);
                 _inner.SetLength(0L);
                 _inner.Flush(flushToDisk: true);
                 _logicalLength = 0L;
