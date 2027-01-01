@@ -587,7 +587,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    public bool TryEvictPage(uint pageId)
+    public bool TryEvictPage(uint pageId, bool hasActiveReaders)
     {
         if ((int)pageId >= _pages.Count)
         {
@@ -595,7 +595,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         DataPage<TRow> page = _pages[(int)pageId];
-        if (page.TryEvict())
+        if (page.TryEvict(hasActiveReaders))
         {
             if (page.HasBackingCopy)
             {

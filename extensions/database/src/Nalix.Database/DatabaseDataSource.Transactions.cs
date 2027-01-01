@@ -355,6 +355,7 @@ public sealed partial class DatabaseDataSource
             _undoLog.RollbackAll();
             _changeLog.Clear();
             this.ResetTableScratch();
+            _tieredManager.EvictIfOverBudget();
             _ = Interlocked.Increment(ref _rolledBackTransactionCount);
             throw;
         }
@@ -373,6 +374,7 @@ public sealed partial class DatabaseDataSource
                 this.ResetTableScratch();
             }
 
+            _tieredManager.EvictIfOverBudget();
             committedLsn = _currentLsn;
             return result;
         }

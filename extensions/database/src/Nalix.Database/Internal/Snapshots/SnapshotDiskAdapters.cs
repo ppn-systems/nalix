@@ -26,7 +26,7 @@ internal sealed class SnapshotDiskBlockReader(SnapshotPageSource source, TieredS
         => _source.VerifyBlock(offset, length, expectedHash);
 
     public void ReportCacheBytes(long deltaBytes)
-        => _manager.AddResidentBytes(deltaBytes);
+        => _manager.ReportIndexCacheBytes(deltaBytes);
 }
 
 internal sealed class SnapshotDiskIndexWriter(SnapshotChunkWriter writer) : IDiskIndexWriter

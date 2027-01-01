@@ -29,6 +29,8 @@ internal sealed class TieredPageBacking<TRow>(TieredStorageManager manager, Tabl
 
     public void AddEvictedPages(int delta) => _manager.IncrementEvictedPageCount(delta);
 
+    public void OnPageLoaded() => _manager.TrimWhileReading();
+
     public TRow[] ReadSwap(uint pageId)
     {
         long start = Stopwatch.GetTimestamp();

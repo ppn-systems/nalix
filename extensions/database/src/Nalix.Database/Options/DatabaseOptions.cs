@@ -105,13 +105,38 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     /// Gets or sets the maximum RAM budget in bytes for <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> tables
     /// before cold data pages evict to disk (<c>0</c> disables automatic budget eviction).
     /// </summary>
-    [IniComment("Maximum RAM budget in bytes for Tiered tables before cold pages evict to disk (0 = manual only)")]
+    /// <remarks>
+    /// <para>
+    /// The budget covers the resident data pages and the cached blocks of on-disk indexes of all Tiered tables together, as
+    /// reported by <see cref="DatabaseDataSource.TieredResidentBytes"/>. It is applied when a transaction ends and, while
+    /// reading, each time a page or an index block is loaded, so an application that only reads stays near it too, also in
+    /// the middle of a scan. Reading a row of a page that is already in memory does no extra work.
+    /// </para>
+    /// <para>
+    /// It is a target, not a hard limit. Above it stay the pages kept by <see cref="MinResidentPagesPerTieredTable"/>, one
+    /// more page per Tiered table for every concurrent reader, index blocks of about an eighth of the budget while only
+    /// reading, and every page a transaction touches until that transaction ends. Memory that an open
+    /// <see cref="Mvcc.MvccSnapshot"/> holds (all rows of all tables at that moment) is not counted, and evicted memory is
+    /// returned by the garbage collector, so the process can use more for a while.
+    /// </para>
+    /// <para>
+    /// A page is loaded whole. A query that visits rows in an order unrelated to the order they were inserted in can load the
+    /// same page again for many rows once the pages it needs do not fit in the budget; give such queries a larger budget.
+    /// Choose a budget of many pages (<see cref="PageSlotCapacity"/> rows each).
+    /// </para>
+    /// </remarks>
+    [IniComment("RAM target in bytes for Tiered tables, applied on commits and reads; cold pages above it evict to disk (0 = manual only)")]
     public long TieredMemoryBudgetBytes { get; set; }
 
     /// <summary>
     /// Gets or sets the minimum number of hottest data pages kept resident in RAM per
-    /// <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> table during automatic budget eviction.
+    /// <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> table during automatic budget eviction
+    /// and by <see cref="DatabaseDataSource.EvictColdPages"/>.
     /// </summary>
+    /// <remarks>
+    /// These pages stay in memory even when they alone exceed <see cref="TieredMemoryBudgetBytes"/>. While reading, one more
+    /// page per concurrent reader is kept as well, so that readers do not evict the pages the others are standing on.
+    /// </remarks>
     [IniComment("Minimum hottest data pages retained in RAM per Tiered table during budget eviction (minimum 1)")]
     public int MinResidentPagesPerTieredTable { get; set; } = 2;
 

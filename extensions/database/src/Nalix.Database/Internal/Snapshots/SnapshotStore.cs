@@ -87,13 +87,17 @@ internal sealed class SnapshotStore
     /// Whether to suspend open page sources and atomically replace <paramref name="finalName"/> under
     /// <paramref name="withWriteLock"/> even when it is already pinned (for example when upgrading disk indexes at the same LSN).
     /// </param>
+    /// <param name="requireRebase">
+    /// Whether a committed snapshot that cannot be opened for the pages is an error (a purge must not leave the previous one behind).
+    /// </param>
     public LogSequenceNumber CommitTempSnapshot(
         string tempName,
         string finalName,
         int retainedSnapshotCount,
         IReadOnlyCollection<ITableStorage>? tablesToRebase = null,
         Action<Action>? withWriteLock = null,
-        bool replacePinnedFinal = false)
+        bool replacePinnedFinal = false,
+        bool requireRebase = false)
     {
         if (this.IsReferencedByPages(finalName))
         {
@@ -124,12 +128,13 @@ internal sealed class SnapshotStore
 
         if (tablesToRebase is not null)
         {
-            this.RebaseTables(finalName, tablesToRebase, withWriteLock);
+            this.RebaseTables(finalName, tablesToRebase, withWriteLock, requireRebase);
         }
 
         return this.PruneSnapshots(retainedSnapshotCount);
     }
 
+    /// <summary>Closes the handles of all page sources while their files are replaced; the next read reopens them.</summary>
     public void SuspendOpenPageSources()
     {
         List<SnapshotPageSource>? snapshot = this.SnapshotLiveSources();
@@ -141,20 +146,6 @@ internal sealed class SnapshotStore
         for (int i = 0; i < snapshot.Count; i++)
         {
             snapshot[i].Suspend();
-        }
-    }
-
-    public void ResumeOpenPageSources()
-    {
-        List<SnapshotPageSource>? snapshot = this.SnapshotLiveSources();
-        if (snapshot is null)
-        {
-            return;
-        }
-
-        for (int i = 0; i < snapshot.Count; i++)
-        {
-            snapshot[i].Resume(_device);
         }
     }
 
@@ -215,19 +206,15 @@ internal sealed class SnapshotStore
                 }
             }
 
-            this.SuspendOpenPageSources();
+            // Open the new file before it replaces the old one: once it is in place, the pages must not stay on a source whose
+            // offsets belong to the old file, so nothing may fail between the move and the adoption.
+            SnapshotPageSource? source = null;
             try
             {
+                source = this.OpenPageSource(tempName, finalName);
+                this.SuspendOpenPageSources();
                 _device.MoveFile(tempName, finalName, overwrite: true);
-                SnapshotPageSource source = this.OpenPageSource(finalName);
-                try
-                {
-                    AdoptPendingPages(source, tables);
-                }
-                finally
-                {
-                    source.Release();
-                }
+                AdoptPendingPages(source, tables);
             }
             catch
             {
@@ -236,12 +223,12 @@ internal sealed class SnapshotStore
             }
             finally
             {
-                this.ResumeOpenPageSources();
+                source?.Release();
             }
         });
     }
 
-    private void RebaseTables(string finalName, IReadOnlyCollection<ITableStorage> tables, Action<Action>? withWriteLock)
+    private void RebaseTables(string finalName, IReadOnlyCollection<ITableStorage> tables, Action<Action>? withWriteLock, bool requireRebase)
     {
         bool any = false;
         foreach (ITableStorage table in tables)
@@ -261,12 +248,17 @@ internal sealed class SnapshotStore
         SnapshotPageSource source;
         try
         {
-            source = this.OpenPageSource(finalName);
+            source = this.OpenPageSource(finalName, finalName);
         }
         catch (IOException)
         {
             // The snapshot is committed; pages keep pointing at the previous file (still pinned) until the next checkpoint.
             ClearPendingPages(tables);
+            if (requireRebase)
+            {
+                throw;
+            }
+
             return;
         }
 
@@ -287,13 +279,13 @@ internal sealed class SnapshotStore
         }
     }
 
-    private SnapshotPageSource OpenPageSource(string fileName)
+    private SnapshotPageSource OpenPageSource(string currentName, string fileName)
     {
-        IStorageFile file = _device.OpenFile(fileName, writable: false);
+        IStorageFile file = _device.OpenFile(currentName, writable: false);
         SnapshotPageSource source;
         try
         {
-            source = new SnapshotPageSource(fileName, file, this.OnPageSourceClosed);
+            source = new SnapshotPageSource(_device, fileName, file, this.OnPageSourceClosed);
         }
         catch
         {
@@ -341,7 +333,7 @@ internal sealed class SnapshotStore
 
     public LogSequenceNumber PruneSnapshots(int retainedCount)
     {
-        List<(ulong Lsn, string FileName)> candidates = this.DiscoverSnapshots(deleteTemps: false);
+        List<(ulong Lsn, string FileName)> candidates = this.DiscoverSnapshots(deleteTemps: true);
         if (candidates.Count == 0)
         {
             return LogSequenceNumber.Zero;
@@ -512,7 +504,7 @@ internal sealed class SnapshotStore
         try
         {
             using IStorageFile file = _device.OpenFile(fileName, writable: false);
-            using SnapshotChunkReader reader = new(file, fileName, () => this.OpenPageSource(fileName));
+            using SnapshotChunkReader reader = new(file, fileName, () => this.OpenPageSource(fileName, fileName));
 
             if (reader.SchemaVersion > currentSchemaVersion)
             {

@@ -22,6 +22,9 @@ internal interface ITieredPageBacking<TRow>
     /// <summary>Adds <paramref name="delta"/> to the number of evicted pages that have a backing copy.</summary>
     void AddEvictedPages(int delta);
 
+    /// <summary>Called after a page became resident, outside the page gate, so that reads stay near the budget too.</summary>
+    void OnPageLoaded();
+
     /// <summary>Faults a page from the swap segment into a pooled slot array.</summary>
     TRow[] ReadSwap(uint pageId);
 

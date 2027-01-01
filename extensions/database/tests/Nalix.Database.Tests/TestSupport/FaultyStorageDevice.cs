@@ -7,7 +7,8 @@ namespace Nalix.Database.Tests.TestSupport;
 
 /// <summary>
 /// Wraps an <see cref="IStorageDevice"/> and injects failures on demand: opening selected files
-/// (<see cref="FailOpen"/>), reading selected files (<see cref="FailReads"/>) or writing to any file (<see cref="FailWrites"/>).
+/// (<see cref="FailOpen"/>), reading selected files (<see cref="FailReads"/>), moving files (<see cref="FailMoves"/>) or writing
+/// to any file (<see cref="FailWrites"/>).
 /// </summary>
 public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
 {
@@ -22,6 +23,12 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
 
     /// <summary>Gets or sets a value indicating whether every <c>WriteAt</c> throws <see cref="IOException"/> and stores nothing.</summary>
     public bool FailWrites { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether every <c>MoveFile</c> throws <see cref="IOException"/> and moves nothing.</summary>
+    public bool FailMoves { get; set; }
+
+    /// <summary>Gets the number of reads from any file.</summary>
+    public int ReadCount { get; private set; }
 
     /// <summary>Gets or sets a value indicating whether every <c>SetLength</c> throws <see cref="IOException"/>.</summary>
     public bool FailSetLength { get; set; }
@@ -44,7 +51,14 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
     }
 
     public void MoveFile(string sourceRelativePath, string destinationRelativePath, bool overwrite)
-        => inner.MoveFile(sourceRelativePath, destinationRelativePath, overwrite);
+    {
+        if (this.FailMoves)
+        {
+            throw new IOException("Simulated move failure.");
+        }
+
+        inner.MoveFile(sourceRelativePath, destinationRelativePath, overwrite);
+    }
 
     public IStorageFile OpenFile(string relativePath, bool writable, bool truncate = false)
         => this.FailOpen?.Invoke(relativePath) == true
@@ -60,9 +74,12 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
         public long Length => file.Length;
 
         public int ReadAt(long offset, Span<byte> destination)
-            => owner.FailReads?.Invoke(path) == true
+        {
+            owner.ReadCount++;
+            return owner.FailReads?.Invoke(path) == true
                 ? throw new IOException("Simulated read failure.")
                 : file.ReadAt(offset, destination);
+        }
 
         public void WriteAt(long offset, ReadOnlySpan<byte> source)
         {
