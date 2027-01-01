@@ -273,7 +273,7 @@ internal sealed partial class WriteAheadLog
 
                 emptyTail.Add((candidate, preamble.PrevMaxLsn));
             }
-            catch (Exception ex) when (rescue is not null && RescueRecorder.IsDamage(ex))
+            catch (Exception ex) when (rescue is not null && RescueRecorder.IsPassedOver(ex))
             {
                 // Nothing in the file can be judged, so whether it held a commit stays unknown.
                 rescue.RecordWalDamage(candidate.FileName, 0L, null, null, ex.Message, null);

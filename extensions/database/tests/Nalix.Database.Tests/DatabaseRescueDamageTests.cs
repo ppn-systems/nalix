@@ -188,6 +188,29 @@ public sealed class DatabaseRescueDamageTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpenRescue_WhenTheStartOfAFileIsWiped_ReportsInsteadOfThrowing(bool encrypted)
+    {
+        using WalTestStore seed = CreateStore(encrypted, 60UL);
+        using (DatabaseDataSource db = seed.Open())
+        {
+            _ = db.CreateSnapshot(pruneWalSegments: false);
+        }
+
+        foreach (string name in seed.Files.Where(static name => name != "db.vault"))
+        {
+            using WalTestStore store = seed.Clone();
+            byte[] bytes = store.Read(name);
+            bytes.AsSpan(4, Math.Min(508, bytes.Length - 4)).Clear();
+            store.Write(name, bytes);
+
+            using DatabaseRescueResult rescue = store.OpenRescue();
+            Assert.True(rescue.Report.Damages.Count > 0 || WalTestStore.ReadIds(rescue.DataSource).Count == 60);
+        }
+    }
+
     private static WalTestStore CreateStore(bool encrypted, ulong commits)
     {
         WalTestStore store = new(encrypted);

@@ -281,7 +281,7 @@ internal sealed partial class WriteAheadLog
             _lastKnownDurableLsn = recoveredLsn;
             _lastSyncedLsn = recoveredLsn;
         }
-        catch (Exception ex) when (rescue is not null && RescueRecorder.IsDamage(ex))
+        catch (Exception ex) when (rescue is not null && RescueRecorder.IsPassedOver(ex))
         {
             string damagedFile = s < discovered.Count ? discovered[s].FileName : emptyTail[^1].Segment.FileName;
             rescue.RecordWalDamage(

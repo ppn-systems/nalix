@@ -38,6 +38,14 @@ internal sealed class RescueRecorder
                ErrorCode: DatabaseEncryptionErrorCode.AuthenticationFailed or DatabaseEncryptionErrorCode.CorruptedFileHeader
            };
 
+    /// <summary>
+    /// Determines whether a rescue open passes over what <paramref name="exception"/> describes: damage, and also a file that
+    /// declares an unsupported version, because a wiped version field looks the same and a rescue open changes nothing.
+    /// </summary>
+    public static bool IsPassedOver(Exception exception)
+        => IsDamage(exception) ||
+           exception is DatabaseEncryptionException { ErrorCode: DatabaseEncryptionErrorCode.UnsupportedFormatVersion };
+
     public void NoteCoveredSegment(string fileName) => _coveredSegments.Add(fileName);
 
     public void NoteCommitlessSegment(string fileName) => _commitlessSegments.Add(fileName);

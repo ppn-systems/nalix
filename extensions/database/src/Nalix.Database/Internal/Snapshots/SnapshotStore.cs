@@ -421,7 +421,9 @@ internal sealed class SnapshotStore
 
                 return true;
             }
-            catch (DatabaseException ex) when (RescueRecorder.IsDamage(ex) && (i < candidates.Count - 1 || rescue is not null))
+            catch (DatabaseException ex) when (rescue is not null
+                ? RescueRecorder.IsPassedOver(ex)
+                : i < candidates.Count - 1 && RescueRecorder.IsDamage(ex))
             {
                 primaryFailure ??= ex;
                 skipped.Add((fileName, ex.Message));
@@ -492,7 +494,7 @@ internal sealed class SnapshotStore
             rescue.UseSnapshot(newestFileName, snapshotLsn);
             return true;
         }
-        catch (DatabaseException ex) when (RescueRecorder.IsDamage(ex))
+        catch (DatabaseException ex) when (RescueRecorder.IsPassedOver(ex))
         {
             // Not even the header is readable: nothing can be taken from this snapshot.
             rescue.RecordSnapshotDamage(newestFileName, 0L, null, ex.Message);
