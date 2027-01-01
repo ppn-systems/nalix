@@ -75,6 +75,8 @@ internal sealed class TieredStorageManager(
 
     public void PurgeSwapFiles() => _swapFile.Clear();
 
+    public bool TryPurgeUnusedSwapFile() => _swapFile.TryClearUnused();
+
     public void EvictIfOverBudget()
     {
         long budget = _options.TieredMemoryBudgetBytes;

@@ -87,13 +87,17 @@ internal sealed class SnapshotStore
     /// Whether to suspend open page sources and atomically replace <paramref name="finalName"/> under
     /// <paramref name="withWriteLock"/> even when it is already pinned (for example when upgrading disk indexes at the same LSN).
     /// </param>
+    /// <param name="requireRebase">
+    /// Whether a committed snapshot that cannot be opened for the pages is an error (a purge must not leave the previous one behind).
+    /// </param>
     public LogSequenceNumber CommitTempSnapshot(
         string tempName,
         string finalName,
         int retainedSnapshotCount,
         IReadOnlyCollection<ITableStorage>? tablesToRebase = null,
         Action<Action>? withWriteLock = null,
-        bool replacePinnedFinal = false)
+        bool replacePinnedFinal = false,
+        bool requireRebase = false)
     {
         if (this.IsReferencedByPages(finalName))
         {
@@ -124,7 +128,7 @@ internal sealed class SnapshotStore
 
         if (tablesToRebase is not null)
         {
-            this.RebaseTables(finalName, tablesToRebase, withWriteLock);
+            this.RebaseTables(finalName, tablesToRebase, withWriteLock, requireRebase);
         }
 
         return this.PruneSnapshots(retainedSnapshotCount);
@@ -241,7 +245,7 @@ internal sealed class SnapshotStore
         });
     }
 
-    private void RebaseTables(string finalName, IReadOnlyCollection<ITableStorage> tables, Action<Action>? withWriteLock)
+    private void RebaseTables(string finalName, IReadOnlyCollection<ITableStorage> tables, Action<Action>? withWriteLock, bool requireRebase)
     {
         bool any = false;
         foreach (ITableStorage table in tables)
@@ -267,6 +271,11 @@ internal sealed class SnapshotStore
         {
             // The snapshot is committed; pages keep pointing at the previous file (still pinned) until the next checkpoint.
             ClearPendingPages(tables);
+            if (requireRebase)
+            {
+                throw;
+            }
+
             return;
         }
 

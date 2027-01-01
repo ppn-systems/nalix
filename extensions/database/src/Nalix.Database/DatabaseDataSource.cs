@@ -672,11 +672,11 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
             int retainCount = purgeRetainedSnapshots ? 1 : this.Options.RetainedSnapshotCount;
-            return this.CreateSnapshotCore(retainCount, pruneWalSegments);
+            return this.CreateSnapshotCore(retainCount, pruneWalSegments, purgeRetainedSnapshots);
         }
     }
 
-    private LogSequenceNumber CreateSnapshotCore(int retainCount, bool pruneWalSegments)
+    private LogSequenceNumber CreateSnapshotCore(int retainCount, bool pruneWalSegments, bool purge = false)
     {
         _wal.Flush(flushToDisk: true);
 
@@ -692,8 +692,11 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             snapLsn = _currentLsn;
             bool alreadyPinned = _snapshots.HasPinnedSnapshotAt(snapLsn);
             bool needsUpgrade = this.AnyTableNeedsDiskIndexUpgrade();
-            skipWrite = alreadyPinned && !needsUpgrade;
-            replacePinnedFinal = alreadyPinned && needsUpgrade;
+
+            // A page can be in the swap file although nothing was committed since the pinned snapshot (a rolled back
+            // transaction touched it). A purge then writes the snapshot again, so that no page needs the swap file.
+            skipWrite = alreadyPinned && !needsUpgrade && (!purge || _tieredManager.TryPurgeUnusedSwapFile());
+            replacePinnedFinal = alreadyPinned && !skipWrite;
             if (!skipWrite)
             {
                 _snapshots.WriteSnapshotToTempFile(
@@ -718,7 +721,13 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 retainCount,
                 _orderedTables,
                 this.RunUnderWriteLock,
-                replacePinnedFinal);
+                replacePinnedFinal,
+                requireRebase: purge);
+        if (purge && !skipWrite && !_tieredManager.TryPurgeUnusedSwapFile())
+        {
+            throw new InvalidOperationException("Tiered pages still use the swap file after the purging checkpoint.");
+        }
+
         if (pruneWalSegments)
         {
             _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
