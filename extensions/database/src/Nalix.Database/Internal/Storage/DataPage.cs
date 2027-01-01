@@ -208,7 +208,7 @@ internal sealed partial class DataPage<TRow> : IDisposable
                 return true;
             }
 
-            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+            this.MarkAccessed();
         }
 
         row = slots![slotIndex];

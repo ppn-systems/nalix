@@ -207,7 +207,7 @@ internal sealed partial class DataPage<TRow>
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_slots is not null)
             {
-                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+                this.MarkAccessed();
                 return _slots;
             }
 
@@ -221,7 +221,7 @@ internal sealed partial class DataPage<TRow>
 
                 _dirtySwap = true;
                 _cowSlab = new CowPageSlab<TRow>(empty);
-                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+                this.MarkAccessed();
                 Volatile.Write(ref _slots, empty);
                 _backing!.AddResidentBytes(this.TotalResidentBytes);
                 return empty;
@@ -232,13 +232,26 @@ internal sealed partial class DataPage<TRow>
             _backing!.AddEvictedPages(-1);
             _dirtySwap = false;
             _cowSlab = new CowPageSlab<TRow>(slots);
-            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+            this.MarkAccessed();
 
             // In this order: a reader that sees the new slots must also see that their rows are not decoded.
             Volatile.Write(ref _encoded, encoded);
             Volatile.Write(ref _slots, slots);
             _backing.AddResidentBytes(this.TotalResidentBytes);
             return slots;
+        }
+    }
+
+    /// <summary>
+    /// Makes this page the most recently used one. Rows are mostly read page by page, so usually it already is, and the counter that
+    /// all threads share is left alone.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void MarkAccessed()
+    {
+        if (Volatile.Read(ref _lastAccessSequence) != Volatile.Read(ref s_accessClock))
+        {
+            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
         }
     }
 
@@ -309,7 +322,7 @@ internal sealed partial class DataPage<TRow>
 
         if (_pageGate is not null)
         {
-            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+            this.MarkAccessed();
         }
 
         return slots;
