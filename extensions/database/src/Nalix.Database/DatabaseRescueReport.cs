@@ -55,7 +55,7 @@ public sealed class DatabaseRescueReport
 
     /// <summary>
     /// Gets a value indicating whether the used snapshot was only partially readable, so rows stored in its damaged parts are
-    /// missing. In a snapshot of an older version, which has no directory at its end, all rows behind the first damage are.
+    /// missing. When the directory at its end is damaged too, all rows behind the first damage are.
     /// </summary>
     public bool IsSnapshotPartial { get; }
 

@@ -229,7 +229,6 @@ internal sealed partial class TableStorage<TKey, TRow>
     private void ReadSnapshotPages(
         SnapshotChunkReader reader,
         int rowCount,
-        bool compatible,
         ReadOnlySpan<ColumnSchema> sourceColumns,
         bool verifyPagesOnOpen,
         RescueRecorder? rescue)
@@ -248,7 +247,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         bool hasDiskIndexes = reader.ReadByte() != 0;
-        bool adopt = _tieredBacking is not null && !compatible && capacity == _pageSlotCapacity;
+        bool adopt = _tieredBacking is not null && sourceColumns.IsEmpty && capacity == _pageSlotCapacity;
         bool loadedDiskIndexes = false;
 
         if (hasDiskIndexes)
@@ -299,7 +298,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                 }
                 else
                 {
-                    this.ImportPageRows(reader, entries[p], capacity, compatible, sourceColumns, rescue);
+                    this.ImportPageRows(reader, entries[p], capacity, sourceColumns, rescue);
                 }
             }
         }
@@ -319,13 +318,12 @@ internal sealed partial class TableStorage<TKey, TRow>
         SnapshotChunkReader reader,
         int rowCount,
         ulong nextAutoIncrementValue,
-        bool compatible,
         ReadOnlySpan<ColumnSchema> sourceColumns,
         RescueRecorder rescue)
     {
         try
         {
-            this.ReadSnapshotPages(reader, rowCount, compatible, sourceColumns, verifyPagesOnOpen: true, rescue);
+            this.ReadSnapshotPages(reader, rowCount, sourceColumns, verifyPagesOnOpen: true, rescue);
         }
         catch (Exception ex) when (RescueRecorder.IsDamage(ex))
         {
@@ -338,7 +336,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                 // The occupied slots are not known here, so they come from the record.
                 ulong[] bits = new ulong[(capacity + 63) >> 6];
                 PageDirectoryEntry entry = new(block.PageId, block.Offset, block.Length, block.Hash, Live: 1, bits, Generations: []);
-                this.ImportPageRows(reader, entry, capacity, compatible, sourceColumns, rescue);
+                this.ImportPageRows(reader, entry, capacity, sourceColumns, rescue);
             }
         }
     }
@@ -633,7 +631,6 @@ internal sealed partial class TableStorage<TKey, TRow>
         SnapshotChunkReader reader,
         PageDirectoryEntry entry,
         int capacity,
-        bool compatible,
         ReadOnlySpan<ColumnSchema> sourceColumns,
         RescueRecorder? rescue)
     {
@@ -653,7 +650,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                     this.Schema.Id,
                     entry.PageId,
                     capacity,
-                    compatible ? sourceColumns : default,
+                    sourceColumns,
                     entry.Bits);
             }
             finally

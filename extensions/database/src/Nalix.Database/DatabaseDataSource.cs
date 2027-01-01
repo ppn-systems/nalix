@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
@@ -752,23 +753,21 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// <summary>
     /// Enters the lock for a read of committed rows.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ReadScope EnterRead()
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
 
         _stateLock.EnterReadLock();
-        try
+        ReadScope scope = new(_stateLock);
+        if (this.IsDisposed || _undoLog.HasFailed)
         {
+            scope.Dispose();
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
             _undoLog.ThrowIfFailed();
         }
-        catch
-        {
-            _stateLock.ExitReadLock();
-            throw;
-        }
 
-        return new ReadScope(_stateLock);
+        return scope;
     }
 
     /// <summary>

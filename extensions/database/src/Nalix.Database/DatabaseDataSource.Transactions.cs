@@ -5,6 +5,7 @@ using System.Diagnostics.CodeAnalysis;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Concurrency;
+using Nalix.Database.Internal.Locking;
 using Nalix.Database.Internal.Transactions;
 using Nalix.Database.Internal.Wal;
 using Nalix.Database.Options;
@@ -15,187 +16,140 @@ namespace Nalix.Database;
 
 public sealed partial class DatabaseDataSource
 {
+    /// <summary>
+    /// Runs the queued transactions as one group commit. Every node gets its result or the failure exactly once.
+    /// </summary>
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "Group-commit batch rolls back RAM and WAL state and forwards any flush exception to every queued transaction node exactly once.")]
+        Justification = "The failure is handed to every node, and the partition loop must not signal those nodes a second time.")]
     internal void ExecutePartitionBatch(ReadOnlySpan<DatabasePartition.IPartitionWorkNode> batch)
     {
-        this.ThrowIfReadOnly();
-        this.ThrowIfStateLockHeld();
         if (batch.IsEmpty)
         {
             return;
         }
 
-        Exception? flushFailure = null;
-        Exception? unexpectedFailure = null;
-        bool batchSucceeded = false;
-        Action<LogSequenceNumber, ReadOnlySpan<byte>>? observer = Volatile.Read(ref _commitObserver);
-        List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads = observer is not null
-            ? ListPool<(LogSequenceNumber Lsn, BufferLease Payload)>.Instance.Rent(batch.Length)
-            : null;
-
+        Exception? failure;
         try
         {
-            lock (_ioGate)
-            {
-                _stateLock.EnterWriteLock();
-                try
-                {
-                    _undoLog.Clear();
-                    WalSavepoint walSavepoint = _wal.CaptureSavepoint();
-                    LogSequenceNumber workingLsn = _currentLsn;
-                    int committedCount = 0;
-                    bool hadDeferredIoFailure = false;
-
-                    try
-                    {
-                        for (int i = 0; i < batch.Length; i++)
-                        {
-                            bool committed = batch[i].ExecuteDeferred(
-                                this,
-                                ref workingLsn,
-                                observerPayloads,
-                                out Exception? ioFailure);
-
-                            if (ioFailure is not null)
-                            {
-                                flushFailure = ioFailure;
-                                hadDeferredIoFailure = true;
-                                break;
-                            }
-
-                            if (committed)
-                            {
-                                committedCount++;
-                            }
-                        }
-
-                        if (flushFailure is null &&
-                            committedCount > 0 &&
-                            this.Options.SyncMode == WalSyncMode.FlushPerCommit)
-                        {
-                            try
-                            {
-                                _wal.Flush(flushToDisk: true);
-                            }
-                            catch (Exception ex)
-                            {
-                                flushFailure = ex;
-                            }
-                        }
-
-                        if (flushFailure is not null)
-                        {
-                            _undoLog.RollbackAll(skipEphemeral: true);
-                            try
-                            {
-                                _wal.RollbackToSavepoint(walSavepoint);
-                            }
-                            catch
-                            {
-                            }
-
-                            this.DiscardStagedSubscriptionDeltas();
-                            this.ClearEphemeralTables();
-                            _changeLog.Clear();
-                            this.ResetTableScratch();
-
-                            int totalRolledBack = committedCount + (hadDeferredIoFailure ? 1 : 0);
-                            if (totalRolledBack > 0)
-                            {
-                                _ = Interlocked.Add(ref _rolledBackTransactionCount, totalRolledBack);
-                            }
-                        }
-                        else
-                        {
-                            if (committedCount > 0)
-                            {
-                                _currentLsn = workingLsn;
-                                Volatile.Write(ref _currentLsnValue, workingLsn.Value);
-                                _ = Interlocked.Add(ref _committedTransactionCount, committedCount);
-
-                                if (this.Subscriptions.HasActiveSubscriptions)
-                                {
-                                    this.CommitStagedSubscriptionDeltas();
-                                }
-
-                                if (observer is not null && observerPayloads is not null)
-                                {
-                                    for (int i = 0; i < observerPayloads.Count; i++)
-                                    {
-                                        (LogSequenceNumber lsn, BufferLease payload) = observerPayloads[i];
-                                        try
-                                        {
-                                            observer(lsn, payload.Span);
-                                        }
-                                        catch
-                                        {
-                                        }
-                                    }
-                                }
-                            }
-
-                            _undoLog.Clear();
-                            _changeLog.Clear();
-                            this.ResetTableScratch();
-                            _tieredManager.EvictIfOverBudget();
-                            batchSucceeded = true;
-                        }
-                    }
-                    finally
-                    {
-                        if (observerPayloads is not null)
-                        {
-                            for (int i = 0; i < observerPayloads.Count; i++)
-                            {
-                                observerPayloads[i].Payload.Dispose();
-                            }
-
-                            ListPool<(LogSequenceNumber Lsn, BufferLease Payload)>.Instance.Return(observerPayloads);
-                        }
-                    }
-                }
-                finally
-                {
-                    _stateLock.ExitWriteLock();
-                }
-            }
+            using ExclusiveScope scope = this.EnterExclusive();
+            failure = this.CommitBatch(batch);
         }
         catch (Exception ex)
         {
-            // Not rethrown: the finally below hands the failure to every node, and the partition
-            // loop must not signal those nodes a second time.
-            unexpectedFailure = ex;
+            failure = ex;
         }
-        finally
+
+        for (int i = 0; i < batch.Length; i++)
         {
-            Exception? failure = flushFailure ?? unexpectedFailure;
-            for (int i = 0; i < batch.Length; i++)
+            if (failure is null)
             {
-                if (failure is not null || !batchSucceeded)
-                {
-                    batch[i].PublishFlushFailure(failure ?? new InvalidOperationException("Partition batch failed."));
-                }
-                else
-                {
-                    batch[i].PublishCompletion();
-                }
+                batch[i].PublishCompletion();
+            }
+            else
+            {
+                batch[i].PublishFlushFailure(failure);
             }
         }
 
-        if (batchSucceeded)
+        if (failure is null)
         {
             try
             {
-                this.Subscriptions.FlushCommittedDeltas(_orderedTables);
+                this.PublishCommittedDeltas();
             }
             catch
             {
                 // Every node already completed; a dispatch failure must not reach the partition loop,
                 // which would signal those (possibly recycled) nodes again and stop the worker.
             }
+        }
+    }
+
+    /// <returns>The write failure for which the whole batch was rolled back, or <see langword="null"/>.</returns>
+    private Exception? CommitBatch(ReadOnlySpan<DatabasePartition.IPartitionWorkNode> batch)
+    {
+        Action<LogSequenceNumber, ReadOnlySpan<byte>>? observer = Volatile.Read(ref _commitObserver);
+        List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads = observer is not null
+            ? ListPool<(LogSequenceNumber Lsn, BufferLease Payload)>.Instance.Rent(batch.Length)
+            : null;
+        try
+        {
+            _undoLog.Clear();
+            WalSavepoint walSavepoint = _wal.CaptureSavepoint();
+            LogSequenceNumber workingLsn = _currentLsn;
+            int commitCount = 0;
+            Exception? failure = null;
+            for (int i = 0; i < batch.Length && failure is null; i++)
+            {
+                if (batch[i].ExecuteDeferred(this, ref workingLsn, observerPayloads, out failure))
+                {
+                    commitCount++;
+                }
+            }
+
+            int affectedCount = failure is null ? commitCount : commitCount + 1;
+            if (failure is null && commitCount > 0)
+            {
+                failure = this.TryFlushCommits();
+            }
+
+            if (failure is not null)
+            {
+                this.RollbackCommits(walSavepoint, affectedCount, skipEphemeral: true);
+                this.ClearEphemeralTables();
+                return failure;
+            }
+
+            if (commitCount > 0)
+            {
+                this.AcknowledgeCommits(workingLsn, commitCount, this.Subscriptions.HasActiveSubscriptions);
+                for (int i = 0; i < observerPayloads?.Count; i++)
+                {
+                    Notify(observer!, observerPayloads[i].Lsn, observerPayloads[i].Payload.Span);
+                }
+            }
+
+            _undoLog.Clear();
+            _changeLog.Clear();
+            this.ResetTableScratch();
+            _tieredManager.EvictIfOverBudget();
+            return null;
+        }
+        finally
+        {
+            if (observerPayloads is not null)
+            {
+                for (int i = 0; i < observerPayloads.Count; i++)
+                {
+                    observerPayloads[i].Payload.Dispose();
+                }
+
+                ListPool<(LogSequenceNumber Lsn, BufferLease Payload)>.Instance.Return(observerPayloads);
+            }
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "The failure is returned, so that the batch is rolled back and reported.")]
+    private Exception? TryFlushCommits()
+    {
+        if (this.Options.SyncMode != WalSyncMode.FlushPerCommit)
+        {
+            return null;
+        }
+
+        try
+        {
+            _wal.Flush(flushToDisk: true);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex;
         }
     }
 
@@ -217,15 +171,10 @@ public sealed partial class DatabaseDataSource
         int undoSavepoint = _undoLog.Count;
         _changeLog.Clear();
 
-        ulong txToken = Interlocked.Increment(ref _nextTxToken);
-        Volatile.Write(ref _activeTxToken, txToken);
-        DatabaseTransaction tx = new(_tables, _undoLog, _changeLog, _timeProvider, this, txToken);
         TResult result;
-
         try
         {
-            result = command(tx, state);
-            _undoLog.ThrowIfFailed();
+            result = this.RunCommand(state, command);
         }
         catch
         {
@@ -234,10 +183,6 @@ public sealed partial class DatabaseDataSource
             _ = Interlocked.Increment(ref _rolledBackTransactionCount);
             ioFailure = null;
             throw;
-        }
-        finally
-        {
-            Volatile.Write(ref _activeTxToken, 0UL);
         }
 
         if (_changeLog.EffectiveCount == 0)
@@ -324,10 +269,6 @@ public sealed partial class DatabaseDataSource
         return result;
     }
 
-    [SuppressMessage(
-        "Design",
-        "CA1031:Do not catch general exception types",
-        Justification = "Commit observer exceptions must not abort post-commit cleanup or misreport a committed transaction.")]
     internal TResult ExecuteTransactionCore<TState, TResult>(
         TState state,
         Func<DatabaseTransaction, TState, TResult> command,
@@ -340,15 +281,10 @@ public sealed partial class DatabaseDataSource
         _undoLog.Clear();
         _changeLog.Clear();
 
-        ulong txToken = Interlocked.Increment(ref _nextTxToken);
-        Volatile.Write(ref _activeTxToken, txToken);
-        DatabaseTransaction tx = new(_tables, _undoLog, _changeLog, _timeProvider, this, txToken);
         TResult result;
-
         try
         {
-            result = command(tx, state);
-            _undoLog.ThrowIfFailed();
+            result = this.RunCommand(state, command);
         }
         catch
         {
@@ -358,10 +294,6 @@ public sealed partial class DatabaseDataSource
             _tieredManager.EvictIfOverBudget();
             _ = Interlocked.Increment(ref _rolledBackTransactionCount);
             throw;
-        }
-        finally
-        {
-            Volatile.Write(ref _activeTxToken, 0UL);
         }
 
         if (_changeLog.EffectiveCount == 0)
@@ -415,45 +347,18 @@ public sealed partial class DatabaseDataSource
         }
         catch
         {
-            _undoLog.RollbackAll();
-            if (walSavepoint is not null)
-            {
-                try
-                {
-                    _wal.RollbackToSavepoint(walSavepoint.Value);
-                }
-                catch
-                {
-                }
-            }
-
-            this.DiscardStagedSubscriptionDeltas();
-            _changeLog.Clear();
-            this.ResetTableScratch();
-            _ = Interlocked.Increment(ref _rolledBackTransactionCount);
+            this.RollbackCommits(walSavepoint, count: 1);
             throw;
         }
 
-        _currentLsn = nextLsn;
-        Volatile.Write(ref _currentLsnValue, nextLsn.Value);
         committedLsn = nextLsn;
-        _ = Interlocked.Increment(ref _committedTransactionCount);
-
-        if (stageDeltas)
-        {
-            this.CommitStagedSubscriptionDeltas();
-        }
-
+        this.AcknowledgeCommits(nextLsn, count: 1, stageDeltas);
         if (observer is not null && obsPayloadBytes > 0)
         {
             byte[] obsBuffer = BufferLease.ByteArrayPool.Rent(obsPayloadBytes);
             try
             {
-                int written = WriteObserverBatch(records, obsBuffer.AsSpan(0, obsPayloadBytes));
-                observer(nextLsn, obsBuffer.AsSpan(0, written));
-            }
-            catch
-            {
+                NotifyOfChanges(observer, nextLsn, records, obsBuffer.AsSpan(0, obsPayloadBytes));
             }
             finally
             {
@@ -473,6 +378,97 @@ public sealed partial class DatabaseDataSource
         _tieredManager.EvictIfOverBudget();
 
         return result;
+    }
+
+    private TResult RunCommand<TState, TResult>(TState state, Func<DatabaseTransaction, TState, TResult> command)
+    {
+        ulong txToken = Interlocked.Increment(ref _nextTxToken);
+        Volatile.Write(ref _activeTxToken, txToken);
+        try
+        {
+            TResult result = command(new DatabaseTransaction(_tables, _undoLog, _changeLog, _timeProvider, this, txToken), state);
+            _undoLog.ThrowIfFailed();
+            return result;
+        }
+        finally
+        {
+            Volatile.Write(ref _activeTxToken, 0UL);
+        }
+    }
+
+    /// <summary>Makes commits that are in the log the current state.</summary>
+    private void AcknowledgeCommits(LogSequenceNumber lastLsn, int count, bool hasStagedDeltas)
+    {
+        _currentLsn = lastLsn;
+        Volatile.Write(ref _currentLsnValue, lastLsn.Value);
+        _ = Interlocked.Add(ref _committedTransactionCount, count);
+        if (hasStagedDeltas)
+        {
+            this.CommitStagedSubscriptionDeltas();
+        }
+    }
+
+    /// <summary>Undoes transactions whose commit could not be written, in the tables and in the log.</summary>
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "The caller reports the failure that caused the rollback.")]
+    private void RollbackCommits(WalSavepoint? walSavepoint, int count, bool skipEphemeral = false)
+    {
+        _undoLog.RollbackAll(skipEphemeral);
+        if (walSavepoint is not null)
+        {
+            try
+            {
+                _wal.RollbackToSavepoint(walSavepoint.Value);
+            }
+            catch
+            {
+                // The log remembers the unfinished rollback and refuses commits until it has succeeded.
+            }
+        }
+
+        this.DiscardStagedSubscriptionDeltas();
+        _changeLog.Clear();
+        this.ResetTableScratch();
+        _ = Interlocked.Add(ref _rolledBackTransactionCount, count);
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A failing observer must not misreport a committed transaction.")]
+    private static void Notify(
+        Action<LogSequenceNumber, ReadOnlySpan<byte>> observer,
+        LogSequenceNumber lsn,
+        ReadOnlySpan<byte> payload)
+    {
+        try
+        {
+            observer(lsn, payload);
+        }
+        catch
+        {
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "The transaction is already committed, so a row that cannot be read for the observer must not fail it.")]
+    private static void NotifyOfChanges(
+        Action<LogSequenceNumber, ReadOnlySpan<byte>> observer,
+        LogSequenceNumber lsn,
+        ReadOnlySpan<ChangeLog.ChangeRecord> records,
+        Span<byte> buffer)
+    {
+        try
+        {
+            observer(lsn, buffer[..WriteObserverBatch(records, buffer)]);
+        }
+        catch
+        {
+        }
     }
 
     private static void MeasureCommittedChanges(

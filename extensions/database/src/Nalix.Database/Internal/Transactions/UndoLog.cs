@@ -47,6 +47,9 @@ internal sealed class UndoLog
 
     public int Count => _count;
 
+    /// <summary>Gets a value indicating whether the tables hold part of a failed change.</summary>
+    public bool HasFailed => _rowChangeOpen || this.Failure is not null;
+
     /// <summary>Gets the error that left the tables half changed, or <see langword="null"/> while they are consistent.</summary>
     public Exception? Failure { get; private set; }
 
@@ -67,7 +70,7 @@ internal sealed class UndoLog
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ThrowIfFailed()
     {
-        if (_rowChangeOpen || this.Failure is not null)
+        if (this.HasFailed)
         {
             ThrowFailed(this.Failure);
         }

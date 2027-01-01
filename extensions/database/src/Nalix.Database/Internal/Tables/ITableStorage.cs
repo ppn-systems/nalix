@@ -40,20 +40,16 @@ internal interface ITableStorage : IDisposable
 
     void WriteSnapshotStream(SnapshotChunkWriter writer);
 
-    void ReadSnapshotStream(
+    /// <summary>
+    /// Loads the rows that follow <paramref name="header"/> in a snapshot. <paramref name="sourceColumns"/> is empty when they were
+    /// written with the current columns, and holds the old ones when they must be converted.
+    /// </summary>
+    void ReadSnapshot(
         SnapshotChunkReader reader,
-        int rowCount,
-        ulong nextAutoIncrementValue,
-        bool verifyPagesOnOpen = true,
-        RescueRecorder? rescue = null);
-
-    void ReadSnapshotStreamCompatible(
-        SnapshotChunkReader reader,
-        int rowCount,
-        ulong nextAutoIncrementValue,
+        in SnapshotTableHeader header,
         ReadOnlySpan<ColumnSchema> sourceColumns,
-        bool verifyPagesOnOpen = true,
-        RescueRecorder? rescue = null);
+        bool verifyPagesOnOpen,
+        RescueRecorder? rescue);
 
     /// <summary>
     /// Gets a value indicating whether this Tiered table can persist on-disk indexes in a snapshot but currently

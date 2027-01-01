@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks.Sources;
 using Nalix.Abstractions;
@@ -29,29 +30,58 @@ public sealed partial class DatabasePartition
         void ReturnAborted();
     }
 
-    private sealed class ActionWorkNode : IPartitionWorkNode, IValueTaskSource<LogSequenceNumber>, IPoolable
+    /// <summary>
+    /// Keeps the nodes of one type for reuse. They belong to no partition, and a caller normally gets back those it returned itself.
+    /// </summary>
+    private static class WorkNodePool<TNode>
+        where TNode : class, new()
     {
-        [SkipClean]
-        private ManualResetValueTaskSourceCore<LogSequenceNumber> _core;
-        private Action<DatabaseTransaction>? _command;
-        private ObjectPool? _ownerPool;
-        private LogSequenceNumber _pendingResult;
-        private Exception? _pendingException;
+        private const int Capacity = 1024;
+
+        private static readonly ConcurrentQueue<TNode> s_nodes = new();
+
+        public static TNode Rent() => s_nodes.TryDequeue(out TNode? node) ? node : new TNode();
+
+        public static void Return(TNode node)
+        {
+            if (s_nodes.Count < Capacity)
+            {
+                s_nodes.Enqueue(node);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A queued transaction, and the task its caller awaits. It goes back to the pool when both the worker and the caller are done with it.
+    /// </summary>
+    private abstract class WorkNode<TOutcome> : IPartitionWorkNode, IValueTaskSource<TOutcome>
+    {
+        private const int WorkerDone = 1;
+        private const int CallerDone = 2;
+        private const int AllDone = WorkerDone | CallerDone;
+
+        private ManualResetValueTaskSourceCore<TOutcome> _core;
+        private TOutcome _outcome = default!;
+        private Exception? _exception;
         private int _releaseFlags;
 
-        public ActionWorkNode()
+        protected WorkNode()
             => _core.RunContinuationsAsynchronously = true;
 
-        public ValueTask<LogSequenceNumber> Task => new(this, _core.Version);
+        public ValueTask<TOutcome> Task => new(this, _core.Version);
 
-        public void Initialize(Action<DatabaseTransaction> command, ObjectPool ownerPool)
-        {
-            _command = command;
-            _ownerPool = ownerPool;
-            _pendingResult = LogSequenceNumber.Zero;
-            _pendingException = null;
-            _releaseFlags = 0;
-        }
+        /// <summary>Runs the command in a transaction of its own.</summary>
+        protected abstract TOutcome Run(DatabaseDataSource dataSource);
+
+        /// <summary>Runs the command as one of a batch, which is flushed later.</summary>
+        protected abstract TOutcome RunDeferred(
+            DatabaseDataSource dataSource,
+            ref LogSequenceNumber workingLsn,
+            List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads,
+            out Exception? ioFailure);
+
+        /// <summary>Drops what the node refers to and gives it to the pool of its type.</summary>
+        protected abstract void Recycle();
 
         [SuppressMessage(
             "Design",
@@ -61,15 +91,14 @@ public sealed partial class DatabasePartition
         {
             try
             {
-                LogSequenceNumber lsn = dataSource.ExecuteTransaction(_command!);
-                _core.SetResult(lsn);
+                _outcome = this.Run(dataSource);
             }
             catch (Exception ex)
             {
-                _core.SetException(ex);
+                _exception = ex;
             }
 
-            this.MarkWorkerCompleted();
+            this.PublishCompletion();
         }
 
         [SuppressMessage(
@@ -85,23 +114,13 @@ public sealed partial class DatabasePartition
             try
             {
                 LogSequenceNumber beforeLsn = workingLsn;
-                _ = dataSource.ExecuteTransactionDeferred(_command!, static (tx, cmd) =>
-                {
-                    cmd(tx);
-                    return 0;
-                }, ref workingLsn, observerPayloads, out _pendingResult, out ioFailure);
-
-                if (ioFailure is not null)
-                {
-                    _pendingException = ioFailure;
-                    return false;
-                }
-
-                return workingLsn != beforeLsn;
+                _outcome = this.RunDeferred(dataSource, ref workingLsn, observerPayloads, out ioFailure);
+                _exception = ioFailure;
+                return ioFailure is null && workingLsn != beforeLsn;
             }
             catch (Exception ex)
             {
-                _pendingException = ex;
+                _exception = ex;
                 ioFailure = null;
                 return false;
             }
@@ -109,43 +128,41 @@ public sealed partial class DatabasePartition
 
         public void PublishCompletion()
         {
-            if (_pendingException is not null)
+            if (_exception is not null)
             {
-                _core.SetException(_pendingException);
+                _core.SetException(_exception);
             }
             else
             {
-                _core.SetResult(_pendingResult);
+                _core.SetResult(_outcome);
             }
 
-            this.MarkWorkerCompleted();
+            this.Release(WorkerDone);
         }
 
         public void PublishFlushFailure(Exception exception)
         {
-            _core.SetException(_pendingException ?? exception);
-            this.MarkWorkerCompleted();
+            _core.SetException(_exception ?? exception);
+            this.Release(WorkerDone);
         }
 
         public void ReturnAborted()
         {
-            if (Interlocked.CompareExchange(ref _releaseFlags, 3, 0) == 0 && _ownerPool is { } pool)
+            if (Interlocked.CompareExchange(ref _releaseFlags, AllDone, 0) == 0)
             {
-                pool.Return(this);
+                this.Recycle();
             }
         }
 
-        public void ResetForPool()
+        protected void Reset()
         {
-            _command = null;
-            _ownerPool = null;
-            _pendingResult = LogSequenceNumber.Zero;
-            _pendingException = null;
+            _outcome = default!;
+            _exception = null;
             _releaseFlags = 0;
             _core.Reset();
         }
 
-        public LogSequenceNumber GetResult(short token)
+        public TOutcome GetResult(short token)
         {
             try
             {
@@ -153,18 +170,7 @@ public sealed partial class DatabasePartition
             }
             finally
             {
-                if ((Interlocked.Or(ref _releaseFlags, 2) & 3) == 3 && _ownerPool is { } pool)
-                {
-                    pool.Return(this);
-                }
-            }
-        }
-
-        private void MarkWorkerCompleted()
-        {
-            if ((Interlocked.Or(ref _releaseFlags, 1) & 3) == 3 && _ownerPool is { } pool)
-            {
-                pool.Return(this);
+                this.Release(CallerDone);
             }
         }
 
@@ -173,306 +179,124 @@ public sealed partial class DatabasePartition
 
         public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
             => _core.OnCompleted(continuation, state, token, flags);
+
+        private void Release(int side)
+        {
+            // Interlocked.Or returns the flags from before, so only the second side sees both.
+            if (((Interlocked.Or(ref _releaseFlags, side) | side) & AllDone) == AllDone)
+            {
+                this.Recycle();
+            }
+        }
     }
 
-    private sealed class StateWorkNode<TState> : IPartitionWorkNode, IValueTaskSource<LogSequenceNumber>, IPoolable
+    private sealed class ActionWorkNode : WorkNode<LogSequenceNumber>
     {
-        [SkipClean]
-        private ManualResetValueTaskSourceCore<LogSequenceNumber> _core;
+        private Action<DatabaseTransaction>? _command;
+
+        public void Initialize(Action<DatabaseTransaction> command) => _command = command;
+
+        protected override LogSequenceNumber Run(DatabaseDataSource dataSource)
+            => dataSource.ExecuteTransaction(_command!);
+
+        protected override LogSequenceNumber RunDeferred(
+            DatabaseDataSource dataSource,
+            ref LogSequenceNumber workingLsn,
+            List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads,
+            out Exception? ioFailure)
+        {
+            _ = dataSource.ExecuteTransactionDeferred(_command!, static (tx, command) =>
+            {
+                command(tx);
+                return 0;
+            }, ref workingLsn, observerPayloads, out LogSequenceNumber lsn, out ioFailure);
+            return lsn;
+        }
+
+        protected override void Recycle()
+        {
+            this.Reset();
+            _command = null;
+            WorkNodePool<ActionWorkNode>.Return(this);
+        }
+    }
+
+    private sealed class StateWorkNode<TState> : WorkNode<LogSequenceNumber>
+    {
         private TState _state = default!;
         private Action<DatabaseTransaction, TState>? _command;
-        private ObjectPool? _ownerPool;
-        private LogSequenceNumber _pendingResult;
-        private Exception? _pendingException;
-        private int _releaseFlags;
 
-        public StateWorkNode()
-            => _core.RunContinuationsAsynchronously = true;
-
-        public ValueTask<LogSequenceNumber> Task => new(this, _core.Version);
-
-        public void Initialize(TState state, Action<DatabaseTransaction, TState> command, ObjectPool ownerPool)
+        public void Initialize(TState state, Action<DatabaseTransaction, TState> command)
         {
             _state = state;
             _command = command;
-            _ownerPool = ownerPool;
-            _pendingResult = LogSequenceNumber.Zero;
-            _pendingException = null;
-            _releaseFlags = 0;
         }
 
-        [SuppressMessage(
-            "Design",
-            "CA1031:Do not catch general exception types",
-            Justification = "Partition work node forwards any transaction exception to the awaiter.")]
-        public void ExecuteAndComplete(DatabaseDataSource dataSource)
-        {
-            try
-            {
-                LogSequenceNumber lsn = dataSource.ExecuteTransaction(_state, _command!);
-                _core.SetResult(lsn);
-            }
-            catch (Exception ex)
-            {
-                _core.SetException(ex);
-            }
+        protected override LogSequenceNumber Run(DatabaseDataSource dataSource)
+            => dataSource.ExecuteTransaction(_state, _command!);
 
-            this.MarkWorkerCompleted();
-        }
-
-        [SuppressMessage(
-            "Design",
-            "CA1031:Do not catch general exception types",
-            Justification = "Partition work node forwards any transaction exception to the awaiter.")]
-        public bool ExecuteDeferred(
+        protected override LogSequenceNumber RunDeferred(
             DatabaseDataSource dataSource,
             ref LogSequenceNumber workingLsn,
             List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads,
             out Exception? ioFailure)
         {
-            try
+            _ = dataSource.ExecuteTransactionDeferred((State: _state, Command: _command!), static (tx, work) =>
             {
-                LogSequenceNumber beforeLsn = workingLsn;
-                _ = dataSource.ExecuteTransactionDeferred((_state, _command!), static (tx, s) =>
-                {
-                    s.Item2(tx, s._state);
-                    return 0;
-                }, ref workingLsn, observerPayloads, out _pendingResult, out ioFailure);
-
-                if (ioFailure is not null)
-                {
-                    _pendingException = ioFailure;
-                    return false;
-                }
-
-                return workingLsn != beforeLsn;
-            }
-            catch (Exception ex)
-            {
-                _pendingException = ex;
-                ioFailure = null;
-                return false;
-            }
+                work.Command(tx, work.State);
+                return 0;
+            }, ref workingLsn, observerPayloads, out LogSequenceNumber lsn, out ioFailure);
+            return lsn;
         }
 
-        public void PublishCompletion()
+        protected override void Recycle()
         {
-            if (_pendingException is not null)
-            {
-                _core.SetException(_pendingException);
-            }
-            else
-            {
-                _core.SetResult(_pendingResult);
-            }
-
-            this.MarkWorkerCompleted();
-        }
-
-        public void PublishFlushFailure(Exception exception)
-        {
-            _core.SetException(_pendingException ?? exception);
-            this.MarkWorkerCompleted();
-        }
-
-        public void ReturnAborted()
-        {
-            if (Interlocked.CompareExchange(ref _releaseFlags, 3, 0) == 0 && _ownerPool is { } pool)
-            {
-                pool.Return(this);
-            }
-        }
-
-        public void ResetForPool()
-        {
+            this.Reset();
             _state = default!;
             _command = null;
-            _ownerPool = null;
-            _pendingResult = LogSequenceNumber.Zero;
-            _pendingException = null;
-            _releaseFlags = 0;
-            _core.Reset();
+            WorkNodePool<StateWorkNode<TState>>.Return(this);
         }
-
-        public LogSequenceNumber GetResult(short token)
-        {
-            try
-            {
-                return _core.GetResult(token);
-            }
-            finally
-            {
-                if ((Interlocked.Or(ref _releaseFlags, 2) & 3) == 3 && _ownerPool is { } pool)
-                {
-                    pool.Return(this);
-                }
-            }
-        }
-
-        private void MarkWorkerCompleted()
-        {
-            if ((Interlocked.Or(ref _releaseFlags, 1) & 3) == 3 && _ownerPool is { } pool)
-            {
-                pool.Return(this);
-            }
-        }
-
-        public ValueTaskSourceStatus GetStatus(short token)
-            => _core.GetStatus(token);
-
-        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
-            => _core.OnCompleted(continuation, state, token, flags);
     }
 
-    private sealed class ResultWorkNode<TState, TResult> : IPartitionWorkNode, IValueTaskSource<(LogSequenceNumber Lsn, TResult Result)>, IPoolable
+    private sealed class ResultWorkNode<TState, TResult> : WorkNode<(LogSequenceNumber Lsn, TResult Result)>
     {
-        [SkipClean]
-        private ManualResetValueTaskSourceCore<(LogSequenceNumber Lsn, TResult Result)> _core;
         private TState _state = default!;
         private Func<DatabaseTransaction, TState, TResult>? _command;
-        private ObjectPool? _ownerPool;
-        private (LogSequenceNumber Lsn, TResult Result) _pendingResult;
-        private Exception? _pendingException;
-        private int _releaseFlags;
 
-        public ResultWorkNode()
-            => _core.RunContinuationsAsynchronously = true;
-
-        public ValueTask<(LogSequenceNumber Lsn, TResult Result)> Task => new(this, _core.Version);
-
-        public void Initialize(TState state, Func<DatabaseTransaction, TState, TResult> command, ObjectPool ownerPool)
+        public void Initialize(TState state, Func<DatabaseTransaction, TState, TResult> command)
         {
             _state = state;
             _command = command;
-            _ownerPool = ownerPool;
-            _pendingResult = default;
-            _pendingException = null;
-            _releaseFlags = 0;
         }
 
-        [SuppressMessage(
-            "Design",
-            "CA1031:Do not catch general exception types",
-            Justification = "Partition work node forwards any transaction exception to the awaiter.")]
-        public void ExecuteAndComplete(DatabaseDataSource dataSource)
+        protected override (LogSequenceNumber Lsn, TResult Result) Run(DatabaseDataSource dataSource)
         {
-            try
-            {
-                TResult result = dataSource.ExecuteTransaction(_state, _command!, out LogSequenceNumber lsn);
-                _core.SetResult((lsn, result));
-            }
-            catch (Exception ex)
-            {
-                _core.SetException(ex);
-            }
-
-            this.MarkWorkerCompleted();
+            TResult result = dataSource.ExecuteTransaction(_state, _command!, out LogSequenceNumber lsn);
+            return (lsn, result);
         }
 
-        [SuppressMessage(
-            "Design",
-            "CA1031:Do not catch general exception types",
-            Justification = "Partition work node forwards any transaction exception to the awaiter.")]
-        public bool ExecuteDeferred(
+        protected override (LogSequenceNumber Lsn, TResult Result) RunDeferred(
             DatabaseDataSource dataSource,
             ref LogSequenceNumber workingLsn,
             List<(LogSequenceNumber Lsn, BufferLease Payload)>? observerPayloads,
             out Exception? ioFailure)
         {
-            try
-            {
-                LogSequenceNumber beforeLsn = workingLsn;
-                TResult result = dataSource.ExecuteTransactionDeferred(
-                    _state,
-                    _command!,
-                    ref workingLsn,
-                    observerPayloads,
-                    out LogSequenceNumber lsn,
-                    out ioFailure);
-
-                if (ioFailure is not null)
-                {
-                    _pendingException = ioFailure;
-                    return false;
-                }
-
-                _pendingResult = (lsn, result);
-                return workingLsn != beforeLsn;
-            }
-            catch (Exception ex)
-            {
-                _pendingException = ex;
-                ioFailure = null;
-                return false;
-            }
+            TResult result = dataSource.ExecuteTransactionDeferred(
+                _state,
+                _command!,
+                ref workingLsn,
+                observerPayloads,
+                out LogSequenceNumber lsn,
+                out ioFailure);
+            return (lsn, result);
         }
 
-        public void PublishCompletion()
+        protected override void Recycle()
         {
-            if (_pendingException is not null)
-            {
-                _core.SetException(_pendingException);
-            }
-            else
-            {
-                _core.SetResult(_pendingResult);
-            }
-
-            this.MarkWorkerCompleted();
-        }
-
-        public void PublishFlushFailure(Exception exception)
-        {
-            _core.SetException(_pendingException ?? exception);
-            this.MarkWorkerCompleted();
-        }
-
-        public void ReturnAborted()
-        {
-            if (Interlocked.CompareExchange(ref _releaseFlags, 3, 0) == 0 && _ownerPool is { } pool)
-            {
-                pool.Return(this);
-            }
-        }
-
-        public void ResetForPool()
-        {
+            this.Reset();
             _state = default!;
             _command = null;
-            _ownerPool = null;
-            _pendingResult = default;
-            _pendingException = null;
-            _releaseFlags = 0;
-            _core.Reset();
+            WorkNodePool<ResultWorkNode<TState, TResult>>.Return(this);
         }
-
-        public (LogSequenceNumber Lsn, TResult Result) GetResult(short token)
-        {
-            try
-            {
-                return _core.GetResult(token);
-            }
-            finally
-            {
-                if ((Interlocked.Or(ref _releaseFlags, 2) & 3) == 3 && _ownerPool is { } pool)
-                {
-                    pool.Return(this);
-                }
-            }
-        }
-
-        private void MarkWorkerCompleted()
-        {
-            if ((Interlocked.Or(ref _releaseFlags, 1) & 3) == 3 && _ownerPool is { } pool)
-            {
-                pool.Return(this);
-            }
-        }
-
-        public ValueTaskSourceStatus GetStatus(short token)
-            => _core.GetStatus(token);
-
-        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
-            => _core.OnCompleted(continuation, state, token, flags);
     }
 }

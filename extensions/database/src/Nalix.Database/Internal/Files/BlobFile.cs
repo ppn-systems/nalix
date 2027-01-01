@@ -113,15 +113,15 @@ internal sealed class BlobFile : IDisposable
             return;
         }
 
-        uint hash = HashSeed;
+        uint hash;
         if (_isCompressed)
         {
-            this.ReadChunks(0L, destination, ref hash);
+            hash = this.ReadChunks(0L, destination, computeHash: true);
         }
         else
         {
             this.ReadRaw(0L, destination);
-            hash = XxHash32.Compute(destination, hash);
+            hash = XxHash32.Compute(destination, HashSeed);
         }
 
         if (hash != _expectedHash)
@@ -144,8 +144,7 @@ internal sealed class BlobFile : IDisposable
         destination = destination[..(int)Math.Min(destination.Length, this.Length - offset)];
         if (_isCompressed)
         {
-            uint unusedHash = HashSeed;
-            this.ReadChunks(offset, destination, ref unusedHash);
+            _ = this.ReadChunks(offset, destination, computeHash: false);
         }
         else
         {
@@ -166,11 +165,12 @@ internal sealed class BlobFile : IDisposable
     }
 
     /// <summary>
-    /// Fills <paramref name="destination"/> from the chunks that overlap it. <paramref name="hash"/> is continued over the chunks that
-    /// lie in it as a whole.
+    /// Fills <paramref name="destination"/> from the chunks that overlap it. Each of them is verified by its own hash.
     /// </summary>
-    private void ReadChunks(long offset, Span<byte> destination, ref uint hash)
+    /// <returns>The hash over all chunks, which only makes sense with <paramref name="computeHash"/> and the whole payload.</returns>
+    private uint ReadChunks(long offset, Span<byte> destination, bool computeHash)
     {
+        uint hash = HashSeed;
         long end = offset + destination.Length;
         long position = 0L;
         long cursor = DatabaseFileSpool.HeaderSize;
@@ -201,7 +201,11 @@ internal sealed class BlobFile : IDisposable
                 {
                     Span<byte> chunk = destination.Slice(copied, rawLength);
                     Lz4ChunkCodec.DecompressAndVerify(_file, _fileName, cursor, storedLength, rawLength, chunkHash, chunk, scratch);
-                    hash = XxHash32.Compute(chunk, hash);
+                    if (computeHash)
+                    {
+                        hash = XxHash32.Compute(chunk, hash);
+                    }
+
                     copied += rawLength;
                 }
                 else if (chunkEnd > offset)
@@ -231,5 +235,7 @@ internal sealed class BlobFile : IDisposable
         {
             throw new DatabaseCorruptionException($"Blob '{_fileName}' has truncated compressed payload.");
         }
+
+        return hash;
     }
 }

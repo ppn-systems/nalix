@@ -208,56 +208,37 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    public void ReadSnapshotStream(
+    public void ReadSnapshot(
         SnapshotChunkReader reader,
-        int rowCount,
-        ulong nextAutoIncrementValue,
-        bool verifyPagesOnOpen = true,
-        RescueRecorder? rescue = null)
-        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: false, default, verifyPagesOnOpen, rescue);
-
-    public void ReadSnapshotStreamCompatible(
-        SnapshotChunkReader reader,
-        int rowCount,
-        ulong nextAutoIncrementValue,
-        ReadOnlySpan<ColumnSchema> sourceColumns,
-        bool verifyPagesOnOpen = true,
-        RescueRecorder? rescue = null)
-        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: true, sourceColumns, verifyPagesOnOpen, rescue);
-
-    private void ReadSnapshotCore(
-        SnapshotChunkReader reader,
-        int rowCount,
-        ulong nextAutoIncrementValue,
-        bool compatible,
+        in SnapshotTableHeader header,
         ReadOnlySpan<ColumnSchema> sourceColumns,
         bool verifyPagesOnOpen,
         RescueRecorder? rescue)
     {
         this.ClearAll();
-        _nextAutoIncrementValue = nextAutoIncrementValue;
+        _nextAutoIncrementValue = header.NextAutoIncrementValue;
 
         byte layout = reader.ReadByte();
         switch (layout)
         {
             case SnapshotLayoutRows when rescue is not null && reader.CanSkipDamage:
-                this.RescueSnapshotRows(reader, compatible, sourceColumns, rescue);
+                this.RescueSnapshotRows(reader, sourceColumns, rescue);
                 break;
             case SnapshotLayoutRows:
-                this.ReadSnapshotRows(reader, rowCount, compatible, sourceColumns);
+                this.ReadSnapshotRows(reader, header.RowCount, sourceColumns);
                 break;
             case SnapshotLayoutPages when rescue is not null && reader.CanSkipDamage:
-                this.RescueSnapshotPages(reader, rowCount, nextAutoIncrementValue, compatible, sourceColumns, rescue);
+                this.RescueSnapshotPages(reader, header.RowCount, header.NextAutoIncrementValue, sourceColumns, rescue);
                 break;
             case SnapshotLayoutPages:
-                this.ReadSnapshotPages(reader, rowCount, compatible, sourceColumns, verifyPagesOnOpen, rescue);
+                this.ReadSnapshotPages(reader, header.RowCount, sourceColumns, verifyPagesOnOpen, rescue);
                 break;
             default:
                 throw new DatabaseCorruptionException($"Snapshot table '{this.Schema.Name}' has an unknown payload layout {layout}.");
         }
     }
 
-    private void ReadSnapshotRows(SnapshotChunkReader reader, int rowCount, bool compatible, ReadOnlySpan<ColumnSchema> sourceColumns)
+    private void ReadSnapshotRows(SnapshotChunkReader reader, int rowCount, ReadOnlySpan<ColumnSchema> sourceColumns)
     {
         if (rowCount == 0)
         {
@@ -269,7 +250,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         {
             for (int i = 0; i < rowCount; i++)
             {
-                this.ReadSnapshotRow(reader, ref rowBuf, compatible, sourceColumns);
+                this.ReadSnapshotRow(reader, ref rowBuf, sourceColumns);
             }
         }
         finally
@@ -281,7 +262,6 @@ internal sealed partial class TableStorage<TKey, TRow>
     /// <summary>Reads every row that is still there: behind a damaged chunk it goes on with the next row that starts in an intact one.</summary>
     private void RescueSnapshotRows(
         SnapshotChunkReader reader,
-        bool compatible,
         ReadOnlySpan<ColumnSchema> sourceColumns,
         RescueRecorder rescue)
     {
@@ -293,7 +273,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             {
                 try
                 {
-                    this.ReadSnapshotRow(reader, ref rowBuf, compatible, sourceColumns);
+                    this.ReadSnapshotRow(reader, ref rowBuf, sourceColumns);
                     hasRow = reader.HasMoreRows;
                 }
                 catch (Exception ex) when (RescueRecorder.IsDamage(ex))
@@ -309,7 +289,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    private void ReadSnapshotRow(SnapshotChunkReader reader, ref byte[] rowBuf, bool compatible, ReadOnlySpan<ColumnSchema> sourceColumns)
+    private void ReadSnapshotRow(SnapshotChunkReader reader, ref byte[] rowBuf, ReadOnlySpan<ColumnSchema> sourceColumns)
     {
         int rowLen = reader.ReadInt32();
         if (rowLen < 0)
@@ -327,11 +307,11 @@ internal sealed partial class TableStorage<TKey, TRow>
         reader.ReadExact(rowSpan);
 
         DataReader rowReader = new(rowSpan);
-        TRow row = compatible ? TRow.ReadCompatible(ref rowReader, sourceColumns) : TRow.Read(ref rowReader);
+        TRow row = sourceColumns.IsEmpty ? TRow.Read(ref rowReader) : TRow.ReadCompatible(ref rowReader, sourceColumns);
         if (rowReader.BytesRemaining != 0)
         {
             throw new DatabaseSchemaMismatchException(
-                $"{(compatible ? "Compatible snapshot" : "Snapshot")} row byte layout mismatch for table '{this.Schema.Name}'.");
+                $"{(sourceColumns.IsEmpty ? "Snapshot" : "Compatible snapshot")} row byte layout mismatch for table '{this.Schema.Name}'.");
         }
 
         this.ApplyUpsert(in row);
