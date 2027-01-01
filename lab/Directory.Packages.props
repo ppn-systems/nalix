@@ -6,14 +6,14 @@
 
     <!-- Nalix core libraries (consumed strictly as NuGet packages) -->
     <ItemGroup>
-        <PackageVersion Include="Nalix.Abstractions" Version="14.4.7" />
-        <PackageVersion Include="Nalix.Codec" Version="14.4.7" />
-        <PackageVersion Include="Nalix.Environment" Version="14.4.7" />
-        <PackageVersion Include="Nalix.Framework" Version="14.4.7" />
-        <PackageVersion Include="Nalix.Hosting" Version="14.4.7" />
-        <PackageVersion Include="Nalix.Network" Version="14.4.7" />
-        <PackageVersion Include="Nalix.Runtime" Version="14.4.7" />
-        <PackageVersion Include="Nalix.SDK" Version="14.4.7" />
+        <PackageVersion Include="Nalix.Abstractions" Version="14.4.8" />
+        <PackageVersion Include="Nalix.Codec" Version="14.4.8" />
+        <PackageVersion Include="Nalix.Environment" Version="14.4.8" />
+        <PackageVersion Include="Nalix.Framework" Version="14.4.8" />
+        <PackageVersion Include="Nalix.Hosting" Version="14.4.8" />
+        <PackageVersion Include="Nalix.Network" Version="14.4.8" />
+        <PackageVersion Include="Nalix.Runtime" Version="14.4.8" />
+        <PackageVersion Include="Nalix.SDK" Version="14.4.8" />
     </ItemGroup>
 
     <!-- Logging -->
