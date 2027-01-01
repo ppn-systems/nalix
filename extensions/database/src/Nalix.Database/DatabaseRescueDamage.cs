@@ -6,7 +6,7 @@ using Nalix.Database.Abstractions.Primitives;
 namespace Nalix.Database;
 
 /// <summary>
-/// Describes one damaged region found while opening a store with <see cref="DatabaseDataSourceBuilder.OpenRescue"/>.
+/// Describes one damaged region found while opening a store with <see cref="DatabaseDataSourceBuilder.OpenRescue()"/>.
 /// </summary>
 public sealed class DatabaseRescueDamage
 {

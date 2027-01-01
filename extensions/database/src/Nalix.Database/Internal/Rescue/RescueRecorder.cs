@@ -24,6 +24,11 @@ internal sealed class RescueRecorder
     private ulong _firstReplayedLsn;
     private ulong _lastReplayedLsn;
     private long _replayedCommitCount;
+    private long _salvagedCommitCount;
+    private long _conflictingRowCount;
+
+    /// <summary>Gets a value indicating whether intact commits behind a gap of the log are wanted.</summary>
+    public bool IncludesCommitsBehindDamage { get; init; }
 
     public bool HasSnapshotDamages => _snapshotDamages.Count > 0;
 
@@ -59,6 +64,10 @@ internal sealed class RescueRecorder
 
         _lastReplayedLsn = lsn.Value;
     }
+
+    public void NoteSalvagedCommit() => _salvagedCommitCount++;
+
+    public void NoteConflictingRow() => _conflictingRowCount++;
 
     /// <param name="fileName">The damaged segment.</param>
     /// <param name="offset">Where the damage begins.</param>
@@ -132,6 +141,10 @@ internal sealed class RescueRecorder
             damages,
             tableReports,
             _coveredSegments,
-            _commitlessSegments);
+            _commitlessSegments)
+        {
+            CommitsAppliedBehindDamage = _salvagedCommitCount,
+            RowsSkippedBehindDamage = _conflictingRowCount,
+        };
     }
 }

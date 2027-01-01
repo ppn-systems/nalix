@@ -527,7 +527,7 @@ internal sealed class SnapshotStore
         }
         catch (DatabaseException ex) when (RescueRecorder.IsPassedOver(ex))
         {
-            // Not even the header is readable: nothing can be taken from this snapshot.
+            // Neither the header nor its copy is readable: nothing can be taken from this snapshot.
             rescue.RecordSnapshotDamage(newestFileName, 0L, null, ex.Message);
             snapshotLsn = LogSequenceNumber.Zero;
             return false;
@@ -552,7 +552,8 @@ internal sealed class SnapshotStore
         try
         {
             using IStorageFile file = _device.OpenFile(fileName, writable: false);
-            using SnapshotChunkReader reader = new(file, fileName, () => this.OpenPageSource(fileName, fileName));
+            SnapshotDirectory? directory = partialRescue is null ? null : TryReadDirectory(file);
+            using SnapshotChunkReader reader = new(file, fileName, () => this.OpenPageSource(fileName, fileName), directory);
 
             if (!string.Equals(fileName, FormatFinalName(reader.Lsn), StringComparison.Ordinal))
             {
@@ -562,7 +563,12 @@ internal sealed class SnapshotStore
             if (reader.SchemaVersion > currentSchemaVersion)
             {
                 // The header is only covered by the checksum chain of the whole file: a damaged field is not a newer schema.
-                reader.VerifyChain();
+                // The copy of it in the directory has a checksum of its own.
+                if (!reader.CanSkipDamage)
+                {
+                    reader.VerifyChain();
+                }
+
                 throw new DatabaseSchemaMismatchException(
                     $"Snapshot '{fileName}' was written by schema version {reader.SchemaVersion}, which is newer than the current application schema version {currentSchemaVersion}.");
             }
@@ -572,6 +578,11 @@ internal sealed class SnapshotStore
             {
                 for (int t = 0; t < reader.PersistentTableCount; t++)
                 {
+                    if (reader.CanSkipDamage)
+                    {
+                        reader.BeginTable(t);
+                    }
+
                     TableId tableId = new(reader.ReadUInt32());
                     uint schemaHash = reader.ReadUInt32();
                     ulong nextAutoInc = reader.ReadUInt64();
@@ -624,11 +635,14 @@ internal sealed class SnapshotStore
                     }
                 }
 
-                reader.VerifyEof();
+                if (!reader.CanSkipDamage)
+                {
+                    reader.VerifyEof();
+                }
             }
             catch (Exception ex) when (partialRescue is not null && RescueRecorder.IsDamage(ex))
             {
-                // Rows read from the intact chunks before the damage stay; nothing behind it can be framed again.
+                // Rows read from the intact chunks before the damage stay. Without a directory nothing behind it can be framed again.
                 if (current is not null)
                 {
                     partialRescue.NoteSnapshotTableLoaded(current.Schema.Id, current.Count);
@@ -651,6 +665,18 @@ internal sealed class SnapshotStore
             }
 
             throw;
+        }
+    }
+
+    private static SnapshotDirectory? TryReadDirectory(IStorageFile file)
+    {
+        try
+        {
+            return SnapshotDirectory.TryRead(file);
+        }
+        catch (Exception ex) when (RescueRecorder.IsDamage(ex))
+        {
+            return null;
         }
     }
 

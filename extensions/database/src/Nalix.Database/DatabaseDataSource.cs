@@ -170,7 +170,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
     /// <summary>
     /// Gets a value indicating whether this data source is a read-only view produced by 
-    /// <see cref="DatabaseDataSourceBuilder.OpenRescue"/>. Writes, snapshots and checkpoints are rejected.
+    /// <see cref="DatabaseDataSourceBuilder.OpenRescue()"/>. Writes, snapshots and checkpoints are rejected.
     /// </summary>
     public bool IsReadOnly => _rescue is not null;
 

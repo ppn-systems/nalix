@@ -4,7 +4,7 @@
 namespace Nalix.Database;
 
 /// <summary>
-/// The outcome of <see cref="DatabaseDataSourceBuilder.OpenRescue"/>: a read-only view of everything that was still
+/// The outcome of <see cref="DatabaseDataSourceBuilder.OpenRescue()"/>: a read-only view of everything that was still
 /// readable in a damaged store, and a report of what was lost. Disposing never writes to the store.
 /// </summary>
 public sealed class DatabaseRescueResult : IDisposable
