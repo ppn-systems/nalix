@@ -372,6 +372,12 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// Evicts cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages in LRU order
     /// until resident tiered memory is at or below <paramref name="targetResidentBytes"/>.
     /// </summary>
+    /// <remarks>
+    /// The <see cref="Options.DatabaseOptions.MinResidentPagesPerTieredTable"/> hottest pages of each table stay in memory. This
+    /// frees memory and removes no data from disk: a page changed since the last checkpoint is written to
+    /// <c>tier_swap.swp</c> (encrypted when the store is encrypted), and that file can keep rows that are deleted or edited
+    /// later. Call <see cref="CreateSnapshot(bool, bool)"/> with both arguments <see langword="true"/> to remove them.
+    /// </remarks>
     /// <param name="targetResidentBytes">The target maximum resident bytes (<c>0</c> evicts all eligible cold pages).</param>
     /// <returns>The number of pages evicted to disk.</returns>
     public int EvictColdPages(long targetResidentBytes = 0L)
@@ -660,8 +666,23 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// then optionally prunes superseded WAL segments and retained older snapshot files.
     /// </summary>
     /// <param name="pruneWalSegments">Whether to delete closed or fully checkpointed WAL segments superseded by this snapshot.</param>
-    /// <param name="purgeRetainedSnapshots">Whether to delete all older snapshots so only the newly created snapshot remains.</param>
+    /// <param name="purgeRetainedSnapshots">
+    /// Whether to delete all older snapshots, so that only the newly created snapshot remains, and the swap file of Tiered tables.
+    /// </param>
     /// <returns>The <see cref="LogSequenceNumber"/> captured by the snapshot.</returns>
+    /// <remarks>
+    /// <para>
+    /// When both arguments are <see langword="true"/> and the call returns, no snapshot, log or swap file of the store contains
+    /// rows that were deleted, or the previous content of rows that were changed, before the call. Any other checkpoint leaves
+    /// such bytes in the retained snapshots and in the swap file. The files are deleted, not overwritten: the storage medium or
+    /// a backup can still hold their blocks. Content of files kept by <see cref="Files"/> is not covered.
+    /// </para>
+    /// <para>
+    /// A <see cref="Mvcc.MvccSnapshot"/> that is still open keeps its rows in memory until it is disposed, but not on disk. If the
+    /// call throws, or the process ends before it returns, old files can remain: call it again. The swap file is also deleted
+    /// when the store is opened and when it is closed.
+    /// </para>
+    /// </remarks>
     public LogSequenceNumber CreateSnapshot(bool pruneWalSegments, bool purgeRetainedSnapshots)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
