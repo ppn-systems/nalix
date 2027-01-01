@@ -8,7 +8,6 @@ using Nalix.Codec.Security;
 using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
-using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Storage;
 using Nalix.Environment.Memory;
@@ -17,37 +16,45 @@ using Nalix.Environment.Random;
 namespace Nalix.Database.Internal.Security;
 
 /// <summary>
-/// Crash-safe, append-only AEAD log file (<c>"NLXA"</c>) used for <c>wal_*.seg</c> under <see cref="CipherStorageDevice"/>.
-/// Writes an immutable 96-byte header once and seals each appended write as an independent AEAD record at EOF
-/// carrying its synced logical watermark so torn tail writes, ENOSPC aborts, and unflushed buffered tail damage
-/// never corrupt previously acknowledged commits while mid-segment corruption of flushed commits is rejected.
+/// Append-only AEAD log file (<c>"NLXA"</c>) used for <c>wal_*.seg</c> under <see cref="CipherStorageDevice"/>.
+/// Writes an immutable header once, in two copies, and seals each appended write as an independent AEAD record.
+/// <para>
+/// Bytes that no longer authenticate are a hole in the log: everything around them stays readable at its original offset.
+/// This layer cannot tell a torn end from damage, or damage that matters from damage that a snapshot covers, because it does
+/// not know the commits; the write-ahead log decides that with its own frame checksums (<see cref="ReadsDamageAsZeros"/>).
+/// Every other reader gets an authentication failure when it touches a hole.
+/// </para>
 /// </summary>
 internal sealed partial class CipherAppendLogFile : IStorageFile
 {
-    public const int AppendHeaderSize = 96;
+    public const int AppendHeaderSize = 2 * HeaderCopySize;
+    private const int HeaderCopySize = 96;
     private const int PrefixSize = 24;
-    private const int HeaderPlaintextSize = 8;
-    private const int RecordPrefixSize = 36;
+    private const int HeaderPlaintextSize = 16;
+    private const int RecordPrefixSize = 20;
     private const int RecordAadSize = EncryptedFileHeader.FileSaltSize + RecordPrefixSize;
-    private const byte FormatVersion = 2;
+    private const byte FormatVersion = 3;
 
     private static ReadOnlySpan<byte> AppendMagic => "NLXA"u8;
     private static ReadOnlySpan<byte> RecordMagic => "NLXR"u8;
-    private static ReadOnlySpan<byte> HeaderCanary => "NLXALOG2"u8;
+    private static ReadOnlySpan<byte> HeaderCanary => "NLXALOG3"u8;
 
-    private readonly struct AppendRecord(long logicalOffset, long physicalOffset, int plainLength, int physicalLength)
+    private readonly struct AppendRecord(long logicalOffset, long physicalOffset, long plainLength, long physicalLength, bool isHole = false)
     {
         public long LogicalOffset { get; } = logicalOffset;
         public long PhysicalOffset { get; } = physicalOffset;
-        public int PlainLength { get; } = plainLength;
-        public int PhysicalLength { get; } = physicalLength;
+        public long PlainLength { get; } = plainLength;
+        public long PhysicalLength { get; } = physicalLength;
+
+        /// <summary>Gets a value indicating whether the bytes at this position do not authenticate.</summary>
+        public bool IsHole { get; } = isHole;
     }
 
     private readonly IStorageFile _inner;
     private readonly CipherStorageDevice? _owner;
     private readonly bool _writable;
     private readonly bool _ownsInnerFile;
-    private CipherSuiteType _cipherSuite;
+    private readonly CipherSuiteType _cipherSuite;
     private readonly int _envelopeOverhead;
     private readonly byte[] _fileSalt;
     private readonly List<AppendRecord> _records = [];
@@ -55,12 +62,9 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
     private Bytes32 _pageKey;
     private long _logicalLength;
     private long _physicalLength;
-    private long _lastSyncedLogicalLength;
     private uint _recordSeq;
     private int _cachedRecordIndex = -1;
     private byte[]? _cachedPlainBuf;
-    private readonly RescueRecorder? _rescue;
-    private readonly string _fileName;
     private int _disposed;
 
     public CipherAppendLogFile(
@@ -71,11 +75,8 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
         CipherSuiteType defaultSuite,
         bool forceInitializeNew,
         bool ownsInnerFile = true,
-        RescueRecorder? rescue = null,
-        string? fileName = null)
+        ulong lastLsnWhenCopied = 0UL)
     {
-        _rescue = rescue;
-        _fileName = fileName ?? string.Empty;
         _inner = inner;
         _owner = owner;
         _writable = writable;
@@ -84,32 +85,35 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
 
         try
         {
-            if (forceInitializeNew || (writable && inner.Length == 0L))
+            if (forceInitializeNew)
             {
                 _cipherSuite = defaultSuite;
                 _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
+                this.LastLsnWhenCopied = lastLsnWhenCopied;
                 this.InitializeNewHeader(dek);
             }
-            else if (writable && (inner.Length < AppendHeaderSize || StorageFileIO.IsAllZero(inner)))
+            else if (inner.Length <= AppendHeaderSize || StorageFileIO.IsAllZero(inner))
             {
-                // Torn header or zero-filled new last WAL segment: reset to empty so WAL recovery deletes it cleanly.
+                // The write that created the file did not finish, or nothing was written behind it: even when a cut left
+                // only parts of the header, no data can be lost. Derive fresh keys now so the header
+                // written by the first append is sealed under a random salt. Zeros behind the place of the header are
+                // exposed as a hole, because only the log knows how much the creation of a segment writes.
                 _cipherSuite = defaultSuite;
                 _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
-                // Derive fresh keys now so the header written by the first append is sealed under a random salt.
                 Csprng.Fill(_fileSalt);
                 EncryptedFileHeader.DeriveFileKeys(dek, _fileSalt, out _headerKey, out _pageKey);
-                _inner.SetLength(0L);
-                _inner.Flush(flushToDisk: true);
-                _logicalLength = 0L;
-                _physicalLength = 0L;
-                _lastSyncedLogicalLength = 0L;
+                this.IsUnwritten = true;
+                if (inner.Length > AppendHeaderSize)
+                {
+                    this.AddTrailingHole(AppendHeaderSize, inner.Length);
+                }
             }
             else
             {
-                this.ReadHeader(dek);
+                ReadHeader(_inner, dek, _fileSalt, out _cipherSuite, out _headerKey, out _pageKey, out ulong lastLsn);
+                this.LastLsnWhenCopied = lastLsn;
                 _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
                 this.ScanRecords();
-                _lastSyncedLogicalLength = _logicalLength;
             }
         }
         catch
@@ -137,7 +141,7 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
                 return false;
             }
 
-            ReadHeaderStatic(file, dek, fileSalt, out _, out headerKey, out pageKey);
+            ReadHeader(file, dek, fileSalt, out _, out headerKey, out pageKey, out _);
             return true;
         }
         catch (Exception ex) when (ex is DatabaseEncryptionException or IOException)
@@ -151,6 +155,24 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
             MemorySecurity.ZeroMemory(fileSalt);
         }
     }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether damaged bytes read as zeros instead of failing the read. Only for log
+    /// recovery, whose frame checksums never accept zeros as data.
+    /// </summary>
+    public bool ReadsDamageAsZeros { get; set; }
+
+    /// <summary>Gets a value indicating whether the file was opened with nothing behind its header, or all zero.</summary>
+    public bool IsUnwritten { get; }
+
+    /// <summary>
+    /// Gets the last commit that the log held when the file was written as a whole by a re-encryption, or zero. Such a file
+    /// was complete on the disk before it was used, so a missing end up to that commit is damage and not a torn write.
+    /// </summary>
+    public ulong LastLsnWhenCopied { get; private set; }
+
+    /// <summary>Gets the bytes that one append adds to the file in excess of its plaintext.</summary>
+    public int RecordOverhead => RecordPrefixSize + _envelopeOverhead;
 
     public long Length
     {
@@ -178,11 +200,17 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
         while (copied < totalToRead && recordIndex < _records.Count)
         {
             AppendRecord rec = _records[recordIndex];
-            Span<byte> plainRecord = this.GetOrDecryptRecord(recordIndex, rec);
-
-            int offsetInRecord = (int)(offset + copied - rec.LogicalOffset);
-            int take = Math.Min(rec.PlainLength - offsetInRecord, totalToRead - copied);
-            plainRecord.Slice(offsetInRecord, take).CopyTo(destination.Slice(copied, take));
+            long offsetInRecord = offset + copied - rec.LogicalOffset;
+            int take = (int)Math.Min(rec.PlainLength - offsetInRecord, totalToRead - copied);
+            Span<byte> target = destination.Slice(copied, take);
+            if (rec.IsHole && this.ReadsDamageAsZeros)
+            {
+                target.Clear();
+            }
+            else
+            {
+                this.GetOrDecryptRecord(recordIndex, rec).Slice((int)offsetInRecord, take).CopyTo(target);
+            }
 
             copied += take;
             recordIndex++;
@@ -222,7 +250,7 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
         try
         {
             Span<byte> dst = recordBuf.AsSpan(0, totalPhysLen);
-            int actualPhysLen = this.SealRecord(dst, _records.Count, offset, source, _lastSyncedLogicalLength);
+            int actualPhysLen = this.SealRecord(dst, offset, source);
             try
             {
                 _inner.WriteAt(_physicalLength, dst[..actualPhysLen]);
@@ -282,11 +310,12 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
 
         if (length == 0L)
         {
+            // The next append writes a new header; the one in the file, if any, may be damaged.
             _records.Clear();
             _logicalLength = 0L;
-            _physicalLength = AppendHeaderSize;
-            _lastSyncedLogicalLength = 0L;
-            _inner.SetLength(AppendHeaderSize);
+            _physicalLength = 0L;
+            this.LastLsnWhenCopied = 0UL;
+            _inner.SetLength(0L);
             return;
         }
 
@@ -308,11 +337,6 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
             _physicalLength = keepCount > 0
                 ? _records[keepCount - 1].PhysicalOffset + _records[keepCount - 1].PhysicalLength
                 : AppendHeaderSize;
-            if (_lastSyncedLogicalLength > _logicalLength)
-            {
-                _lastSyncedLogicalLength = _logicalLength;
-            }
-
             _inner.SetLength(_physicalLength);
             return;
         }
@@ -328,20 +352,14 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
             plainRecord[..prefixLen].CopyTo(prefixCopy.AsSpan(0, prefixLen));
             this.InvalidateCache();
 
-            long newSyncedWatermark = Math.Min(_lastSyncedLogicalLength, splitRec.LogicalOffset);
             Span<byte> dst = newRecordBuf.AsSpan(0, RecordPrefixSize + prefixLen + _envelopeOverhead);
-            int newPhysLen = this.SealRecord(dst, keepCount, splitRec.LogicalOffset, prefixCopy.AsSpan(0, prefixLen), newSyncedWatermark);
+            int newPhysLen = this.SealRecord(dst, splitRec.LogicalOffset, prefixCopy.AsSpan(0, prefixLen));
             _inner.WriteAt(splitRec.PhysicalOffset, dst[..newPhysLen]);
 
             _records.RemoveRange(keepCount, _records.Count - keepCount);
             _records.Add(new AppendRecord(splitRec.LogicalOffset, splitRec.PhysicalOffset, prefixLen, newPhysLen));
             _logicalLength = length;
             _physicalLength = splitRec.PhysicalOffset + newPhysLen;
-            if (_lastSyncedLogicalLength > _logicalLength)
-            {
-                _lastSyncedLogicalLength = _logicalLength;
-            }
-
             _inner.SetLength(_physicalLength);
         }
         finally
@@ -362,10 +380,6 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
         }
 
         _inner.Flush(flushToDisk);
-        if (flushToDisk && _logicalLength > _lastSyncedLogicalLength)
-        {
-            _lastSyncedLogicalLength = _logicalLength;
-        }
     }
 
     public void Dispose()
@@ -396,7 +410,8 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
 
     private void InitializeNewHeaderStaticKey()
     {
-        Span<byte> header = stackalloc byte[AppendHeaderSize];
+        Span<byte> file = stackalloc byte[AppendHeaderSize];
+        Span<byte> header = file[..HeaderCopySize];
         Span<byte> plaintext = stackalloc byte[HeaderPlaintextSize];
         header.Clear();
 
@@ -409,6 +424,7 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
             _fileSalt.AsSpan().CopyTo(header.Slice(8, EncryptedFileHeader.FileSaltSize));
 
             HeaderCanary.CopyTo(plaintext);
+            BinaryPrimitives.WriteUInt64LittleEndian(plaintext[HeaderCanary.Length..], this.LastLsnWhenCopied);
             EnvelopeCipher.Encrypt(
                 _headerKey.AsSpan(),
                 plaintext,
@@ -419,12 +435,13 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
                 out int written);
 
             BinaryPrimitives.WriteInt32LittleEndian(header.Slice(24, 4), written);
-            _inner.WriteAt(0L, header);
+
+            // The second copy keeps the whole segment readable when one of them is damaged.
+            header.CopyTo(file[HeaderCopySize..]);
+            _inner.WriteAt(0L, file);
             _inner.Flush(flushToDisk: true);
             _logicalLength = 0L;
             _physicalLength = AppendHeaderSize;
-            _lastSyncedLogicalLength = 0L;
-            _recordSeq = 0U;
         }
         finally
         {
@@ -435,12 +452,10 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
 
     private int SealRecord(
         Span<byte> destination,
-        int recordIndex,
         long logicalOffset,
-        ReadOnlySpan<byte> plaintext,
-        long syncedWatermark)
+        ReadOnlySpan<byte> plaintext)
     {
-        BuildRecordPrefix(destination[..RecordPrefixSize], recordIndex, logicalOffset, plaintext.Length, syncedWatermark);
+        BuildRecordPrefix(destination[..RecordPrefixSize], logicalOffset, plaintext.Length);
         Span<byte> aad = stackalloc byte[RecordAadSize];
         this.BuildRecordAad(destination[..RecordPrefixSize], aad);
         _recordSeq++;
@@ -454,5 +469,4 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
             out int written);
         return RecordPrefixSize + written;
     }
-
 }

@@ -158,13 +158,13 @@ public sealed class BufferedFlushFailureTests
             Insert(db, 1UL);
 
             // The frame is in the file, the flush fails and so does cutting the frame off again.
-            device.FailFlush = true;
+            device.FailFlushes = true;
             device.FailSetLength = true;
             _ = Assert.Throws<IOException>(() => Insert(db, 2UL));
             Assert.False(Has(db, 2UL));
 
             // While the frame cannot be removed nothing else is written: a commit or a checkpoint would be followed by it.
-            device.FailFlush = false;
+            device.FailFlushes = false;
             _ = Assert.Throws<IOException>(() => Insert(db, 3UL));
             _ = Assert.Throws<IOException>(() => db.CreateSnapshot());
             Assert.Equal(1UL, db.CurrentLsn.Value);
@@ -191,10 +191,10 @@ public sealed class BufferedFlushFailureTests
         {
             // The file of the first segment is created, but neither written nor deleted again.
             device.FailWrites = true;
-            device.FailDelete = true;
+            device.FailDeletes = true;
             _ = Assert.Throws<IOException>(() => Insert(db, 1UL));
             device.FailWrites = false;
-            device.FailDelete = false;
+            device.FailDeletes = false;
 
             // Takes the LSN of the failed commit without writing to the log, so the next segment gets another name.
             _ = db.ExecuteTransaction(static tx => { _ = tx.Insert(new TxEvent { Kind = "only in memory" }); });
@@ -212,28 +212,21 @@ public sealed class BufferedFlushFailureTests
         using InMemoryStorageDevice inner = new();
         using FaultyStorageDevice device = new(inner);
         using TaskManager taskManager = new();
-        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit))
+        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit, maxSegmentBytes: 4096L))
         {
             Insert(db, 1UL);
+            await using DatabasePartition partition = new(db, taskManager);
 
-            // The commit reaches the disk, then its index entry cannot be written and the commit is rolled back.
-            device.FailOpen = static path => path.EndsWith(".idx", StringComparison.Ordinal);
-            _ = Assert.Throws<UnauthorizedAccessException>(() => Insert(db, 2UL));
+            // The first commit of the batch reaches the disk, because the second one starts a new segment. That segment cannot be
+            // created, so the whole batch is rolled back.
+            device.FailOpen = static path => path == "wal_00000000000000000003.seg";
+            Task[] failed = await RunAsOneBatchAsync(partition, (2UL, "two"), (3UL, new string('x', 5000)));
+            Assert.All(failed, static task => Assert.IsType<UnauthorizedAccessException>(task.Exception?.InnerException));
+            Assert.Equal(1UL, db.CurrentLsn.Value);
             device.FailOpen = null;
 
-            await using DatabasePartition partition = new(db, taskManager);
-            using ManualResetEventSlim entered = new(false);
-            using ManualResetEventSlim release = new(false);
-            Task gate = partition.ExecuteAsync(_ =>
-            {
-                entered.Set();
-                release.Wait();
-            }).AsTask();
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
-            Task first = partition.ExecuteAsync(static tx => { _ = tx.Insert(new IssueMsg { Id = 3UL, Body = "three" }); }).AsTask();
-            Task second = partition.ExecuteAsync(static tx => { _ = tx.Insert(new IssueMsg { Id = 4UL, Body = "four" }); }).AsTask();
-            release.Set();
-            await Task.WhenAll(gate, first, second);
+            await Task.WhenAll(await RunAsOneBatchAsync(partition, (4UL, "four"), (5UL, "five")));
+            Assert.Equal(3UL, db.CurrentLsn.Value);
         }
 
         // Power was lost before the flush of the last two commits, and only the later one had reached the disk.
@@ -251,10 +244,32 @@ public sealed class BufferedFlushFailureTests
         Assert.Equal(1UL, reopened.CurrentLsn.Value);
     }
 
+    /// <summary>Commits one transaction for each row in one batch and returns the tasks, all of them finished.</summary>
+    private static async Task<Task[]> RunAsOneBatchAsync(DatabasePartition partition, params (ulong Id, string Body)[] rows)
+    {
+        using ManualResetEventSlim entered = new(false);
+        using ManualResetEventSlim release = new(false);
+        Task gate = partition.ExecuteAsync(_ =>
+        {
+            entered.Set();
+            release.Wait();
+        }).AsTask();
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        Task[] commits = [.. rows.Select(row => partition.ExecuteAsync(tx =>
+        {
+            _ = tx.Insert(new IssueMsg { Id = row.Id, Body = row.Body });
+        }).AsTask())];
+        release.Set();
+        await gate;
+        _ = await Task.WhenAny(Task.WhenAll(commits));
+        return commits;
+    }
+
     private static DatabaseDataSource Open(
         FaultyStorageDevice device,
         WalSyncMode mode = WalSyncMode.Buffered,
-        bool encrypted = false)
+        bool encrypted = false,
+        long? maxSegmentBytes = null)
     {
         DatabaseDataSourceBuilder builder = new DatabaseDataSourceBuilder()
             .UseStorageDevice(device)
@@ -262,6 +277,7 @@ public sealed class BufferedFlushFailureTests
             {
                 opts.SyncMode = mode;
                 opts.WalFlushIntervalMs = 0;
+                opts.MaxWalSegmentBytes = maxSegmentBytes ?? opts.MaxWalSegmentBytes;
             })
             .RegisterTable<IssueMsg>()
             .RegisterTable<TxEvent>();

@@ -25,8 +25,8 @@ internal sealed partial class WriteAheadLog : IDisposable
 {
     private const int SegmentHeaderSize = 16;
     private const int SchemaFrameHeaderSize = 12;
-    private const int CommitHeaderSize = 40;
-    private const byte LogVersion = 1;
+    private const int CommitHeaderSize = 48;
+    private const byte LogVersion = 2;
     private const byte ChecksumAlgXxHash32 = 1;
 
     private static ReadOnlySpan<byte> SegmentMagic => "NLXWAL"u8;
@@ -53,8 +53,8 @@ internal sealed partial class WriteAheadLog : IDisposable
     private ulong _lastKnownDurableLsn;
 
     /// <summary>
-    /// A rollback the device refused. What it had to remove is still in the files and would be replayed at the next open, so nothing
-    /// else uses the log before this rollback has succeeded.
+    /// A rollback the device refused. The log still holds what it had to remove (a half-created segment, frames of a failed
+    /// commit), so nothing else uses the log before the rollback has succeeded. See <see cref="CompletePendingRollback"/>.
     /// </summary>
     private WalSavepoint? _pendingRollback;
     private bool _readOnly;
@@ -131,8 +131,7 @@ internal sealed partial class WriteAheadLog : IDisposable
                 SegmentRecord seg = _segments[lastIdx];
                 _activeFile?.Dispose();
                 _activeFile = null;
-                _device.DeleteFile(seg.FileName);
-                _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
+                this.DeleteSegmentFiles(seg.FileName);
                 _segments.RemoveAt(lastIdx);
             }
 
@@ -163,6 +162,10 @@ internal sealed partial class WriteAheadLog : IDisposable
         }
     }
 
+    /// <summary>
+    /// Retries a rollback that failed half way. It throws while the device still fails, so no commit is acknowledged on
+    /// top of leftovers that recovery could not tell from damage.
+    /// </summary>
     private void CompletePendingRollback()
     {
         if (_pendingRollback is WalSavepoint savepoint)
@@ -189,6 +192,12 @@ internal sealed partial class WriteAheadLog : IDisposable
         int totalFrameBytes = CommitHeaderSize + payloadLen;
         bool useBuffer = _syncMode == WalSyncMode.Buffered || deferDiskFlush;
 
+        // The highest LSN actually framed so far (commits that touched only ephemeral tables consume an LSN without a
+        // WAL frame, so snapshot LSNs are not used here). Recovery proves continuity with it.
+        ulong prevLsn = _segments.Count > 0
+            ? _segments[^1].MaxLsn.Value
+            : _lastKnownDurableLsn;
+
         if (useBuffer)
         {
             int buffered = Volatile.Read(ref _bufferedCount);
@@ -197,14 +206,14 @@ internal sealed partial class WriteAheadLog : IDisposable
                 this.FlushBufferInternal(flushToDisk: false);
             }
 
-            this.EnsureActiveSegment(lsn, totalFrameBytes);
+            this.EnsureActiveSegment(lsn, totalFrameBytes, prevLsn);
 
             if (totalFrameBytes <= _writeBuffer.Length)
             {
                 buffered = Volatile.Read(ref _bufferedCount);
                 long frameOffset = _activeWriteOffset + buffered;
                 Span<byte> target = _writeBuffer.AsSpan(buffered, totalFrameBytes);
-                WriteFrame(target, lsn, timestampUnixMs, _lastSyncedLsn, records, walOpCount, payloadLen);
+                WriteFrame(target, _segments[^1].BaseLsn.Value, frameOffset, lsn, prevLsn, timestampUnixMs, _lastSyncedLsn, records, walOpCount, payloadLen);
                 Volatile.Write(ref _bufferedCount, buffered + totalFrameBytes);
                 _activeMaxLsn = lsn;
                 _segments[^1].MaxLsn = lsn;
@@ -214,7 +223,7 @@ internal sealed partial class WriteAheadLog : IDisposable
         }
         else
         {
-            this.EnsureActiveSegment(lsn, totalFrameBytes);
+            this.EnsureActiveSegment(lsn, totalFrameBytes, prevLsn);
         }
 
         byte[] frameBuf = BufferLease.ByteArrayPool.Rent(totalFrameBytes);
@@ -222,7 +231,7 @@ internal sealed partial class WriteAheadLog : IDisposable
         {
             long frameOffset = _activeWriteOffset;
             Span<byte> frame = frameBuf.AsSpan(0, totalFrameBytes);
-            WriteFrame(frame, lsn, timestampUnixMs, _lastSyncedLsn, records, walOpCount, payloadLen);
+            WriteFrame(frame, _segments[^1].BaseLsn.Value, frameOffset, lsn, prevLsn, timestampUnixMs, _lastSyncedLsn, records, walOpCount, payloadLen);
             _activeFile!.WriteAt(_activeWriteOffset, frame);
             if (_syncMode == WalSyncMode.FlushPerCommit && !deferDiskFlush)
             {
@@ -346,8 +355,7 @@ internal sealed partial class WriteAheadLog : IDisposable
 
         try
         {
-            this.CompletePendingRollback();
-            this.FlushBufferInternal(flushToDisk: true);
+            this.Flush(flushToDisk: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
         {
@@ -396,7 +404,7 @@ internal sealed partial class WriteAheadLog : IDisposable
         }
     }
 
-    private void EnsureActiveSegment(LogSequenceNumber lsn, int nextFrameBytes)
+    private void EnsureActiveSegment(LogSequenceNumber lsn, int nextFrameBytes, ulong prevLsn)
     {
         int buffered = Volatile.Read(ref _bufferedCount);
         if (_activeFile is not null &&
@@ -411,18 +419,12 @@ internal sealed partial class WriteAheadLog : IDisposable
         _activeFile?.Dispose();
         _activeFile = null;
 
-        // Continuity anchor: the highest LSN actually framed in the previous segment (commits that touched
-        // only ephemeral tables consume an LSN without a WAL frame, so snapshot LSNs are not used here).
-        ulong prevMaxLsn = _segments.Count > 0
-            ? _segments[^1].MaxLsn.Value
-            : _lastKnownDurableLsn;
-
         string fileName = string.Format(CultureInfo.InvariantCulture, "wal_{0:D20}.seg", lsn.Value);
-        byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables, _schemaVersion, prevMaxLsn);
+        byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables, _schemaVersion, prevLsn);
         int preambleBytes = SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayload.Length;
 
-        // Tracked before the file exists: the savepoint rollback of a failed commit then removes whatever was created of it. Left on
-        // disk, a partial preamble would later sit between valid segments and fail recovery.
+        // Tracked before the file exists: creating it may fail at any byte, and the rollback of this commit then
+        // removes whatever reached the disk. Left there, a partial file would later sit between valid segments.
         _segments.Add(new SegmentRecord(fileName, lsn, lsn));
         _activeFile = _device.OpenFile(fileName, writable: true, truncate: true);
         byte[] preambleBuf = BufferLease.ByteArrayPool.Rent(preambleBytes);
@@ -458,7 +460,10 @@ internal sealed partial class WriteAheadLog : IDisposable
 
     private static void WriteFrame(
         Span<byte> frame,
+        ulong segmentBaseLsn,
+        long frameOffset,
         LogSequenceNumber lsn,
+        ulong prevLsn,
         long timestampUnixMs,
         ulong syncedLsn,
         ReadOnlySpan<ChangeLog.ChangeRecord> records,
@@ -471,7 +476,8 @@ internal sealed partial class WriteAheadLog : IDisposable
         BinaryPrimitives.WriteUInt64LittleEndian(frame.Slice(20, 8), syncedLsn);
         BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(28, 4), (uint)walOpCount);
         BinaryPrimitives.WriteInt32LittleEndian(frame.Slice(32, 4), payloadLen);
-        frame.Slice(36, 4).Clear();
+        frame.Slice(FrameHashOffset, 4).Clear();
+        BinaryPrimitives.WriteUInt64LittleEndian(frame.Slice(40, 8), prevLsn);
 
         if (payloadLen > 0)
         {
@@ -502,8 +508,9 @@ internal sealed partial class WriteAheadLog : IDisposable
             }
         }
 
-        uint hash = XxHash32.Compute(frame);
-        BinaryPrimitives.WriteUInt32LittleEndian(frame.Slice(36, 4), hash);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            frame.Slice(FrameHashOffset, 4),
+            ComputeFrameHash(frame, segmentBaseLsn, frameOffset));
     }
 
     public int StreamCommitsFrom(LogSequenceNumber afterLsn, WalCommitReplayCallback callback)
@@ -516,10 +523,11 @@ internal sealed partial class WriteAheadLog : IDisposable
             return 0;
         }
 
+        // Also completes a failed rollback: until then the log may still list commits that were rolled back.
         this.Flush(flushToDisk: false);
 
         int replayed = 0;
-        Span<byte> hdr = stackalloc byte[CommitHeaderSize];
+        ulong streamedLsn = afterLsn.Value;
         for (int s = 0; s < _segments.Count; s++)
         {
             SegmentRecord seg = _segments[s];
@@ -550,46 +558,39 @@ internal sealed partial class WriteAheadLog : IDisposable
             for (int e = startIdx; e < seg.Index.Count; e++)
             {
                 WalIndexEntry entry = seg.Index[e];
-                if (file.ReadAt(entry.ByteOffset, hdr) != CommitHeaderSize ||
-                    !hdr[..4].SequenceEqual(CommitMagic))
+                if (!TryReadFrame(
+                    file,
+                    seg.BaseLsn.Value,
+                    entry.ByteOffset,
+                    fileLength,
+                    out CommitFrame frame,
+                    out byte[] frameBuf,
+                    out string problem))
                 {
-                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading indexed commit header.");
+                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' {problem} (indexed LSN {entry.Lsn}).");
                 }
 
-                ulong lsnVal = BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(4, 8));
-                if (lsnVal != entry.Lsn)
-                {
-                    throw new DatabaseCorruptionException(
-                        $"WAL segment '{seg.FileName}' indexed LSN mismatch (expected {entry.Lsn}, found {lsnVal}).");
-                }
-
-                long tsUnixMs = BinaryPrimitives.ReadInt64LittleEndian(hdr.Slice(12, 8));
-                int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(32, 4));
-                uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(36, 4));
-                if (payloadLen < 0 ||
-                    payloadLen > int.MaxValue - CommitHeaderSize ||
-                    entry.ByteOffset < 0L ||
-                    entry.ByteOffset + CommitHeaderSize + payloadLen > fileLength)
-                {
-                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has invalid indexed commit payload length.");
-                }
-
-                int totalBytes = CommitHeaderSize + payloadLen;
-                byte[] frameBuf = BufferLease.ByteArrayPool.Rent(totalBytes);
                 try
                 {
-                    if (file.ReadAt(entry.ByteOffset, frameBuf.AsSpan(0, totalBytes)) != totalBytes)
+                    if (frame.Lsn != entry.Lsn)
                     {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading indexed commit payload.");
+                        throw new DatabaseCorruptionException(
+                            $"WAL segment '{seg.FileName}' indexed LSN mismatch (expected {entry.Lsn}, found {frame.Lsn}).");
                     }
 
-                    frameBuf.AsSpan(36, 4).Clear();
-                    if (XxHash32.Compute(frameBuf.AsSpan(0, totalBytes)) != expectedHash)
+                    // What lies before the first segment was pruned on purpose; any other gap is damage.
+                    bool followsPrunedLog = s == 0 && frame.Lsn == seg.BaseLsn.Value;
+                    if (frame.PrevLsn > streamedLsn && !followsPrunedLog)
                     {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' checksum mismatch at LSN {lsnVal}.");
+                        throw new InvalidOperationException(
+                            $"WAL segment '{seg.FileName}' is damaged before LSN {frame.Lsn}; commits up to LSN {frame.PrevLsn} are covered by a snapshot and can no longer be streamed.");
                     }
 
-                    callback(new LogSequenceNumber(lsnVal), tsUnixMs, frameBuf.AsSpan(CommitHeaderSize, payloadLen));
+                    callback(
+                        new LogSequenceNumber(frame.Lsn),
+                        frame.TimestampUnixMs,
+                        frameBuf.AsSpan(CommitHeaderSize, frame.PayloadLength));
+                    streamedLsn = frame.Lsn;
                     replayed++;
                 }
                 finally
@@ -599,7 +600,12 @@ internal sealed partial class WriteAheadLog : IDisposable
             }
         }
 
+        if (_segments[^1].MaxLsn.Value > streamedLsn)
+        {
+            throw new InvalidOperationException(
+                $"WAL segment '{_segments[^1].FileName}' is damaged; commits up to LSN {_segments[^1].MaxLsn.Value} are covered by a snapshot and can no longer be streamed.");
+        }
+
         return replayed;
     }
-
 }

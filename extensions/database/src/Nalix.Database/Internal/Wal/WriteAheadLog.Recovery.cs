@@ -1,15 +1,14 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers.Binary;
 using System.Globalization;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Rescue;
+using Nalix.Database.Internal.Security;
 using Nalix.Database.Internal.Tables;
-using Nalix.Environment.Hashing;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Internal.Wal;
@@ -18,6 +17,7 @@ internal sealed partial class WriteAheadLog
 {
     public void ReplayFrom(
         LogSequenceNumber afterLsn,
+        LogSequenceNumber newestSnapshotLsn,
         Action<LogSequenceNumber> onCommitLsn,
         WalOperationCallback onOperation,
         WalOperationCallback? onPrepareBatchOperation = null,
@@ -46,330 +46,189 @@ internal sealed partial class WriteAheadLog
 
         // Trailing segments that never held a commit (a torn or zeroed preamble, or a preamble with nothing after it)
         // are set aside first, so the segment before them is recovered as the last one.
-        List<SegmentRecord> emptyTail = [];
-        List<SegmentPreamble> emptyTailPreambles = [];
+        List<(SegmentRecord Segment, ulong AnchorLsn)> emptyTail = [];
         IStorageFile? lastSegmentFile = null;
-        SegmentPreamble lastSegmentPreamble = default;
-        ulong expectedContinuityLsn = afterLsn.Value;
-        int currentSegmentIndex = 0;
+        bool leftOutUnreadable = false;
+
+        // The highest commit that is known to have been on the disk. An end of the log that stops before it is damaged, not torn.
+        ulong requiredTailLsn = newestSnapshotLsn.Value;
+
+        // Every commit up to this LSN is in the recovered state: from the snapshot or from the frames replayed so far.
+        ulong recoveredLsn = afterLsn.Value;
+        int s = 0;
+        long cursor = 0L;
         try
         {
-            this.SetAsideEmptyTailSegments(discovered, emptyTail, emptyTailPreambles, rescue is not null, out lastSegmentFile, out lastSegmentPreamble);
-
-            ulong requiredTailLsn = 0UL;
-            for (int i = 0; i < emptyTailPreambles.Count; i++)
+            leftOutUnreadable = this.SetAsideEmptyTailSegments(
+                discovered,
+                emptyTail,
+                rescue,
+                out lastSegmentFile,
+                out SegmentPreamble lastSegmentPreamble);
+            for (int i = 0; i < emptyTail.Count; i++)
             {
-                requiredTailLsn = Math.Max(requiredTailLsn, emptyTailPreambles[i].PrevMaxLsn);
+                requiredTailLsn = Math.Max(requiredTailLsn, emptyTail[i].AnchorLsn);
             }
 
-            Span<byte> frameHdr = stackalloc byte[CommitHeaderSize];
             Dictionary<TableId, WalTableSchemaEntry>? lastSegmentSchemas = null;
             int lastSegmentSchemaVersion = 0;
+            bool keptDamagedTail = false;
 
-            for (int s = 0; s < discovered.Count; s++)
+            for (s = this.SkipCoveredSegments(discovered, afterLsn, rescue); s < discovered.Count; s++)
             {
                 bool isLastSegment = s == discovered.Count - 1;
                 SegmentRecord seg = discovered[s];
-                currentSegmentIndex = s;
+                SegmentPreamble preamble = lastSegmentPreamble;
+                cursor = 0L;
+                using IStorageFile? file = isLastSegment ? lastSegmentFile : this.OpenSegment(seg, out preamble);
 
-                if (!isLastSegment &&
-                    seg.BaseLsn <= afterLsn &&
-                    this.TryGetFollowingSegmentAnchor(discovered, s + 1, lastSegmentPreamble, out ulong anchorLsn) &&
-                    anchorLsn <= afterLsn.Value)
+                long fileLength = file?.Length ?? 0L;
+                string? problem = preamble.Detail;
+                if (preamble.State == PreambleState.Valid)
                 {
-                    // Kept only as a fallback for an older snapshot; the loaded snapshot already covers every
-                    // commit in it, so it is neither opened nor verified.
-                    seg.MaxLsn = new LogSequenceNumber(anchorLsn);
-                    seg.IsUnverified = true;
-                    seg.IsSealed = true;
-                    _segments.Add(seg);
-                    rescue?.NoteCoveredSegment(seg.FileName);
-                    continue;
+                    problem = null;
+                    cursor = preamble.End;
+                    if (preamble.PrevMaxLsn > recoveredLsn)
+                    {
+                        throw MissingCommits(recoveredLsn, preamble.PrevMaxLsn, seg.FileName);
+                    }
+
+                    if (rescue is null)
+                    {
+                        cursor = this.LoadIndex(file!, seg, cursor, fileLength, afterLsn);
+                    }
                 }
 
-                using IStorageFile file = isLastSegment ? lastSegmentFile! : _device.OpenFile(seg.FileName, writable: false);
-                SegmentPreamble preamble = isLastSegment ? lastSegmentPreamble : this.ReadPreamble(file, seg);
-                if (preamble.State != PreambleState.Valid)
+                ulong prevFrameLsn = preamble.PrevMaxLsn;
+                while (problem is not null || cursor < fileLength)
                 {
-                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' {preamble.Detail}.");
-                }
-
-                Dictionary<TableId, WalTableSchemaEntry>? segmentSchemas = preamble.Schemas;
-                int segmentSchemaVersion = preamble.SchemaVersion;
-                ulong segmentPrevMaxLsn = preamble.PrevMaxLsn;
-                long fileLength = file.Length;
-                long cursor = preamble.End;
-                bool deleteEmptyTornSegment = false;
-                if (segmentPrevMaxLsn > expectedContinuityLsn)
-                {
-                    throw new DatabaseCorruptionException(
-                        $"Missing WAL segment or snapshot covering LSNs {expectedContinuityLsn + 1UL}..{segmentPrevMaxLsn} before '{seg.FileName}'.");
-                }
-
-                if (rescue is null &&
-                    WalSegmentIndex.TryLoad(_device, seg.FileName, seg.BaseLsn, cursor, fileLength, out WalSegmentIndex? loadedIdx) &&
-                    loadedIdx is not null &&
-                    this.IsIndexCompleteForSegment(file, loadedIdx, cursor, fileLength, frameHdr))
-                {
-                    int startEntry = loadedIdx.FindFirstEntryAfter(afterLsn);
-                    bool useLoadedIndex = true;
-                    long nextCursor;
-
-                    if (startEntry > 0)
+                    if (problem is null &&
+                        TryReadFrame(file!, seg.BaseLsn.Value, cursor, fileLength, out CommitFrame frame, out byte[] frameBuf, out problem))
                     {
-                        long entryOffset = loadedIdx[startEntry].ByteOffset;
-                        if (file.ReadAt(entryOffset, frameHdr) != CommitHeaderSize ||
-                            !frameHdr[..4].SequenceEqual(CommitMagic) ||
-                            BinaryPrimitives.ReadUInt64LittleEndian(frameHdr.Slice(4, 8)) != loadedIdx[startEntry].Lsn)
+                        try
                         {
-                            useLoadedIndex = false;
-                            nextCursor = cursor;
-                        }
-                        else
-                        {
-                            nextCursor = entryOffset;
-                        }
-                    }
-                    else if (startEntry == 0)
-                    {
-                        nextCursor = afterLsn == LogSequenceNumber.Zero ? cursor : loadedIdx[0].ByteOffset;
-                    }
-                    else
-                    {
-                        nextCursor = fileLength;
-                    }
-
-                    if (useLoadedIndex)
-                    {
-                        seg.Index = loadedIdx;
-                        seg.MaxLsn = loadedIdx.MaxLsn;
-                        cursor = nextCursor;
-                    }
-                    else
-                    {
-                        seg.Index = new WalSegmentIndex(seg.BaseLsn);
-                    }
-                }
-                else
-                {
-                    seg.Index = new WalSegmentIndex(seg.BaseLsn);
-                }
-
-                ulong lastGoodLsn = expectedContinuityLsn;
-                ulong prevFrameLsn = segmentPrevMaxLsn;
-                long scannedFileLength = fileLength;
-
-                while (cursor < fileLength)
-                {
-                    long remaining = fileLength - cursor;
-                    if (remaining < CommitHeaderSize)
-                    {
-                        this.HandleCorruptOrTornPlainFrame(
-                            file,
-                            seg.FileName,
-                            isLastSegment,
-                            cursor,
-                            lastGoodLsn,
-                            requiredTailLsn,
-                            ref fileLength,
-                            "contains a truncated commit header",
-                            rescue);
-                        break;
-                    }
-
-                    int readHdr = file.ReadAt(cursor, frameHdr);
-                    if (readHdr != CommitHeaderSize)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading commit header.");
-                    }
-
-                    if (!frameHdr[..4].SequenceEqual(CommitMagic))
-                    {
-                        this.HandleCorruptOrTornPlainFrame(
-                            file,
-                            seg.FileName,
-                            isLastSegment,
-                            cursor,
-                            lastGoodLsn,
-                            requiredTailLsn,
-                            ref fileLength,
-                            "has an invalid commit frame magic",
-                            rescue);
-                        break;
-                    }
-
-                    ulong lsnVal = BinaryPrimitives.ReadUInt64LittleEndian(frameHdr.Slice(4, 8));
-                    uint opCount = BinaryPrimitives.ReadUInt32LittleEndian(frameHdr.Slice(28, 4));
-                    int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(frameHdr.Slice(32, 4));
-                    uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(frameHdr.Slice(36, 4));
-
-                    if (payloadLen < 0 ||
-                        payloadLen > int.MaxValue - CommitHeaderSize ||
-                        cursor + CommitHeaderSize + payloadLen > fileLength)
-                    {
-                        this.HandleCorruptOrTornPlainFrame(
-                            file,
-                            seg.FileName,
-                            isLastSegment,
-                            cursor,
-                            lastGoodLsn,
-                            requiredTailLsn,
-                            ref fileLength,
-                            "contains a truncated commit payload",
-                            rescue);
-                        break;
-                    }
-
-                    int totalFrameBytes = CommitHeaderSize + payloadLen;
-                    byte[] frameBuf = BufferLease.ByteArrayPool.Rent(totalFrameBytes);
-                    try
-                    {
-                        int readTotal = file.ReadAt(cursor, frameBuf.AsSpan(0, totalFrameBytes));
-                        if (readTotal != totalFrameBytes)
-                        {
-                            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading commit frame.");
-                        }
-
-                        frameBuf.AsSpan(36, 4).Clear();
-                        uint actualHash = XxHash32.Compute(frameBuf.AsSpan(0, totalFrameBytes));
-                        if (actualHash != expectedHash)
-                        {
-                            this.HandleCorruptOrTornPlainFrame(
-                                file,
-                                seg.FileName,
-                                isLastSegment,
-                                cursor,
-                                lastGoodLsn,
-                                requiredTailLsn,
-                                ref fileLength,
-                                $"checksum mismatch at LSN {lsnVal}",
-                                rescue);
-                            break;
-                        }
-
-                        if (lsnVal <= prevFrameLsn || lsnVal < seg.BaseLsn.Value)
-                        {
-                            throw new DatabaseCorruptionException(
-                                $"WAL segment '{seg.FileName}' contains out-of-order LSN {lsnVal} (previous {prevFrameLsn}).");
-                        }
-
-                        prevFrameLsn = lsnVal;
-                        LogSequenceNumber commitLsn = new(lsnVal);
-                        if (commitLsn > seg.MaxLsn)
-                        {
-                            seg.MaxLsn = commitLsn;
-                        }
-
-                        if (seg.Index.Count == 0 || seg.Index[^1].Lsn < lsnVal)
-                        {
-                            seg.Index.Append(lsnVal, cursor);
-                        }
-
-                        if (lsnVal > lastGoodLsn)
-                        {
-                            lastGoodLsn = lsnVal;
-                        }
-
-                        if (commitLsn > afterLsn)
-                        {
-                            ReadOnlySpan<byte> payloadSpan = frameBuf.AsSpan(CommitHeaderSize, payloadLen);
-                            if (opCount > 1U &&
-                                onPrepareBatchOperation is not null &&
-                                onCommitBatchOperation is not null)
+                            problem = null;
+                            if (frame.Lsn <= prevFrameLsn || frame.Lsn < seg.BaseLsn.Value)
                             {
-                                ReplayPayloadOperations(
-                                    payloadSpan,
-                                    opCount,
-                                    lsnVal,
-                                    seg.FileName,
-                                    segmentSchemas,
-                                    onPrepareBatchOperation);
-                                ReplayPayloadOperations(
-                                    payloadSpan,
-                                    opCount,
-                                    lsnVal,
-                                    seg.FileName,
-                                    segmentSchemas,
-                                    onCommitBatchOperation);
-                            }
-                            else
-                            {
-                                ReplayPayloadOperations(
-                                    payloadSpan,
-                                    opCount,
-                                    lsnVal,
-                                    seg.FileName,
-                                    segmentSchemas,
-                                    onOperation);
+                                throw new DatabaseCorruptionException(
+                                    $"WAL segment '{seg.FileName}' contains out-of-order LSN {frame.Lsn} (previous {prevFrameLsn}).");
                             }
 
-                            onCommitLsn(commitLsn);
+                            if (frame.PrevLsn <= recoveredLsn)
+                            {
+                                if (frame.Lsn > recoveredLsn)
+                                {
+                                    if (preamble.Schemas is null)
+                                    {
+                                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' {preamble.Detail}.");
+                                    }
+
+                                    ReplayFrame(
+                                        frameBuf.AsSpan(CommitHeaderSize, frame.PayloadLength),
+                                        frame,
+                                        seg.FileName,
+                                        preamble.Schemas,
+                                        onOperation,
+                                        onPrepareBatchOperation,
+                                        onCommitBatchOperation);
+                                    onCommitLsn(new LogSequenceNumber(frame.Lsn));
+                                }
+
+                                if (seg.Index.Count == 0 || seg.Index[^1].Lsn < frame.Lsn)
+                                {
+                                    seg.Index.Append(frame.Lsn, cursor);
+                                }
+
+                                prevFrameLsn = frame.Lsn;
+                                seg.MaxLsn = seg.Index.MaxLsn;
+                                recoveredLsn = Math.Max(recoveredLsn, frame.Lsn);
+                                cursor += frame.TotalLength;
+                                continue;
+                            }
+
+                            problem = $"lacks commit {frame.PrevLsn}, which LSN {frame.Lsn} depends on";
                         }
-
-                        cursor += totalFrameBytes;
+                        finally
+                        {
+                            BufferLease.ByteArrayPool.Return(frameBuf);
+                        }
                     }
-                    finally
-                    {
-                        BufferLease.ByteArrayPool.Return(frameBuf);
-                    }
-                }
 
-                if (rescue is not null &&
-                    (rescue.WalReplayStopped || rescue.IsWalSegmentDamaged(seg.FileName)))
-                {
-                    rescue.StopWalReplay();
-                    for (int later = s + 1; later < discovered.Count; later++)
+                    long resumeOffset = file is null
+                        ? -1L
+                        : this.FindReplayContinuation(
+                            file, seg, isLastSegment, preamble.State, cursor, fileLength, recoveredLsn, requiredTailLsn, problem!);
+                    if (resumeOffset < 0L && !isLastSegment && !this.IsFollowedWithoutLoss(discovered, s, recoveredLsn))
                     {
-                        rescue.AddLostCommits(this.CountIntactCommits(discovered[later].FileName));
+                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' {problem}.");
+                    }
+
+                    problem = null;
+                    if (resumeOffset >= 0L)
+                    {
+                        cursor = resumeOffset;
+                        continue;
+                    }
+
+                    if (isLastSegment && rescue is null)
+                    {
+                        // An index loaded from the .idx file may still list the frames that are dropped.
+                        seg.Index.TruncateToCount(seg.Index.CountEntriesBefore(cursor), _device, seg.FileName);
+                        seg.MaxLsn = seg.Index.MaxLsn;
+
+                        // Commits that the snapshot covers may be among what is dropped. Then the file stays as it is, so that
+                        // an open which has to fall back to an older snapshot still sees that they are missing.
+                        keptDamagedTail = seg.Index.Count > 0 ? seg.MaxLsn < afterLsn : seg.BaseLsn <= afterLsn;
+                        if (!keptDamagedTail)
+                        {
+                            file!.SetLength(cursor);
+                            file.Flush(flushToDisk: true);
+                        }
                     }
 
                     break;
                 }
 
-                if (rescue is null && fileLength < scannedFileLength)
+                if (seg.Index.Count == 0 && !keptDamagedTail)
                 {
-                    // A torn tail was cut off; an index loaded from the .idx file may still list the
-                    // frames that were dropped, so trim it back to the surviving frames.
-                    seg.Index.TruncateToCount(seg.Index.CountEntriesBefore(fileLength), _device, seg.FileName);
-                    seg.MaxLsn = seg.Index.MaxLsn;
-                }
-
-                deleteEmptyTornSegment = isLastSegment && seg.Index.Count == 0;
-
-                if (deleteEmptyTornSegment)
-                {
-                    if (rescue is null)
+                    // The segment holds no commit: its first write was torn, or its creation failed.
+                    if (rescue is not null)
                     {
-                        file.Dispose();
+                        rescue.NoteCommitlessSegment(seg.FileName);
+                    }
+                    else if (isLastSegment)
+                    {
+                        file!.Dispose();
                         this.DeleteSegmentFiles(seg.FileName);
+                    }
+                    else
+                    {
+                        _device.DeleteFile(seg.FileName);
+                        _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
                     }
 
                     continue;
                 }
 
-                if (rescue is null && seg.Index.Count > 0)
+                if (rescue is null)
                 {
                     seg.Index.FlushToDevice(_device, seg.FileName, flushToDisk: false);
                 }
 
-                if (seg.MaxLsn.Value > expectedContinuityLsn)
-                {
-                    expectedContinuityLsn = seg.MaxLsn.Value;
-                }
-
-                lastSegmentSchemas = segmentSchemas;
-                lastSegmentSchemaVersion = segmentSchemaVersion;
+                recoveredLsn = Math.Max(recoveredLsn, seg.MaxLsn.Value);
+                lastSegmentSchemas = preamble.Schemas;
+                lastSegmentSchemaVersion = preamble.SchemaVersion;
                 _segments.Add(seg);
             }
 
             // The commits that precede an empty tail segment must reach the LSN it was chained to; otherwise the
             // previous segment lost acknowledged commits and the tail segment must not hide that.
+            cursor = 0L;
             for (int i = 0; i < emptyTail.Count; i++)
             {
-                if (emptyTailPreambles[i].PrevMaxLsn > expectedContinuityLsn)
+                if (emptyTail[i].AnchorLsn > recoveredLsn)
                 {
-                    throw new DatabaseCorruptionException(
-                        $"Missing WAL segment or snapshot covering LSNs {expectedContinuityLsn + 1UL}..{emptyTailPreambles[i].PrevMaxLsn} before '{emptyTail[i].FileName}'.");
+                    throw MissingCommits(recoveredLsn, emptyTail[i].AnchorLsn, emptyTail[i].Segment.FileName);
                 }
             }
 
@@ -377,11 +236,11 @@ internal sealed partial class WriteAheadLog
             {
                 if (rescue is null)
                 {
-                    this.DeleteSegmentFiles(emptyTail[i].FileName);
+                    this.DeleteSegmentFiles(emptyTail[i].Segment.FileName);
                 }
                 else
                 {
-                    rescue.NoteCommitlessTailSegment(emptyTail[i].FileName);
+                    rescue.NoteCommitlessSegment(emptyTail[i].Segment.FileName);
                 }
             }
 
@@ -394,9 +253,15 @@ internal sealed partial class WriteAheadLog
             if (_segments.Count > 0)
             {
                 SegmentRecord last = _segments[^1];
-                _activeMaxLsn = last.MaxLsn > afterLsn ? last.MaxLsn : afterLsn;
+                if (keptDamagedTail)
+                {
+                    // The next frame must name the commits that are missing here as its predecessors.
+                    last.MaxLsn = afterLsn;
+                }
 
-                if (this.MatchesCurrentSchema(lastSegmentSchemas, lastSegmentSchemaVersion))
+                _activeMaxLsn = last.MaxLsn;
+
+                if (!keptDamagedTail && this.MatchesCurrentSchema(lastSegmentSchemas, lastSegmentSchemaVersion))
                 {
                     _activeFile = _device.OpenFile(last.FileName, writable: true);
                     _activeWriteOffset = _activeFile.Length;
@@ -413,23 +278,19 @@ internal sealed partial class WriteAheadLog
                 this.FlushRecoveredTail(last);
             }
 
-            _lastKnownDurableLsn = Math.Max(afterLsn.Value, expectedContinuityLsn);
-            _lastSyncedLsn = _lastKnownDurableLsn;
+            _lastKnownDurableLsn = recoveredLsn;
+            _lastSyncedLsn = recoveredLsn;
         }
-        catch (Exception ex) when (rescue is not null && RescueRecorder.IsDamage(ex))
+        catch (Exception ex) when (rescue is not null && RescueRecorder.IsPassedOver(ex))
         {
-            string damagedFile = currentSegmentIndex < discovered.Count ? discovered[currentSegmentIndex].FileName : string.Empty;
+            string damagedFile = s < discovered.Count ? discovered[s].FileName : emptyTail[^1].Segment.FileName;
             rescue.RecordWalDamage(
                 damagedFile,
-                0L,
-                null,
-                new LogSequenceNumber(expectedContinuityLsn + 1UL),
+                cursor,
+                this.MeasureRest(damagedFile, cursor),
+                new LogSequenceNumber(recoveredLsn + 1UL),
                 ex.Message,
-                0);
-            for (int later = currentSegmentIndex + 1; later < discovered.Count; later++)
-            {
-                rescue.AddLostCommits(this.CountIntactCommits(discovered[later].FileName));
-            }
+                leftOutUnreadable ? null : this.CountLostCommits(discovered, s, cursor, recoveredLsn, emptyTail.Count > 0 ? requiredTailLsn : 0UL));
         }
         finally
         {
@@ -447,95 +308,179 @@ internal sealed partial class WriteAheadLog
             return LogSequenceNumber.Zero;
         }
 
+        // An unreadable preamble falls back to the base LSN; replay reports the damage itself.
         SegmentRecord first = discovered[0];
-        try
-        {
-            if (this.TryReadSegmentPrevMaxLsn(first, out ulong prevMaxLsn) && prevMaxLsn < first.BaseLsn.Value)
-            {
-                return new LogSequenceNumber(prevMaxLsn + 1UL);
-            }
-        }
-        catch (Exception ex) when (ex is DatabaseException or IOException)
-        {
-            // Unreadable preamble: fall back to the base LSN; replay reports the damage itself.
-        }
-
-        return first.BaseLsn;
+        return this.TryReadAnchor(first, out ulong anchorLsn) && anchorLsn < first.BaseLsn.Value
+            ? new LogSequenceNumber(anchorLsn + 1UL)
+            : first.BaseLsn;
     }
 
-    private void HandleCorruptOrTornPlainFrame(
-        IStorageFile file,
-        string fileName,
-        bool isLastSegment,
-        long cursor,
-        ulong lastGoodLsn,
-        ulong requiredTailLsn,
-        ref long fileLength,
-        string detail,
-        RescueRecorder? rescue)
+    private static DatabaseCorruptionException MissingCommits(ulong recoveredLsn, ulong anchorLsn, string fileName)
+        => new($"Missing WAL segment or snapshot covering LSNs {recoveredLsn + 1UL}..{anchorLsn} before '{fileName}'.");
+
+    /// <summary>
+    /// Opens a segment that is not the last one. A file that cannot be decrypted at all gives <see langword="null"/> and an
+    /// unusable preamble, so that it is judged by what the segments around it prove.
+    /// </summary>
+    private IStorageFile? OpenSegment(SegmentRecord seg, out SegmentPreamble preamble)
     {
-        if (rescue is not null)
+        IStorageFile? file = null;
+        try
         {
-            // Read-only rescue: classify like a normal open, but record instead of throwing or truncating.
-            _ = ScanForwardForValidPlainFrame(
-                file,
-                cursor + 1L,
-                fileLength,
-                out bool laterFrameFound,
-                out ulong laterFrameSyncedLsn,
-                out int laterFrameCount);
-            rescue.StopWalReplay();
-            if (!isLastSegment ||
-                lastGoodLsn < requiredTailLsn ||
-                (laterFrameFound && laterFrameSyncedLsn > lastGoodLsn))
+            file = this.OpenSegmentForRecovery(seg.FileName, writable: false);
+            preamble = this.ReadPreamble(file, seg);
+            return file;
+        }
+        catch (DatabaseEncryptionException ex)
+        {
+            file?.Dispose();
+            preamble = SegmentPreamble.Unusable(PreambleState.Invalid, $"cannot be decrypted ({ex.Message})");
+            return null;
+        }
+        catch
+        {
+            file?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Loads the <c>.idx</c> file of a segment when it is complete, so that replay can start at the first frame that the
+    /// snapshot does not cover.
+    /// </summary>
+    /// <returns>The offset at which replay starts.</returns>
+    private long LoadIndex(IStorageFile file, SegmentRecord seg, long preambleEnd, long fileLength, LogSequenceNumber afterLsn)
+    {
+        Span<byte> header = stackalloc byte[CommitHeaderSize];
+        if (!WalSegmentIndex.TryLoad(_device, seg.FileName, seg.BaseLsn, preambleEnd, fileLength, out WalSegmentIndex? index) ||
+            index is null ||
+            !IsIndexCompleteForSegment(file, index, preambleEnd, fileLength, header))
+        {
+            return preambleEnd;
+        }
+
+        long start = fileLength;
+        int startEntry = index.FindFirstEntryAfter(afterLsn);
+        if (startEntry >= 0)
+        {
+            start = index[startEntry].ByteOffset;
+            if (file.ReadAt(start, header) != CommitHeaderSize ||
+                !header[..4].SequenceEqual(CommitMagic) ||
+                new CommitFrame(header).Lsn != index[startEntry].Lsn)
             {
-                rescue.RecordWalDamage(
-                    fileName,
-                    cursor,
-                    fileLength - cursor,
-                    new LogSequenceNumber(lastGoodLsn + 1UL),
-                    $"WAL segment '{fileName}' {detail}.",
-                    1 + laterFrameCount);
+                return preambleEnd;
             }
-
-            return;
         }
 
-        if (!isLastSegment)
+        seg.Index = index;
+        seg.MaxLsn = index.MaxLsn;
+        return start;
+    }
+
+    /// <summary>
+    /// Decides what a damaged region at <paramref name="cursor"/> means. Nothing is missing when an intact frame behind it
+    /// continues the recovered commits. Otherwise the end of the last segment counts as torn by a cut, unless something
+    /// proves that commits which were on the disk are missing.
+    /// </summary>
+    /// <returns>The offset of the frame to continue with, or <c>-1</c> when no usable frame follows.</returns>
+    private long FindReplayContinuation(
+        IStorageFile file,
+        SegmentRecord seg,
+        bool isLastSegment,
+        PreambleState preambleState,
+        long cursor,
+        long fileLength,
+        ulong recoveredLsn,
+        ulong requiredTailLsn,
+        string problem)
+    {
+        FrameScan later = ScanFrames(file, seg.BaseLsn.Value, cursor, fileLength, recoveredLsn);
+        if (later.ResumeOffset >= 0L || !isLastSegment)
         {
-            throw new DatabaseCorruptionException($"WAL segment '{fileName}' {detail}.");
+            return later.ResumeOffset;
         }
 
-        if (lastGoodLsn < requiredTailLsn)
+        // A re-encrypted file says which commits it held, so its start is not needed when all of them are recovered.
+        ulong copiedLsn = (file as CipherAppendLogFile)?.LastLsnWhenCopied ?? 0UL;
+        if (preambleState != PreambleState.Valid && cursor == 0L && (copiedLsn == 0UL || copiedLsn > recoveredLsn))
+        {
+            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' {problem}.");
+        }
+
+        requiredTailLsn = Math.Max(requiredTailLsn, copiedLsn);
+        if (recoveredLsn < requiredTailLsn)
         {
             throw new DatabaseCorruptionException(
-                $"WAL segment '{fileName}' {detail} before commit {requiredTailLsn} that the next segment depends on.");
+                $"WAL segment '{seg.FileName}' {problem} before commit {requiredTailLsn}, which is known to have been on the disk.");
         }
 
-        if (ScanForwardForValidPlainFrame(file, cursor + 1L, fileLength, out bool foundLater, out ulong laterSyncedLsn, out _) &&
-            foundLater &&
-            laterSyncedLsn > lastGoodLsn)
+        if (later.Found && later.MaxSyncedLsn > recoveredLsn)
         {
-            throw new DatabaseCorruptionException($"WAL segment '{fileName}' {detail} before later synced commits.");
+            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' {problem} before later synced commits.");
         }
 
-        file.SetLength(cursor);
-        file.Flush(flushToDisk: true);
-        fileLength = cursor;
+        return -1L;
     }
 
-    private int CountIntactCommits(string fileName)
+    /// <summary>
+    /// Determines whether the segments after <c>segments[index]</c> prove that the unreadable rest of it, or all of it,
+    /// held no commit that is still missing.
+    /// </summary>
+    private bool IsFollowedWithoutLoss(List<SegmentRecord> segments, int index, ulong recoveredLsn)
+    {
+        for (int i = index + 1; i < segments.Count; i++)
+        {
+            if (this.TryReadAnchor(segments[i], out ulong anchorLsn))
+            {
+                return anchorLsn <= recoveredLsn;
+            }
+        }
+
+        return false;
+    }
+
+    private long? MeasureRest(string fileName, long offset)
     {
         try
         {
-            using IStorageFile file = _device.OpenFile(fileName, writable: false);
-            _ = ScanForwardForValidPlainFrame(file, SegmentHeaderSize, file.Length, out _, out _, out int count);
-            return count;
+            using IStorageFile file = this.OpenSegmentForRecovery(fileName, writable: false);
+            return file.Length - offset;
         }
         catch (Exception ex) when (ex is DatabaseException or IOException)
         {
-            return 0;
+            return null;
         }
+    }
+
+    /// <summary>
+    /// Counts the commits behind <paramref name="recoveredLsn"/>. Every commit uses exactly one LSN, so the count is exact
+    /// when the last commit of the log is known: from an empty segment chained to it, or because the log ends with an
+    /// intact frame. Otherwise the number is not known.
+    /// </summary>
+    private long? CountLostCommits(List<SegmentRecord> segments, int damagedIndex, long offset, ulong recoveredLsn, ulong chainedLsn)
+    {
+        ulong lastLsn = chainedLsn;
+        if (lastLsn <= recoveredLsn)
+        {
+            try
+            {
+                SegmentRecord last = segments[^1];
+                using IStorageFile file = this.OpenSegmentForRecovery(last.FileName, writable: false);
+                FrameScan rest = ScanFrames(
+                    file,
+                    last.BaseLsn.Value,
+                    damagedIndex == segments.Count - 1 ? offset : 0L,
+                    file.Length,
+                    recoveredLsn: null);
+                lastLsn = rest.End == file.Length ? rest.LastLsn : 0UL;
+            }
+            catch (Exception ex) when (ex is DatabaseException or IOException)
+            {
+                return null;
+            }
+        }
+
+        return lastLsn > recoveredLsn ? (long)(lastLsn - recoveredLsn) : null;
     }
 
     private bool MatchesCurrentSchema(
@@ -567,12 +512,31 @@ internal sealed partial class WriteAheadLog
         return persistentCount == segmentSchemas.Count;
     }
 
+    private static void ReplayFrame(
+        ReadOnlySpan<byte> payload,
+        in CommitFrame frame,
+        string segmentFileName,
+        Dictionary<TableId, WalTableSchemaEntry> segmentSchemas,
+        WalOperationCallback onOperation,
+        WalOperationCallback? onPrepareBatchOperation,
+        WalOperationCallback? onCommitBatchOperation)
+    {
+        if (frame.OperationCount > 1U && onPrepareBatchOperation is not null && onCommitBatchOperation is not null)
+        {
+            ReplayPayloadOperations(payload, frame.OperationCount, frame.Lsn, segmentFileName, segmentSchemas, onPrepareBatchOperation);
+            ReplayPayloadOperations(payload, frame.OperationCount, frame.Lsn, segmentFileName, segmentSchemas, onCommitBatchOperation);
+            return;
+        }
+
+        ReplayPayloadOperations(payload, frame.OperationCount, frame.Lsn, segmentFileName, segmentSchemas, onOperation);
+    }
+
     private static void ReplayPayloadOperations(
         ReadOnlySpan<byte> payloadSpan,
         uint opCount,
         ulong lsnVal,
         string segmentFileName,
-        Dictionary<TableId, WalTableSchemaEntry>? segmentSchemas,
+        Dictionary<TableId, WalTableSchemaEntry> segmentSchemas,
         WalOperationCallback callback)
     {
         DataReader payloadReader = new(payloadSpan);
@@ -584,8 +548,7 @@ internal sealed partial class WriteAheadLog
             out ChangeAction action,
             out ReadOnlySpan<byte> rowBytes))
         {
-            if (segmentSchemas is null ||
-                !segmentSchemas.TryGetValue(tableId, out WalTableSchemaEntry entry))
+            if (!segmentSchemas.TryGetValue(tableId, out WalTableSchemaEntry entry))
             {
                 throw new DatabaseCorruptionException(
                     $"WAL segment '{segmentFileName}' references unknown table {tableId.Value} at LSN {lsnVal}.");
@@ -601,7 +564,7 @@ internal sealed partial class WriteAheadLog
         }
     }
 
-    private bool IsIndexCompleteForSegment(
+    private static bool IsIndexCompleteForSegment(
         IStorageFile file,
         WalSegmentIndex index,
         long preambleEnd,
@@ -625,106 +588,43 @@ internal sealed partial class WriteAheadLog
             return false;
         }
 
-        ulong lsnVal = BinaryPrimitives.ReadUInt64LittleEndian(frameHdr.Slice(4, 8));
-        int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(frameHdr.Slice(32, 4));
-        return lsnVal == last.Lsn &&
-               payloadLen >= 0 &&
-               payloadLen <= int.MaxValue - CommitHeaderSize &&
-               last.ByteOffset + CommitHeaderSize + payloadLen == fileLength;
+        CommitFrame frame = new(frameHdr);
+        return frame.Lsn == last.Lsn &&
+               frame.PayloadLength >= 0 &&
+               frame.PayloadLength <= int.MaxValue - CommitHeaderSize &&
+               last.ByteOffset + frame.TotalLength == fileLength;
     }
 
-    private static bool ScanForwardForValidPlainFrame(
-        IStorageFile file,
-        long startOffset,
-        long fileLength,
-        out bool foundLater,
-        out ulong laterSyncedLsn,
-        out int validFrameCount)
+    /// <summary>
+    /// Finds the last commit in <paramref name="file"/> that no missing commit precedes, or zero when it holds none or is not
+    /// a log segment. Commits behind a gap do not count: recovery drops them when a cut left the gap.
+    /// </summary>
+    internal static ulong FindLastLsn(string fileName, IStorageFile file)
     {
-        foundLater = false;
-        laterSyncedLsn = 0UL;
-        validFrameCount = 0;
-
-        if (fileLength - startOffset < CommitHeaderSize)
+        if (!TryParseBaseLsn(fileName, out ulong baseLsn) || baseLsn == 0UL)
         {
-            return false;
+            return 0UL;
         }
 
-        const int windowSize = 4096;
-        byte[] scanBuf = BufferLease.ByteArrayPool.Rent(windowSize + 3);
-        Span<byte> hdr = stackalloc byte[CommitHeaderSize];
-        long cursor = startOffset;
-
-        try
+        ulong lastLsn = baseLsn - 1UL;
+        long length = file.Length;
+        FrameScan next = ScanFrames(file, baseLsn, 0L, length, lastLsn);
+        while (next.ResumeOffset >= 0L)
         {
-            while (cursor <= fileLength - CommitHeaderSize)
-            {
-                int chunkLen = (int)Math.Min(windowSize, fileLength - cursor);
-                int read = file.ReadAt(cursor, scanBuf.AsSpan(0, chunkLen));
-                if (read < 4)
-                {
-                    break;
-                }
-
-                int searchPos = 0;
-                while (searchPos <= read - 4)
-                {
-                    int idx = scanBuf.AsSpan(searchPos, read - searchPos).IndexOf(CommitMagic);
-                    if (idx < 0)
-                    {
-                        break;
-                    }
-
-                    long candidateOffset = cursor + searchPos + idx;
-                    if (candidateOffset + CommitHeaderSize <= fileLength &&
-                        file.ReadAt(candidateOffset, hdr) == CommitHeaderSize)
-                    {
-                        ulong lsnVal = BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(4, 8));
-                        ulong syncedLsn = BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(20, 8));
-                        int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(32, 4));
-                        uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(36, 4));
-
-                        if (lsnVal > 0UL &&
-                            payloadLen >= 0 &&
-                            payloadLen <= int.MaxValue - CommitHeaderSize &&
-                            candidateOffset + CommitHeaderSize + payloadLen <= fileLength)
-                        {
-                            int totalFrameBytes = CommitHeaderSize + payloadLen;
-                            byte[] frameBuf = BufferLease.ByteArrayPool.Rent(totalFrameBytes);
-                            try
-                            {
-                                if (file.ReadAt(candidateOffset, frameBuf.AsSpan(0, totalFrameBytes)) == totalFrameBytes)
-                                {
-                                    frameBuf.AsSpan(36, 4).Clear();
-                                    if (XxHash32.Compute(frameBuf.AsSpan(0, totalFrameBytes)) == expectedHash)
-                                    {
-                                        // Frames buffered in the same sync window share an older synced LSN, so keep
-                                        // scanning: any later frame may prove the damaged region was synced.
-                                        foundLater = true;
-                                        validFrameCount++;
-                                        laterSyncedLsn = Math.Max(laterSyncedLsn, syncedLsn);
-                                    }
-                                }
-                            }
-                            finally
-                            {
-                                BufferLease.ByteArrayPool.Return(frameBuf);
-                            }
-                        }
-                    }
-
-                    searchPos += idx + 1;
-                }
-
-                cursor += Math.Max(1, read - 3);
-            }
-
-            return foundLater;
+            lastLsn = next.LastLsn;
+            next = ScanFrames(file, baseLsn, next.End, length, lastLsn);
         }
-        finally
-        {
-            BufferLease.ByteArrayPool.Return(scanBuf);
-        }
+
+        return lastLsn >= baseLsn ? lastLsn : 0UL;
+    }
+
+    private static bool TryParseBaseLsn(string name, out ulong baseLsn)
+    {
+        baseLsn = 0UL;
+        return name.Length == 28 &&
+            name.StartsWith("wal_", StringComparison.Ordinal) &&
+            name.EndsWith(".seg", StringComparison.Ordinal) &&
+            ulong.TryParse(name.AsSpan(4, 20), NumberStyles.None, CultureInfo.InvariantCulture, out baseLsn);
     }
 
     private List<SegmentRecord> DiscoverSegments()
@@ -735,10 +635,7 @@ internal sealed partial class WriteAheadLog
         for (int i = 0; i < files.Count; i++)
         {
             string name = files[i];
-            if (name.StartsWith("wal_", StringComparison.Ordinal) &&
-                name.EndsWith(".seg", StringComparison.Ordinal) &&
-                name.Length == 28 &&
-                ulong.TryParse(name.AsSpan(4, 20), NumberStyles.None, CultureInfo.InvariantCulture, out ulong baseLsn))
+            if (TryParseBaseLsn(name, out ulong baseLsn))
             {
                 result.Add(new SegmentRecord(name, new LogSequenceNumber(baseLsn), new LogSequenceNumber(baseLsn)));
             }

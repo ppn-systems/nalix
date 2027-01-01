@@ -65,7 +65,8 @@ public sealed class WalHardeningTests
             byte[] largeBadge = new byte[40_000];
             Array.Fill(largeBadge, (byte)0x5A);
 
-            device.ArmFlushFailure();
+            // The batch does not fit into the write buffer, so its first frame is written to the log: fail that write.
+            device.ArmTornWrite(persistByteCount: 1000);
 
             Task<LogSequenceNumber> tx2 = partition.ExecuteAsync(largeBadge, static (tx, b) =>
             {
@@ -452,8 +453,8 @@ public sealed class WalHardeningTests
         Assert.True(frame2 > frame1);
         Assert.Equal(2UL, BinaryPrimitives.ReadUInt64LittleEndian(raw.AsSpan(frame2 + 4, 8)));
 
-        // Damage the payload of LSN 2 (frame header is 40 bytes).
-        device.CorruptFileByte(walName, frame2 + 40L + 1L);
+        // Damage the payload of LSN 2 (frame header is 48 bytes).
+        device.CorruptFileByte(walName, frame2 + 48L + 1L);
 
         DatabaseCorruptionException ex = Assert.Throws<DatabaseCorruptionException>(() =>
         {

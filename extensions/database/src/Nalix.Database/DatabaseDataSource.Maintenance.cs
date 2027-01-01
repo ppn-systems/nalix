@@ -243,6 +243,7 @@ public sealed partial class DatabaseDataSource
         phaseStart = Stopwatch.GetTimestamp();
         _wal.ReplayFrom(
             afterLsn,
+            _snapshots.NewestLsn,
             commitLsn =>
             {
                 _currentLsn = commitLsn;
@@ -558,6 +559,7 @@ public sealed partial class DatabaseDataSource
 
     /// <summary>
     /// Seeks directly via WAL <c>.idx</c> offset indexes and streams committed WAL frames strictly after <paramref name="afterLsn"/>.
+    /// Commits whose log a snapshot has already pruned are not streamed; a gap that damage left in the log throws.
     /// </summary>
     /// <param name="afterLsn">The exclusive lower-bound log sequence number.</param>
     /// <param name="callback">Callback invoked for each committed WAL frame.</param>

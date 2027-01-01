@@ -5,6 +5,8 @@ using System.Buffers.Binary;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Rescue;
+using Nalix.Database.Internal.Security;
 using Nalix.Database.Internal.Storage;
 using Nalix.Environment.Hashing;
 using Nalix.Environment.Memory;
@@ -13,13 +15,18 @@ namespace Nalix.Database.Internal.Wal;
 
 internal sealed partial class WriteAheadLog
 {
+    private const long FileSystemBlockSize = 4096L;
+
     private enum PreambleState
     {
         /// <summary>The preamble is cut short or zero-filled: the write that created it did not finish.</summary>
         Torn,
 
-        /// <summary>The preamble is complete but fails validation.</summary>
+        /// <summary>The preamble is complete but fails validation, or the file cannot be decrypted at all.</summary>
         Invalid,
+
+        /// <summary>The segment declares another log version; its frames cannot be judged.</summary>
+        UnsupportedVersion,
 
         /// <summary>The segment header and schema directory are intact.</summary>
         Valid,
@@ -62,7 +69,6 @@ internal sealed partial class WriteAheadLog
 
         if (file.ReadAt(0L, segHeader) != SegmentHeaderSize ||
             !segHeader[..6].SequenceEqual(SegmentMagic) ||
-            segHeader[6] != LogVersion ||
             segHeader[7] != ChecksumAlgXxHash32)
         {
             return SegmentPreamble.Unusable(
@@ -70,9 +76,16 @@ internal sealed partial class WriteAheadLog
                 "has an invalid segment header");
         }
 
+        if (segHeader[6] != LogVersion)
+        {
+            return SegmentPreamble.Unusable(
+                PreambleState.UnsupportedVersion,
+                $"declares log version {segHeader[6]} (supported: {LogVersion})");
+        }
+
         if (BinaryPrimitives.ReadUInt64LittleEndian(segHeader.Slice(8, 8)) != seg.BaseLsn.Value)
         {
-            throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' header base LSN does not match its file name.");
+            return SegmentPreamble.Unusable(PreambleState.Invalid, "header base LSN does not match its file name");
         }
 
         if (fileLength < SegmentHeaderSize + SchemaFrameHeaderSize)
@@ -133,63 +146,105 @@ internal sealed partial class WriteAheadLog
         }
     }
 
-    private bool TryReadSegmentPrevMaxLsn(SegmentRecord seg, out ulong prevMaxLsn)
+    /// <summary>
+    /// Opens a segment for recovery: bytes that an encrypted segment can no longer authenticate read as zeros, so the
+    /// frame checksums decide what they mean for the log, exactly as for a plain segment.
+    /// </summary>
+    private IStorageFile OpenSegmentForRecovery(string fileName, bool writable)
     {
-        using IStorageFile file = _device.OpenFile(seg.FileName, writable: false);
-        SegmentPreamble preamble = this.ReadPreamble(file, seg);
-        prevMaxLsn = preamble.PrevMaxLsn;
-        return preamble.State == PreambleState.Valid;
+        IStorageFile file = _device.OpenFile(fileName, writable);
+        if (file is CipherAppendLogFile cipherLog)
+        {
+            cipherLog.ReadsDamageAsZeros = true;
+        }
+
+        return file;
     }
 
     /// <summary>
-    /// Reads the continuity anchor of <c>segments[index]</c>: the highest LSN framed in the segment before it.
+    /// Reads the continuity anchor of <paramref name="segment"/>: the highest LSN framed in the log before it.
     /// </summary>
-    private bool TryGetFollowingSegmentAnchor(
-        List<SegmentRecord> segments,
-        int index,
-        in SegmentPreamble lastSegmentPreamble,
-        out ulong anchorLsn)
+    private bool TryReadAnchor(SegmentRecord segment, out ulong anchorLsn)
     {
-        if (index == segments.Count - 1)
-        {
-            anchorLsn = lastSegmentPreamble.PrevMaxLsn;
-            return true;
-        }
-
+        anchorLsn = 0UL;
         try
         {
-            return this.TryReadSegmentPrevMaxLsn(segments[index], out anchorLsn);
+            using IStorageFile file = this.OpenSegmentForRecovery(segment.FileName, writable: false);
+            SegmentPreamble preamble = this.ReadPreamble(file, segment);
+            anchorLsn = preamble.PrevMaxLsn;
+            return preamble.State == PreambleState.Valid;
         }
         catch (Exception ex) when (ex is DatabaseException or IOException)
         {
-            // Unreadable here: do not skip the segment; the regular pass reports the damage itself.
-            anchorLsn = 0UL;
+            // Unreadable here; the regular pass reports the damage itself.
             return false;
         }
+    }
+
+    /// <summary>
+    /// Sets aside the leading segments that are kept only as a fallback for an older snapshot, because every commit in
+    /// them is at or before <paramref name="afterLsn"/>. They are neither replayed nor verified. The proof is the anchor
+    /// of any later segment, so damage in some of them does not matter.
+    /// </summary>
+    /// <returns>The index of the first segment that replay needs.</returns>
+    private int SkipCoveredSegments(List<SegmentRecord> segments, LogSequenceNumber afterLsn, RescueRecorder? rescue)
+    {
+        int first = 0;
+        while (first < segments.Count - 1 && segments[first].BaseLsn <= afterLsn)
+        {
+            first++;
+        }
+
+        ulong anchorLsn = 0UL;
+        while (first > 0 && !(this.TryReadAnchor(segments[first], out anchorLsn) && anchorLsn <= afterLsn.Value))
+        {
+            first--;
+        }
+
+        for (int i = first - 1; i >= 0; i--)
+        {
+            segments[i].MaxLsn = new LogSequenceNumber(anchorLsn);
+            segments[i].IsUnverified = true;
+            segments[i].IsSealed = true;
+            if (i > 0 && this.TryReadAnchor(segments[i], out ulong ownAnchorLsn))
+            {
+                anchorLsn = ownAnchorLsn;
+            }
+        }
+
+        for (int i = 0; i < first; i++)
+        {
+            _segments.Add(segments[i]);
+            rescue?.NoteCoveredSegment(segments[i].FileName);
+        }
+
+        return first;
     }
 
     /// <summary>
     /// Moves trailing segments that never held a commit from <paramref name="discovered"/> to <paramref name="emptyTail"/>,
     /// and hands back the open (writable) file and preamble of the last segment that does hold commits.
     /// </summary>
-    private void SetAsideEmptyTailSegments(
+    /// <returns><see langword="true"/> when a rescue open had to leave out a newest segment it cannot decrypt.</returns>
+    private bool SetAsideEmptyTailSegments(
         List<SegmentRecord> discovered,
-        List<SegmentRecord> emptyTail,
-        List<SegmentPreamble> emptyTailPreambles,
-        bool readOnly,
+        List<(SegmentRecord Segment, ulong AnchorLsn)> emptyTail,
+        RescueRecorder? rescue,
         out IStorageFile? lastSegmentFile,
         out SegmentPreamble lastSegmentPreamble)
     {
+        bool leftOutUnreadable = false;
         lastSegmentFile = null;
         lastSegmentPreamble = default;
 
         while (discovered.Count > 0)
         {
             SegmentRecord candidate = discovered[^1];
-            IStorageFile file = _device.OpenFile(candidate.FileName, writable: !readOnly);
+            IStorageFile? file = null;
             bool keepOpen = false;
             try
             {
+                file = this.OpenSegmentForRecovery(candidate.FileName, writable: rescue is null);
                 SegmentPreamble preamble = this.ReadPreamble(file, candidate);
                 bool commitless;
                 if (preamble.State == PreambleState.Valid)
@@ -198,13 +253,14 @@ internal sealed partial class WriteAheadLog
                 }
                 else
                 {
-                    // A damaged preamble is only forgiven when no commit can be found anywhere in the file.
-                    if (ScanForwardForValidPlainFrame(file, 0L, file.Length, out bool foundCommit, out _, out _) && foundCommit)
+                    // Commits are only written behind a preamble that is on the disk. So a cut during the creation leaves
+                    // at most the bytes of one preamble, and a longer file without an intact one is damaged.
+                    commitless = this.CanBeTornCreation(file, discovered) &&
+                        StorageFileIO.IndexOf(file, 0L, file.Length, CommitMagic) < 0L;
+                    if (commitless && preamble.State == PreambleState.UnsupportedVersion)
                     {
                         throw new DatabaseCorruptionException($"WAL segment '{candidate.FileName}' {preamble.Detail}.");
                     }
-
-                    commitless = true;
                 }
 
                 if (!commitless)
@@ -212,25 +268,60 @@ internal sealed partial class WriteAheadLog
                     lastSegmentFile = file;
                     lastSegmentPreamble = preamble;
                     keepOpen = true;
-                    return;
+                    return leftOutUnreadable;
                 }
 
-                emptyTail.Add(candidate);
-                emptyTailPreambles.Add(preamble);
-                discovered.RemoveAt(discovered.Count - 1);
+                emptyTail.Add((candidate, preamble.PrevMaxLsn));
+            }
+            catch (Exception ex) when (rescue is not null && RescueRecorder.IsPassedOver(ex))
+            {
+                // Nothing in the file can be judged, so whether it held a commit stays unknown.
+                rescue.RecordWalDamage(candidate.FileName, 0L, null, null, ex.Message, null);
+                leftOutUnreadable = true;
             }
             finally
             {
                 if (!keepOpen)
                 {
-                    file.Dispose();
+                    file?.Dispose();
                 }
             }
+
+            discovered.RemoveAt(discovered.Count - 1);
         }
+
+        return leftOutUnreadable;
     }
 
     /// <summary>
-    /// Deletes a segment that holds no commit. The file is first emptied and flushed, so that if the deletion
+    /// Determines whether the last of <paramref name="segments"/>, whose start is not intact, is as short as a cut during
+    /// its creation leaves it. The schema of the process that created it is the current one or, when it was changed since,
+    /// normally that of the segment before.
+    /// </summary>
+    private bool CanBeTornCreation(IStorageFile file, List<SegmentRecord> segments)
+    {
+        long length = SegmentHeaderSize + SchemaFrameHeaderSize +
+            WalSchemaDirectoryCodec.BuildPayload(_orderedTables, _schemaVersion, prevSegmentMaxLsn: 0UL).Length;
+        if (segments.Count > 1)
+        {
+            using IStorageFile? previousFile = this.OpenSegment(segments[^2], out SegmentPreamble previous);
+            length = Math.Max(length, previous.End);
+        }
+
+        CipherAppendLogFile? cipherLog = file as CipherAppendLogFile;
+        if (file.Length <= length + (cipherLog?.RecordOverhead ?? 0))
+        {
+            return true;
+        }
+
+        // Nothing of the write arrived, only the size of the file, which a file system may have rounded up to a block.
+        return cipherLog is null
+            ? file.Length == FileSystemBlockSize && StorageFileIO.IsAllZero(file)
+            : file.Length == FileSystemBlockSize - CipherAppendLogFile.AppendHeaderSize && cipherLog.IsUnwritten;
+    }
+
+    /// <summary>
+    /// Deletes a segment that holds no acknowledged commit. The file is first emptied and flushed, so that if the deletion
     /// itself does not reach the disk the segment comes back as a zero-length file that recovery ignores.
     /// </summary>
     private void DeleteSegmentFiles(string fileName)

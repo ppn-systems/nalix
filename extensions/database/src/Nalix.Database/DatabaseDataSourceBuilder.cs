@@ -308,7 +308,8 @@ public sealed class DatabaseDataSourceBuilder
     /// This is an explicit, separate recovery path: <see cref="Build"/> still refuses damaged stores. A rescue open never
     /// writes, truncates, renames or deletes a file and does not take the directory lock, so run it on a closed store
     /// (or a copy). A damaged snapshot yields the rows stored in its intact chunks before the damage; damage in the
-    /// write-ahead log yields every commit before the first damaged record and nothing after it. The returned
+    /// write-ahead log yields every commit before the first lost one and nothing after it (damaged log that the snapshot
+    /// covers loses nothing and is passed over). The returned
     /// <see cref="DatabaseRescueResult.DataSource"/> rejects all writes, snapshots and checkpoints.
     /// </para>
     /// <para>
@@ -445,7 +446,7 @@ public sealed class DatabaseDataSourceBuilder
                         "Cannot apply UseEncryption(...) on top of a CipherStorageDevice.");
                 }
 
-                device = new CipherStorageDevice(device, _encryptionMasterKey, encryptionOptions, ownsDevice, rescue);
+                device = new CipherStorageDevice(device, _encryptionMasterKey, encryptionOptions, ownsDevice, readOnly: rescue is not null);
                 ownsDevice = true;
             }
 

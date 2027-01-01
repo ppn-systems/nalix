@@ -38,6 +38,8 @@ public sealed class DatabaseRescueReport
 
     /// <summary>
     /// Gets a value indicating whether no damage was found, i.e. the rescued view equals what a normal open produces.
+    /// Like a normal open, it cannot notice that the newest commits are missing when the end of the log was cut off or its
+    /// newest file was deleted: that looks the same as a store that was never written further.
     /// </summary>
     public bool IsComplete => this.Damages.Count == 0;
 
@@ -88,7 +90,7 @@ public sealed class DatabaseRescueReport
     public IReadOnlyList<string> CoveredSegments { get; }
 
     /// <summary>
-    /// Gets trailing log segments that never held a commit (a torn or empty preamble). They carry no data, so they are
+    /// Gets log segments that never held a commit (a torn or empty preamble). They carry no data, so they are
     /// informational: they neither count as damage nor as lost commits, and a rescue open leaves them on disk.
     /// </summary>
     public IReadOnlyList<string> CommitlessTailSegments { get; }

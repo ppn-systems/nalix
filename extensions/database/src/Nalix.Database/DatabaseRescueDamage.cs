@@ -30,8 +30,8 @@ public sealed class DatabaseRescueDamage
 
     /// <summary>
     /// Gets the byte offset where the damage begins. For snapshots this is the start of the first unreadable chunk;
-    /// for write-ahead log segments this is the start of the first damaged commit frame (or, for an encrypted log,
-    /// the physical offset of the first record that failed authentication). <c>0</c> when the position is unknown.
+    /// for write-ahead log segments this is the start of the first damaged commit frame, counted in the decrypted log for
+    /// an encrypted store. <c>0</c> when the position is unknown.
     /// </summary>
     public long Offset { get; internal set; }
 
@@ -47,14 +47,17 @@ public sealed class DatabaseRescueDamage
 
     /// <summary>
     /// Gets the first <see cref="LogSequenceNumber"/> that could not be recovered, for write-ahead log damage.
+    /// <see langword="null"/> when it is not known whether any commit was lost, which happens when the newest log segment
+    /// cannot be read at all.
     /// </summary>
     public LogSequenceNumber? FirstLostLsn { get; internal set; }
 
     /// <summary>
-    /// Gets the number of commits that were lost after the last recovered commit, for write-ahead log damage.
-    /// The value counts the damaged commit itself plus every intact commit behind the damage that was deliberately
-    /// not applied, so the log was not guessed past the damage. Commits that sit inside an unreadable encrypted
-    /// record cannot be counted, so for encrypted stores this is a lower bound.
+    /// Gets the number of commits that were lost after the last recovered commit, for write-ahead log damage, or
+    /// <see langword="null"/> when it is not known. It counts every commit behind the last recovered one: the damaged
+    /// commits themselves, the intact ones behind the damage that were deliberately not applied so that the log was not
+    /// guessed past it, and commits that changed only ephemeral tables. It is not known when the log does not end with an
+    /// intact commit, because then the last commit that existed cannot be told.
     /// </summary>
     public long? LostCommitCount { get; internal set; }
 }

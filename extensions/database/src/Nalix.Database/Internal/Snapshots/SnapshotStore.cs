@@ -352,6 +352,12 @@ internal sealed class SnapshotStore
         return new LogSequenceNumber(candidates[keepCount - 1].Lsn);
     }
 
+    /// <summary>
+    /// Gets the LSN of the newest snapshot file that the last load found, even if it could not be read: every commit up to it
+    /// was on the disk.
+    /// </summary>
+    public LogSequenceNumber NewestLsn { get; private set; }
+
     public bool TryLoadLatestValidSnapshot(
         Dictionary<TableId, ITableStorage> tables,
         LogSequenceNumber minFallbackWalBaseLsn,
@@ -370,6 +376,7 @@ internal sealed class SnapshotStore
             return false;
         }
 
+        this.NewestLsn = new LogSequenceNumber(candidates[0].Lsn);
         DatabaseException? primaryFailure = null;
         List<(string FileName, string Reason)> skipped = [];
         for (int i = 0; i < candidates.Count; i++)
@@ -406,7 +413,9 @@ internal sealed class SnapshotStore
 
                 return true;
             }
-            catch (DatabaseException ex) when (RescueRecorder.IsDamage(ex) && (i < candidates.Count - 1 || rescue is not null))
+            catch (DatabaseException ex) when (rescue is not null
+                ? RescueRecorder.IsPassedOver(ex)
+                : i < candidates.Count - 1 && RescueRecorder.IsDamage(ex))
             {
                 primaryFailure ??= ex;
                 skipped.Add((fileName, ex.Message));
@@ -477,7 +486,7 @@ internal sealed class SnapshotStore
             rescue.UseSnapshot(newestFileName, snapshotLsn);
             return true;
         }
-        catch (DatabaseException ex) when (RescueRecorder.IsDamage(ex))
+        catch (DatabaseException ex) when (RescueRecorder.IsPassedOver(ex))
         {
             // Not even the header is readable: nothing can be taken from this snapshot.
             rescue.RecordSnapshotDamage(newestFileName, 0L, null, ex.Message);
@@ -506,8 +515,15 @@ internal sealed class SnapshotStore
             using IStorageFile file = _device.OpenFile(fileName, writable: false);
             using SnapshotChunkReader reader = new(file, fileName, () => this.OpenPageSource(fileName, fileName));
 
+            if (!string.Equals(fileName, FormatFinalName(reader.Lsn), StringComparison.Ordinal))
+            {
+                throw new DatabaseCorruptionException($"Snapshot '{fileName}' header LSN does not match its file name.");
+            }
+
             if (reader.SchemaVersion > currentSchemaVersion)
             {
+                // The header is only covered by the checksum chain of the whole file: a damaged field is not a newer schema.
+                reader.VerifyChain();
                 throw new DatabaseSchemaMismatchException(
                     $"Snapshot '{fileName}' was written by schema version {reader.SchemaVersion}, which is newer than the current application schema version {currentSchemaVersion}.");
             }
