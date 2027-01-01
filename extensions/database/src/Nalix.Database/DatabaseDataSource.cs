@@ -283,7 +283,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 }
 
                 if (_storageDevice is not CipherStorageDevice &&
-                    _storageDevice.FileExists(DatabaseVaultFile.VaultFileName))
+                    DatabaseVaultFile.Exists(_storageDevice))
                 {
                     throw new DatabaseEncryptionException(
                         DatabaseEncryptionErrorCode.KeyRequired,

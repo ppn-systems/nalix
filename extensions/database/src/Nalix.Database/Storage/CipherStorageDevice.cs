@@ -101,14 +101,14 @@ public sealed class CipherStorageDevice : IStorageDevice
 
         try
         {
-            if (_inner.FileExists(DatabaseVaultFile.VaultFileName))
+            if (DatabaseVaultFile.Exists(_inner))
             {
                 if (!readOnly && _inner.FileExists(DatabaseVaultFile.VaultTempFileName))
                 {
                     _inner.DeleteFile(DatabaseVaultFile.VaultTempFileName);
                 }
 
-                DatabaseVaultFile.VaultState vault = DatabaseVaultFile.ReadAndUnwrap(_inner, masterKey);
+                DatabaseVaultFile.VaultState vault = DatabaseVaultFile.Open(_inner, masterKey, repair: !readOnly);
                 _dek = vault.Dek;
                 _keyGeneration = vault.KeyGeneration;
                 _cipherSuite = vault.CipherSuite;
@@ -134,7 +134,7 @@ public sealed class CipherStorageDevice : IStorageDevice
                     _keyGeneration = 1UL;
                     _dek = GenerateRandomKey();
 
-                    DatabaseVaultFile.WriteAtomic(_inner, masterKey, _dek, _keyGeneration, _cipherSuite, _pageSize);
+                    DatabaseVaultFile.Write(_inner, masterKey, _dek, _keyGeneration, _cipherSuite, _pageSize);
                 }
                 else
                 {
@@ -331,7 +331,7 @@ public sealed class CipherStorageDevice : IStorageDevice
 
             if (!reencryptFiles)
             {
-                DatabaseVaultFile.WriteAtomic(_inner, newMasterKey, _dek, nextGeneration, _cipherSuite, _pageSize);
+                DatabaseVaultFile.Write(_inner, newMasterKey, _dek, nextGeneration, _cipherSuite, _pageSize);
                 _keyGeneration = nextGeneration;
                 return;
             }
@@ -387,7 +387,7 @@ public sealed class CipherStorageDevice : IStorageDevice
                 }
 
                 // Phase 2: Atomically commit db.vault with the new master key and new DEK.
-                DatabaseVaultFile.WriteAtomic(_inner, newMasterKey, newDek, nextGeneration, _cipherSuite, _pageSize);
+                DatabaseVaultFile.Write(_inner, newMasterKey, newDek, nextGeneration, _cipherSuite, _pageSize);
                 Bytes32.Wipe(ref _dek);
                 _dek = newDek;
                 newDek = default;
@@ -629,7 +629,7 @@ public sealed class CipherStorageDevice : IStorageDevice
             }
 
             // Phase 2: Commit db.vault atomically.
-            DatabaseVaultFile.WriteAtomic(_inner, masterKey, newDek, 1UL, suite, pageSize);
+            DatabaseVaultFile.Write(_inner, masterKey, newDek, 1UL, suite, pageSize);
             vaultCommitted = true;
 
             // Phase 3: Promote all *.encmig.tmp files over plaintext originals.

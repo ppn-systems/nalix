@@ -2,34 +2,35 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers.Binary;
-using System.Numerics;
+using System.Runtime.ExceptionServices;
 using Nalix.Abstractions.Primitives;
 using Nalix.Abstractions.Security;
-using Nalix.Codec.Security;
-using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Storage;
-using Nalix.Database.Options;
 using Nalix.Database.Storage;
-using Nalix.Environment.Random;
+using Nalix.Environment.Hashing;
 
 namespace Nalix.Database.Internal.Security;
 
+/// <summary>
+/// Keeps the key vault (<c>db.vault</c>) and a copy of it (<c>db.vault.bak</c>), because without the vault nothing in the
+/// store can be read.
+/// </summary>
+/// <remarks>
+/// The copy ends with an XxHash32 of its content, which needs no key. It tells a damaged vault from a wrong key, and it is no
+/// protection: the vault authenticates itself. The copy is used only when the vault is missing, unreadable or a damaged
+/// version of that same copy. A copy of another vault, which a cut-off key rotation can leave, is never used.
+/// </remarks>
 internal static class DatabaseVaultFile
 {
     public const string VaultFileName = "db.vault";
+    public const string VaultBackupFileName = "db.vault.bak";
     public const string VaultTempFileName = "db.vault.tmp";
     public const string MigrationTempSuffix = ".encmig.tmp";
 
-    private const int PrefixSize = 28;
-    private const int SaltSize = 16;
-    private const int PlaintextSize = 48;
-    private const byte FormatVersion = 1;
-
-    private static ReadOnlySpan<byte> VaultMagic => "NLXV"u8;
-    private static ReadOnlySpan<byte> VaultCanary => "NLXVAULT"u8;
-    private static ReadOnlySpan<byte> KekInfo => "nalix-db/vault/v1/kek"u8;
+    private const int ChecksumSize = sizeof(uint);
+    private const int MaxFileSize = 513;
 
     internal readonly struct VaultState(Bytes32 dek, ulong keyGeneration, CipherSuiteType cipherSuite, int pageSize)
     {
@@ -49,6 +50,7 @@ internal static class DatabaseVaultFile
         ReadOnlySpan<char> fileName = lastSep >= 0 ? trimmed[(lastSep + 1)..] : trimmed;
 
         return fileName.Equals(VaultFileName, StringComparison.OrdinalIgnoreCase) ||
+               fileName.Equals(VaultBackupFileName, StringComparison.OrdinalIgnoreCase) ||
                fileName.Equals(VaultTempFileName, StringComparison.OrdinalIgnoreCase) ||
                fileName.Equals(FileSystemStorageDevice.LockFileName, StringComparison.OrdinalIgnoreCase) ||
                fileName.EndsWith(MigrationTempSuffix, StringComparison.OrdinalIgnoreCase);
@@ -69,7 +71,12 @@ internal static class DatabaseVaultFile
                fileName.EndsWith(".seg", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static void WriteAtomic(
+    /// <summary>Determines whether the store has a vault, or the copy of one that is missing.</summary>
+    public static bool Exists(IStorageDevice inner)
+        => inner.FileExists(VaultFileName) || inner.FileExists(VaultBackupFileName);
+
+    /// <summary>Replaces the vault and its copy, each of them atomically.</summary>
+    public static void Write(
         IStorageDevice inner,
         Bytes32 masterKey,
         Bytes32 dek,
@@ -77,167 +84,80 @@ internal static class DatabaseVaultFile
         CipherSuiteType suite,
         int pageSize)
     {
-        int envelopeSize = PlaintextSize + EncryptionKeyGuards.GetEnvelopeOverhead(suite);
-        int totalSize = PrefixSize + envelopeSize;
-
-        Span<byte> vaultBuffer = stackalloc byte[totalSize];
-        Span<byte> plaintext = stackalloc byte[PlaintextSize];
-        Bytes32 prk = default;
-        Bytes32 kek = default;
-
-        try
+        byte[] image = DatabaseVaultImage.Encode(masterKey, dek, keyGeneration, suite, pageSize);
+        if (!inner.FileExists(VaultFileName))
         {
-            VaultMagic.CopyTo(vaultBuffer[..4]);
-            vaultBuffer[4] = FormatVersion;
-            vaultBuffer[5] = (byte)suite;
-            BinaryPrimitives.WriteUInt16LittleEndian(vaultBuffer.Slice(6, 2), 0);
-            BinaryPrimitives.WriteInt32LittleEndian(vaultBuffer.Slice(8, 4), pageSize);
-
-            Span<byte> salt = vaultBuffer.Slice(12, SaltSize);
-            Csprng.Fill(salt);
-
-            prk = HkdfKeccak256.Extract(salt, masterKey.AsSpan());
-            kek = HkdfKeccak256.Expand(prk, KekInfo);
-
-            dek.AsSpan().CopyTo(plaintext[..Bytes32.Size]);
-            BinaryPrimitives.WriteUInt64LittleEndian(plaintext.Slice(32, 8), keyGeneration);
-            VaultCanary.CopyTo(plaintext.Slice(40, 8));
-
-            EnvelopeCipher.Encrypt(
-                kek.AsSpan(),
-                plaintext,
-                vaultBuffer.Slice(PrefixSize, envelopeSize),
-                vaultBuffer[..PrefixSize],
-                unchecked((uint)keyGeneration),
-                suite,
-                out int written);
-
-            using (IStorageFile tempFile = inner.OpenFile(VaultTempFileName, writable: true, truncate: true))
-            {
-                tempFile.WriteAt(0L, vaultBuffer[..(PrefixSize + written)]);
-                tempFile.Flush(flushToDisk: true);
-            }
-
-            inner.MoveFile(VaultTempFileName, VaultFileName, overwrite: true);
+            // A new vault decides that the store is encrypted, so its copy must not appear before it.
+            WriteAtomic(inner, VaultFileName, image);
+            TryWriteBackup(inner, image);
+            return;
         }
-        finally
-        {
-            Bytes32.Wipe(ref prk);
-            Bytes32.Wipe(ref kek);
-            MemorySecurity.ZeroMemory(plaintext);
-            MemorySecurity.ZeroMemory(vaultBuffer);
-        }
+
+        // The copy first: once the new vault is in place, no copy that the replaced master key opens may be left.
+        WriteBackup(inner, image);
+        WriteAtomic(inner, VaultFileName, image);
     }
 
-    public static VaultState ReadAndUnwrap(IStorageDevice inner, Bytes32 masterKey)
+    /// <summary>
+    /// Unwraps the vault, or its copy when the vault is missing or damaged.
+    /// </summary>
+    /// <param name="inner">The device that holds the files.</param>
+    /// <param name="masterKey">The master key.</param>
+    /// <param name="repair">Whether a missing, damaged or outdated file of the two is written again. A failure to do so is ignored.</param>
+    public static VaultState Open(IStorageDevice inner, Bytes32 masterKey, bool repair)
     {
-        byte[] raw;
-        using (IStorageFile file = inner.OpenFile(VaultFileName, writable: false))
-        {
-            long len = file.Length;
-            if (len < PrefixSize || len > 512)
-            {
-                throw new DatabaseEncryptionException(
-                    DatabaseEncryptionErrorCode.CorruptedVault,
-                    $"Key vault '{VaultFileName}' has an invalid length ({len} bytes).");
-            }
-
-            raw = new byte[(int)len];
-            if (!StorageFileIO.TryReadExactly(file, 0L, raw))
-            {
-                throw new DatabaseEncryptionException(
-                    DatabaseEncryptionErrorCode.CorruptedVault,
-                    $"Key vault '{VaultFileName}' could not be read completely.");
-            }
-        }
-
-        if (!EncryptionKeyGuards.ConstantTimeEquals(raw.AsSpan(0, 4), VaultMagic))
-        {
-            throw new DatabaseEncryptionException(
-                DatabaseEncryptionErrorCode.CorruptedVault,
-                $"Key vault '{VaultFileName}' is missing the expected magic header.");
-        }
-
-        byte version = raw[4];
-        if (version != FormatVersion)
-        {
-            throw new DatabaseEncryptionException(
-                DatabaseEncryptionErrorCode.UnsupportedFormatVersion,
-                $"Key vault '{VaultFileName}' declares unsupported format version {version}.");
-        }
-
-        CipherSuiteType suite = (CipherSuiteType)raw[5];
-        if (!EncryptionKeyGuards.IsSupportedAeadSuite(suite))
-        {
-            throw new DatabaseEncryptionException(
-                DatabaseEncryptionErrorCode.CorruptedVault,
-                $"Key vault '{VaultFileName}' declares unsupported cipher suite '{suite}'.");
-        }
-
-        int pageSize = BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(8, 4));
-        if (pageSize < DatabaseEncryptionOptions.MinPageSize ||
-            pageSize > DatabaseEncryptionOptions.MaxPageSize ||
-            !BitOperations.IsPow2(pageSize))
-        {
-            throw new DatabaseEncryptionException(
-                DatabaseEncryptionErrorCode.CorruptedVault,
-                $"Key vault '{VaultFileName}' declares invalid page size {pageSize}.");
-        }
-
-        int expectedSize = PrefixSize + PlaintextSize + EncryptionKeyGuards.GetEnvelopeOverhead(suite);
-        if (raw.Length != expectedSize)
-        {
-            throw new DatabaseEncryptionException(
-                DatabaseEncryptionErrorCode.CorruptedVault,
-                $"Key vault '{VaultFileName}' length ({raw.Length}) does not match expected size ({expectedSize}).");
-        }
-
-        Span<byte> plaintext = stackalloc byte[PlaintextSize];
-        Bytes32 prk = default;
-        Bytes32 kek = default;
-
+        byte[]? vault = null;
+        Exception failure;
         try
         {
-            ReadOnlySpan<byte> salt = raw.AsSpan(12, SaltSize);
-            prk = HkdfKeccak256.Extract(salt, masterKey.AsSpan());
-            kek = HkdfKeccak256.Expand(prk, KekInfo);
-
-            if (!EnvelopeCipher.TryDecrypt(
-                kek.AsSpan(),
-                raw.AsSpan(PrefixSize),
-                plaintext,
-                raw.AsSpan(0, PrefixSize),
-                suite,
-                out int written,
-                out _))
+            vault = Load(inner, VaultFileName);
+            VaultState state = DatabaseVaultImage.Decode(vault, masterKey);
+            if (repair && !vault.AsSpan().SequenceEqual(TryLoadBackup(inner)))
             {
-                throw new DatabaseEncryptionException(
-                    DatabaseEncryptionErrorCode.InvalidKey,
-                    "The supplied master key failed to authenticate the database key vault.");
+                TryWriteBackup(inner, vault);
             }
 
-            if (written != PlaintextSize || !EncryptionKeyGuards.ConstantTimeEquals(plaintext.Slice(40, 8), VaultCanary))
-            {
-                throw new DatabaseEncryptionException(
-                    DatabaseEncryptionErrorCode.CorruptedVault,
-                    "The decrypted key vault payload failed structural canary verification.");
-            }
-
-            Bytes32 dek = new(plaintext[..Bytes32.Size]);
-            ulong generation = BinaryPrimitives.ReadUInt64LittleEndian(plaintext.Slice(32, 8));
-            return new VaultState(dek, generation, suite, pageSize);
+            return state;
         }
-        finally
+        catch (DatabaseEncryptionException ex)
         {
-            Bytes32.Wipe(ref prk);
-            Bytes32.Wipe(ref kek);
-            MemorySecurity.ZeroMemory(plaintext);
+            failure = ex;
         }
+        catch (IOException ex)
+        {
+            failure = ex;
+        }
+
+        // A vault that is well formed, or of a newer version, is damaged only when the copy shows it.
+        bool needsProof = failure is DatabaseEncryptionException
+        {
+            ErrorCode: DatabaseEncryptionErrorCode.InvalidKey or DatabaseEncryptionErrorCode.UnsupportedFormatVersion
+        };
+        byte[]? backup = TryLoadBackup(inner);
+        if (backup is null || (needsProof && !DatabaseVaultImage.IsDamagedVersionOf(vault, backup)))
+        {
+            ExceptionDispatchInfo.Throw(failure);
+        }
+
+        VaultState restored = DatabaseVaultImage.Decode(backup, masterKey);
+        if (repair && failure is DatabaseEncryptionException)
+        {
+            try
+            {
+                WriteAtomic(inner, VaultFileName, backup);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The copy opened the store; the next open tries again.
+            }
+        }
+
+        return restored;
     }
 
     public static bool TryVerifyKey(IStorageDevice inner, Bytes32 masterKey)
     {
-        if (!inner.FileExists(VaultFileName))
+        if (!Exists(inner))
         {
             return false;
         }
@@ -245,7 +165,7 @@ internal static class DatabaseVaultFile
         Bytes32 dek = default;
         try
         {
-            VaultState state = ReadAndUnwrap(inner, masterKey);
+            VaultState state = Open(inner, masterKey, repair: false);
             dek = state.Dek;
             return true;
         }
@@ -257,5 +177,71 @@ internal static class DatabaseVaultFile
         {
             Bytes32.Wipe(ref dek);
         }
+    }
+
+    private static byte[] Load(IStorageDevice inner, string fileName)
+    {
+        if (!inner.FileExists(fileName))
+        {
+            throw new DatabaseEncryptionException(
+                DatabaseEncryptionErrorCode.CorruptedVault,
+                $"Key vault '{fileName}' is missing.");
+        }
+
+        using IStorageFile file = inner.OpenFile(fileName, writable: false);
+        byte[] raw = new byte[(int)Math.Min(file.Length, MaxFileSize)];
+        return StorageFileIO.TryReadExactly(file, 0L, raw)
+            ? raw
+            : throw new DatabaseEncryptionException(
+                DatabaseEncryptionErrorCode.CorruptedVault,
+                $"Key vault '{fileName}' could not be read completely.");
+    }
+
+    /// <summary>Reads the copy without its checksum, or returns <see langword="null"/> when it is missing or damaged.</summary>
+    private static byte[]? TryLoadBackup(IStorageDevice inner)
+    {
+        try
+        {
+            byte[] raw = Load(inner, VaultBackupFileName);
+            int length = raw.Length - ChecksumSize;
+            return length > 0 && XxHash32.Compute(raw.AsSpan(0, length)) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(length))
+                ? raw[..length]
+                : null;
+        }
+        catch (Exception ex) when (ex is DatabaseEncryptionException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static void TryWriteBackup(IStorageDevice inner, byte[] image)
+    {
+        try
+        {
+            WriteBackup(inner, image);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The vault itself is intact; the next open tries again.
+        }
+    }
+
+    private static void WriteBackup(IStorageDevice inner, byte[] image)
+    {
+        byte[] raw = new byte[image.Length + ChecksumSize];
+        image.CopyTo(raw, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(image.Length), XxHash32.Compute(image));
+        WriteAtomic(inner, VaultBackupFileName, raw);
+    }
+
+    private static void WriteAtomic(IStorageDevice inner, string fileName, byte[] content)
+    {
+        using (IStorageFile tempFile = inner.OpenFile(VaultTempFileName, writable: true, truncate: true))
+        {
+            tempFile.WriteAt(0L, content);
+            tempFile.Flush(flushToDisk: true);
+        }
+
+        inner.MoveFile(VaultTempFileName, fileName, overwrite: true);
     }
 }
