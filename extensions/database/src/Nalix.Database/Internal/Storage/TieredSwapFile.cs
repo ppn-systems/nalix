@@ -67,13 +67,14 @@ internal sealed class TieredSwapFile(IStorageDevice device)
         ulong key = GetKey(tableId, pageId);
         lock (_gate)
         {
-            if (_file is null || !_slots.TryGetValue(key, out SwapSlot slot))
+            if (!_slots.TryGetValue(key, out SwapSlot slot))
             {
                 throw new DatabaseCorruptionException($"Tiered swap image for table {tableId.Value} page {pageId} is missing.");
             }
 
+            IStorageFile file = this.EnsureFile();
             byte[] buffer = BufferLease.ByteArrayPool.Rent(slot.Length);
-            if (_file.ReadAt(slot.Offset, buffer.AsSpan(0, slot.Length)) != slot.Length)
+            if (file.ReadAt(slot.Offset, buffer.AsSpan(0, slot.Length)) != slot.Length)
             {
                 BufferLease.ByteArrayPool.Return(buffer);
                 throw new DatabaseCorruptionException($"Tiered swap image for table {tableId.Value} page {pageId} is truncated.");
@@ -118,8 +119,21 @@ internal sealed class TieredSwapFile(IStorageDevice device)
         }
     }
 
+    /// <summary>
+    /// Temporarily closes the underlying file handle (for full DEK key rotation) while retaining slot mappings.
+    /// The next read or write reopens the existing file without truncating it.
+    /// </summary>
+    public void SuspendFile()
+    {
+        lock (_gate)
+        {
+            _file?.Dispose();
+            _file = null;
+        }
+    }
+
     private IStorageFile EnsureFile()
-        => _file ??= _device.OpenFile(FileName, writable: true, truncate: true);
+        => _file ??= _device.OpenFile(FileName, writable: true, truncate: _endOffset == 0L);
 
     private long AllocateSlot(int blocks)
     {

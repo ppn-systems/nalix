@@ -38,6 +38,7 @@ public sealed class DatabaseSchemaGeneratorTests
         string text = generated.ToString();
         Assert.Contains("CreateIndexes()", text, StringComparison.Ordinal);
         Assert.Contains("GetSerializedSize(", text, StringComparison.Ordinal);
+        Assert.Contains("PrimaryKeyCodec", text, StringComparison.Ordinal);
         Assert.Contains("Write(ref global::Nalix.Environment.Memory.DataWriter writer", text, StringComparison.Ordinal);
         Assert.Contains("Read(ref global::Nalix.Environment.Memory.DataReader reader)", text, StringComparison.Ordinal);
     }

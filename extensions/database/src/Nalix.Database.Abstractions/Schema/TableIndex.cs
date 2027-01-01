@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nalix.Database.Abstractions.Exceptions;
@@ -21,9 +22,12 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
 {
     private readonly ColumnValueSelector<TRow, TColumn> _selector;
     private readonly IEqualityComparer<TColumn>? _comparer;
+    private readonly KeyCodec<TColumn>? _keyCodec;
     private readonly bool _isUnique;
     private readonly DirectKeyMap<TColumn>? _uniqueMap;
     private readonly Dictionary<TColumn, AddressBucket>? _multiMap;
+    private DiskIndexStore<TColumn>? _disk;
+    private HashSet<RowAddress>? _removedAddresses;
     private bool _hasNullUnique;
     private RowAddress _nullUniqueAddress;
     private AddressBucket _nullBucket;
@@ -37,10 +41,12 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
     /// <param name="schema">The index schema metadata.</param>
     /// <param name="selector">The zero-allocation column value selector.</param>
     /// <param name="customComparer">Optional custom equality comparer for <typeparamref name="TColumn"/>.</param>
+    /// <param name="keyCodec">Optional compile-time generated key codec enabling on-disk snapshot storage.</param>
     public TableIndex(
         IndexSchema schema,
         ColumnValueSelector<TRow, TColumn> selector,
-        IEqualityComparer<TColumn>? customComparer = null)
+        IEqualityComparer<TColumn>? customComparer = null,
+        KeyCodec<TColumn>? keyCodec = null)
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(selector);
@@ -49,6 +55,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
         _selector = selector;
         _isUnique = schema.IsUnique;
         _comparer = customComparer ?? CreateComparer();
+        _keyCodec = keyCodec;
 
         if (_isUnique)
         {
@@ -142,11 +149,132 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
             }
         }
 
+        if (_removedAddresses is { Count: > 0 })
+        {
+            bytes += IndexMemoryEstimate.HashSet(_removedAddresses.Count, Unsafe.SizeOf<RowAddress>());
+        }
+
+        if (_disk is not null)
+        {
+            bytes += _disk.EstimateResidentBytes();
+        }
+
         return bytes + IndexMemoryEstimate.BucketOverflow(_nullBucket);
     }
 
     /// <inheritdoc/>
     public void Clear()
+    {
+        this.ClearOverlay();
+        _ = _disk?.EvictCachedBlocks();
+        _disk = null;
+        _removedAddresses?.Clear();
+    }
+
+    /// <inheritdoc/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public bool SupportsDiskSnapshot => _keyCodec is not null;
+
+    /// <inheritdoc/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public DiskIndexPendingHandle WriteDiskSnapshot(IDiskIndexWriter writer)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        KeyCodec<TColumn> codec = _keyCodec
+            ?? throw new NotSupportedException($"Index '{this.Schema.Name}' does not have a key codec.");
+
+        bool overlayHasEntries = (_uniqueMap is { Count: > 0 }) || (_multiMap is { Count: > 0 });
+        bool overlayHasNulls = _hasNullUnique || !_nullBucket.IsEmpty;
+        bool hasRemovals = _removedAddresses is { Count: > 0 };
+        bool overlayEmpty = !overlayHasEntries && !overlayHasNulls && !hasRemovals;
+
+        List<DiskIndexStore<TColumn>.HashEntry> overlaySorted = [];
+        if (overlayHasEntries)
+        {
+            if (_uniqueMap is not null)
+            {
+                List<KeyValuePair<TColumn, RowAddress>> pairs = [];
+                _uniqueMap.CopyOverlayEntries(pairs);
+                for (int i = 0; i < pairs.Count; i++)
+                {
+                    TColumn k = pairs[i].Key;
+                    overlaySorted.Add(new DiskIndexStore<TColumn>.HashEntry(
+                        DiskIndexStore<TColumn>.ComputeStableHash(codec, in k),
+                        k,
+                        pairs[i].Value));
+                }
+            }
+            else if (_multiMap is not null)
+            {
+                foreach (KeyValuePair<TColumn, AddressBucket> kvp in _multiMap)
+                {
+                    TColumn k = kvp.Key;
+                    uint h = DiskIndexStore<TColumn>.ComputeStableHash(codec, in k);
+                    AddressBucket bucket = kvp.Value;
+                    IndexAddressCursor cur = new(in bucket);
+                    while (cur.TryGetNext(out RowAddress addr))
+                    {
+                        overlaySorted.Add(new DiskIndexStore<TColumn>.HashEntry(h, k, addr));
+                    }
+                }
+            }
+
+            overlaySorted.Sort(static (a, b) =>
+            {
+                int c = a.Hash.CompareTo(b.Hash);
+                return c != 0 ? c : DiskIndexStore<TColumn>.CompareAddresses(a.Address, b.Address);
+            });
+        }
+
+        RowAddress[] nullAddresses = DiskIndexStore<TColumn>.MergeNullAddresses(
+            _disk,
+            _removedAddresses,
+            _hasNullUnique,
+            _nullUniqueAddress,
+            in _nullBucket);
+        HashSet<RowAddress>? removed = _removedAddresses;
+        Func<TColumn, RowAddress, bool>? skip = removed is { Count: > 0 }
+            ? (_, addr) => removed.Contains(addr)
+            : null;
+
+        return DiskIndexStore<TColumn>.WriteMergedHash(writer, codec, _disk, overlaySorted, skip, nullAddresses, overlayEmpty);
+    }
+
+    /// <inheritdoc/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void LoadDiskSnapshot(IDiskIndexReader reader, IDiskBlockReader blockReader)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ArgumentNullException.ThrowIfNull(blockReader);
+        KeyCodec<TColumn> codec = _keyCodec
+            ?? throw new NotSupportedException($"Index '{this.Schema.Name}' does not have a key codec.");
+
+        this.Clear();
+        _disk = DiskIndexStore<TColumn>.ReadDirectory(reader, blockReader, codec, comparison: null, isHashMode: true);
+    }
+
+    /// <inheritdoc/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void AdoptDiskSnapshot(IDiskBlockReader blockReader, DiskIndexPendingHandle pending)
+    {
+        ArgumentNullException.ThrowIfNull(blockReader);
+        ArgumentNullException.ThrowIfNull(pending);
+
+        this.ClearOverlay();
+        _removedAddresses?.Clear();
+        _ = _disk?.EvictCachedBlocks();
+        _disk = DiskIndexStore<TColumn>.FromPending(blockReader, pending);
+    }
+
+    /// <inheritdoc/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void VerifyDiskBlocks() => _disk?.VerifyAllBlocks();
+
+    /// <inheritdoc/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public int EvictCachedDiskBlocks() => _disk?.EvictCachedBlocks() ?? 0;
+
+    private void ClearOverlay()
     {
         _uniqueMap?.Clear();
         _multiMap?.Clear();
@@ -172,11 +300,21 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
                 return true;
             }
 
+            if (_disk is not null && _disk.TryFindNullUnique(_removedAddresses, out address))
+            {
+                return true;
+            }
+
             address = default;
             return false;
         }
 
-        return _uniqueMap!.TryGetValue(value, out address);
+        if (_uniqueMap!.TryGetValue(value, out address))
+        {
+            return true;
+        }
+
+        return _disk is not null && _disk.TryFindHashUnique(value, this.AreValuesEqual, _removedAddresses, out address);
     }
 
     /// <inheritdoc/>
@@ -198,15 +336,37 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
             return 0;
         }
 
+        int copied = 0;
         if (value is null)
         {
-            return _nullBucket.CopyTo(destination);
+            copied += _nullBucket.CopyTo(destination);
+            if (_disk is not null && copied < destination.Length)
+            {
+                copied += _disk.CopyNulls(_removedAddresses, destination[copied..]);
+            }
+
+            return copied;
         }
 
         ref AddressBucket bucket = ref CollectionsMarshal.GetValueRefOrNullRef(_multiMap!, value);
-        return Unsafe.IsNullRef(ref bucket)
-            ? 0
-            : bucket.CopyTo(destination);
+        if (!Unsafe.IsNullRef(ref bucket))
+        {
+            copied += bucket.CopyTo(destination);
+        }
+
+        if (_disk is not null && copied < destination.Length)
+        {
+            IDiskAddressStream? stream = _disk.OpenHashPointStream(value, this.AreValuesEqual, _removedAddresses);
+            if (stream is not null)
+            {
+                while (copied < destination.Length && stream.TryGetNext(out RowAddress addr))
+                {
+                    destination[copied++] = addr;
+                }
+            }
+        }
+
+        return copied;
     }
 
     /// <inheritdoc/>
@@ -221,13 +381,23 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
 
         if (value is null)
         {
-            return _nullBucket.IsEmpty ? default : new IndexAddressCursor(in _nullBucket);
+            IDiskAddressStream? nullStream = _disk?.OpenNullStream(_removedAddresses);
+            if (_nullBucket.IsEmpty)
+            {
+                return nullStream is null ? default : new IndexAddressCursor(nullStream);
+            }
+
+            return new IndexAddressCursor(in _nullBucket, nullStream);
         }
 
+        IDiskAddressStream? diskStream = _disk?.OpenHashPointStream(value, this.AreValuesEqual, _removedAddresses);
         ref AddressBucket bucket = ref CollectionsMarshal.GetValueRefOrNullRef(_multiMap!, value);
-        return Unsafe.IsNullRef(ref bucket) || bucket.IsEmpty
-            ? default
-            : new IndexAddressCursor(in bucket);
+        if (Unsafe.IsNullRef(ref bucket) || bucket.IsEmpty)
+        {
+            return diskStream is null ? default : new IndexAddressCursor(diskStream);
+        }
+
+        return new IndexAddressCursor(in bucket, diskStream);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -251,29 +421,25 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool ContainsUnique(TColumn value)
-        => value is null ? _hasNullUnique : _uniqueMap!.ContainsKey(value);
+        => this.TryFindUnique(value, out _);
 
     private void InsertValue(RowAddress address, TColumn value)
     {
         if (_isUnique)
         {
+            if (this.ContainsUnique(value))
+            {
+                throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
+            }
+
             if (value is null)
             {
-                if (_hasNullUnique)
-                {
-                    throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
-                }
-
                 _hasNullUnique = true;
                 _nullUniqueAddress = address;
                 return;
             }
 
-            if (!_uniqueMap!.TryAdd(value, address))
-            {
-                throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
-            }
-
+            _ = _uniqueMap!.TryAdd(value, address);
             return;
         }
 
@@ -289,6 +455,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
 
     private void RemoveValue(RowAddress address, TColumn value)
     {
+        bool removedFromOverlay = false;
         if (_isUnique)
         {
             if (value is null)
@@ -297,31 +464,36 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
                 {
                     _hasNullUnique = false;
                     _nullUniqueAddress = default;
+                    removedFromOverlay = true;
                 }
-
-                return;
             }
-
-            if (_uniqueMap!.TryGetValue(value, out RowAddress existing) && existing == address)
+            else if (_uniqueMap!.TryGetValue(value, out RowAddress existing) && existing == address)
             {
                 _ = _uniqueMap.Remove(value);
+                removedFromOverlay = true;
             }
-
-            return;
+        }
+        else if (value is null)
+        {
+            removedFromOverlay = _nullBucket.Remove(address);
+        }
+        else
+        {
+            ref AddressBucket bucket = ref CollectionsMarshal.GetValueRefOrNullRef(_multiMap!, value);
+            if (!Unsafe.IsNullRef(ref bucket) && bucket.Remove(address))
+            {
+                removedFromOverlay = true;
+                if (bucket.IsEmpty)
+                {
+                    _ = _multiMap!.Remove(value);
+                }
+            }
         }
 
-        if (value is null)
+        if (!removedFromOverlay && _disk is not null)
         {
-            _ = _nullBucket.Remove(address);
-            return;
-        }
-
-        ref AddressBucket bucket = ref CollectionsMarshal.GetValueRefOrNullRef(_multiMap!, value);
-        if (!Unsafe.IsNullRef(ref bucket) &&
-            bucket.Remove(address) &&
-            bucket.IsEmpty)
-        {
-            _ = _multiMap!.Remove(value);
+            _removedAddresses ??= [];
+            _ = _removedAddresses.Add(address);
         }
     }
 

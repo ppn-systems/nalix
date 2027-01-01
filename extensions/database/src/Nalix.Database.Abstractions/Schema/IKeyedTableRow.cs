@@ -25,4 +25,9 @@ public interface IKeyedTableRow<TSelf, TKey> : ITableRow<TSelf>
     /// <param name="row">The target row.</param>
     /// <param name="key">The primary key value to assign.</param>
     static abstract void SetKey(ref TSelf row, TKey key);
+
+    /// <summary>
+    /// Gets the compile-time generated binary codec for <typeparamref name="TKey"/>.
+    /// </summary>
+    static abstract KeyCodec<TKey> PrimaryKeyCodec { get; }
 }

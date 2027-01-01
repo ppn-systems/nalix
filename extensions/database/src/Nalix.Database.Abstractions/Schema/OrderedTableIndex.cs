@@ -12,16 +12,19 @@ namespace Nalix.Database.Abstractions.Schema;
 /// </summary>
 /// <typeparam name="TRow">The row struct type.</typeparam>
 /// <typeparam name="TColumn">The comparable indexed column or composite tuple type.</typeparam>
-public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
+public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
     where TRow : struct
 {
     private const int MaxPooledLeaves = 8;
 
     private readonly ColumnValueSelector<TRow, TColumn> _selector;
     private readonly Comparison<TColumn>? _customComparison;
+    private readonly KeyCodec<TColumn>? _keyCodec;
     private readonly bool _isUnique;
     private readonly List<OrderedLeafBlock<TColumn>> _leaves = [];
     private readonly Stack<OrderedLeafBlock<TColumn>> _freeLeaves = new(4);
+    private DiskIndexStore<TColumn>? _disk;
+    private HashSet<RowAddress>? _removedAddresses;
     private bool _hasNullUnique;
     private RowAddress _nullUniqueAddress;
     private AddressBucket _nullBucket;
@@ -35,10 +38,12 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
     /// <param name="schema">The index schema metadata.</param>
     /// <param name="selector">The zero-allocation column value selector.</param>
     /// <param name="customComparison">Optional custom comparison delegate (for example ordinal string tuple comparisons).</param>
+    /// <param name="keyCodec">Optional compile-time generated key codec enabling on-disk snapshot storage.</param>
     public OrderedTableIndex(
         IndexSchema schema,
         ColumnValueSelector<TRow, TColumn> selector,
-        Comparison<TColumn>? customComparison = null)
+        Comparison<TColumn>? customComparison = null,
+        KeyCodec<TColumn>? keyCodec = null)
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(selector);
@@ -46,6 +51,7 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         this.Schema = schema;
         _selector = selector;
         _customComparison = customComparison;
+        _keyCodec = keyCodec;
         _isUnique = schema.IsUnique;
     }
 
@@ -137,29 +143,26 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
             }
         }
 
+        if (_removedAddresses is { Count: > 0 })
+        {
+            bytes += IndexMemoryEstimate.HashSet(_removedAddresses.Count, Unsafe.SizeOf<RowAddress>());
+        }
+
+        if (_disk is not null)
+        {
+            bytes += _disk.EstimateResidentBytes();
+        }
+
         return bytes + IndexMemoryEstimate.BucketOverflow(in _nullBucket);
     }
 
     /// <inheritdoc/>
     public void Clear()
     {
-        for (int i = 0; i < _leaves.Count; i++)
-        {
-            OrderedLeafBlock<TColumn> leaf = _leaves[i];
-            if (leaf.Count > 0)
-            {
-                Array.Clear(leaf.Keys, 0, leaf.Count);
-                Array.Clear(leaf.Buckets, 0, leaf.Count);
-                leaf.Count = 0;
-            }
-
-            this.ReturnLeaf(leaf);
-        }
-
-        _leaves.Clear();
-        _hasNullUnique = false;
-        _nullUniqueAddress = default;
-        _nullBucket = default;
+        this.ClearOverlay();
+        _ = _disk?.EvictCachedBlocks();
+        _disk = null;
+        _removedAddresses?.Clear();
     }
 
     /// <inheritdoc/>
@@ -178,6 +181,11 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
                 return true;
             }
 
+            if (_disk is not null && _disk.TryFindNullUnique(_removedAddresses, out address))
+            {
+                return true;
+            }
+
             address = default;
             return false;
         }
@@ -185,6 +193,14 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         if (this.TryLocateKey(value, out int leafIdx, out int entryIdx))
         {
             address = _leaves[leafIdx].Buckets[entryIdx].GetInline(0);
+            return true;
+        }
+
+        if (_disk is not null &&
+            _disk.TryFindOrderedUnique(value, out RowAddress diskAddr) &&
+            (_removedAddresses is null || !_removedAddresses.Contains(diskAddr)))
+        {
+            address = diskAddr;
             return true;
         }
 
@@ -211,14 +227,36 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
             return 0;
         }
 
+        int copied = 0;
         if (value is null)
         {
-            return _nullBucket.CopyTo(destination);
+            copied += _nullBucket.CopyTo(destination);
+            if (_disk is not null && copied < destination.Length)
+            {
+                copied += _disk.CopyNulls(_removedAddresses, destination[copied..]);
+            }
+
+            return copied;
         }
 
-        return this.TryLocateKey(value, out int leafIdx, out int entryIdx)
-            ? _leaves[leafIdx].Buckets[entryIdx].CopyTo(destination)
-            : 0;
+        if (this.TryLocateKey(value, out int leafIdx, out int entryIdx))
+        {
+            copied += _leaves[leafIdx].Buckets[entryIdx].CopyTo(destination);
+        }
+
+        if (_disk is not null && copied < destination.Length)
+        {
+            IDiskAddressStream? stream = _disk.OpenOrderedPointStream(value, _removedAddresses);
+            if (stream is not null)
+            {
+                while (copied < destination.Length && stream.TryGetNext(out RowAddress addr))
+                {
+                    destination[copied++] = addr;
+                }
+            }
+        }
+
+        return copied;
     }
 
     /// <inheritdoc/>
@@ -233,12 +271,22 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
 
         if (value is null)
         {
-            return _nullBucket.IsEmpty ? default : new IndexAddressCursor(in _nullBucket);
+            IDiskAddressStream? nullStream = _disk?.OpenNullStream(_removedAddresses);
+            if (_nullBucket.IsEmpty)
+            {
+                return nullStream is null ? default : new IndexAddressCursor(nullStream);
+            }
+
+            return new IndexAddressCursor(in _nullBucket, nullStream);
         }
 
-        return this.TryLocateKey(value, out int leafIdx, out int entryIdx)
-            ? new IndexAddressCursor(in _leaves[leafIdx].Buckets[entryIdx])
-            : default;
+        IDiskAddressStream? diskStream = _disk?.OpenOrderedPointStream(value, _removedAddresses);
+        if (!this.TryLocateKey(value, out int leafIdx, out int entryIdx))
+        {
+            return diskStream is null ? default : new IndexAddressCursor(diskStream);
+        }
+
+        return new IndexAddressCursor(in _leaves[leafIdx].Buckets[entryIdx], diskStream);
     }
 
     /// <summary>
@@ -255,7 +303,7 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         bool includeMin = true,
         bool includeMax = true)
     {
-        if (_leaves.Count == 0 || minValue is null || maxValue is null)
+        if (minValue is null || maxValue is null || (_leaves.Count == 0 && _disk is null))
         {
             return default;
         }
@@ -266,32 +314,53 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
             return default;
         }
 
-        int leafIdx = this.FindLeafLowerBound(minValue);
-        if (leafIdx >= _leaves.Count)
+        IOrderedDiskAddressStream<TColumn>? diskStream = _disk?.OpenOrderedRangeStream(
+            minValue,
+            maxValue,
+            includeMin,
+            includeMax,
+            _removedAddresses);
+
+        int leafIdx = _leaves.Count;
+        int entryIdx = 0;
+        if (_leaves.Count > 0)
+        {
+            leafIdx = this.FindLeafLowerBound(minValue);
+            if (leafIdx < _leaves.Count)
+            {
+                OrderedLeafBlock<TColumn> leaf = _leaves[leafIdx];
+                entryIdx = this.BinarySearchLeaf(leaf, minValue);
+                if (entryIdx < 0)
+                {
+                    entryIdx = ~entryIdx;
+                }
+                else if (!includeMin)
+                {
+                    entryIdx++;
+                }
+
+                if (entryIdx >= leaf.Count)
+                {
+                    leafIdx++;
+                    entryIdx = 0;
+                }
+            }
+        }
+
+        bool hasMem = leafIdx < _leaves.Count;
+        if (!hasMem && diskStream is null)
         {
             return default;
         }
 
-        OrderedLeafBlock<TColumn> leaf = _leaves[leafIdx];
-        int entryIdx = this.BinarySearchLeaf(leaf, minValue);
-        if (entryIdx < 0)
-        {
-            entryIdx = ~entryIdx;
-        }
-        else if (!includeMin)
-        {
-            entryIdx++;
-        }
-
-        if (entryIdx >= leaf.Count)
-        {
-            leafIdx++;
-            entryIdx = 0;
-        }
-
-        return leafIdx >= _leaves.Count
-            ? default
-            : new OrderedRangeAddressCursor<TColumn>(_leaves, leafIdx, entryIdx, maxValue, includeMax, _customComparison);
+        return new OrderedRangeAddressCursor<TColumn>(
+            hasMem ? _leaves : null,
+            leafIdx,
+            entryIdx,
+            maxValue,
+            includeMax,
+            _customComparison,
+            diskStream);
     }
 
     /// <summary>
@@ -305,6 +374,11 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
         if (destination.IsEmpty)
         {
             return 0;
+        }
+
+        if (_disk is not null)
+        {
+            return this.CopyTopWithDisk(destination, descending);
         }
 
         int copied = 0;
@@ -428,19 +502,19 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
     }
 
     private bool ContainsUnique(TColumn value)
-        => value is null ? _hasNullUnique : this.TryLocateKey(value, out _, out _);
+        => this.TryFindUnique(value, out _);
 
     private void InsertValue(RowAddress address, TColumn value)
     {
+        if (_isUnique && this.ContainsUnique(value))
+        {
+            throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
+        }
+
         if (value is null)
         {
             if (_isUnique)
             {
-                if (_hasNullUnique)
-                {
-                    throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
-                }
-
                 _hasNullUnique = true;
                 _nullUniqueAddress = address;
                 return;
@@ -466,11 +540,6 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
 
         if (pos >= 0)
         {
-            if (_isUnique)
-            {
-                throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
-            }
-
             leaf.Buckets[pos].Add(address);
             return;
         }
@@ -509,6 +578,7 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
 
     private void RemoveValue(RowAddress address, TColumn value)
     {
+        bool removedFromOverlay = false;
         if (value is null)
         {
             if (_isUnique)
@@ -517,38 +587,45 @@ public sealed class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TC
                 {
                     _hasNullUnique = false;
                     _nullUniqueAddress = default;
+                    removedFromOverlay = true;
                 }
             }
             else
             {
-                _ = _nullBucket.Remove(address);
+                removedFromOverlay = _nullBucket.Remove(address);
             }
-
-            return;
         }
-
-        if (!this.TryLocateKey(value, out int leafIdx, out int entryIdx))
+        else if (this.TryLocateKey(value, out int leafIdx, out int entryIdx))
         {
-            return;
+            OrderedLeafBlock<TColumn> leaf = _leaves[leafIdx];
+            if (_isUnique)
+            {
+                if (leaf.Buckets[entryIdx].GetInline(0) == address)
+                {
+                    removedFromOverlay = true;
+                    this.RemoveLeafEntry(leafIdx, entryIdx);
+                }
+            }
+            else if (leaf.Buckets[entryIdx].Remove(address))
+            {
+                removedFromOverlay = true;
+                if (leaf.Buckets[entryIdx].IsEmpty)
+                {
+                    this.RemoveLeafEntry(leafIdx, entryIdx);
+                }
+            }
         }
 
+        if (!removedFromOverlay && _disk is not null)
+        {
+            _removedAddresses ??= [];
+            _ = _removedAddresses.Add(address);
+        }
+    }
+
+    private void RemoveLeafEntry(int leafIdx, int entryIdx)
+    {
         OrderedLeafBlock<TColumn> leaf = _leaves[leafIdx];
-        if (_isUnique)
-        {
-            if (leaf.Buckets[entryIdx].GetInline(0) != address)
-            {
-                return;
-            }
-        }
-        else
-        {
-            _ = leaf.Buckets[entryIdx].Remove(address);
-            if (!leaf.Buckets[entryIdx].IsEmpty)
-            {
-                return;
-            }
-        }
-
         int tail = leaf.Count - entryIdx - 1;
         if (tail > 0)
         {

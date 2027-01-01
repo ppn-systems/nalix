@@ -200,6 +200,12 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
+    /// Verifies the checksums of every evicted <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/>
+    /// snapshot page block, swap image, and on-disk index leaf block without loading them into resident memory.
+    /// </summary>
+    public void VerifyTieredIntegrity() => this.DataSource.VerifyTieredIntegrity();
+
+    /// <summary>
     /// Captures a lock-free Copy-on-Write <see cref="MvccSnapshot"/> at the current committed LSN.
     /// </summary>
     /// <returns>An owned <see cref="MvccSnapshot"/> that must be disposed when finished.</returns>

@@ -43,6 +43,32 @@ internal static class TieredPageCodec
     {
         ArgumentNullException.ThrowIfNull(swap);
 
+        byte[] record = EncodePage(tableId, pageId, capacitySlots, slots, occupiedBits, liveRowCount, compress, out int recordLength);
+        try
+        {
+            swap.Write(tableId, pageId, record.AsSpan(0, recordLength));
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(record);
+        }
+    }
+
+    /// <summary>
+    /// Encodes the live slots of a page as one checksummed record. The returned buffer is rented from
+    /// <see cref="BufferLease.ByteArrayPool"/> and must be returned by the caller.
+    /// </summary>
+    public static byte[] EncodePage<TRow>(
+        TableId tableId,
+        uint pageId,
+        int capacitySlots,
+        TRow[] slots,
+        ulong[] occupiedBits,
+        int liveRowCount,
+        bool compress,
+        out int recordLength)
+        where TRow : struct, ITableRow<TRow>
+    {
         int rawLength = 0;
         for (int w = 0; w < occupiedBits.Length; w++)
         {
@@ -116,12 +142,17 @@ internal static class TieredPageCodec
             BinaryPrimitives.WriteInt32LittleEndian(header.Slice(20, 4), storedLength);
             BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(24, 4), XxHash32.Compute(raw));
 
-            swap.Write(tableId, pageId, recordBuf.AsSpan(0, position));
+            recordLength = position;
+            return recordBuf;
+        }
+        catch
+        {
+            BufferLease.ByteArrayPool.Return(recordBuf);
+            throw;
         }
         finally
         {
             BufferLease.ByteArrayPool.Return(rawBuf);
-            BufferLease.ByteArrayPool.Return(recordBuf);
         }
     }
 
@@ -135,34 +166,114 @@ internal static class TieredPageCodec
         ArgumentNullException.ThrowIfNull(swap);
 
         byte[] recordBuf = swap.RentRead(tableId, pageId, out int recordLength);
-        byte[] rawBuf = [];
+        try
+        {
+            return DecodeRecord<TRow>(recordBuf.AsSpan(0, recordLength), tableId, pageId, capacitySlots, default);
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(recordBuf);
+        }
+    }
+
+    /// <summary>
+    /// Fully verifies a record (header, chunk framing, LZ4 and the XxHash32 of the payload) without decoding its rows.
+    /// </summary>
+    public static void ValidateRecord(ReadOnlySpan<byte> record, TableId tableId, uint pageId, int capacitySlots)
+        => BufferLease.ByteArrayPool.Return(RentVerifiedPayload(record, tableId, pageId, capacitySlots, out _, out _));
+
+    /// <summary>
+    /// Decodes a record into a pooled slot array indexed by slot number. When <paramref name="sourceColumns"/> is not empty
+    /// the rows were written under that older column layout and are converted with <c>ReadCompatible</c>.
+    /// </summary>
+    public static TRow[] DecodeRecord<TRow>(
+        ReadOnlySpan<byte> record,
+        TableId tableId,
+        uint pageId,
+        int capacitySlots,
+        ReadOnlySpan<ColumnSchema> sourceColumns)
+        where TRow : struct, ITableRow<TRow>
+    {
+        byte[] rawBuf = RentVerifiedPayload(record, tableId, pageId, capacitySlots, out int liveRowCount, out int rawLength);
         TRow[] slots = ArrayPool<TRow>.Shared.Rent(capacitySlots);
         try
         {
-            ReadOnlySpan<byte> record = recordBuf.AsSpan(0, recordLength);
-            if (record.Length < HeaderSize ||
-                BinaryPrimitives.ReadUInt32LittleEndian(record[..4]) != RecordMagic ||
-                BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(4, 4)) != tableId.Value ||
-                BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(8, 4)) != pageId)
+            DataReader reader = new(rawBuf.AsSpan(0, rawLength));
+            try
             {
-                throw Corrupt(tableId, pageId, "has an invalid header");
+                for (int i = 0; i < liveRowCount; i++)
+                {
+                    ushort slotIndex = reader.ReadUInt16();
+                    int rowLen = reader.ReadInt32();
+                    if (reader.IsFailed || slotIndex >= capacitySlots || rowLen < 0 || rowLen > reader.BytesRemaining)
+                    {
+                        throw Corrupt(tableId, pageId, "contains a corrupt row entry");
+                    }
+
+                    int rowEnd = reader.BytesRead + rowLen;
+                    slots[slotIndex] = sourceColumns.IsEmpty ? TRow.Read(ref reader) : TRow.ReadCompatible(ref reader, sourceColumns);
+                    if (reader.IsFailed || reader.BytesRead != rowEnd)
+                    {
+                        throw Corrupt(tableId, pageId, "has a row byte length mismatch");
+                    }
+                }
+
+                if (reader.BytesRemaining != 0)
+                {
+                    throw Corrupt(tableId, pageId, "contains unexpected trailing bytes");
+                }
+            }
+            finally
+            {
+                reader.Dispose();
             }
 
-            int liveRowCount = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(12, 4));
-            int rawLength = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(16, 4));
-            int storedLength = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(20, 4));
-            uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(24, 4));
-            if (liveRowCount <= 0 ||
-                liveRowCount > capacitySlots ||
-                storedLength <= 0 ||
-                storedLength != record.Length - HeaderSize ||
-                rawLength <= 0 ||
-                rawLength > storedLength * 256L)
-            {
-                throw Corrupt(tableId, pageId, "contains invalid metadata");
-            }
+            return slots;
+        }
+        catch
+        {
+            ArrayPool<TRow>.Shared.Return(slots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+            throw;
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(rawBuf);
+        }
+    }
 
-            rawBuf = BufferLease.ByteArrayPool.Rent(rawLength);
+    private static byte[] RentVerifiedPayload(
+        ReadOnlySpan<byte> record,
+        TableId tableId,
+        uint pageId,
+        int capacitySlots,
+        out int liveRowCount,
+        out int rawLength)
+    {
+        if (record.Length < HeaderSize ||
+            BinaryPrimitives.ReadUInt32LittleEndian(record[..4]) != RecordMagic ||
+            BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(4, 4)) != tableId.Value ||
+            BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(8, 4)) != pageId)
+        {
+            throw Corrupt(tableId, pageId, "has an invalid header");
+        }
+
+        liveRowCount = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(12, 4));
+        rawLength = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(16, 4));
+        int storedLength = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(20, 4));
+        uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(24, 4));
+        if (liveRowCount <= 0 ||
+            liveRowCount > capacitySlots ||
+            storedLength <= 0 ||
+            storedLength != record.Length - HeaderSize ||
+            rawLength <= 0 ||
+            rawLength > storedLength * 256L)
+        {
+            throw Corrupt(tableId, pageId, "contains invalid metadata");
+        }
+
+        byte[] rawBuf = BufferLease.ByteArrayPool.Rent(rawLength);
+        try
+        {
             Span<byte> rawSpan = rawBuf.AsSpan(0, rawLength);
             int position = HeaderSize;
             int rawOffset = 0;
@@ -205,59 +316,20 @@ internal static class TieredPageCodec
                 throw Corrupt(tableId, pageId, "has a payload length mismatch");
             }
 
-            ReadOnlySpan<byte> raw = rawSpan;
-            if (XxHash32.Compute(raw) != expectedHash)
+            if (XxHash32.Compute(rawSpan) != expectedHash)
             {
                 throw Corrupt(tableId, pageId, "failed XxHash32 integrity check");
             }
 
-            DataReader reader = new(raw);
-            try
-            {
-                for (int i = 0; i < liveRowCount; i++)
-                {
-                    ushort slotIndex = reader.ReadUInt16();
-                    int rowLen = reader.ReadInt32();
-                    if (reader.IsFailed || slotIndex >= capacitySlots || rowLen < 0 || rowLen > reader.BytesRemaining)
-                    {
-                        throw Corrupt(tableId, pageId, "contains a corrupt row entry");
-                    }
-
-                    int rowEnd = reader.BytesRead + rowLen;
-                    slots[slotIndex] = TRow.Read(ref reader);
-                    if (reader.IsFailed || reader.BytesRead != rowEnd)
-                    {
-                        throw Corrupt(tableId, pageId, "has a row byte length mismatch");
-                    }
-                }
-
-                if (reader.BytesRemaining != 0)
-                {
-                    throw Corrupt(tableId, pageId, "contains unexpected trailing bytes");
-                }
-            }
-            finally
-            {
-                reader.Dispose();
-            }
-
-            return slots;
+            return rawBuf;
         }
         catch
         {
-            ArrayPool<TRow>.Shared.Return(slots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+            BufferLease.ByteArrayPool.Return(rawBuf);
             throw;
-        }
-        finally
-        {
-            BufferLease.ByteArrayPool.Return(recordBuf);
-            if (rawBuf.Length > 0)
-            {
-                BufferLease.ByteArrayPool.Return(rawBuf);
-            }
         }
     }
 
     private static DatabaseCorruptionException Corrupt(TableId tableId, uint pageId, string reason)
-        => new($"Tiered swap image for table {tableId.Value} page {pageId} {reason}.");
+        => new($"Tiered page image for table {tableId.Value} page {pageId} {reason}.");
 }

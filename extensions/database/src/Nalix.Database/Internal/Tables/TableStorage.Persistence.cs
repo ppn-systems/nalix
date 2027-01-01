@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nalix.Database.Abstractions.Exceptions;
@@ -10,6 +9,7 @@ using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Internal.Collections;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
 using Nalix.Environment.Memory;
@@ -57,10 +57,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             TRow[]? tempTieredSlots = null;
             try
             {
-                if (!page.IsResident && page.HasSwapFile && _tieredSwap is not null)
-                {
-                    tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredSwap, this.Schema.Id, page.PageId, _pageSlotCapacity);
-                }
+                tempTieredSlots = page.ReadEvictedCopy();
 
                 page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
                 while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
@@ -106,10 +103,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             TRow[]? tempTieredSlots = null;
             try
             {
-                if (!page.IsResident && page.HasSwapFile && _tieredSwap is not null)
-                {
-                    tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredSwap, this.Schema.Id, page.PageId, _pageSlotCapacity);
-                }
+                tempTieredSlots = page.ReadEvictedCopy();
 
                 page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
                 while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
@@ -159,6 +153,14 @@ internal sealed partial class TableStorage<TKey, TRow>
             writer.WriteString(col.Name);
         }
 
+        if (_tieredBacking is not null)
+        {
+            writer.WriteByte(SnapshotLayoutPages);
+            this.WriteSnapshotPages(writer);
+            return;
+        }
+
+        writer.WriteByte(SnapshotLayoutRows);
         byte[] rowBuf = BufferLease.ByteArrayPool.Rent(4096);
         try
         {
@@ -170,53 +172,31 @@ internal sealed partial class TableStorage<TKey, TRow>
                     continue;
                 }
 
-                TRow[]? tempTieredSlots = null;
-                try
+                page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+                while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
                 {
-                    if (!page.IsResident && page.HasSwapFile && _tieredSwap is not null)
+                    if (!page.TryGetRow(slotIndex, generation, out TRow row))
                     {
-                        tempTieredSlots = TieredPageCodec.ReadPage<TRow>(_tieredSwap, this.Schema.Id, page.PageId, _pageSlotCapacity);
+                        continue;
                     }
 
-                    page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
-                    while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
+                    int rowBytes = TRow.GetSerializedSize(in row);
+                    writer.WriteInt32(rowBytes);
+
+                    if (rowBytes == 0)
                     {
-                        TRow row;
-                        if (tempTieredSlots is not null)
-                        {
-                            row = tempTieredSlots[slotIndex];
-                        }
-                        else if (!page.TryGetResidentRow(slotIndex, generation, out row) &&
-                                 !page.TryGetRow(slotIndex, generation, out row))
-                        {
-                            continue;
-                        }
-
-                        int rowBytes = TRow.GetSerializedSize(in row);
-                        writer.WriteInt32(rowBytes);
-
-                        if (rowBytes == 0)
-                        {
-                            continue;
-                        }
-
-                        if (rowBytes > rowBuf.Length)
-                        {
-                            BufferLease.ByteArrayPool.Return(rowBuf);
-                            rowBuf = BufferLease.ByteArrayPool.Rent(rowBytes);
-                        }
-
-                        DataWriter rowWriter = new(rowBuf.AsSpan(0, rowBytes));
-                        TRow.Write(ref rowWriter, in row);
-                        writer.WriteBytes(rowBuf.AsSpan(0, rowWriter.WrittenCount));
+                        continue;
                     }
-                }
-                finally
-                {
-                    if (tempTieredSlots is not null)
+
+                    if (rowBytes > rowBuf.Length)
                     {
-                        ArrayPool<TRow>.Shared.Return(tempTieredSlots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
+                        BufferLease.ByteArrayPool.Return(rowBuf);
+                        rowBuf = BufferLease.ByteArrayPool.Rent(rowBytes);
                     }
+
+                    DataWriter rowWriter = new(rowBuf.AsSpan(0, rowBytes));
+                    TRow.Write(ref rowWriter, in row);
+                    writer.WriteBytes(rowBuf.AsSpan(0, rowWriter.WrittenCount));
                 }
             }
         }
@@ -226,61 +206,51 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    public void ReadSnapshotStream(SnapshotChunkReader reader, int rowCount, ulong nextAutoIncrementValue)
-    {
-        this.ClearAll();
-        _nextAutoIncrementValue = nextAutoIncrementValue;
-
-        if (rowCount == 0)
-        {
-            return;
-        }
-
-        byte[] rowBuf = BufferLease.ByteArrayPool.Rent(4096);
-        try
-        {
-            for (int i = 0; i < rowCount; i++)
-            {
-                int rowLen = reader.ReadInt32();
-                if (rowLen < 0)
-                {
-                    throw new DatabaseCorruptionException($"Snapshot row length {rowLen} is invalid.");
-                }
-
-                if (rowLen > rowBuf.Length)
-                {
-                    BufferLease.ByteArrayPool.Return(rowBuf);
-                    rowBuf = BufferLease.ByteArrayPool.Rent(rowLen);
-                }
-
-                Span<byte> rowSpan = rowBuf.AsSpan(0, rowLen);
-                reader.ReadExact(rowSpan);
-
-                DataReader rowReader = new(rowSpan);
-                TRow row = TRow.Read(ref rowReader);
-                if (rowReader.BytesRemaining != 0)
-                {
-                    throw new DatabaseSchemaMismatchException($"Snapshot row byte layout mismatch for table '{this.Schema.Name}'.");
-                }
-
-                this.ApplyUpsert(in row);
-            }
-        }
-        finally
-        {
-            BufferLease.ByteArrayPool.Return(rowBuf);
-        }
-    }
+    public void ReadSnapshotStream(
+        SnapshotChunkReader reader,
+        int rowCount,
+        ulong nextAutoIncrementValue,
+        bool verifyPagesOnOpen = true,
+        RescueRecorder? rescue = null)
+        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: false, default, verifyPagesOnOpen, rescue);
 
     public void ReadSnapshotStreamCompatible(
         SnapshotChunkReader reader,
         int rowCount,
         ulong nextAutoIncrementValue,
-        ReadOnlySpan<ColumnSchema> sourceColumns)
+        ReadOnlySpan<ColumnSchema> sourceColumns,
+        bool verifyPagesOnOpen = true,
+        RescueRecorder? rescue = null)
+        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: true, sourceColumns, verifyPagesOnOpen, rescue);
+
+    private void ReadSnapshotCore(
+        SnapshotChunkReader reader,
+        int rowCount,
+        ulong nextAutoIncrementValue,
+        bool compatible,
+        ReadOnlySpan<ColumnSchema> sourceColumns,
+        bool verifyPagesOnOpen,
+        RescueRecorder? rescue)
     {
         this.ClearAll();
         _nextAutoIncrementValue = nextAutoIncrementValue;
 
+        byte layout = reader.ReadByte();
+        switch (layout)
+        {
+            case SnapshotLayoutRows:
+                this.ReadSnapshotRows(reader, rowCount, compatible, sourceColumns);
+                break;
+            case SnapshotLayoutPages:
+                this.ReadSnapshotPages(reader, rowCount, compatible, sourceColumns, verifyPagesOnOpen, rescue);
+                break;
+            default:
+                throw new DatabaseCorruptionException($"Snapshot table '{this.Schema.Name}' has an unknown payload layout {layout}.");
+        }
+    }
+
+    private void ReadSnapshotRows(SnapshotChunkReader reader, int rowCount, bool compatible, ReadOnlySpan<ColumnSchema> sourceColumns)
+    {
         if (rowCount == 0)
         {
             return;
@@ -307,10 +277,11 @@ internal sealed partial class TableStorage<TKey, TRow>
                 reader.ReadExact(rowSpan);
 
                 DataReader rowReader = new(rowSpan);
-                TRow row = TRow.ReadCompatible(ref rowReader, sourceColumns);
+                TRow row = compatible ? TRow.ReadCompatible(ref rowReader, sourceColumns) : TRow.Read(ref rowReader);
                 if (rowReader.BytesRemaining != 0)
                 {
-                    throw new DatabaseSchemaMismatchException($"Compatible snapshot row byte layout mismatch for table '{this.Schema.Name}'.");
+                    throw new DatabaseSchemaMismatchException(
+                        $"{(compatible ? "Compatible snapshot" : "Snapshot")} row byte layout mismatch for table '{this.Schema.Name}'.");
                 }
 
                 this.ApplyUpsert(in row);
@@ -321,7 +292,6 @@ internal sealed partial class TableStorage<TKey, TRow>
             BufferLease.ByteArrayPool.Return(rowBuf);
         }
     }
-
     public void ApplyWalOperation(
         ChangeAction action,
         ReadOnlySpan<byte> rowBytes,
@@ -601,11 +571,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         int pagesBefore = _pages.Count;
         RowAddress addr = this.AllocateSlot(out DataPage<TRow> newPage);
         newPage.SetRowUnchecked(addr.SlotIndex, in row);
-        _ = _primaryIndex.TryAdd(key, addr);
-        for (int i = 0; i < _secondaryIndexes.Length; i++)
-        {
-            _secondaryIndexes[i].Insert(addr, in row);
-        }
+        this.AddToIndexes(addr, key, in row);
 
         if (_pages.Count > pagesBefore)
         {
@@ -620,29 +586,9 @@ internal sealed partial class TableStorage<TKey, TRow>
             return;
         }
 
-        TieredSwapFile swap = manager.SwapFile;
-        _tieredSwap = swap;
         _tieredManager = manager;
-        _compressTieredSwap = compressSwap;
-        _tieredFaultLoader = pageId =>
-        {
-            long start = Stopwatch.GetTimestamp();
-            TRow[] hydrated = TieredPageCodec.ReadPage<TRow>(swap, this.Schema.Id, pageId, _pageSlotCapacity);
-            manager.IncrementEvictedPageCount(-1);
-            manager.RecordSwapRead(start);
-            return hydrated;
-        };
-        _tieredEvictor = (pageId, slots, occupiedBits, liveCount) =>
-        {
-            long start = Stopwatch.GetTimestamp();
-            TieredPageCodec.WritePage(swap, this.Schema.Id, pageId, _pageSlotCapacity, slots, occupiedBits, liveCount, compressSwap);
-            manager.RecordSwapWrite(start);
-        };
-        _tieredBytesDelta = manager.AddResidentBytes;
-        _tieredSwapDeleter = pageId => swap.Release(this.Schema.Id, pageId);
-        _tieredEvictedDelta = manager.IncrementEvictedPageCount;
+        _tieredBacking = new TieredPageBacking<TRow>(manager, this.Schema.Id, _pageSlotCapacity, compressSwap);
     }
-
     public void CollectTieredEvictionCandidates(ref PooledValueBuffer<TieredPageCandidate> candidates, int minResidentPagesToKeep)
     {
         if (_tieredManager is null || _pages.Count == 0)
@@ -691,7 +637,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         DataPage<TRow> page = _pages[(int)pageId];
         if (page.TryEvict())
         {
-            if (page.HasSwapFile)
+            if (page.HasBackingCopy)
             {
                 _tieredManager?.IncrementEvictedPageCount(1);
             }
@@ -704,6 +650,11 @@ internal sealed partial class TableStorage<TKey, TRow>
 
     public void CollectReferencedBlobs(HashSet<BlobId> liveBlobs)
     {
+        if (!_hasBlobColumns)
+        {
+            return;
+        }
+
         for (int p = 0; p < _pages.Count; p++)
         {
             DataPage<TRow> page = _pages[p];
@@ -717,7 +668,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                 }
             }
 
-            if (wasEvicted && page.ReleaseCleanSwap())
+            if (wasEvicted && page.ReleaseCleanBacking())
             {
                 _tieredManager?.IncrementEvictedPageCount(1);
             }

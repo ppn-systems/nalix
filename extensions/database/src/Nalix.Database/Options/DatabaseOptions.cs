@@ -116,6 +116,14 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public int MinResidentPagesPerTieredTable { get; set; } = 2;
 
     /// <summary>
+    /// Gets or sets a value indicating whether every <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/>
+    /// snapshot page block is checksum-verified when the database opens (<see langword="true"/> by default).
+    /// When <see langword="false"/> and on-disk indexes are present, verification is deferred to first access of each page.
+    /// </summary>
+    [IniComment("Verify every Tiered snapshot page block on open (true = verify all on open; false = verify on first access)")]
+    public bool VerifyTieredPagesOnOpen { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the recurring dispatch interval in milliseconds for durable <see cref="Scheduling.DatabaseScheduler"/>
     /// jobs when hosted by <see cref="Concurrency.DatabasePartition"/> (<c>0</c> disables automatic background dispatch).
     /// </summary>

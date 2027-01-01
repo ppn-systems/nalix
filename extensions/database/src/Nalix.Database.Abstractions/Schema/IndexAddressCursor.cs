@@ -14,11 +14,13 @@ public ref struct IndexAddressCursor
     private readonly RowAddress _first;
     private readonly RowAddress _second;
     private readonly bool _hasOverflow;
+    private readonly IDiskAddressStream? _diskStream;
     private HashSet<RowAddress>.Enumerator _overflowEnumerator;
     private int _inlineIndex;
 
-    internal IndexAddressCursor(in AddressBucket bucket)
+    internal IndexAddressCursor(in AddressBucket bucket, IDiskAddressStream? diskStream = null)
     {
+        _diskStream = diskStream;
         if (bucket.Overflow is { } set)
         {
             _inlineCount = 0;
@@ -39,12 +41,24 @@ public ref struct IndexAddressCursor
         }
     }
 
-    internal IndexAddressCursor(RowAddress singleAddress)
+    internal IndexAddressCursor(RowAddress singleAddress, IDiskAddressStream? diskStream = null)
     {
         _inlineCount = 1;
         _first = singleAddress;
         _second = RowAddress.Null;
         _hasOverflow = false;
+        _diskStream = diskStream;
+        _overflowEnumerator = default;
+        _inlineIndex = 0;
+    }
+
+    internal IndexAddressCursor(IDiskAddressStream diskStream)
+    {
+        _inlineCount = 0;
+        _first = RowAddress.Null;
+        _second = RowAddress.Null;
+        _hasOverflow = false;
+        _diskStream = diskStream;
         _overflowEnumerator = default;
         _inlineIndex = 0;
     }
@@ -63,15 +77,16 @@ public ref struct IndexAddressCursor
                 address = _overflowEnumerator.Current;
                 return true;
             }
-
-            address = RowAddress.Null;
-            return false;
         }
-
-        if (_inlineIndex < _inlineCount)
+        else if (_inlineIndex < _inlineCount)
         {
             address = _inlineIndex == 0 ? _first : _second;
             _inlineIndex++;
+            return true;
+        }
+
+        if (_diskStream is not null && _diskStream.TryGetNext(out address))
+        {
             return true;
         }
 

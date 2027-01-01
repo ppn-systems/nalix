@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.ComponentModel;
 using Nalix.Database.Abstractions.Primitives;
 
 namespace Nalix.Database.Abstractions.Schema;
@@ -63,4 +64,52 @@ public interface ITableIndex<TRow>
     /// </summary>
     /// <returns>The estimated size in bytes.</returns>
     long EstimateResidentBytes();
+
+    /// <summary>
+    /// Gets a value indicating whether this index has a generated key codec and can persist blocks into a snapshot.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    bool SupportsDiskSnapshot => false;
+
+    /// <summary>
+    /// Streams this index (merging any on-disk backing with in-memory overlay entries) into a snapshot.
+    /// </summary>
+    /// <param name="writer">The target snapshot index writer.</param>
+    /// <returns>A pending handle adopted once the snapshot commits.</returns>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    DiskIndexPendingHandle WriteDiskSnapshot(IDiskIndexWriter writer)
+        => throw new NotSupportedException($"Index '{this.Schema.Name}' does not have a key codec for disk persistence.");
+
+    /// <summary>
+    /// Loads this index's upper-level directory from a snapshot stream and clears any in-memory overlay.
+    /// </summary>
+    /// <param name="reader">The snapshot directory reader.</param>
+    /// <param name="blockReader">The block reader pointing at the snapshot file.</param>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    void LoadDiskSnapshot(IDiskIndexReader reader, IDiskBlockReader blockReader)
+        => throw new NotSupportedException($"Index '{this.Schema.Name}' does not have a key codec for disk persistence.");
+
+    /// <summary>
+    /// Repoints this index at a freshly committed snapshot and clears the in-memory overlay.
+    /// </summary>
+    /// <param name="blockReader">The block reader pointing at the committed snapshot.</param>
+    /// <param name="pending">The pending handle returned by <see cref="WriteDiskSnapshot"/>.</param>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    void AdoptDiskSnapshot(IDiskBlockReader blockReader, DiskIndexPendingHandle pending)
+        => throw new NotSupportedException($"Index '{this.Schema.Name}' does not have a key codec for disk persistence.");
+
+    /// <summary>
+    /// Verifies the checksum of every on-disk leaf block belonging to this index.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    void VerifyDiskBlocks()
+    {
+    }
+
+    /// <summary>
+    /// Drops all cached on-disk leaf blocks held by this index to reclaim memory.
+    /// </summary>
+    /// <returns>The number of cached leaf blocks evicted.</returns>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    int EvictCachedDiskBlocks() => 0;
 }

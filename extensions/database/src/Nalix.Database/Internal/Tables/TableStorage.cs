@@ -31,16 +31,11 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
     private IOutboundForeignKey<TRow>[] _outboundForeignKeys = [];
     private List<IInboundForeignKey<TKey>>? _inboundForeignKeys;
     private HashSet<TKey>? _deletingKeys;
-    private TieredSwapFile? _tieredSwap;
     private TieredStorageManager? _tieredManager;
-    private bool _compressTieredSwap;
-    private Func<uint, TRow[]>? _tieredFaultLoader;
-    private TieredPageEvictor<TRow>? _tieredEvictor;
-    private Action<long>? _tieredBytesDelta;
-    private Action<uint>? _tieredSwapDeleter;
-    private Action<int>? _tieredEvictedDelta;
+    private ITieredPageBacking<TRow>? _tieredBacking;
     private readonly bool _isAutoIncrement;
     private readonly bool _hasStringColumns;
+    private readonly bool _hasBlobColumns;
     private TRow[] _savedRows = new TRow[32];
     private int _savedRowCount;
     private ulong _nextAutoIncrementValue;
@@ -68,7 +63,8 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         _secondaryIndexes = TRow.CreateIndexes();
         _isAutoIncrement = this.Schema.KeyColumnOrdinal >= 0 &&
                            this.Schema.Columns[this.Schema.KeyColumnOrdinal].IsAutoIncrement;
-        _hasStringColumns = HasStringColumn(this.Schema);
+        _hasStringColumns = HasColumnOfType(this.Schema, ColumnDataType.String);
+        _hasBlobColumns = HasColumnOfType(this.Schema, ColumnDataType.BlobId);
 
         if (_secondaryIndexes.Length > 0)
         {
@@ -436,11 +432,11 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
     }
 
-    private static bool HasStringColumn(TableSchema schema)
+    private static bool HasColumnOfType(TableSchema schema, ColumnDataType dataType)
     {
         for (int i = 0; i < schema.Columns.Count; i++)
         {
-            if (schema.Columns[i].DataType == ColumnDataType.String)
+            if (schema.Columns[i].DataType == dataType)
             {
                 return true;
             }
@@ -627,6 +623,9 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         _pages.Clear();
+        _pageSource?.Release();
+        _pageSource = null;
+        this.ClearPendingSnapshotPages();
         _freePages.Clear();
         Array.Clear(_inFreePagesBits);
         _deletingKeys?.Clear();
@@ -732,13 +731,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         uint newPageId = (uint)_pages.Count;
-        RowVariableBytesSelector<TRow>? varSelector =
-            _tieredManager is not null && RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()
-                ? static (in TRow r) => TRow.GetHeapSize(in r)
-                : null;
-        DataPage<TRow> newPage = _tieredManager is not null
-            ? new(newPageId, _pageSlotCapacity, _tieredFaultLoader, _tieredEvictor, _tieredBytesDelta, _tieredSwapDeleter, _tieredEvictedDelta, varSelector)
-            : new(newPageId, _pageSlotCapacity);
+        DataPage<TRow> newPage = this.CreatePage(newPageId, snapshotInit: null);
         _pages.Add(newPage);
         _ = newPage.TryAllocateSlot(out ushort newSlot, out ushort newGen);
         if (newPage.HasFreeSlot)
@@ -748,6 +741,19 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
         targetPage = newPage;
         return new RowAddress(newPageId, newSlot, newGen);
+    }
+
+    private DataPage<TRow> CreatePage(uint pageId, SnapshotPageInit? snapshotInit)
+    {
+        if (_tieredBacking is null)
+        {
+            return new DataPage<TRow>(pageId, _pageSlotCapacity);
+        }
+
+        RowVariableBytesSelector<TRow>? varSelector = RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()
+            ? static (in TRow r) => TRow.GetHeapSize(in r)
+            : null;
+        return new DataPage<TRow>(pageId, _pageSlotCapacity, _tieredBacking, varSelector, snapshotInit);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -788,62 +794,5 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         int index = _savedRowCount++;
         _savedRows[index] = row;
         return index;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static TKey FromUInt64(ulong value)
-    {
-        if (typeof(TKey) == typeof(ulong))
-        {
-            return Unsafe.As<ulong, TKey>(ref value);
-        }
-
-        if (typeof(TKey) == typeof(long))
-        {
-            long signed = checked((long)value);
-            return Unsafe.As<long, TKey>(ref signed);
-        }
-
-        if (typeof(TKey) == typeof(uint))
-        {
-            uint u32 = checked((uint)value);
-            return Unsafe.As<uint, TKey>(ref u32);
-        }
-
-        if (typeof(TKey) == typeof(int))
-        {
-            int i32 = checked((int)value);
-            return Unsafe.As<int, TKey>(ref i32);
-        }
-
-        throw new NotSupportedException($"AutoIncrement is not supported for key type '{typeof(TKey).Name}'.");
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong ToUInt64(TKey key)
-    {
-        if (typeof(TKey) == typeof(ulong))
-        {
-            return Unsafe.As<TKey, ulong>(ref key);
-        }
-
-        if (typeof(TKey) == typeof(long))
-        {
-            long signed = Unsafe.As<TKey, long>(ref key);
-            return signed > 0 ? (ulong)signed : 0UL;
-        }
-
-        if (typeof(TKey) == typeof(uint))
-        {
-            return Unsafe.As<TKey, uint>(ref key);
-        }
-
-        if (typeof(TKey) == typeof(int))
-        {
-            int i32 = Unsafe.As<TKey, int>(ref key);
-            return i32 > 0 ? (ulong)i32 : 0UL;
-        }
-
-        return 0UL;
     }
 }

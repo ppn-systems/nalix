@@ -16,6 +16,12 @@ public static class Program
             return;
         }
 
+        if (args.Length > 0 && args[0] == "tiered-repro")
+        {
+            _ = TieredRepro.Run(args);
+            return;
+        }
+
         if (args.Length > 0 && args[0] == "open-profile-child")
         {
             _ = OpenProfile.RunChildMode(args);
