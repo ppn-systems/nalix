@@ -19,19 +19,22 @@ namespace Nalix.Database.Internal.Snapshots;
 /// </remarks>
 internal sealed class SnapshotPageSource
 {
+    private readonly IStorageDevice _device;
     private IStorageFile? _file;
     private readonly Action<SnapshotPageSource>? _onClosed;
     private readonly Lock _gate = new();
     private int _refCount = 1;
     private bool _closed;
 
-    public SnapshotPageSource(string fileName, IStorageFile file, Action<SnapshotPageSource>? onClosed)
+    public SnapshotPageSource(IStorageDevice device, string fileName, IStorageFile file, Action<SnapshotPageSource>? onClosed)
     {
+        ArgumentNullException.ThrowIfNull(device);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
         ArgumentNullException.ThrowIfNull(file);
 
         this.FileName = fileName;
         this.FileLength = file.Length;
+        _device = device;
         _file = file;
         _onClosed = onClosed;
     }
@@ -75,7 +78,7 @@ internal sealed class SnapshotPageSource
         _onClosed?.Invoke(this);
     }
 
-    /// <summary>Temporarily closes the underlying handle during full encryption key rotation.</summary>
+    /// <summary>Closes the underlying handle while the file is replaced; the next read reopens it by name.</summary>
     public void Suspend()
     {
         lock (_gate)
@@ -87,20 +90,6 @@ internal sealed class SnapshotPageSource
 
             _file?.Dispose();
             _file = null;
-        }
-    }
-
-    /// <summary>Reopens the underlying handle after encryption key rotation completes.</summary>
-    public void Resume(IStorageDevice device)
-    {
-        lock (_gate)
-        {
-            if (_closed || _file is not null)
-            {
-                return;
-            }
-
-            _file = device.OpenFile(this.FileName, writable: false);
         }
     }
 
@@ -122,11 +111,7 @@ internal sealed class SnapshotPageSource
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_closed, this);
-                if (_file is null)
-                {
-                    throw new InvalidOperationException($"Snapshot '{this.FileName}' handle is suspended.");
-                }
-
+                _file ??= _device.OpenFile(this.FileName, writable: false);
                 read = _file.ReadAt(offset, buffer.AsSpan(0, length));
             }
 

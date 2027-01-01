@@ -268,7 +268,7 @@ public sealed class DiskIndexStoreEdgeCaseTests
     }
 
     [Fact]
-    public void Update_WhenUniqueOrderedKeyCollidesWithDiskOnFastPath_ThrowsDuplicateKeyException()
+    public void ValidateUpdate_WhenUniqueOrderedKeyCollidesWithDisk_ThrowsDuplicateKeyException()
     {
         IndexSchema schema = new(new IndexId(102U), "unique_score_idx", [0], isUnique: true, isOrdered: true);
         OrderedTableIndex<ScoreRow, int> index = new(schema, static (in ScoreRow r) => r.Score, keyCodec: CreateIntCodec());
@@ -286,12 +286,67 @@ public sealed class DiskIndexStoreEdgeCaseTests
 
         index.Insert(addrOverlay, in overlayOld);
 
-        // Updating overlay row (10 -> 15) must detect disk duplicate 15 and keep old key 10 intact.
-        _ = Assert.Throws<DuplicateKeyException>(() => index.Update(addrOverlay, in overlayOld, in overlayCollide));
+        // Validating overlay row (10 -> 15) must detect disk duplicate 15 and keep old key 10 intact.
+        _ = Assert.Throws<DuplicateKeyException>(() => index.ValidateUpdate(in overlayOld, in overlayCollide));
         Assert.True(index.TryFindUnique(10, out RowAddress foundOld));
         Assert.Equal(addrOverlay, foundOld);
         Assert.True(index.TryFindUnique(15, out RowAddress foundDisk));
         Assert.Equal(addrDisk, foundDisk);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InsertUpdateRemove_WhenKeysAreOnDisk_ReadNoBlocks(bool ordered)
+    {
+        IndexSchema schema = new(new IndexId(103U), "unique_score_idx", [0], isUnique: true, isOrdered: ordered);
+        TableIndex<ScoreRow, int>? hash = ordered ? null : new(schema, static (in ScoreRow r) => r.Score, keyCodec: CreateIntCodec());
+        OrderedTableIndex<ScoreRow, int>? tree = ordered ? new(schema, static (in ScoreRow r) => r.Score, keyCodec: CreateIntCodec()) : null;
+        ITableIndex<ScoreRow> index = (ITableIndex<ScoreRow>?)hash ?? tree!;
+        InMemoryBlockStore store = new();
+        RowAddress address = new(0U, 1, 1);
+        ScoreRow first = new() { Score = 15 };
+        ScoreRow second = new() { Score = 16 };
+
+        index.Insert(address, in first);
+        if (hash is not null)
+        {
+            hash.AdoptDiskSnapshot(store, hash.WriteDiskSnapshot(store));
+        }
+        else
+        {
+            tree!.AdoptDiskSnapshot(store, tree.WriteDiskSnapshot(store));
+        }
+
+        // What a failed transaction does and then undoes; a read that fails here would leave the undo half done.
+        index.Update(address, in first, in second);
+        index.Update(address, in second, in first);
+        index.Remove(address, in first);
+        index.Insert(address, in first);
+
+        Assert.Equal(0, store.BlockReads);
+        _ = Assert.Throws<DuplicateKeyException>(() => index.ValidateInsert(in first));
+        index.ValidateInsert(in second);
+    }
+
+    [Fact]
+    public void TryAddInMemory_WhenKeyIsRemovedFromDisk_MapsItWithoutReadingBlocks()
+    {
+        DirectKeyMap<int> map = new();
+        InMemoryBlockStore store = new();
+        RowAddress address = new(0U, 1, 1);
+        Assert.True(map.TryAddInMemory(7, address));
+        map.AdoptDiskSnapshot(store, map.WriteDiskSnapshot(store, CreateIntCodec()));
+        Assert.True(map.Remove(7));
+        int reads = store.BlockReads;
+
+        Assert.True(map.TryAddInMemory(7, address));
+        Assert.True(map.TryAddInMemory(8, new RowAddress(0U, 2, 1)));
+        Assert.False(map.TryAddInMemory(8, address));
+
+        Assert.Equal(reads, store.BlockReads);
+        Assert.True(map.TryGetValue(7, out RowAddress found));
+        Assert.Equal(address, found);
     }
 
     [Fact]

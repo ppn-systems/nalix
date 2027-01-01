@@ -40,15 +40,22 @@ internal sealed partial class WriteAheadLog : IDisposable
     private readonly List<SegmentRecord> _segments = [];
     private byte[] _writeBuffer;
     private int _bufferedCount;
+
     [SuppressMessage(
         "Usage",
         "CA2213:Disposable fields should be disposed",
-        Justification = "Disposed in Dispose(); the analyzer loses track of it behind the retried rollback.")]
+        Justification = "Dispose closes it; the analyzer loses track of the field through the rollback retried there.")]
     private IStorageFile? _activeFile;
+
     private long _activeWriteOffset;
     private LogSequenceNumber _activeMaxLsn;
     private ulong _lastSyncedLsn;
     private ulong _lastKnownDurableLsn;
+
+    /// <summary>
+    /// A rollback the device refused. The log still holds what it had to remove (a half-created segment, frames of a failed
+    /// commit), so nothing else uses the log before the rollback has succeeded. See <see cref="CompletePendingRollback"/>.
+    /// </summary>
     private WalSavepoint? _pendingRollback;
     private bool _readOnly;
     private bool _disposed;
@@ -115,8 +122,6 @@ internal sealed partial class WriteAheadLog : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        // Until this succeeds the log still holds what was rolled back (a half-created segment, frames of a failed
-        // commit), and a later commit written past it would make the log unreadable. See CompletePendingRollback.
         _pendingRollback = savepoint;
         try
         {
@@ -151,6 +156,9 @@ internal sealed partial class WriteAheadLog : IDisposable
             _activeWriteOffset = savepoint.ActiveWriteOffset;
             Volatile.Write(ref _bufferedCount, savepoint.BufferedCount);
             _activeMaxLsn = savepoint.ActiveMaxLsn;
+
+            // The commit that gets a rolled back LSN next is not on disk yet.
+            _lastSyncedLsn = Math.Min(_lastSyncedLsn, savepoint.ActiveMaxLsn.Value);
         }
     }
 
@@ -267,7 +275,7 @@ internal sealed partial class WriteAheadLog : IDisposable
             return;
         }
 
-        this.Flush();
+        this.Flush(flushToDisk: true);
         _activeFile?.Dispose();
         _activeFile = null;
     }
@@ -347,7 +355,7 @@ internal sealed partial class WriteAheadLog : IDisposable
 
         try
         {
-            this.Flush();
+            this.Flush(flushToDisk: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
         {
@@ -418,8 +426,7 @@ internal sealed partial class WriteAheadLog : IDisposable
         // Tracked before the file exists: creating it may fail at any byte, and the rollback of this commit then
         // removes whatever reached the disk. Left there, a partial file would later sit between valid segments.
         _segments.Add(new SegmentRecord(fileName, lsn, lsn));
-        IStorageFile file = _device.OpenFile(fileName, writable: true, truncate: true);
-        _activeFile = file;
+        _activeFile = _device.OpenFile(fileName, writable: true, truncate: true);
         byte[] preambleBuf = BufferLease.ByteArrayPool.Rent(preambleBytes);
         try
         {
@@ -439,8 +446,8 @@ internal sealed partial class WriteAheadLog : IDisposable
                 schemaPayload.AsSpan().CopyTo(preambleBuf.AsSpan(SegmentHeaderSize + SchemaFrameHeaderSize));
             }
 
-            file.WriteAt(0L, preambleBuf.AsSpan(0, preambleBytes));
-            file.Flush(flushToDisk: true);
+            _activeFile.WriteAt(0L, preambleBuf.AsSpan(0, preambleBytes));
+            _activeFile.Flush(flushToDisk: true);
         }
         finally
         {
@@ -516,9 +523,8 @@ internal sealed partial class WriteAheadLog : IDisposable
             return 0;
         }
 
-        // Until a failed rollback is completed the log may still list commits that were rolled back.
-        this.CompletePendingRollback();
-        this.FlushBufferInternal(flushToDisk: false);
+        // Also completes a failed rollback: until then the log may still list commits that were rolled back.
+        this.Flush(flushToDisk: false);
 
         int replayed = 0;
         ulong streamedLsn = afterLsn.Value;

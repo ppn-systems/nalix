@@ -14,8 +14,9 @@ namespace Nalix.Database.Internal.Storage;
 /// </summary>
 /// <remarks>
 /// Records are placed in 4 KiB-aligned slots; a page re-evicted with a payload that still fits keeps its slot,
-/// otherwise the old slot returns to a per-size free list. The file is scratch space: it is never fsynced and is
-/// deleted on open and dispose, so no crash-consistency metadata is persisted.
+/// otherwise the old slot returns to a per-size free list. Released slots are not overwritten. The file is scratch space:
+/// it is never fsynced and is deleted on open, on dispose and by a purging checkpoint, so no crash-consistency metadata
+/// is persisted.
 /// </remarks>
 internal sealed class TieredSwapFile(IStorageDevice device)
 {
@@ -106,16 +107,26 @@ internal sealed class TieredSwapFile(IStorageDevice device)
     {
         lock (_gate)
         {
-            _slots.Clear();
-            _freeSlots.Clear();
-            _endOffset = 0L;
-            _file?.Dispose();
-            _file = null;
+            this.ClearCore();
+        }
+    }
 
-            if (_device.FileExists(FileName))
+    /// <summary>
+    /// Deletes the file when no page has its current content in it. Free slots still hold the bytes of earlier evictions,
+    /// so this is what removes deleted rows from the segment while the store stays open.
+    /// </summary>
+    /// <returns><see langword="true"/> when no swap file is left; <see langword="false"/> when a page still needs it.</returns>
+    public bool TryClearUnused()
+    {
+        lock (_gate)
+        {
+            if (_slots.Count > 0)
             {
-                _device.DeleteFile(FileName);
+                return false;
             }
+
+            this.ClearCore();
+            return true;
         }
     }
 
@@ -129,6 +140,20 @@ internal sealed class TieredSwapFile(IStorageDevice device)
         {
             _file?.Dispose();
             _file = null;
+        }
+    }
+
+    private void ClearCore()
+    {
+        _slots.Clear();
+        _freeSlots.Clear();
+        _endOffset = 0L;
+        _file?.Dispose();
+        _file = null;
+
+        if (_device.FileExists(FileName))
+        {
+            _device.DeleteFile(FileName);
         }
     }
 

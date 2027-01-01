@@ -110,8 +110,9 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
     /// Captures a streaming checkpoint snapshot at the current LSN, optionally pruning superseded WAL segments and retained older snapshots.
     /// </summary>
     /// <param name="pruneWalSegments">Whether to delete closed or fully checkpointed WAL segments.</param>
-    /// <param name="purgeRetainedSnapshots">Whether to delete all older snapshots so only the new snapshot remains.</param>
+    /// <param name="purgeRetainedSnapshots">Whether to delete all older snapshots so only the new snapshot remains, and the swap file of Tiered tables.</param>
     /// <returns>The <see cref="LogSequenceNumber"/> captured by the snapshot.</returns>
+    /// <remarks>See <see cref="DatabaseDataSource.CreateSnapshot(bool, bool)"/> for which deleted bytes this removes from disk.</remarks>
     public LogSequenceNumber CreateSnapshot(bool pruneWalSegments, bool purgeRetainedSnapshots)
         => this.DataSource.CreateSnapshot(pruneWalSegments, purgeRetainedSnapshots);
 
@@ -133,6 +134,7 @@ public abstract class DatabaseContext : IDisposable, IAsyncDisposable
     /// Evicts cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages in LRU order
     /// until resident tiered memory is at or below <paramref name="targetResidentBytes"/>.
     /// </summary>
+    /// <remarks>See <see cref="DatabaseDataSource.EvictColdPages"/>: eviction frees memory and removes no data from disk.</remarks>
     public int EvictColdPages(long targetResidentBytes = 0L)
         => this.DataSource.EvictColdPages(targetResidentBytes);
 

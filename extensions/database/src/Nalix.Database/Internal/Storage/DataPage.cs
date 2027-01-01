@@ -368,9 +368,24 @@ internal sealed partial class DataPage<TRow> : IDisposable
             return false;
         }
 
-        _ = this.EnsureSlots();
-        CowPageSlab<TRow> slab = _cowSlab!;
-        slab.AddRef();
+        CowPageSlab<TRow> slab;
+        if (_pageGate is null)
+        {
+            slab = _cowSlab!;
+            slab.AddRef();
+        }
+        else
+        {
+            // Load and pin under one gate: a concurrent reader may otherwise evict the page in between.
+            lock (_pageGate)
+            {
+                _ = this.FaultInSlots();
+                slab = _cowSlab!;
+                slab.AddRef();
+            }
+
+            _backing!.OnPageLoaded();
+        }
 
         int wordCount = _occupiedBits.Length;
         ulong[] bitsCopy = ArrayPool<ulong>.Shared.Rent(wordCount);

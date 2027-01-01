@@ -15,5 +15,8 @@ internal interface ITableSubscriptionHub
 
     void DiscardStaged();
 
+    /// <summary>Discards only what the transaction that would have committed as <paramref name="lsn"/> staged.</summary>
+    void DiscardStaged(LogSequenceNumber lsn);
+
     void FlushCommitted();
 }

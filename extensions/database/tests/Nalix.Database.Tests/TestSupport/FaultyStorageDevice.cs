@@ -7,16 +7,25 @@ namespace Nalix.Database.Tests.TestSupport;
 
 /// <summary>
 /// Wraps an <see cref="IStorageDevice"/> and injects failures on demand: opening selected files
-/// (<see cref="FailOpen"/>), writing to any file (<see cref="FailWrites"/>), a full disk (<see cref="FreeBytes"/>),
-/// and deleting or moving files.
+/// (<see cref="FailOpen"/>), reading selected files (<see cref="FailReads"/>), writing to any file (<see cref="FailWrites"/>),
+/// a full disk (<see cref="FreeBytes"/>), and flushing, deleting or moving files.
 /// </summary>
 public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
 {
     /// <summary>Gets or sets a predicate selecting relative paths whose open throws <see cref="UnauthorizedAccessException"/>.</summary>
     public Func<string, bool>? FailOpen { get; set; }
 
+    /// <summary>Gets or sets a predicate selecting relative paths whose reads throw <see cref="IOException"/>.</summary>
+    public Func<string, bool>? FailReads { get; set; }
+
     /// <summary>Gets or sets a value indicating whether every <c>WriteAt</c> throws <see cref="IOException"/> and stores nothing.</summary>
     public bool FailWrites { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether every <c>MoveFile</c> throws <see cref="IOException"/> and moves nothing.</summary>
+    public bool FailMoves { get; set; }
+
+    /// <summary>Gets the number of reads from any file.</summary>
+    public int ReadCount { get; private set; }
 
     /// <summary>Gets or sets a value indicating whether every <c>SetLength</c> throws <see cref="IOException"/>.</summary>
     public bool FailSetLength { get; set; }
@@ -55,6 +64,11 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
 
     public void MoveFile(string sourceRelativePath, string destinationRelativePath, bool overwrite)
     {
+        if (this.FailMoves)
+        {
+            throw new IOException("Simulated move failure.");
+        }
+
         if (this.RemainingMoves is int moves && --moves < 0)
         {
             throw new IOException("Simulated power cut before a move.");
@@ -73,11 +87,17 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
     {
     }
 
-    private sealed class FaultyStorageFile(FaultyStorageDevice owner, string relativePath, IStorageFile file) : IStorageFile
+    private sealed class FaultyStorageFile(FaultyStorageDevice owner, string path, IStorageFile file) : IStorageFile
     {
         public long Length => file.Length;
 
-        public int ReadAt(long offset, Span<byte> destination) => file.ReadAt(offset, destination);
+        public int ReadAt(long offset, Span<byte> destination)
+        {
+            owner.ReadCount++;
+            return owner.FailReads?.Invoke(path) == true
+                ? throw new IOException("Simulated read failure.")
+                : file.ReadAt(offset, destination);
+        }
 
         public void WriteAt(long offset, ReadOnlySpan<byte> source)
         {
@@ -86,7 +106,7 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
                 throw new IOException("Simulated write failure (disk full).");
             }
 
-            if (owner.TearWrites?.Invoke(relativePath) == true)
+            if (owner.TearWrites?.Invoke(path) == true)
             {
                 file.WriteAt(offset, source[..(source.Length / 2)]);
                 throw new IOException("Simulated torn write.");

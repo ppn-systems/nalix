@@ -19,13 +19,17 @@ internal sealed class TieredStorageManager(
     IStorageDevice device,
     DatabaseOptions options,
     IReadOnlyList<ITableStorage> orderedTables,
+    ReaderWriterLockSlim stateLock,
     bool isReadOnly = false)
 {
     private readonly DatabaseOptions _options = options;
     private readonly IReadOnlyList<ITableStorage> _orderedTables = orderedTables;
+    private readonly ReaderWriterLockSlim _stateLock = stateLock;
     private readonly bool _isReadOnly = isReadOnly;
+    private readonly Lock _readTrimGate = new();
     private readonly TieredSwapFile _swapFile = new(device);
     private long _residentBytes;
+    private long _indexCacheBytes;
     private int _evictedPageCount;
     private long _swapWriteCount;
     private long _swapWriteTicks;
@@ -67,10 +71,23 @@ internal sealed class TieredStorageManager(
     public void AddResidentBytes(long delta)
         => _ = Interlocked.Add(ref _residentBytes, delta);
 
+    /// <summary>Counts a change of the cached on-disk index blocks, which are part of the resident memory.</summary>
+    public void ReportIndexCacheBytes(long delta)
+    {
+        _ = Interlocked.Add(ref _indexCacheBytes, delta);
+        this.AddResidentBytes(delta);
+        if (delta > 0L)
+        {
+            this.TrimWhileReading();
+        }
+    }
+
     public void IncrementEvictedPageCount(int delta)
         => _ = Interlocked.Add(ref _evictedPageCount, delta);
 
     public void PurgeSwapFiles() => _swapFile.Clear();
+
+    public bool TryPurgeUnusedSwapFile() => _swapFile.TryClearUnused();
 
     public void EvictIfOverBudget()
     {
@@ -84,12 +101,45 @@ internal sealed class TieredStorageManager(
         {
             _ = this.EvictToTarget(budget, _options.MinResidentPagesPerTieredTable);
         }
-        catch (Exception ex) when (ex is IOException or DatabaseException or InvalidOperationException or ArgumentOutOfRangeException)
+        catch (Exception ex) when (IsIgnorableEvictionFailure(ex))
         {
+            // Only memory use depends on it, and it also runs after a commit, which must not be reported as failed.
         }
     }
 
-    public int EvictToTarget(long targetResidentBytes, int minResidentPagesPerTable)
+    /// <summary>
+    /// Brings the resident memory back under the budget after a reader loaded a page or an index block.
+    /// </summary>
+    /// <remarks>
+    /// Runs only on the load path, never when a row is read from a resident page, and only while the calling thread holds the
+    /// shared state lock: inside a transaction a page may still be referenced for writing, so that case is trimmed when the
+    /// transaction ends. One reader trims at a time and the others continue. It frees an eighth of the budget per pass, so a
+    /// scan does not search for a victim on every page, and it keeps one more page per active reader, so the pages that
+    /// concurrent scans stand on are not loaded again and again.
+    /// </remarks>
+    public void TrimWhileReading()
+    {
+        long budget = _options.TieredMemoryBudgetBytes;
+        if (budget <= 0L || this.ResidentBytes <= budget || !_stateLock.IsReadLockHeld || !_readTrimGate.TryEnter())
+        {
+            return;
+        }
+
+        try
+        {
+            int minResidentPages = _options.MinResidentPagesPerTieredTable + _stateLock.CurrentReadCount;
+            _ = this.EvictToTarget(budget - (budget / 8L), minResidentPages, hasActiveReaders: true);
+        }
+        catch (Exception ex) when (IsIgnorableEvictionFailure(ex))
+        {
+        }
+        finally
+        {
+            _readTrimGate.Exit();
+        }
+    }
+
+    public int EvictToTarget(long targetResidentBytes, int minResidentPagesPerTable, bool hasActiveReaders = false)
     {
         if (targetResidentBytes < 0L)
         {
@@ -122,14 +172,17 @@ internal sealed class TieredStorageManager(
                 for (int i = 0; i < sorted.Length && this.ResidentBytes > targetResidentBytes; i++)
                 {
                     TieredPageCandidate c = sorted[i];
-                    if (c.Table.TryEvictPage(c.PageId))
+                    if (c.Table.TryEvictPage(c.PageId, hasActiveReaders))
                     {
                         evicted++;
                     }
                 }
             }
 
-            if (this.ResidentBytes > targetResidentBytes || targetResidentBytes == 0L)
+            // While reading, index blocks are dropped only once they hold an eighth of the budget. When the pages that must stay
+            // already exceed the budget, each lookup would otherwise drop the block it has just read.
+            bool evictIndexBlocks = !hasActiveReaders || Volatile.Read(ref _indexCacheBytes) >= this.BudgetBytes / 8L;
+            if (evictIndexBlocks && (this.ResidentBytes > targetResidentBytes || targetResidentBytes == 0L))
             {
                 for (int i = 0; i < _orderedTables.Count; i++)
                 {
@@ -148,4 +201,7 @@ internal sealed class TieredStorageManager(
             candidates.Dispose();
         }
     }
+
+    private static bool IsIgnorableEvictionFailure(Exception ex)
+        => ex is IOException or UnauthorizedAccessException or DatabaseException or InvalidOperationException or ArgumentOutOfRangeException;
 }

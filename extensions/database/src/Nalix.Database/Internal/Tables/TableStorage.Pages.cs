@@ -674,6 +674,7 @@ internal sealed partial class TableStorage<TKey, TRow>
 
         for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
+            _secondaryIndexes[i].ValidateInsert(in row);
             _secondaryIndexes[i].Insert(address, in row);
         }
     }

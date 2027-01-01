@@ -10,11 +10,30 @@ namespace Nalix.Database.Internal.Storage;
 
 internal sealed partial class DataPage<TRow>
 {
-    public bool TryEvict()
+    /// <summary>
+    /// Writes the page to the swap segment when no backing copy is current, and drops its resident slots.
+    /// </summary>
+    /// <param name="hasActiveReaders">
+    /// Whether other threads may be reading the page (the caller holds the state lock shared, not exclusively).
+    /// </param>
+    public bool TryEvict(bool hasActiveReaders)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (_pageGate is null || _slots is null)
+        if (_pageGate is null)
+        {
+            return false;
+        }
+
+        lock (_pageGate)
+        {
+            return this.TryEvictCore(hasActiveReaders);
+        }
+    }
+
+    private bool TryEvictCore(bool hasActiveReaders)
+    {
+        if (_slots is null)
         {
             return false;
         }
@@ -40,7 +59,7 @@ internal sealed partial class DataPage<TRow>
             _dirtySwap = false;
         }
 
-        this.DropResidentSlots();
+        this.DropResidentSlots(hasActiveReaders);
         return true;
     }
 
@@ -61,7 +80,7 @@ internal sealed partial class DataPage<TRow>
                 return false;
             }
 
-            this.DropResidentSlots();
+            this.DropResidentSlots(hasActiveReaders: false);
             return true;
         }
     }
@@ -161,6 +180,13 @@ internal sealed partial class DataPage<TRow>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private TRow[] FaultInSlotsSlow()
     {
+        TRow[] slots = this.FaultInSlots();
+        _backing!.OnPageLoaded();
+        return slots;
+    }
+
+    private TRow[] FaultInSlots()
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         lock (_pageGate!)
         {
@@ -234,10 +260,16 @@ internal sealed partial class DataPage<TRow>
         }
     }
 
-    private void DropResidentSlots()
+    private void DropResidentSlots(bool hasActiveReaders)
     {
         Volatile.Write(ref _slots, null);
-        _cowSlab?.Release();
+        if (!hasActiveReaders)
+        {
+            _cowSlab?.Release();
+        }
+
+        // Otherwise a reader may have taken the array just before and still copy a row from it without a lock. Keeping the
+        // page's reference unreleased means the array never goes back to the pool; the garbage collector frees it instead.
         _cowSlab = null;
         _backing!.AddResidentBytes(-this.TotalResidentBytes);
         if (_rowVariableBytesSelector is not null)

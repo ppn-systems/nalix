@@ -234,7 +234,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             options.SyncMode,
             _orderedTables,
             options.SchemaVersion);
-        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables, isReadOnly: rescue is not null);
+        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables, _stateLock, isReadOnly: rescue is not null);
         this.Files = new DatabaseFileStore(this, _storageDevice, _timeProvider);
         this.Scheduler = new DatabaseScheduler(this, _timeProvider);
         this.Subscriptions = new DatabaseSubscriptionManager(this);
@@ -357,7 +357,6 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 }
                 finally
                 {
-                    _snapshots.ResumeOpenPageSources();
                     _wal.ResumeActiveFile();
                 }
             }
@@ -372,6 +371,12 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// Evicts cold <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> data pages in LRU order
     /// until resident tiered memory is at or below <paramref name="targetResidentBytes"/>.
     /// </summary>
+    /// <remarks>
+    /// The <see cref="Options.DatabaseOptions.MinResidentPagesPerTieredTable"/> hottest pages of each table stay in memory. This
+    /// frees memory and removes no data from disk: a page changed since the last checkpoint is written to
+    /// <c>tier_swap.swp</c> (encrypted when the store is encrypted), and that file can keep rows that are deleted or edited
+    /// later. Call <see cref="CreateSnapshot(bool, bool)"/> with both arguments <see langword="true"/> to remove them.
+    /// </remarks>
     /// <param name="targetResidentBytes">The target maximum resident bytes (<c>0</c> evicts all eligible cold pages).</param>
     /// <returns>The number of pages evicted to disk.</returns>
     public int EvictColdPages(long targetResidentBytes = 0L)
@@ -428,6 +433,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
 
             if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
             {
@@ -568,6 +574,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
             reader(new ReadOnlySnapshot(_tables, this));
         }
         finally
@@ -591,6 +598,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
             return reader(new ReadOnlySnapshot(_tables, this));
         }
         finally
@@ -616,6 +624,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
             return reader(new ReadOnlySnapshot(_tables, this), state);
         }
         finally
@@ -660,8 +669,23 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// then optionally prunes superseded WAL segments and retained older snapshot files.
     /// </summary>
     /// <param name="pruneWalSegments">Whether to delete closed or fully checkpointed WAL segments superseded by this snapshot.</param>
-    /// <param name="purgeRetainedSnapshots">Whether to delete all older snapshots so only the newly created snapshot remains.</param>
+    /// <param name="purgeRetainedSnapshots">
+    /// Whether to delete all older snapshots, so that only the newly created snapshot remains, and the swap file of Tiered tables.
+    /// </param>
     /// <returns>The <see cref="LogSequenceNumber"/> captured by the snapshot.</returns>
+    /// <remarks>
+    /// <para>
+    /// When both arguments are <see langword="true"/> and the call returns, no snapshot, log or swap file of the store contains
+    /// rows that were deleted, or the previous content of rows that were changed, before the call. Any other checkpoint leaves
+    /// such bytes in the retained snapshots and in the swap file. The files are deleted, not overwritten: the storage medium or
+    /// a backup can still hold their blocks. Content of files kept by <see cref="Files"/> is not covered.
+    /// </para>
+    /// <para>
+    /// A <see cref="Mvcc.MvccSnapshot"/> that is still open keeps its rows in memory until it is disposed, but not on disk. If the
+    /// call throws, or the process ends before it returns, old files can remain: call it again. The swap file is also deleted
+    /// when the store is opened and when it is closed.
+    /// </para>
+    /// </remarks>
     public LogSequenceNumber CreateSnapshot(bool pruneWalSegments, bool purgeRetainedSnapshots)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
@@ -671,12 +695,13 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         lock (_ioGate)
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
             int retainCount = purgeRetainedSnapshots ? 1 : this.Options.RetainedSnapshotCount;
-            return this.CreateSnapshotCore(retainCount, pruneWalSegments);
+            return this.CreateSnapshotCore(retainCount, pruneWalSegments, purgeRetainedSnapshots);
         }
     }
 
-    private LogSequenceNumber CreateSnapshotCore(int retainCount, bool pruneWalSegments)
+    private LogSequenceNumber CreateSnapshotCore(int retainCount, bool pruneWalSegments, bool purge = false)
     {
         _wal.Flush(flushToDisk: true);
 
@@ -692,8 +717,11 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             snapLsn = _currentLsn;
             bool alreadyPinned = _snapshots.HasPinnedSnapshotAt(snapLsn);
             bool needsUpgrade = this.AnyTableNeedsDiskIndexUpgrade();
-            skipWrite = alreadyPinned && !needsUpgrade;
-            replacePinnedFinal = alreadyPinned && needsUpgrade;
+
+            // A page can be in the swap file although nothing was committed since the pinned snapshot (a rolled back
+            // transaction touched it). A purge then writes the snapshot again, so that no page needs the swap file.
+            skipWrite = alreadyPinned && !needsUpgrade && (!purge || _tieredManager.TryPurgeUnusedSwapFile());
+            replacePinnedFinal = alreadyPinned && !skipWrite;
             if (!skipWrite)
             {
                 _snapshots.WriteSnapshotToTempFile(
@@ -718,7 +746,13 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 retainCount,
                 _orderedTables,
                 this.RunUnderWriteLock,
-                replacePinnedFinal);
+                replacePinnedFinal,
+                requireRebase: purge);
+        if (purge && !skipWrite && !_tieredManager.TryPurgeUnusedSwapFile())
+        {
+            throw new InvalidOperationException("Tiered pages still use the swap file after the purging checkpoint.");
+        }
+
         if (pruneWalSegments)
         {
             _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
