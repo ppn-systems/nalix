@@ -234,7 +234,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             options.SyncMode,
             _orderedTables,
             options.SchemaVersion);
-        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables, isReadOnly: rescue is not null);
+        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables, _stateLock, isReadOnly: rescue is not null);
         this.Files = new DatabaseFileStore(this, _storageDevice, _timeProvider);
         this.Scheduler = new DatabaseScheduler(this, _timeProvider);
         this.Subscriptions = new DatabaseSubscriptionManager(this);
