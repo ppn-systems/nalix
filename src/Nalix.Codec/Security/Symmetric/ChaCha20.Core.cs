@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Nalix.Codec.Security.Symmetric;
@@ -20,7 +22,7 @@ namespace Nalix.Codec.Security.Symmetric;
 /// <item><description><see cref="KeyStreamTwoBlocks"/> — two blocks per pass, one per 128-bit lane
 /// of a <see cref="Vector256{T}"/> (AVX2).</description></item>
 /// <item><description><see cref="KeyStreamOneBlock"/> — one block held in four
-/// <see cref="Vector128{T}"/> registers (SSE2 / AdvSimd).</description></item>
+/// <see cref="Vector128{T}"/> registers (SSSE3 / AdvSimd / WebAssembly SIMD).</description></item>
 /// <item><description><see cref="KeyStreamScalar"/> — portable fallback over 16 locals, so the
 /// round function stays free of span bounds checks.</description></item>
 /// </list>
@@ -41,6 +43,14 @@ internal static class ChaCha20Core
 
     /// <summary>True when <see cref="XorEightBlocks"/> can be used on this machine.</summary>
     internal static bool EightBlockPathSupported => Avx2.IsSupported;
+
+    /// <summary>True when <see cref="KeyStreamOneBlock"/> is expected to beat <see cref="KeyStreamScalar"/>.</summary>
+    /// <remarks>
+    /// Asks for the instruction sets instead of <see cref="Vector128.IsHardwareAccelerated"/>: Mono reports the
+    /// latter as true while it runs <see cref="Vector128.Shuffle(Vector128{uint}, Vector128{uint})"/> in software,
+    /// which makes the vector rounds many times slower than the scalar ones.
+    /// </remarks>
+    internal static bool OneBlockPathSupported => Ssse3.IsSupported || AdvSimd.IsSupported || PackedSimd.IsSupported;
 
     #region Keystream — eight blocks (AVX2, word-sliced)
 
