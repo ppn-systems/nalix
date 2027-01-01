@@ -46,14 +46,24 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public WalSyncMode SyncMode { get; set; } = WalSyncMode.FlushPerCommit;
 
     /// <summary>
-    /// Gets or sets the recurring background flush interval in milliseconds when <see cref="SyncMode"/> is <see cref="WalSyncMode.Buffered"/>.
+    /// Gets or sets the recurring background flush interval in milliseconds when <see cref="SyncMode"/> is <see cref="WalSyncMode.Buffered"/>
+    /// (<c>0</c> leaves flushing to <see cref="DatabaseDataSource.FlushWal"/>).
     /// </summary>
+    /// <remarks>
+    /// The data source runs the flush itself while it is open. Commits of the last interval can be lost when the process is
+    /// killed. <see cref="DatabaseDataSource.GenerateReport"/> shows the failure of the last run, and the next run tries again.
+    /// </remarks>
     [IniComment("Recurring WAL flush interval in milliseconds when SyncMode=Buffered (0 = manual FlushWal only)")]
     public int WalFlushIntervalMs { get; set; } = 50;
 
     /// <summary>
     /// Gets or sets the automatic snapshot and WAL pruning interval in seconds (<c>0</c> disables automatic checkpoints).
     /// </summary>
+    /// <remarks>
+    /// The data source runs the checkpoint itself while it is open, on a thread-pool thread, and skips it when nothing was
+    /// committed since the last one. Writers wait while it runs; readers do not.
+    /// <see cref="DatabaseDataSource.GenerateReport"/> shows the failure of the last run, and the next run tries again.
+    /// </remarks>
     [IniComment("Automatic snapshot and WAL pruning interval in seconds (0 = disabled)")]
     public int AutoCheckpointIntervalSeconds { get; set; }
 

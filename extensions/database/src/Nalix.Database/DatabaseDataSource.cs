@@ -311,6 +311,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         {
             _ = this.Migrate();
         }
+
+        this.StartMaintenanceTimers();
     }
 
     /// <summary>
@@ -761,6 +763,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         {
             _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
             _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
+            Volatile.Write(ref _checkpointedLsnValue, snapLsn.Value);
         }
 
         return snapLsn;
