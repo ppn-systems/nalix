@@ -90,6 +90,18 @@ internal interface ITableStorage : IDisposable
         ColumnSchema[] writerColumns,
         bool allowAutomaticSchemaUpgrade);
 
+    /// <summary>
+    /// Applies a logged change whose predecessors are missing. A row that would break a unique index, because the change that
+    /// freed the value was lost, is left out.
+    /// </summary>
+    /// <returns><see langword="false"/> when the row was left out.</returns>
+    bool TrySalvageWalOperation(
+        ChangeAction action,
+        ReadOnlySpan<byte> rowBytes,
+        uint writerSchemaHash,
+        ColumnSchema[] writerColumns,
+        bool allowAutomaticSchemaUpgrade);
+
     void PrepareWalBatchOperation(
         ChangeAction action,
         ReadOnlySpan<byte> rowPayload,

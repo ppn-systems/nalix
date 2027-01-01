@@ -219,7 +219,8 @@ public sealed class DatabaseFileSpool : IDisposable
             _chunkBuffer.AsSpan(0, _chunkPos),
             _compressBuffer,
             allowCompression: true,
-            ref _chainHash);
+            ref _chainHash,
+            out _);
         _chunkCount++;
         _chunkPos = 0;
     }

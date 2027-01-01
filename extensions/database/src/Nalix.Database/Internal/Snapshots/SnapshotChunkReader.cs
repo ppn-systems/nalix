@@ -25,6 +25,12 @@ internal sealed class SnapshotChunkReader : IDisposable
     private int _chunkLen;
     private int _chunkPos;
     private uint _chainHash;
+    private readonly SnapshotDirectory? _directory;
+    private readonly long[] _chunkStarts = [];
+    private SnapshotDirectory.Table _table;
+    private ReadOnlyMemory<byte> _tableHead;
+    private int _nextChunk;
+    private int _skip;
     private bool _eof;
     private bool _disposed;
 
@@ -39,6 +45,10 @@ internal sealed class SnapshotChunkReader : IDisposable
     /// </summary>
     public long CurrentChunkOffset { get; private set; }
 
+    /// <summary>Gets the length of that chunk in the file. Only with <see cref="CanSkipDamage"/>.</summary>
+    public long CurrentChunkLength
+        => _nextChunk > 0 ? SnapshotChunkWriter.ChunkHeaderSize + _directory!.Chunks[_nextChunk - 1].StoredLength : 0L;
+
     /// <summary>
     /// Gets the name of the snapshot file being read.
     /// </summary>
@@ -52,7 +62,24 @@ internal sealed class SnapshotChunkReader : IDisposable
         => _pageSource ??= _pageSourceFactory?.Invoke()
             ?? throw new InvalidOperationException("This snapshot reader cannot provide page sources.");
 
-    public SnapshotChunkReader(IStorageFile file, string fileName, Func<SnapshotPageSource>? pageSourceFactory = null)
+    /// <summary>
+    /// Gets a value indicating whether the snapshot is read through its <see cref="SnapshotDirectory"/>, so that the caller can go
+    /// on behind damage. Every table then starts with <see cref="BeginTable"/>.
+    /// </summary>
+    public bool CanSkipDamage => _directory is not null;
+
+    /// <summary>Gets a value indicating whether the current table holds another row. Only with <see cref="CanSkipDamage"/>.</summary>
+    public bool HasMoreRows
+        => (_chunkPos < _chunkLen ? _chunkStarts[_nextChunk - 1] + _chunkPos : _chunkStarts[_nextChunk] + _skip) < _table.RowsEnd;
+
+    /// <summary>Gets the slots per page of the current table. Only with <see cref="CanSkipDamage"/>.</summary>
+    public int PageSlotCapacity => _table.PageSlotCapacity;
+
+    public SnapshotChunkReader(
+        IStorageFile file,
+        string fileName,
+        Func<SnapshotPageSource>? pageSourceFactory = null,
+        SnapshotDirectory? directory = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
@@ -60,13 +87,32 @@ internal sealed class SnapshotChunkReader : IDisposable
         _file = file;
         _fileName = fileName;
         _pageSourceFactory = pageSourceFactory;
+        _directory = directory;
+        if (directory is not null)
+        {
+            _chunkStarts = new long[directory.Chunks.Count + 1];
+            for (int i = 0; i < directory.Chunks.Count; i++)
+            {
+                _chunkStarts[i + 1] = _chunkStarts[i] + directory.Chunks[i].RawLength;
+            }
+        }
+
         _buffer = BufferLease.ByteArrayPool.Rent(SnapshotChunkWriter.ChunkSize);
         _compressedBuffer = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(SnapshotChunkWriter.ChunkSize));
 
         try
         {
             Span<byte> hdr = stackalloc byte[SnapshotChunkWriter.HeaderSize];
-            int read = _file.ReadAt(0L, hdr);
+            int read = hdr.Length;
+            if (directory is null)
+            {
+                read = _file.ReadAt(0L, hdr);
+            }
+            else
+            {
+                directory.Header.CopyTo(hdr);
+            }
+
             if (read != SnapshotChunkWriter.HeaderSize ||
                 !hdr[..6].SequenceEqual(SnapshotChunkWriter.SnapshotMagic) ||
                 hdr[6] != SnapshotChunkWriter.SnapshotVersion ||
@@ -90,6 +136,49 @@ internal sealed class SnapshotChunkReader : IDisposable
         {
             this.ReturnBuffers();
             throw;
+        }
+    }
+
+    /// <summary>Goes to the start of a table. Only with <see cref="CanSkipDamage"/>.</summary>
+    public void BeginTable(int index)
+    {
+        if (index >= _directory!.Tables.Count)
+        {
+            throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has no directory entry for table {index}.");
+        }
+
+        _table = _directory.Tables[index];
+        _tableHead = _table.Head;
+        int chunk = Array.BinarySearch(_chunkStarts, _table.RowsStart);
+        this.SeekTo(chunk >= 0 ? chunk : ~chunk - 1, _table.RowsStart);
+    }
+
+    /// <summary>
+    /// Goes to the first row that starts behind the chunk that could not be read. Only with <see cref="CanSkipDamage"/>.
+    /// </summary>
+    /// <returns><see langword="false"/> when the current table holds no such row.</returns>
+    public bool TrySkipDamage()
+    {
+        for (int i = _nextChunk; i < _directory!.Chunks.Count; i++)
+        {
+            int firstRow = _directory.Chunks[i].FirstRow;
+            if (firstRow >= 0)
+            {
+                long position = _chunkStarts[i] + firstRow;
+                this.SeekTo(i, position);
+                return position < _table.RowsEnd;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Lists the page blocks of the current table. Only with <see cref="CanSkipDamage"/>.</summary>
+    public IEnumerable<SnapshotDirectory.PageBlock> EnumeratePageBlocks()
+    {
+        for (int i = 0; i < _table.PageBlockCount; i++)
+        {
+            yield return _directory!.PageBlocks[_table.FirstPageBlock + i];
         }
     }
 
@@ -157,6 +246,17 @@ internal sealed class SnapshotChunkReader : IDisposable
     public void ReadExact(Span<byte> destination)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_tableHead.IsEmpty)
+        {
+            if (destination.Length > _tableHead.Length)
+            {
+                throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has a truncated table head.");
+            }
+
+            _tableHead.Span[..destination.Length].CopyTo(destination);
+            _tableHead = _tableHead[destination.Length..];
+            return;
+        }
 
         while (!destination.IsEmpty)
         {
@@ -248,8 +348,40 @@ internal sealed class SnapshotChunkReader : IDisposable
         }
     }
 
+    private void SeekTo(int chunk, long position)
+    {
+        _nextChunk = chunk;
+        _skip = (int)(position - _chunkStarts[chunk]);
+        _chunkLen = 0;
+        _chunkPos = 0;
+    }
+
+    private bool LoadListedChunk(SnapshotDirectory directory)
+    {
+        _chunkLen = 0;
+        _chunkPos = 0;
+        if (_nextChunk >= directory.Chunks.Count)
+        {
+            return false;
+        }
+
+        SnapshotDirectory.Chunk chunk = directory.Chunks[_nextChunk++];
+        int skip = _skip;
+        _skip = 0;
+        this.CurrentChunkOffset = chunk.FrameOffset;
+        this.ReadChunk(chunk.FrameOffset + SnapshotChunkWriter.ChunkHeaderSize, chunk.StoredLength, chunk.RawLength, chunk.Hash);
+        _chunkLen = chunk.RawLength;
+        _chunkPos = skip;
+        return true;
+    }
+
     private bool LoadNextChunk()
     {
+        if (_directory is not null)
+        {
+            return this.LoadListedChunk(_directory);
+        }
+
         if (_eof)
         {
             return false;
@@ -295,6 +427,16 @@ internal sealed class SnapshotChunkReader : IDisposable
             _fileOffset += storedLen;
         }
 
+        this.ReadChunk(_fileOffset, storedLen, uncompressedLen, expectedHash);
+        _fileOffset += storedLen;
+        _chainHash = XxHash32.Compute(_buffer.AsSpan(0, uncompressedLen), _chainHash);
+        _chunkLen = uncompressedLen;
+        _chunkPos = 0;
+        return true;
+    }
+
+    private void ReadChunk(long offset, int storedLen, int uncompressedLen, uint expectedHash)
+    {
         if (storedLen <= 0 || storedLen > _compressedBuffer.Length || uncompressedLen <= 0 || uncompressedLen > SnapshotChunkWriter.ChunkSize)
         {
             throw new DatabaseCorruptionException($"Snapshot '{_fileName}' has invalid chunk lengths ({storedLen}/{uncompressedLen}).");
@@ -303,17 +445,11 @@ internal sealed class SnapshotChunkReader : IDisposable
         Lz4ChunkCodec.DecompressAndVerify(
             _file,
             _fileName,
-            _fileOffset,
+            offset,
             storedLen,
             uncompressedLen,
             expectedHash,
             _buffer,
             _compressedBuffer);
-
-        _fileOffset += storedLen;
-        _chainHash = XxHash32.Compute(_buffer.AsSpan(0, uncompressedLen), _chainHash);
-        _chunkLen = uncompressedLen;
-        _chunkPos = 0;
-        return true;
     }
 }

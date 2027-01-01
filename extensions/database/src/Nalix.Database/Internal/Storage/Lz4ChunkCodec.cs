@@ -82,9 +82,10 @@ internal static class Lz4ChunkCodec
         ReadOnlySpan<byte> raw,
         Span<byte> compressScratch,
         bool allowCompression,
-        ref uint chainHash)
+        ref uint chainHash,
+        out uint chunkHash)
     {
-        uint chunkHash = XxHash32.Compute(raw);
+        chunkHash = XxHash32.Compute(raw);
         chainHash = XxHash32.Compute(raw, chainHash);
 
         ReadOnlySpan<byte> storedSpan = CompressOrRaw(raw, compressScratch, allowCompression, out bool _);

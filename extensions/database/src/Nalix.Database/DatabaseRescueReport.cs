@@ -54,8 +54,8 @@ public sealed class DatabaseRescueReport
     public LogSequenceNumber SnapshotLsn { get; }
 
     /// <summary>
-    /// Gets a value indicating whether the used snapshot was only partially readable, so rows stored behind its first
-    /// damaged chunk are missing.
+    /// Gets a value indicating whether the used snapshot was only partially readable, so rows stored in its damaged parts are
+    /// missing. In a snapshot of an older version, which has no directory at its end, all rows behind the first damage are.
     /// </summary>
     public bool IsSnapshotPartial { get; }
 
@@ -75,9 +75,22 @@ public sealed class DatabaseRescueReport
     public long ReplayedCommitCount { get; }
 
     /// <summary>
-    /// Gets the LSN of the last state present in the rescued view. Everything after it was lost.
+    /// Gets the LSN of the last state present in the rescued view. Everything after it was lost, except for the commits that
+    /// <see cref="CommitsAppliedBehindDamage"/> counts.
     /// </summary>
     public LogSequenceNumber RecoveredLsn { get; }
+
+    /// <summary>
+    /// Gets the number of intact commits behind a gap of the write-ahead log that were applied too. It is zero unless
+    /// <see cref="DatabaseRescueOptions.IncludeCommitsBehindDamage"/> was set. Above zero, the rescued view is not a state that
+    /// the store ever had.
+    /// </summary>
+    public long CommitsAppliedBehindDamage { get; internal init; }
+
+    /// <summary>
+    /// Gets the number of rows in those commits that were left out because they would break a unique index.
+    /// </summary>
+    public long RowsSkippedBehindDamage { get; internal init; }
 
     /// <summary>
     /// Gets the damaged regions that were found; empty when <see cref="IsComplete"/> is <see langword="true"/>.

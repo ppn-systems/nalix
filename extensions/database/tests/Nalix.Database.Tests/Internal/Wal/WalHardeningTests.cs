@@ -387,13 +387,16 @@ public sealed class WalHardeningTests
             schemaVersion: 0);
         _ = store.CommitTempSnapshot(temp2, final2, retainedSnapshotCount: 2);
 
-        long snap2Length;
+        // The checksum at the end of the stream. Behind it is only the directory, which this open does not read.
+        long endOfStream;
         using (IStorageFile snap2File = device.OpenFile(final2, writable: false))
         {
-            snap2Length = snap2File.Length;
+            byte[] directoryLength = new byte[sizeof(int)];
+            _ = snap2File.ReadAt(snap2File.Length - 16L, directoryLength);
+            endOfStream = snap2File.Length - 16L - BitConverter.ToInt32(directoryLength);
         }
 
-        device.CorruptFileByte(final2, snap2Length - 2L);
+        device.CorruptFileByte(final2, endOfStream - 2L);
 
         bool loaded = store.TryLoadLatestValidSnapshot(
             tables,

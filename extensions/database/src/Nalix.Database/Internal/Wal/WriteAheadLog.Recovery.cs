@@ -22,6 +22,7 @@ internal sealed partial class WriteAheadLog
         WalOperationCallback onOperation,
         WalOperationCallback? onPrepareBatchOperation = null,
         WalOperationCallback? onCommitBatchOperation = null,
+        WalOperationCallback? onSalvagedOperation = null,
         RescueRecorder? rescue = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -291,6 +292,10 @@ internal sealed partial class WriteAheadLog
                 new LogSequenceNumber(recoveredLsn + 1UL),
                 ex.Message,
                 leftOutUnreadable ? null : this.CountLostCommits(discovered, s, cursor, recoveredLsn, emptyTail.Count > 0 ? requiredTailLsn : 0UL));
+            if (rescue.IncludesCommitsBehindDamage && onSalvagedOperation is not null)
+            {
+                this.SalvageCommits(discovered, s, recoveredLsn, onSalvagedOperation, rescue);
+            }
         }
         finally
         {

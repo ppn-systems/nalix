@@ -330,6 +330,11 @@ internal sealed class CipherStorageFile : IStorageFile
     public void Flush(bool flushToDisk)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (flushToDisk && _writable && _logicalLength > 0L)
+        {
+            EncryptedFileHeader.WriteCopy(_inner, EncryptedFileHeader.GetEndOfPages(_cipherSuite, _pageSize, _logicalLength));
+        }
+
         _inner.Flush(flushToDisk);
     }
 

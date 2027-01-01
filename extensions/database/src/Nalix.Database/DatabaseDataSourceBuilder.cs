@@ -307,7 +307,7 @@ public sealed class DatabaseDataSourceBuilder
     /// <para>
     /// This is an explicit, separate recovery path: <see cref="Build"/> still refuses damaged stores. A rescue open never
     /// writes, truncates, renames or deletes a file and does not take the directory lock, so run it on a closed store
-    /// (or a copy). A damaged snapshot yields the rows stored in its intact chunks before the damage; damage in the
+    /// (or a copy). A damaged snapshot yields the rows stored in its intact chunks; damage in the
     /// write-ahead log yields every commit before the first lost one and nothing after it (damaged log that the snapshot
     /// covers loses nothing and is passed over). The returned
     /// <see cref="DatabaseRescueResult.DataSource"/> rejects all writes, snapshots and checkpoints.
@@ -318,9 +318,19 @@ public sealed class DatabaseDataSourceBuilder
     /// </para>
     /// </summary>
     /// <returns>The read-only recovered view and its <see cref="DatabaseRescueReport"/>.</returns>
-    public DatabaseRescueResult OpenRescue()
+    public DatabaseRescueResult OpenRescue() => this.OpenRescue(new DatabaseRescueOptions());
+
+    /// <summary>
+    /// Opens a damaged store read-only like <see cref="OpenRescue()"/>, with <paramref name="options"/> that say what to include.
+    /// </summary>
+    /// <param name="options">What the rescued view holds.</param>
+    /// <returns>The read-only recovered view and its <see cref="DatabaseRescueReport"/>.</returns>
+    public DatabaseRescueResult OpenRescue(DatabaseRescueOptions options)
     {
-        DatabaseDataSource dataSource = this.BuildCore(deferInitialization: false, rescue: new RescueRecorder());
+        ArgumentNullException.ThrowIfNull(options);
+
+        RescueRecorder rescue = new() { IncludesCommitsBehindDamage = options.IncludeCommitsBehindDamage };
+        DatabaseDataSource dataSource = this.BuildCore(deferInitialization: false, rescue);
         try
         {
             return new DatabaseRescueResult(dataSource, dataSource.CreateRescueReport());
@@ -331,6 +341,7 @@ public sealed class DatabaseDataSourceBuilder
             throw;
         }
     }
+
     internal DatabaseDataSource BuildDeferred()
         => this.BuildCore(deferInitialization: true, rescue: null);
 
