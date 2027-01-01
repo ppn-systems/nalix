@@ -134,6 +134,9 @@ internal sealed class SnapshotStore
         return this.PruneSnapshots(retainedSnapshotCount);
     }
 
+    /// <summary>Deletes what failed checkpoints left behind because it could not be deleted at once. Not while one is running.</summary>
+    public void DeleteUnfinishedSnapshots() => _ = this.DiscoverSnapshots(deleteTemps: true);
+
     /// <summary>Closes the handles of all page sources while their files are replaced; the next read reopens them.</summary>
     public void SuspendOpenPageSources()
     {

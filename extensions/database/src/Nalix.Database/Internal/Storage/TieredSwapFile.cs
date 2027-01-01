@@ -4,6 +4,7 @@
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Storage;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Internal.Storage;
@@ -13,23 +14,32 @@ namespace Nalix.Database.Internal.Storage;
 /// <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> page of a data source.
 /// </summary>
 /// <remarks>
-/// Records are placed in 4 KiB-aligned slots; a page re-evicted with a payload that still fits keeps its slot,
+/// Records are placed in slots of whole blocks; a page re-evicted with a payload that still fits keeps its slot,
 /// otherwise the old slot returns to a per-size free list. Released slots are not overwritten. The file is scratch space:
 /// it is never fsynced and is deleted on open, on dispose and by a purging checkpoint, so no crash-consistency metadata
 /// is persisted.
+/// <para>
+/// A slot is always written as a whole, and a block is never smaller than a page of an encrypted file. So a write that is cut
+/// off damages no other slot, and nothing ever reads what it left behind. Its slot is given up.
+/// </para>
 /// </remarks>
 internal sealed class TieredSwapFile(IStorageDevice device)
 {
     public const string FileName = "tier_swap.swp";
 
-    private const int BlockSize = 4096;
+    /// <summary>A key rotation moves the slots from one of the two files to the other.</summary>
+    private const string AlternateFileName = "tier_swap2.swp";
+    private const int MinBlockSize = 4096;
 
     private readonly IStorageDevice _device = device;
+    private readonly int _blockSize = device is CipherStorageDevice cipher ? Math.Max(MinBlockSize, cipher.PageSize) : MinBlockSize;
     private readonly Lock _gate = new();
     private readonly Dictionary<ulong, SwapSlot> _slots = [];
     private readonly Dictionary<int, Stack<long>> _freeSlots = [];
+    private string _activeName = FileName;
     private IStorageFile? _file;
     private long _endOffset;
+    private long _writtenEnd;
 
     /// <summary>
     /// Writes <paramref name="record"/> as the current swap image of the given page, reusing its slot when it fits.
@@ -37,25 +47,32 @@ internal sealed class TieredSwapFile(IStorageDevice device)
     public void Write(TableId tableId, uint pageId, ReadOnlySpan<byte> record)
     {
         ulong key = GetKey(tableId, pageId);
-        int blocks = GetBlockCount(record.Length);
+        int blocks = (record.Length + _blockSize - 1) / _blockSize;
         lock (_gate)
         {
             IStorageFile file = this.EnsureFile();
-            if (_slots.TryGetValue(key, out SwapSlot existing) && existing.Blocks >= blocks)
-            {
-                file.WriteAt(existing.Offset, record);
-                _slots[key] = existing with { Length = record.Length };
-                return;
-            }
-
-            long offset = this.AllocateSlot(blocks);
-            file.WriteAt(offset, record);
-            if (_slots.Remove(key, out SwapSlot old))
+            bool hadSlot = _slots.Remove(key, out SwapSlot old);
+            bool keepsSlot = hadSlot && old.Blocks >= blocks;
+            SwapSlot slot = keepsSlot
+                ? old with { Length = record.Length }
+                : new SwapSlot(this.AllocateSlot(blocks), blocks, record.Length);
+            if (hadSlot && !keepsSlot)
             {
                 this.ReturnSlot(old);
             }
 
-            _slots[key] = new SwapSlot(offset, blocks, record.Length);
+            try
+            {
+                WriteSlot(file, slot, record, _blockSize);
+            }
+            catch
+            {
+                this.AbandonSlot(slot);
+                throw;
+            }
+
+            _slots[key] = slot;
+            _writtenEnd = Math.Max(_writtenEnd, _endOffset);
         }
     }
 
@@ -74,15 +91,9 @@ internal sealed class TieredSwapFile(IStorageDevice device)
             }
 
             IStorageFile file = this.EnsureFile();
-            byte[] buffer = BufferLease.ByteArrayPool.Rent(slot.Length);
-            if (file.ReadAt(slot.Offset, buffer.AsSpan(0, slot.Length)) != slot.Length)
-            {
-                BufferLease.ByteArrayPool.Return(buffer);
-                throw new DatabaseCorruptionException($"Tiered swap image for table {tableId.Value} page {pageId} is truncated.");
-            }
-
             length = slot.Length;
-            return buffer;
+            return ReadSlot(file, slot) ??
+                throw new DatabaseCorruptionException($"Tiered swap image for table {tableId.Value} page {pageId} is truncated.");
         }
     }
 
@@ -131,16 +142,74 @@ internal sealed class TieredSwapFile(IStorageDevice device)
     }
 
     /// <summary>
-    /// Temporarily closes the underlying file handle (for full DEK key rotation) while retaining slot mappings.
-    /// The next read or write reopens the existing file without truncating it.
+    /// Closes the file so that a full key rotation can encrypt it again. The next read or write reopens it.
     /// </summary>
+    /// <remarks>
+    /// The current slots are first copied to a new file, or the file is deleted when there are none. What failed writes left in
+    /// the old one, possibly a torn header, could not be decrypted and would stop the rotation.
+    /// </remarks>
     public void SuspendFile()
     {
         lock (_gate)
         {
+            if (_slots.Count == 0)
+            {
+                this.ClearCore();
+                return;
+            }
+
+            this.MoveSlotsToNewFile();
             _file?.Dispose();
             _file = null;
         }
+    }
+
+    private void MoveSlotsToNewFile()
+    {
+        string oldName = _activeName;
+        string newName = oldName == FileName ? AlternateFileName : FileName;
+        Dictionary<ulong, SwapSlot> moved = new(_slots.Count);
+        long endOffset = 0L;
+        IStorageFile source = this.EnsureFile();
+        IStorageFile? target = null;
+        try
+        {
+            target = _device.OpenFile(newName, writable: true, truncate: true);
+            foreach ((ulong key, SwapSlot slot) in _slots)
+            {
+                byte[] record = ReadSlot(source, slot) ??
+                    throw new DatabaseCorruptionException($"Tiered swap file is truncated at offset {slot.Offset}.");
+                try
+                {
+                    SwapSlot copy = slot with { Offset = endOffset };
+                    WriteSlot(target, copy, record.AsSpan(0, slot.Length), _blockSize);
+                    moved.Add(key, copy);
+                    endOffset += (long)slot.Blocks * _blockSize;
+                }
+                finally
+                {
+                    BufferLease.ByteArrayPool.Return(record);
+                }
+            }
+        }
+        catch
+        {
+            target?.Dispose();
+            throw;
+        }
+
+        source.Dispose();
+        _file = target;
+        _activeName = newName;
+        _endOffset = endOffset;
+        _writtenEnd = endOffset;
+        _freeSlots.Clear();
+        foreach ((ulong key, SwapSlot slot) in moved)
+        {
+            _slots[key] = slot;
+        }
+
+        _device.DeleteFile(oldName);
     }
 
     private void ClearCore()
@@ -148,17 +217,25 @@ internal sealed class TieredSwapFile(IStorageDevice device)
         _slots.Clear();
         _freeSlots.Clear();
         _endOffset = 0L;
+        _writtenEnd = 0L;
         _file?.Dispose();
         _file = null;
+
+        _activeName = FileName;
 
         if (_device.FileExists(FileName))
         {
             _device.DeleteFile(FileName);
         }
+
+        if (_device.FileExists(AlternateFileName))
+        {
+            _device.DeleteFile(AlternateFileName);
+        }
     }
 
     private IStorageFile EnsureFile()
-        => _file ??= _device.OpenFile(FileName, writable: true, truncate: _endOffset == 0L);
+        => _file ??= _device.OpenFile(_activeName, writable: true, truncate: _endOffset == 0L);
 
     private long AllocateSlot(int blocks)
     {
@@ -168,7 +245,7 @@ internal sealed class TieredSwapFile(IStorageDevice device)
         }
 
         long offset = _endOffset;
-        _endOffset += (long)blocks * BlockSize;
+        _endOffset += (long)blocks * _blockSize;
         return offset;
     }
 
@@ -183,7 +260,52 @@ internal sealed class TieredSwapFile(IStorageDevice device)
         free.Push(slot.Offset);
     }
 
-    private static int GetBlockCount(int length) => (length + BlockSize - 1) / BlockSize;
+    /// <summary>
+    /// Forgets a slot whose write failed. It is not used again while the file exists, because a bad place on the medium would
+    /// fail every later eviction too. Space that was never written (a full disk) is taken back, so retries do not add up.
+    /// </summary>
+    private void AbandonSlot(SwapSlot slot)
+    {
+        if (slot.Offset >= _writtenEnd)
+        {
+            _endOffset = slot.Offset;
+        }
+    }
+
+    private static void WriteSlot(IStorageFile file, SwapSlot slot, ReadOnlySpan<byte> record, int blockSize)
+    {
+        int length = slot.Blocks * blockSize;
+        byte[] buffer = BufferLease.ByteArrayPool.Rent(length);
+        try
+        {
+            record.CopyTo(buffer);
+            buffer.AsSpan(record.Length, length - record.Length).Clear();
+            file.WriteAt(slot.Offset, buffer.AsSpan(0, length));
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(buffer);
+        }
+    }
+
+    /// <summary>Reads the record of a slot into a pooled buffer, or returns <see langword="null"/> when the file is too short.</summary>
+    private static byte[]? ReadSlot(IStorageFile file, SwapSlot slot)
+    {
+        byte[] buffer = BufferLease.ByteArrayPool.Rent(slot.Length);
+        bool complete = false;
+        try
+        {
+            complete = file.ReadAt(slot.Offset, buffer.AsSpan(0, slot.Length)) == slot.Length;
+            return complete ? buffer : null;
+        }
+        finally
+        {
+            if (!complete)
+            {
+                BufferLease.ByteArrayPool.Return(buffer);
+            }
+        }
+    }
 
     private static ulong GetKey(TableId tableId, uint pageId) => ((ulong)tableId.Value << 32) | pageId;
 
