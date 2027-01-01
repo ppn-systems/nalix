@@ -249,9 +249,9 @@ internal sealed partial class DataPage<TRow>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void MarkAccessed()
     {
-        if (Volatile.Read(ref _lastAccessSequence) != Volatile.Read(ref s_accessClock))
+        if (Volatile.Read(ref _lastAccessSequence) != PageAccessClock.Current)
         {
-            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+            Volatile.Write(ref _lastAccessSequence, PageAccessClock.Advance());
         }
     }
 
