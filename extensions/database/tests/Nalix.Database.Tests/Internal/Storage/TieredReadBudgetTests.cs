@@ -98,6 +98,20 @@ public sealed class TieredReadBudgetTests
     }
 
     [Fact]
+    public void Read_WhenSwapFileCannotBeOpened_ReturnsEveryRow()
+    {
+        using InMemoryStorageDevice inner = new();
+        FaultyStorageDevice device = new(inner);
+        using DatabaseDataSource db = OpenSeeded(device, budgetBytes: 0L, checkpointed: true);
+        _ = db.EvictColdPages(0L);
+        _ = db.ExecuteTransaction(static tx => tx.Table<ulong, RegTieredLogRow>().Update(new RegTieredLogRow { Id = 1UL, Payload = Text(1UL) }), out _);
+        db.Options.TieredMemoryBudgetBytes = Budget;
+        device.FailOpen = static name => name == TieredSwapFile.FileName;
+
+        Assert.Equal(Rows, ScanAll(db));
+    }
+
+    [Fact]
     public async Task Read_WhenManyReadersAndCapturesShareTinyBudget_ReturnsCorrectRows()
     {
         using InMemoryStorageDevice device = new();

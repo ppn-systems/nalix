@@ -441,15 +441,17 @@ public sealed class DatabasePartitionTests
 
         // Hold the worker on a first transaction so the next ones are drained together as one group-commit batch.
         using ManualResetEventSlim gate = new(false);
-        Task first = partition.ExecuteAsync(gate, static (tx, g) =>
+        using ManualResetEventSlim started = new(false);
+        Task first = partition.ExecuteAsync((gate, started), static (tx, s) =>
         {
-            g.Wait();
+            s.started.Set();
+            s.gate.Wait();
             _ = tx.Insert(new IssueCold { Id = 1UL, Body = "first" });
         }).AsTask();
-        await Task.Delay(200);
+        Assert.True(started.Wait(TimeSpan.FromSeconds(10)));
 
-        // The batch's tiered eviction fails with a non-IO error after its transactions were applied.
-        device.FailOpen = static path => path.StartsWith("tier_", StringComparison.Ordinal);
+        // The batch's tiered eviction fails with an unexpected error after its transactions were applied.
+        device.FailOpen = static path => path.StartsWith("tier_", StringComparison.Ordinal) ? throw new NotSupportedException("Simulated failure.") : false;
         Task[] batched = new Task[3];
         for (int b = 0; b < batched.Length; b++)
         {

@@ -202,5 +202,5 @@ internal sealed class TieredStorageManager(
     }
 
     private static bool IsIgnorableEvictionFailure(Exception ex)
-        => ex is IOException or DatabaseException or InvalidOperationException or ArgumentOutOfRangeException;
+        => ex is IOException or UnauthorizedAccessException or DatabaseException or InvalidOperationException or ArgumentOutOfRangeException;
 }
