@@ -1,9 +1,12 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Concurrency;
 using Nalix.Database.Options;
 using Nalix.Database.Storage;
 using Nalix.Database.Tests.TestSupport;
+using Nalix.Framework.Tasks;
 
 namespace Nalix.Database.Tests.Wal;
 
@@ -201,6 +204,51 @@ public sealed class BufferedFlushFailureTests
         using DatabaseDataSource reopened = Open(device, WalSyncMode.FlushPerCommit, encrypted);
         Assert.False(Has(reopened, 1UL));
         Assert.True(Has(reopened, 2UL));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenFlushedCommitWasRolledBack_DoesNotMarkLaterCommitsAsSynced()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using TaskManager taskManager = new();
+        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit))
+        {
+            Insert(db, 1UL);
+
+            // The commit reaches the disk, then its index entry cannot be written and the commit is rolled back.
+            device.FailOpen = static path => path.EndsWith(".idx", StringComparison.Ordinal);
+            _ = Assert.Throws<UnauthorizedAccessException>(() => Insert(db, 2UL));
+            device.FailOpen = null;
+
+            await using DatabasePartition partition = new(db, taskManager);
+            using ManualResetEventSlim entered = new(false);
+            using ManualResetEventSlim release = new(false);
+            Task gate = partition.ExecuteAsync(_ =>
+            {
+                entered.Set();
+                release.Wait();
+            }).AsTask();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Task first = partition.ExecuteAsync(static tx => { _ = tx.Insert(new IssueMsg { Id = 3UL, Body = "three" }); }).AsTask();
+            Task second = partition.ExecuteAsync(static tx => { _ = tx.Insert(new IssueMsg { Id = 4UL, Body = "four" }); }).AsTask();
+            release.Set();
+            await Task.WhenAll(gate, first, second);
+        }
+
+        // Power was lost before the flush of the last two commits, and only the later one had reached the disk.
+        using (IStorageFile log = inner.OpenFile(inner.ListFiles().Single(static f => f.EndsWith(".seg", StringComparison.Ordinal)), writable: true))
+        {
+            byte[] content = new byte[log.Length];
+            Assert.Equal(content.Length, log.ReadAt(0L, content));
+            int last = content.AsSpan().LastIndexOf("NLXC"u8);
+            int previous = content.AsSpan(0, last).LastIndexOf("NLXC"u8);
+            log.WriteAt(previous, new byte[last - previous]);
+        }
+
+        using DatabaseDataSource reopened = Open(device, WalSyncMode.FlushPerCommit);
+        Assert.True(Has(reopened, 1UL));
+        Assert.Equal(1UL, reopened.CurrentLsn.Value);
     }
 
     private static DatabaseDataSource Open(

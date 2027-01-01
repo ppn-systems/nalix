@@ -157,6 +157,9 @@ internal sealed partial class WriteAheadLog : IDisposable
             _activeWriteOffset = savepoint.ActiveWriteOffset;
             Volatile.Write(ref _bufferedCount, savepoint.BufferedCount);
             _activeMaxLsn = savepoint.ActiveMaxLsn;
+
+            // The commit that gets a rolled back LSN next is not on disk yet.
+            _lastSyncedLsn = Math.Min(_lastSyncedLsn, savepoint.ActiveMaxLsn.Value);
         }
     }
 
