@@ -81,7 +81,36 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
         return count;
     }
 
+    /// <summary>
+    /// Writes the entries that the <c>.idx</c> file lacks. The file only speeds up opening and streaming and is rebuilt
+    /// from the log when it is not usable, so a failure never fails the commit that is already in the log.
+    /// </summary>
     public void FlushToDevice(IStorageDevice device, string segmentFileName, bool flushToDisk)
+    {
+        try
+        {
+            this.WritePendingEntries(device, segmentFileName, flushToDisk);
+        }
+        catch (Exception ex) when (IsFileFailure(ex))
+        {
+            this.ForgetFile();
+        }
+    }
+
+    /// <summary>
+    /// Makes the next write start with an empty file: after a failure nothing in the present one can be relied on, and an
+    /// encrypted page that was overwritten half way cannot even be read to add entries to it.
+    /// </summary>
+    private void ForgetFile()
+    {
+        _flushedCount = 0;
+        _isDiskSynced = false;
+    }
+
+    private static bool IsFileFailure(Exception exception)
+        => exception is IOException or UnauthorizedAccessException or DatabaseEncryptionException;
+
+    private void WritePendingEntries(IStorageDevice device, string segmentFileName, bool flushToDisk)
     {
         if (_flushedCount >= _count && _count > 0)
         {
@@ -167,10 +196,17 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
         {
             _flushedCount = count;
             string idxFileName = GetIndexFileName(segmentFileName);
-            if (device.FileExists(idxFileName))
+            try
             {
-                using IStorageFile file = device.OpenFile(idxFileName, writable: true);
-                file.SetLength(HeaderSize + ((long)count * EntrySize));
+                if (device.FileExists(idxFileName))
+                {
+                    using IStorageFile file = device.OpenFile(idxFileName, writable: true);
+                    file.SetLength(HeaderSize + ((long)count * EntrySize));
+                }
+            }
+            catch (Exception ex) when (IsFileFailure(ex))
+            {
+                this.ForgetFile();
             }
         }
     }
@@ -275,8 +311,11 @@ internal sealed class WalSegmentIndex(LogSequenceNumber baseLsn)
             return true;
         }
         catch (DatabaseEncryptionException ex)
-            when (ex.ErrorCode is DatabaseEncryptionErrorCode.AuthenticationFailed or DatabaseEncryptionErrorCode.CorruptedFileHeader)
+            when (ex.ErrorCode is DatabaseEncryptionErrorCode.AuthenticationFailed or
+                DatabaseEncryptionErrorCode.CorruptedFileHeader or
+                DatabaseEncryptionErrorCode.UnsupportedFormatVersion)
         {
+            // Also when a cut left a version field that no version ever had: the index is rebuilt from the log.
             return false;
         }
         catch (IOException)

@@ -7,7 +7,8 @@ namespace Nalix.Database.Tests.TestSupport;
 
 /// <summary>
 /// Wraps an <see cref="IStorageDevice"/> and injects failures on demand: opening selected files
-/// (<see cref="FailOpen"/>) or writing to any file (<see cref="FailWrites"/>).
+/// (<see cref="FailOpen"/>), writing to any file (<see cref="FailWrites"/>), a full disk (<see cref="FreeBytes"/>),
+/// and deleting or moving files.
 /// </summary>
 public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
 {
@@ -20,25 +21,56 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
     /// <summary>Gets or sets a value indicating whether every <c>SetLength</c> throws <see cref="IOException"/>.</summary>
     public bool FailSetLength { get; set; }
 
+    /// <summary>
+    /// Gets or sets how many bytes files may still grow, or <see langword="null"/> for a disk that is never full. A write
+    /// that does not fit stores what fits and throws <see cref="IOException"/>.
+    /// </summary>
+    public long? FreeBytes { get; set; }
+
+    /// <summary>Gets or sets a predicate selecting relative paths whose writes store half of the data and throw <see cref="IOException"/>.</summary>
+    public Func<string, bool>? TearWrites { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether deleting a file throws <see cref="IOException"/>.</summary>
+    public bool FailDeletes { get; set; }
+
+    /// <summary>Gets or sets how many files may still be moved before a move throws, or <see langword="null"/> for no limit.</summary>
+    public int? RemainingMoves { get; set; }
+
     public bool FileExists(string relativePath) => inner.FileExists(relativePath);
 
     public IReadOnlyList<string> ListFiles() => inner.ListFiles();
 
-    public void DeleteFile(string relativePath) => inner.DeleteFile(relativePath);
+    public void DeleteFile(string relativePath)
+    {
+        if (this.FailDeletes)
+        {
+            throw new IOException("Simulated delete failure.");
+        }
+
+        inner.DeleteFile(relativePath);
+    }
 
     public void MoveFile(string sourceRelativePath, string destinationRelativePath, bool overwrite)
-        => inner.MoveFile(sourceRelativePath, destinationRelativePath, overwrite);
+    {
+        if (this.RemainingMoves is int moves && --moves < 0)
+        {
+            throw new IOException("Simulated power cut before a move.");
+        }
+
+        this.RemainingMoves--;
+        inner.MoveFile(sourceRelativePath, destinationRelativePath, overwrite);
+    }
 
     public IStorageFile OpenFile(string relativePath, bool writable, bool truncate = false)
         => this.FailOpen?.Invoke(relativePath) == true
             ? throw new UnauthorizedAccessException("Simulated access denied.")
-            : new FaultyStorageFile(this, inner.OpenFile(relativePath, writable, truncate));
+            : new FaultyStorageFile(this, relativePath, inner.OpenFile(relativePath, writable, truncate));
 
     public void Dispose()
     {
     }
 
-    private sealed class FaultyStorageFile(FaultyStorageDevice owner, IStorageFile file) : IStorageFile
+    private sealed class FaultyStorageFile(FaultyStorageDevice owner, string relativePath, IStorageFile file) : IStorageFile
     {
         public long Length => file.Length;
 
@@ -51,6 +83,21 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
                 throw new IOException("Simulated write failure (disk full).");
             }
 
+            if (owner.TearWrites?.Invoke(relativePath) == true)
+            {
+                file.WriteAt(offset, source[..(source.Length / 2)]);
+                throw new IOException("Simulated torn write.");
+            }
+
+            long growth = Math.Max(0L, offset + source.Length - file.Length);
+            if (owner.FreeBytes is long free && growth > free)
+            {
+                owner.FreeBytes = 0L;
+                file.WriteAt(offset, source[..(int)(source.Length - growth + free)]);
+                throw new IOException("There is not enough space on the disk.");
+            }
+
+            owner.FreeBytes -= growth;
             file.WriteAt(offset, source);
         }
 

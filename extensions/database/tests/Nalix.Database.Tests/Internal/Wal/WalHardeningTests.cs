@@ -65,7 +65,8 @@ public sealed class WalHardeningTests
             byte[] largeBadge = new byte[40_000];
             Array.Fill(largeBadge, (byte)0x5A);
 
-            device.ArmFlushFailure();
+            // The batch does not fit into the write buffer, so its first frame is written to the log: fail that write.
+            device.ArmTornWrite(persistByteCount: 1000);
 
             Task<LogSequenceNumber> tx2 = partition.ExecuteAsync(largeBadge, static (tx, b) =>
             {
