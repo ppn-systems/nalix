@@ -2,7 +2,10 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Nalix.Database.Abstractions.Exceptions;
+using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Concurrency;
 using Nalix.Database.Tests.TestSupport;
+using Nalix.Framework.Tasks;
 
 namespace Nalix.Database.Tests.Wal;
 
@@ -60,6 +63,31 @@ public sealed class SegmentCreationFailureTests
 
         using DatabaseDataSource reopened = store.Open();
         Assert.Equal(WalTestStore.Ids(8UL), WalTestStore.ReadIds(reopened));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplayCommitsFrom_WhileARolledBackCommitIsStillInTheLog_ThrowsInsteadOfStreamingIt(bool encrypted)
+    {
+        using WalTestStore store = CreateSeed(encrypted);
+        using TaskManager taskManager = new();
+        using DatabaseDataSource db = store.Open();
+        await using DatabasePartition partition = new(db, taskManager);
+
+        store.Device.FailFlushes = true;
+        store.Device.FailSetLength = true;
+        _ = await Assert.ThrowsAsync<IOException>(async () =>
+            await partition.ExecuteAsync(static tx => _ = tx.Insert(new IssueMsg { Id = 6UL, Body = "lost" })));
+
+        List<ulong> streamed = [];
+        _ = Assert.Throws<IOException>(() => db.ReplayCommitsFrom(LogSequenceNumber.Zero, (lsn, _, _) => streamed.Add(lsn.Value)));
+        Assert.Empty(streamed);
+
+        store.Device.FailFlushes = false;
+        store.Device.FailSetLength = false;
+        _ = db.ReplayCommitsFrom(LogSequenceNumber.Zero, (lsn, _, _) => streamed.Add(lsn.Value));
+        Assert.Equal(WalTestStore.Ids(5UL), streamed);
     }
 
     [Theory]

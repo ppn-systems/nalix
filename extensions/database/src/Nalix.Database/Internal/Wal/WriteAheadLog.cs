@@ -516,6 +516,8 @@ internal sealed partial class WriteAheadLog : IDisposable
             return 0;
         }
 
+        // Until a failed rollback is completed the log may still list commits that were rolled back.
+        this.CompletePendingRollback();
         this.FlushBufferInternal(flushToDisk: false);
 
         int replayed = 0;

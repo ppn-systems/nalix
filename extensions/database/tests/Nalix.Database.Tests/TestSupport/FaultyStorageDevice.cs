@@ -21,6 +21,9 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
     /// <summary>Gets or sets a value indicating whether every <c>SetLength</c> throws <see cref="IOException"/>.</summary>
     public bool FailSetLength { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether every flush to the disk throws <see cref="IOException"/>.</summary>
+    public bool FailFlushes { get; set; }
+
     /// <summary>
     /// Gets or sets how many bytes files may still grow, or <see langword="null"/> for a disk that is never full. A write
     /// that does not fit stores what fits and throws <see cref="IOException"/>.
@@ -111,7 +114,15 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
             file.SetLength(length);
         }
 
-        public void Flush(bool flushToDisk) => file.Flush(flushToDisk);
+        public void Flush(bool flushToDisk)
+        {
+            if (flushToDisk && owner.FailFlushes)
+            {
+                throw new IOException("Simulated flush failure.");
+            }
+
+            file.Flush(flushToDisk);
+        }
 
         public void Dispose() => file.Dispose();
     }
