@@ -6,7 +6,13 @@ using System.Runtime.CompilerServices;
 
 namespace Nalix.Database.Internal.Storage;
 
-internal sealed class CowPageSlab<TRow>(TRow[] slots)
+/// <summary>A slot array that goes back to the pool once its last reference is released.</summary>
+internal interface IPooledSlots
+{
+    void Release();
+}
+
+internal sealed class CowPageSlab<TRow>(TRow[] slots) : IPooledSlots
     where TRow : struct
 {
     private int _refCount = 1;

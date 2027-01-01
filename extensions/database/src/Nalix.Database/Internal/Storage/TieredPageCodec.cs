@@ -156,26 +156,6 @@ internal static class TieredPageCodec
         }
     }
 
-    public static TRow[] ReadPage<TRow>(
-        TieredSwapFile swap,
-        TableId tableId,
-        uint pageId,
-        int capacitySlots)
-        where TRow : struct, ITableRow<TRow>
-    {
-        ArgumentNullException.ThrowIfNull(swap);
-
-        byte[] recordBuf = swap.RentRead(tableId, pageId, out int recordLength);
-        try
-        {
-            return DecodeRecord<TRow>(recordBuf.AsSpan(0, recordLength), tableId, pageId, capacitySlots, default);
-        }
-        finally
-        {
-            BufferLease.ByteArrayPool.Return(recordBuf);
-        }
-    }
-
     /// <summary>
     /// Fully verifies a record (header, chunk framing, LZ4 and the XxHash32 of the payload) without decoding its rows.
     /// </summary>
@@ -196,42 +176,36 @@ internal static class TieredPageCodec
         ulong[]? occupiedBits = null)
         where TRow : struct, ITableRow<TRow>
     {
-        byte[] rawBuf = RentVerifiedPayload(record, tableId, pageId, capacitySlots, out int liveRowCount, out int rawLength);
-        TRow[] slots = ArrayPool<TRow>.Shared.Rent(capacitySlots);
+        EncodedPage page = OpenRecord(record, tableId, pageId, capacitySlots);
         try
         {
-            DataReader reader = new(rawBuf.AsSpan(0, rawLength));
-            try
-            {
-                for (int i = 0; i < liveRowCount; i++)
-                {
-                    ushort slotIndex = reader.ReadUInt16();
-                    int rowLen = reader.ReadInt32();
-                    if (reader.IsFailed || slotIndex >= capacitySlots || rowLen < 0 || rowLen > reader.BytesRemaining)
-                    {
-                        throw Corrupt(tableId, pageId, "contains a corrupt row entry");
-                    }
+            return DecodeRows<TRow>(page, sourceColumns, occupiedBits);
+        }
+        finally
+        {
+            page.Release();
+        }
+    }
 
-                    int rowEnd = reader.BytesRead + rowLen;
-                    slots[slotIndex] = sourceColumns.IsEmpty ? TRow.Read(ref reader) : TRow.ReadCompatible(ref reader, sourceColumns);
-                    if (reader.IsFailed || reader.BytesRead != rowEnd)
-                    {
-                        throw Corrupt(tableId, pageId, "has a row byte length mismatch");
-                    }
+    /// <summary>
+    /// Verifies a record without decoding its rows. The caller releases the page.
+    /// </summary>
+    public static EncodedPage OpenRecord(ReadOnlySpan<byte> record, TableId tableId, uint pageId, int capacitySlots)
+    {
+        byte[] payload = RentVerifiedPayload(record, tableId, pageId, capacitySlots, out int rowCount, out int payloadLength);
+        return new EncodedPage(tableId, pageId, capacitySlots, rowCount, payload, payloadLength);
+    }
 
-                    _ = occupiedBits?[slotIndex >> 6] |= 1UL << (slotIndex & 63);
-                }
-
-                if (reader.BytesRemaining != 0)
-                {
-                    throw Corrupt(tableId, pageId, "contains unexpected trailing bytes");
-                }
-            }
-            finally
-            {
-                reader.Dispose();
-            }
-
+    /// <summary>
+    /// Decodes every row of a page into a pooled slot array. The parameters are those of <c>DecodeRecord</c>.
+    /// </summary>
+    public static TRow[] DecodeRows<TRow>(EncodedPage page, ReadOnlySpan<ColumnSchema> sourceColumns = default, ulong[]? occupiedBits = null)
+        where TRow : struct, ITableRow<TRow>
+    {
+        TRow[] slots = ArrayPool<TRow>.Shared.Rent(page.CapacitySlots);
+        try
+        {
+            DecodeRows(page, slots, sourceColumns, occupiedBits);
             return slots;
         }
         catch
@@ -239,9 +213,111 @@ internal static class TieredPageCodec
             ArrayPool<TRow>.Shared.Return(slots, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<TRow>());
             throw;
         }
+    }
+
+    /// <summary>
+    /// Decodes every row of a page into <paramref name="slots"/>.
+    /// </summary>
+    public static void DecodeRows<TRow>(
+        EncodedPage page,
+        TRow[] slots,
+        ReadOnlySpan<ColumnSchema> sourceColumns = default,
+        ulong[]? occupiedBits = null)
+        where TRow : struct, ITableRow<TRow>
+    {
+        DataReader reader = new(page.Payload);
+        try
+        {
+            for (int i = 0; i < page.RowCount; i++)
+            {
+                ushort slotIndex = reader.ReadUInt16();
+                int rowLength = reader.ReadInt32();
+                if (reader.IsFailed || slotIndex >= page.CapacitySlots || rowLength < 0 || rowLength > reader.BytesRemaining)
+                {
+                    throw Corrupt(page.TableId, page.PageId, "contains a corrupt row entry");
+                }
+
+                int rowEnd = reader.BytesRead + rowLength;
+                slots[slotIndex] = sourceColumns.IsEmpty ? TRow.Read(ref reader) : TRow.ReadCompatible(ref reader, sourceColumns);
+                if (reader.IsFailed || reader.BytesRead != rowEnd)
+                {
+                    throw Corrupt(page.TableId, page.PageId, "has a row byte length mismatch");
+                }
+
+                _ = occupiedBits?[slotIndex >> 6] |= 1UL << (slotIndex & 63);
+            }
+
+            if (reader.BytesRemaining != 0)
+            {
+                throw Corrupt(page.TableId, page.PageId, "contains unexpected trailing bytes");
+            }
+        }
         finally
         {
-            BufferLease.ByteArrayPool.Return(rawBuf);
+            reader.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Decodes the row in a slot, or returns <see langword="false"/> when it is already decoded.
+    /// </summary>
+    public static bool TryDecodeRow<TRow>(EncodedPage page, int slotIndex, out TRow row)
+        where TRow : struct, ITableRow<TRow>
+    {
+        if (!page.HasRowIndex)
+        {
+            IndexRows(page);
+        }
+
+        ReadOnlySpan<byte> bytes = page.GetRow(slotIndex);
+        if (bytes.IsEmpty)
+        {
+            row = default;
+            return false;
+        }
+
+        DataReader reader = new(bytes);
+        try
+        {
+            row = TRow.Read(ref reader);
+            if (reader.IsFailed || reader.BytesRemaining != 0)
+            {
+                throw Corrupt(page.TableId, page.PageId, "has a row byte length mismatch");
+            }
+
+            page.MarkDecoded(slotIndex);
+            return true;
+        }
+        finally
+        {
+            reader.Dispose();
+        }
+    }
+
+    private static void IndexRows(EncodedPage page)
+    {
+        const int EntryHeaderSize = sizeof(ushort) + sizeof(int);
+
+        page.CreateRowIndex();
+        ReadOnlySpan<byte> payload = page.Payload;
+        int position = 0;
+        for (int i = 0; i < page.RowCount; i++)
+        {
+            if (payload.Length - position < EntryHeaderSize)
+            {
+                throw Corrupt(page.TableId, page.PageId, "contains a corrupt row entry");
+            }
+
+            int slotIndex = BinaryPrimitives.ReadUInt16LittleEndian(payload[position..]);
+            int rowLength = BinaryPrimitives.ReadInt32LittleEndian(payload[(position + sizeof(ushort))..]);
+            position += EntryHeaderSize;
+            if (slotIndex >= page.CapacitySlots || rowLength <= 0 || rowLength > payload.Length - position)
+            {
+                throw Corrupt(page.TableId, page.PageId, "contains a corrupt row entry");
+            }
+
+            page.SetRow(slotIndex, position, rowLength);
+            position += rowLength;
         }
     }
 

@@ -66,7 +66,7 @@ public ref struct TableRowCursor<TRow>
             DataPage<TRow> page = _pages[_pageIndex];
             if (!_pageInitialized)
             {
-                page.BeginLiveEnumeration(out _wordIndex, out _currentWord);
+                page.BeginScan(out _wordIndex, out _currentWord);
                 _pageInitialized = true;
             }
 

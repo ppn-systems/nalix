@@ -74,6 +74,59 @@ public sealed class TieredReadBudgetTests
     }
 
     [Fact]
+    public void Read_WhenOneRowPerPageIsNeeded_DecodesOnlyThatRow()
+    {
+        const int TextLength = 4_000;
+        using InMemoryStorageDevice device = new();
+        using DatabaseDataSource db = OpenSeeded(device, Budget, checkpointed: true, textLength: TextLength);
+        ReadOneRowPerPage();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+
+        ReadOneRowPerPage();
+
+        // Without the other rows of each page, whose strings would take 64 times as much.
+        long pages = Rows / PageSlots;
+        long perPage = (GC.GetAllocatedBytesForCurrentThread() - before) / pages;
+        Assert.InRange(perPage, TextLength * sizeof(char), TextLength * sizeof(char) * 4L);
+
+        void ReadOneRowPerPage()
+        {
+            for (ulong id = 5UL; id <= Rows; id += PageSlots)
+            {
+                Assert.True(db.Read(id, static (snap, key) =>
+                    snap.TryFindByKey<ulong, RegTieredLogRow>(key, out RegTieredLogRow row) && row.Payload.Length == TextLength));
+            }
+        }
+    }
+
+    [Fact]
+    public void Update_WhenPageIsPartlyRead_KeepsItsOtherRows()
+    {
+        using InMemoryStorageDevice device = new();
+        using DatabaseDataSource db = OpenSeeded(device, budgetBytes: 0L, checkpointed: true);
+        _ = db.EvictColdPages();
+        Assert.True(db.Read(static snap => snap.TryFindByKey<ulong, RegTieredLogRow>(3UL, out _)));
+
+        db.ExecuteTransaction(static tx =>
+        {
+            _ = tx.Table<ulong, RegTieredLogRow>().Update(new RegTieredLogRow { Id = 7UL, Payload = "changed" });
+            _ = tx.Table<ulong, RegTieredLogRow>().Delete(9UL);
+        });
+        _ = db.EvictColdPages();
+
+        db.Read(static snap =>
+        {
+            for (ulong id = 1UL; id <= Rows; id++)
+            {
+                Assert.Equal(id != 9UL, snap.TryFindByKey<ulong, RegTieredLogRow>(id, out RegTieredLogRow row));
+                Assert.Equal(id == 7UL ? "changed" : id == 9UL ? null : Text(id), row.Payload);
+            }
+
+            return true;
+        });
+    }
+
+    [Fact]
     public void Read_WhenKeptPagesExceedBudget_KeepsHotIndexBlocksLoaded()
     {
         using InMemoryStorageDevice inner = new();
@@ -216,7 +269,7 @@ public sealed class TieredReadBudgetTests
         Assert.True(db.TieredResidentBytes <= Budget, $"Resident memory stayed at {db.TieredResidentBytes} bytes.");
     }
 
-    private static DatabaseDataSource OpenSeeded(IStorageDevice device, long budgetBytes, bool checkpointed, int pageSlots = PageSlots)
+    private static DatabaseDataSource OpenSeeded(IStorageDevice device, long budgetBytes, bool checkpointed, int pageSlots = PageSlots, int textLength = 0)
     {
         DatabaseDataSource db = new DatabaseDataSourceBuilder()
             .UseStorageDevice(device)
@@ -230,11 +283,11 @@ public sealed class TieredReadBudgetTests
             .Build();
         for (int from = 1; from <= Rows; from += PageSlots)
         {
-            _ = db.ExecuteTransaction(from, static (tx, first) =>
+            _ = db.ExecuteTransaction((from, textLength), static (tx, state) =>
             {
-                for (int i = first; i < first + PageSlots; i++)
+                for (int i = state.from; i < state.from + PageSlots; i++)
                 {
-                    _ = tx.Table<ulong, RegTieredLogRow>().Insert(new RegTieredLogRow { Payload = Text((ulong)i) });
+                    _ = tx.Table<ulong, RegTieredLogRow>().Insert(new RegTieredLogRow { Payload = Text((ulong)i).PadRight(state.textLength) });
                 }
             });
         }

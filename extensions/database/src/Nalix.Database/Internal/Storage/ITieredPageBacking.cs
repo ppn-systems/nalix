@@ -25,8 +25,8 @@ internal interface ITieredPageBacking<TRow>
     /// <summary>Called after a page became resident, outside the page gate, so that reads stay near the budget too.</summary>
     void OnPageLoaded();
 
-    /// <summary>Faults a page from the swap segment into a pooled slot array.</summary>
-    TRow[] ReadSwap(uint pageId);
+    /// <summary>Reads and verifies a page of the swap segment.</summary>
+    EncodedPage ReadSwap(uint pageId);
 
     /// <summary>Writes a page into the swap segment.</summary>
     void WriteSwap(uint pageId, TRow[] slots, ulong[] occupiedBits, int liveRowCount);
@@ -34,8 +34,23 @@ internal interface ITieredPageBacking<TRow>
     /// <summary>Releases the swap slot of a page.</summary>
     void ReleaseSwap(uint pageId);
 
-    /// <summary>Faults a page from its snapshot block into a pooled slot array (verifying the block).</summary>
-    TRow[] ReadSnapshot(in SnapshotPageBlock block, uint pageId);
+    /// <summary>Reads and verifies a page of a snapshot.</summary>
+    EncodedPage ReadSnapshot(in SnapshotPageBlock block, uint pageId);
+
+    /// <summary>Decodes the row in a slot, or returns <see langword="false"/> when it is already decoded.</summary>
+    bool TryDecodeRow(EncodedPage page, int slotIndex, out TRow row);
+
+    /// <summary>Decodes every row into <paramref name="slots"/>.</summary>
+    void DecodeRows(EncodedPage page, TRow[] slots);
+
+    /// <summary>Decodes every row into a pooled array.</summary>
+    TRow[] DecodeRows(EncodedPage page);
+
+    /// <summary>Counts the strings and blobs of an evicted page, which wait for the garbage collector.</summary>
+    void CountDroppedRowBytes(long bytes);
+
+    /// <summary>Gives the slots of an evicted page back to the pool as soon as no reader can still copy a row from them.</summary>
+    void RetireSlots(CowPageSlab<TRow> slots, long bytes);
 
     /// <summary>Returns the verified raw snapshot block of a page in a pooled buffer.</summary>
     byte[] RentSnapshotRecord(in SnapshotPageBlock block, uint pageId, out int length);
