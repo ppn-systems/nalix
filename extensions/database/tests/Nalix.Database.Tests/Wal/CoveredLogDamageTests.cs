@@ -170,6 +170,42 @@ public sealed class CoveredLogDamageTests
         Assert.Equal(5UL, reopened.CurrentLsn.Value);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Open_WhenTheNewestSnapshotAndTheLastCommitItCoversAreDamaged_ThrowsInsteadOfLosingIt(bool encrypted, bool openBetween)
+    {
+        foreach (int bodyLength in new int[] { 20, 5000 })
+        {
+            using WalTestStore store = new(encrypted);
+            using (DatabaseDataSource db = store.Open())
+            {
+                WalTestStore.Insert(db, 1UL, 5UL);
+                _ = db.CreateSnapshot(pruneWalSegments: false);
+                WalTestStore.Insert(db, 6UL, bodyLength);
+                _ = db.CreateSnapshot(pruneWalSegments: false);
+            }
+
+            string log = store.LogFiles[^1];
+            store.FlipBit(log, store.Read(log).Length - 5);
+            store.Delete(Path.ChangeExtension(log, ".idx"));
+            if (openBetween)
+            {
+                using DatabaseDataSource db = store.Open();
+                Assert.Equal(WalTestStore.Ids(6UL), WalTestStore.ReadIds(db));
+                _ = Assert.Throws<InvalidOperationException>(() => db.ReplayCommitsFrom(LogSequenceNumber.Zero, static (_, _, _) => { }));
+            }
+
+            store.FlipBit("snap_00000000000000000006.dat", 300L);
+            _ = Assert.Throws<DatabaseCorruptionException>(() => store.Open().Dispose());
+            using DatabaseRescueResult rescue = store.OpenRescue();
+            Assert.Equal(WalTestStore.Ids(5UL), WalTestStore.ReadIds(rescue.DataSource));
+            Assert.Contains(rescue.Report.Damages, static damage => damage.FirstLostLsn?.Value == 6UL);
+        }
+    }
+
     private static WalTestStore CreateStore(bool encrypted, ulong commits, ulong snapshotAt)
     {
         WalTestStore store = new(encrypted);

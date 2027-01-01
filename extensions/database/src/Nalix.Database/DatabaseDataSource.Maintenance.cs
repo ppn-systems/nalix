@@ -242,6 +242,7 @@ public sealed partial class DatabaseDataSource
         phaseStart = Stopwatch.GetTimestamp();
         _wal.ReplayFrom(
             afterLsn,
+            _snapshots.NewestLsn,
             commitLsn =>
             {
                 _currentLsn = commitLsn;

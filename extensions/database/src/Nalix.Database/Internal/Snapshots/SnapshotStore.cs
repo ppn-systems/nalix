@@ -360,6 +360,12 @@ internal sealed class SnapshotStore
         return new LogSequenceNumber(candidates[keepCount - 1].Lsn);
     }
 
+    /// <summary>
+    /// Gets the LSN of the newest snapshot file that the last load found, even if it could not be read: every commit up to it
+    /// was on the disk.
+    /// </summary>
+    public LogSequenceNumber NewestLsn { get; private set; }
+
     public bool TryLoadLatestValidSnapshot(
         Dictionary<TableId, ITableStorage> tables,
         LogSequenceNumber minFallbackWalBaseLsn,
@@ -378,6 +384,7 @@ internal sealed class SnapshotStore
             return false;
         }
 
+        this.NewestLsn = new LogSequenceNumber(candidates[0].Lsn);
         DatabaseException? primaryFailure = null;
         List<(string FileName, string Reason)> skipped = [];
         for (int i = 0; i < candidates.Count; i++)

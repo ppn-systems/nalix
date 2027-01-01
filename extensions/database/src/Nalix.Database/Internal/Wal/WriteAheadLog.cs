@@ -592,7 +592,12 @@ internal sealed partial class WriteAheadLog : IDisposable
             }
         }
 
+        if (_segments[^1].MaxLsn.Value > streamedLsn)
+        {
+            throw new InvalidOperationException(
+                $"WAL segment '{_segments[^1].FileName}' is damaged; commits up to LSN {_segments[^1].MaxLsn.Value} are covered by a snapshot and can no longer be streamed.");
+        }
+
         return replayed;
     }
-
 }

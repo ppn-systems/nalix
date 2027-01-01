@@ -16,6 +16,7 @@ internal sealed partial class WriteAheadLog
 {
     public void ReplayFrom(
         LogSequenceNumber afterLsn,
+        LogSequenceNumber newestSnapshotLsn,
         Action<LogSequenceNumber> onCommitLsn,
         WalOperationCallback onOperation,
         WalOperationCallback? onPrepareBatchOperation = null,
@@ -47,7 +48,9 @@ internal sealed partial class WriteAheadLog
         List<(SegmentRecord Segment, ulong AnchorLsn)> emptyTail = [];
         IStorageFile? lastSegmentFile = null;
         bool leftOutUnreadable = false;
-        ulong requiredTailLsn = 0UL;
+
+        // The highest commit that is known to have been on the disk. An end of the log that stops before it is damaged, not torn.
+        ulong requiredTailLsn = newestSnapshotLsn.Value;
 
         // Every commit up to this LSN is in the recovered state: from the snapshot or from the frames replayed so far.
         ulong recoveredLsn = afterLsn.Value;
@@ -68,7 +71,7 @@ internal sealed partial class WriteAheadLog
 
             Dictionary<TableId, WalTableSchemaEntry>? lastSegmentSchemas = null;
             int lastSegmentSchemaVersion = 0;
-            bool droppedTornTail = false;
+            bool keptDamagedTail = false;
 
             for (s = this.SkipCoveredSegments(discovered, afterLsn, rescue); s < discovered.Count; s++)
             {
@@ -166,24 +169,26 @@ internal sealed partial class WriteAheadLog
                         continue;
                     }
 
-                    if (isLastSegment)
+                    if (isLastSegment && rescue is null)
                     {
-                        droppedTornTail = true;
-                        if (rescue is null)
+                        // An index loaded from the .idx file may still list the frames that are dropped.
+                        seg.Index.TruncateToCount(seg.Index.CountEntriesBefore(cursor), _device, seg.FileName);
+                        seg.MaxLsn = seg.Index.MaxLsn;
+
+                        // Commits that the snapshot covers may be among what is dropped. Then the file stays as it is, so that
+                        // an open which has to fall back to an older snapshot still sees that they are missing.
+                        keptDamagedTail = seg.Index.Count > 0 ? seg.MaxLsn < afterLsn : seg.BaseLsn <= afterLsn;
+                        if (!keptDamagedTail)
                         {
                             file!.SetLength(cursor);
                             file.Flush(flushToDisk: true);
-
-                            // An index loaded from the .idx file may still list the frames that were dropped.
-                            seg.Index.TruncateToCount(seg.Index.CountEntriesBefore(cursor), _device, seg.FileName);
-                            seg.MaxLsn = seg.Index.MaxLsn;
                         }
                     }
 
                     break;
                 }
 
-                if (seg.Index.Count == 0)
+                if (seg.Index.Count == 0 && !keptDamagedTail)
                 {
                     // The segment holds no commit: its first write was torn, or its creation failed.
                     if (rescue is not null)
@@ -247,16 +252,15 @@ internal sealed partial class WriteAheadLog
             if (_segments.Count > 0)
             {
                 SegmentRecord last = _segments[^1];
-                if (droppedTornTail && last.MaxLsn < afterLsn)
+                if (keptDamagedTail)
                 {
-                    // What was dropped may have been commits that the snapshot covers. The next frame must say so, or an
-                    // older snapshot would later be replayed past them without noticing.
+                    // The next frame must name the commits that are missing here as its predecessors.
                     last.MaxLsn = afterLsn;
                 }
 
                 _activeMaxLsn = last.MaxLsn;
 
-                if (this.MatchesCurrentSchema(lastSegmentSchemas, lastSegmentSchemaVersion))
+                if (!keptDamagedTail && this.MatchesCurrentSchema(lastSegmentSchemas, lastSegmentSchemaVersion))
                 {
                     _activeFile = _device.OpenFile(last.FileName, writable: true);
                     _activeWriteOffset = _activeFile.Length;
@@ -285,7 +289,7 @@ internal sealed partial class WriteAheadLog
                 this.MeasureRest(damagedFile, cursor),
                 new LogSequenceNumber(recoveredLsn + 1UL),
                 ex.Message,
-                leftOutUnreadable ? null : this.CountLostCommits(discovered, s, cursor, recoveredLsn, requiredTailLsn));
+                leftOutUnreadable ? null : this.CountLostCommits(discovered, s, cursor, recoveredLsn, emptyTail.Count > 0 ? requiredTailLsn : 0UL));
         }
         finally
         {
@@ -449,9 +453,9 @@ internal sealed partial class WriteAheadLog
     /// when the last commit of the log is known: from an empty segment chained to it, or because the log ends with an
     /// intact frame. Otherwise the number is not known.
     /// </summary>
-    private long? CountLostCommits(List<SegmentRecord> segments, int damagedIndex, long offset, ulong recoveredLsn, ulong requiredTailLsn)
+    private long? CountLostCommits(List<SegmentRecord> segments, int damagedIndex, long offset, ulong recoveredLsn, ulong chainedLsn)
     {
-        ulong lastLsn = requiredTailLsn;
+        ulong lastLsn = chainedLsn;
         if (lastLsn <= recoveredLsn)
         {
             try
