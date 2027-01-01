@@ -15,10 +15,10 @@ namespace Nalix.Database;
 public static class DatabaseEncryption
 {
     /// <summary>
-    /// Determines whether <paramref name="directoryPath"/> exists and contains an encrypted database key vault (<c>db.vault</c>).
+    /// Determines whether <paramref name="directoryPath"/> exists and contains an encrypted database key vault (<c>db.vault</c> or its copy <c>db.vault.bak</c>).
     /// </summary>
     /// <param name="directoryPath">The directory path to inspect.</param>
-    /// <returns><see langword="true"/> if <c>db.vault</c> exists inside <paramref name="directoryPath"/>; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if either file exists inside <paramref name="directoryPath"/>; otherwise, <see langword="false"/>.</returns>
     public static bool IsEncryptedDirectory(string directoryPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
@@ -28,18 +28,19 @@ public static class DatabaseEncryption
             return false;
         }
 
-        return File.Exists(Path.Combine(directoryPath, DatabaseVaultFile.VaultFileName));
+        return File.Exists(Path.Combine(directoryPath, DatabaseVaultFile.VaultFileName)) ||
+            File.Exists(Path.Combine(directoryPath, DatabaseVaultFile.VaultBackupFileName));
     }
 
     /// <summary>
-    /// Determines whether <paramref name="device"/> is encrypted (either a <see cref="CipherStorageDevice"/> or contains <c>db.vault</c>).
+    /// Determines whether <paramref name="device"/> is encrypted (either a <see cref="CipherStorageDevice"/> or contains <c>db.vault</c> or its copy).
     /// </summary>
     /// <param name="device">The storage device to inspect.</param>
     /// <returns><see langword="true"/> if the storage is encrypted; otherwise, <see langword="false"/>.</returns>
     public static bool IsEncryptedStorage(IStorageDevice device)
     {
         ArgumentNullException.ThrowIfNull(device);
-        return device is CipherStorageDevice || device.FileExists(DatabaseVaultFile.VaultFileName);
+        return device is CipherStorageDevice || DatabaseVaultFile.Exists(device);
     }
 
     /// <summary>
