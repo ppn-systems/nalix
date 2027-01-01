@@ -149,6 +149,20 @@ public sealed class CoveredLogDamageTests
         _ = Assert.ThrowsAny<Exception>(() => db.ReplayCommitsFrom(LogSequenceNumber.Zero, static (_, _, _) => { }));
     }
 
+    [Fact]
+    public void ReplayCommitsFrom_AfterASnapshotPrunedTheLog_StreamsWhatIsLeft()
+    {
+        using WalTestStore store = new(encrypted: false);
+        using DatabaseDataSource db = store.Open(static options => options.RetainedSnapshotCount = 1);
+        WalTestStore.Insert(db, 1UL, 5UL);
+        _ = db.CreateSnapshot();
+        WalTestStore.Insert(db, 6UL, 8UL);
+
+        List<ulong> streamed = [];
+        _ = db.ReplayCommitsFrom(LogSequenceNumber.Zero, (lsn, _, _) => streamed.Add(lsn.Value));
+        Assert.Equal([6UL, 7UL, 8UL], streamed);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

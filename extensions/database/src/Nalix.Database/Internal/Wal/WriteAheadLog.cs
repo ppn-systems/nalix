@@ -572,7 +572,9 @@ internal sealed partial class WriteAheadLog : IDisposable
                             $"WAL segment '{seg.FileName}' indexed LSN mismatch (expected {entry.Lsn}, found {frame.Lsn}).");
                     }
 
-                    if (frame.PrevLsn > streamedLsn)
+                    // What lies before the first segment was pruned on purpose; any other gap is damage.
+                    bool followsPrunedLog = s == 0 && frame.Lsn == seg.BaseLsn.Value;
+                    if (frame.PrevLsn > streamedLsn && !followsPrunedLog)
                     {
                         throw new InvalidOperationException(
                             $"WAL segment '{seg.FileName}' is damaged before LSN {frame.Lsn}; commits up to LSN {frame.PrevLsn} are covered by a snapshot and can no longer be streamed.");
