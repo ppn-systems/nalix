@@ -357,7 +357,6 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 }
                 finally
                 {
-                    _snapshots.ResumeOpenPageSources();
                     _wal.ResumeActiveFile();
                 }
             }

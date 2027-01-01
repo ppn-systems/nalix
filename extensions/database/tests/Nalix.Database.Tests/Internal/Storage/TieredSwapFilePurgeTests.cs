@@ -131,6 +131,67 @@ public sealed class TieredSwapFilePurgeTests
         Assert.Equal(Rows - 1, CountRows(db, "secret-"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CreateSnapshot_WhenReplacedSnapshotCannotBeOpened_KeepsRowsReadableAndSucceedsOnRetry(bool encrypted)
+    {
+        using InMemoryStorageDevice inner = new();
+        FaultyStorageDevice device = new(inner);
+        using DatabaseDataSource db = Open(device, encrypted);
+        Seed(db);
+        _ = db.CreateSnapshot(pruneWalSegments: true, purgeRetainedSnapshots: true);
+
+        // The rolled back rows leave empty pages behind, which move the index blocks in the next snapshot of the same LSN.
+        _ = Assert.Throws<InvalidOperationException>(() => db.ExecuteTransaction(static tx =>
+        {
+            TableSet<ulong, RegTieredLogRow> table = tx.Table<ulong, RegTieredLogRow>();
+            _ = table.Update(new RegTieredLogRow { Id = 1UL, Payload = "rolled-back" });
+            for (int i = 0; i < 40_000; i++)
+            {
+                _ = table.Insert(new RegTieredLogRow { Payload = "rolled-back" });
+            }
+
+            throw new InvalidOperationException("force rollback");
+        }));
+        db.Read(static snap => Assert.True(snap.TryFindByKey<ulong, RegTieredLogRow>(Rows, out _)));
+        _ = db.EvictColdPages(0L);
+        Assert.True(inner.FileExists(TieredSwapFile.FileName));
+        device.FailOpen = static name => name.EndsWith(".dat", StringComparison.Ordinal) ? throw new IOException("Simulated open failure.") : false;
+        _ = Record.Exception(() => db.CreateSnapshot(pruneWalSegments: true, purgeRetainedSnapshots: true));
+        device.FailOpen = null;
+
+        Assert.Equal(Rows, CountRows(db, "secret-"));
+        for (ulong id = 1UL; id <= Rows; id++)
+        {
+            Assert.True(db.Read(id, static (snap, key) => snap.TryFindByKey<ulong, RegTieredLogRow>(key, out _)));
+        }
+
+        _ = db.CreateSnapshot(pruneWalSegments: true, purgeRetainedSnapshots: true);
+        Assert.False(inner.FileExists(TieredSwapFile.FileName));
+        Assert.Equal(Rows, CountRows(db, "secret-"));
+    }
+
+    [Fact]
+    public void CreateSnapshot_WhenPurgingAfterFailedMove_DeletesUnfinishedSnapshot()
+    {
+        using InMemoryStorageDevice inner = new();
+        FaultyStorageDevice device = new(inner);
+        using DatabaseDataSource db = Open(device, encrypted: false);
+        Seed(db);
+        device.FailMoves = true;
+        _ = Assert.Throws<IOException>(() => db.CreateSnapshot());
+        device.FailMoves = false;
+        _ = db.ExecuteTransaction(static tx => tx.Table<ulong, RegTieredLogRow>().Delete(1UL), out _);
+
+        _ = db.CreateSnapshot(pruneWalSegments: true, purgeRetainedSnapshots: true);
+
+        foreach (string name in inner.ListFiles())
+        {
+            Assert.False(Contains(ReadFile(inner, name), Secret(1)), $"'{name}' still holds the deleted row.");
+        }
+    }
+
     private static DatabaseDataSource Open(IStorageDevice device, bool encrypted)
     {
         DatabaseDataSourceBuilder builder = new DatabaseDataSourceBuilder()
