@@ -291,7 +291,7 @@ public struct ChaCha20
         System.Span<uint> state,
         System.Span<byte> keystream)
     {
-        if (System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated)
+        if (ChaCha20Core.OneBlockPathSupported)
         {
             ChaCha20Core.KeyStreamOneBlock(state, keystream);
         }

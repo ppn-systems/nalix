@@ -3,6 +3,9 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
+using System.Runtime.Intrinsics.X86;
 using Nalix.Abstractions.Exceptions;
 using Nalix.Codec.Security.Symmetric;
 
@@ -31,6 +34,16 @@ public sealed class ChaCha20CoreTests
 
         return state;
     }
+
+    /// <summary>
+    /// Mono reports <c>Vector128.IsHardwareAccelerated</c> but shuffles in software, so the vector path must
+    /// depend on the instruction sets. On x64 CoreCLR the two differ when run with <c>DOTNET_EnableSSE42=0</c>.
+    /// </summary>
+    [Fact]
+    public void OneBlockPathSupported_OnAnyRuntime_FollowsInstructionSetSupport()
+        => Assert.Equal(
+            Ssse3.IsSupported || AdvSimd.IsSupported || PackedSimd.IsSupported,
+            ChaCha20Core.OneBlockPathSupported);
 
     [Theory]
     [InlineData(0)]
