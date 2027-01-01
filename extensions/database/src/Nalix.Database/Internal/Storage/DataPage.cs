@@ -28,8 +28,6 @@ internal readonly record struct SnapshotPageInit(ulong[] OccupiedBits, ushort[] 
 internal sealed partial class DataPage<TRow> : IDisposable
     where TRow : struct
 {
-    private static long s_accessClock;
-
     private readonly Lock? _pageGate;
     private readonly ITieredPageBacking<TRow>? _backing;
     private readonly RowVariableBytesSelector<TRow>? _rowVariableBytesSelector;
@@ -113,7 +111,7 @@ internal sealed partial class DataPage<TRow> : IDisposable
             _backing = backing;
             _rowVariableBytesSelector = rowVariableBytesSelector;
             _residentBytes = (long)capacitySlots * Math.Max(16, Unsafe.SizeOf<TRow>());
-            _lastAccessSequence = Interlocked.Increment(ref s_accessClock);
+            _lastAccessSequence = PageAccessClock.Advance();
             if (snapshotInit is null)
             {
                 _dirtySwap = true;
