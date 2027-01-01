@@ -312,8 +312,8 @@ public sealed class TieredHardeningTests
         using DatabaseDataSource db = OpenOrdered(device, budgetBytes: 65_536L, verifyOnOpen: false);
         Assert.Equal(50, db.Read(static snap => snap.Count<ulong, HardenOrderedRow>()));
 
-        // Insert targets free slot on evicted corrupted page 0 -> must throw DatabaseCorruptionException cleanly.
-        _ = Assert.Throws<DatabaseCorruptionException>(() => db.ExecuteTransaction(static tx =>
+        // Insert targets free slot on evicted corrupted page 0 -> must throw cleanly.
+        _ = Assert.Throws<DatabasePageDamagedException>(() => db.ExecuteTransaction(static tx =>
             _ = tx.Table<ulong, HardenOrderedRow>().Insert(new HardenOrderedRow
             {
                 Score = 999,

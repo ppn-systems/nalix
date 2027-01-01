@@ -222,6 +222,7 @@ public sealed partial class DatabaseDataSource
         // First LSN the WAL can replay. Commits that touched only ephemeral tables consume an LSN without a
         // WAL frame, so this comes from the first segment's continuity anchor rather than its base LSN.
         LogSequenceNumber earliestWalLsn = _wal.GetReplayCoverageStartLsn();
+        _tieredManager.DamagedPages.BeginOpen();
 
         LogSequenceNumber afterLsn = LogSequenceNumber.Zero;
         long phaseStart = Stopwatch.GetTimestamp();
@@ -284,6 +285,7 @@ public sealed partial class DatabaseDataSource
             _rescue);
 
         _openWalReplayTime = Stopwatch.GetElapsedTime(phaseStart);
+        _tieredManager.DamagedPages.EndOpen((tableId, pageId) => this.ResolveReplayTable(tableId)?.RecheckDamage(pageId));
         phaseStart = Stopwatch.GetTimestamp();
         if (_rescue is null)
         {
@@ -503,8 +505,10 @@ public sealed partial class DatabaseDataSource
     /// </summary>
     /// <remarks>
     /// Useful when the database was opened with <see cref="DatabaseOptions.VerifyTieredPagesOnOpen"/> set to
-    /// <see langword="false"/> and the application wants to run a full integrity check on demand.
+    /// <see langword="false"/> and the application wants to run a full integrity check on demand. It reads on behind damage, so
+    /// <see cref="DamagedPages"/> is complete when it throws.
     /// </remarks>
+    /// <exception cref="DatabasePageDamagedException">A page or an index block is damaged.</exception>
     public void VerifyTieredIntegrity()
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
@@ -526,6 +530,64 @@ public sealed partial class DatabaseDataSource
         finally
         {
             _stateLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Gives up the rows on the damaged pages of <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> tables and
+    /// writes a checkpoint without them, after which the store works as before.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The rows cannot be read, so they are lost for good. Read <see cref="DamagedPages"/> first to learn which keys they had, for
+    /// example to load them again from their source. An older snapshot may still have them, see
+    /// <see cref="DatabaseDataSourceBuilder.OpenRescue()"/>. Damaged index blocks cost no rows: the indexes are built again.
+    /// </para>
+    /// <para>
+    /// The call reads every page that is not in memory, and no reader or writer runs meanwhile. Subscriptions are not told about
+    /// the lost rows, and rows of other tables that refer to one of them stay. If the checkpoint fails, the exception is passed on
+    /// and the rows are back after a restart as damaged pages: call the method again before writing rows with the same keys.
+    /// </para>
+    /// </remarks>
+    /// <returns>The number of rows lost. <c>0</c> when nothing was damaged or only index blocks were.</returns>
+    public int DropDamagedPages()
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfReadOnly();
+        this.ThrowIfStateLockHeld();
+
+        lock (_ioGate)
+        {
+            _stateLock.EnterWriteLock();
+            try
+            {
+                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+                _undoLog.ThrowIfFailed();
+
+                int lostRows = 0;
+                for (int i = 0; i < _orderedTables.Length; i++)
+                {
+                    ITableStorage table = _orderedTables[i];
+                    if (table.FindDamagedPages() is { } damagedPages)
+                    {
+                        // Left open when it throws: the table then has no complete index, and nothing may be written from it.
+                        _undoLog.BeginRowChange();
+                        lostRows += table.DiscardPages(damagedPages);
+                        _undoLog.EndRowChange();
+                    }
+                }
+
+                if (!_tieredManager.DamagedPages.IsEmpty)
+                {
+                    _ = this.CreateSnapshotCore(this.Options.RetainedSnapshotCount, pruneWalSegments: true, holdsWriteLock: true);
+                }
+
+                return lostRows;
+            }
+            finally
+            {
+                _stateLock.ExitWriteLock();
+            }
         }
     }
 

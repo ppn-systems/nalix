@@ -89,7 +89,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         bool adoptedDiskIndex = false;
         if (pendingPrimary is not null && _tieredManager is not null)
         {
-            SnapshotDiskBlockReader blockReader = new(source, _tieredManager);
+            SnapshotDiskBlockReader blockReader = this.CreateIndexBlockReader(source);
             _primaryIndex.AdoptDiskSnapshot(blockReader, pendingPrimary);
             adoptedDiskIndex = hasNonEmptyPage;
             if (pendingSecondary is not null)
@@ -124,20 +124,6 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         return evicted;
-    }
-
-    public void VerifyTieredIntegrity()
-    {
-        for (int p = 0; p < _pages.Count; p++)
-        {
-            _pages[p].VerifyEvictedBacking();
-        }
-
-        _primaryIndex.VerifyDiskBlocks();
-        for (int i = 0; i < _secondaryIndexes.Length; i++)
-        {
-            _secondaryIndexes[i].VerifyDiskBlocks();
-        }
     }
 
     private void WriteSnapshotPages(SnapshotChunkWriter writer)
@@ -290,21 +276,16 @@ internal sealed partial class TableStorage<TKey, TRow>
                 SnapshotPageBlock? block = entry.Live > 0
                     ? new SnapshotPageBlock(source!, entry.Offset, entry.Length, entry.Hash)
                     : null;
-                _ = this.AddRestoredPage(entry, block);
-
-                if (verifyPagesOnOpen && block is { } verifiedBlock)
+                DataPage<TRow> page = this.AddRestoredPage(entry, block);
+                if (verifyPagesOnOpen)
                 {
-                    verifiedBlock.Source.VerifyBlock(verifiedBlock.Offset, verifiedBlock.Length, verifiedBlock.Hash);
+                    page.VerifyEvictedBacking();
                 }
             }
 
             if (verifyPagesOnOpen)
             {
-                _primaryIndex.VerifyDiskBlocks();
-                for (int i = 0; i < _secondaryIndexes.Length; i++)
-                {
-                    _secondaryIndexes[i].VerifyDiskBlocks();
-                }
+                this.VerifyIndexBlocks();
             }
         }
         else
@@ -357,7 +338,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         SnapshotPageSource source = reader.PageSource;
-        SnapshotDiskBlockReader blockReader = new(source, _tieredManager!);
+        SnapshotDiskBlockReader blockReader = this.CreateIndexBlockReader(source);
         SnapshotDiskIndexReader diskReader = new(reader);
 
         _primaryIndex.LoadDiskSnapshot(diskReader, blockReader, TRow.PrimaryKeyCodec);
@@ -558,15 +539,20 @@ internal sealed partial class TableStorage<TKey, TRow>
             return;
         }
 
+        this.IndexPageRows(page);
+    }
+
+    private void IndexPageRows(DataPage<TRow> page)
+    {
         page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
         while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
         {
             if (!page.TryGetRow(slotIndex, generation, out TRow row))
             {
-                throw new DatabaseCorruptionException($"Snapshot page {entry.PageId} of table '{this.Schema.Name}' lost slot {slotIndex}.");
+                throw new DatabaseCorruptionException($"Snapshot page {page.PageId} of table '{this.Schema.Name}' lost slot {slotIndex}.");
             }
 
-            this.RegisterRestoredRow(new RowAddress(entry.PageId, slotIndex, generation), in row);
+            this.RegisterRestoredRow(new RowAddress(page.PageId, slotIndex, generation), in row);
         }
 
         _tieredManager?.EvictIfOverBudget();

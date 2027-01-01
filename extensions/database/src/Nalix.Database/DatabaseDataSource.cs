@@ -153,6 +153,17 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public int EvictedPageCount => _tieredManager.EvictedPageCount;
 
     /// <summary>
+    /// Gets the pages of <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> tables that are known to be damaged.
+    /// </summary>
+    /// <remarks>
+    /// A page is noticed when it is first read, which with <see cref="DatabaseOptions.VerifyTieredPagesOnOpen"/> set to
+    /// <see langword="false"/> can be long after the open. It stays listed, also after a restart, until a checkpoint succeeds.
+    /// None can succeed while a page is damaged, so the log grows: call <see cref="DropDamagedPages"/>.
+    /// <see cref="VerifyTieredIntegrity"/> reads every page and so completes the list.
+    /// </remarks>
+    public IReadOnlyList<DatabaseDamagedPage> DamagedPages => _tieredManager.DamagedPages.ToList();
+
+    /// <summary>
     /// Gets a value indicating whether encryption-at-rest (<see cref="CipherStorageDevice"/>) is active for this data source.
     /// </summary>
     public bool IsEncrypted => _storageDevice is CipherStorageDevice;
@@ -234,7 +245,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             options.SyncMode,
             _orderedTables,
             options.SchemaVersion);
-        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables, _stateLock, isReadOnly: rescue is not null);
+        _tieredManager = new TieredStorageManager(_storageDevice, options, _orderedTables, _stateLock, timeProvider, isReadOnly: rescue is not null);
         this.Files = new DatabaseFileStore(this, _storageDevice, _timeProvider);
         this.Scheduler = new DatabaseScheduler(this, _timeProvider);
         this.Subscriptions = new DatabaseSubscriptionManager(this);
@@ -711,7 +722,11 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         }
     }
 
-    private LogSequenceNumber CreateSnapshotCore(int retainCount, bool pruneWalSegments, bool purge = false)
+    /// <param name="retainCount">The number of snapshots to keep.</param>
+    /// <param name="pruneWalSegments">Whether log segments that are no longer needed are deleted.</param>
+    /// <param name="purge">Whether data that was deleted must also leave the files.</param>
+    /// <param name="holdsWriteLock">Whether the caller holds the state lock exclusively, so that no commit gets in between.</param>
+    private LogSequenceNumber CreateSnapshotCore(int retainCount, bool pruneWalSegments, bool purge = false, bool holdsWriteLock = false)
     {
         _wal.Flush(flushToDisk: true);
 
@@ -721,7 +736,11 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         bool skipWrite;
         bool replacePinnedFinal;
 
-        _stateLock.EnterReadLock();
+        if (!holdsWriteLock)
+        {
+            _stateLock.EnterReadLock();
+        }
+
         try
         {
             snapLsn = _currentLsn;
@@ -730,7 +749,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
             // A page can be in the swap file although nothing was committed since the pinned snapshot (a rolled back
             // transaction touched it). A purge then writes the snapshot again, so that no page needs the swap file.
-            skipWrite = alreadyPinned && !needsUpgrade && (!purge || _tieredManager.TryPurgeUnusedSwapFile());
+            // A snapshot with a damaged block is written again too, although nothing changed.
+            skipWrite = alreadyPinned && !needsUpgrade && _tieredManager.DamagedPages.IsEmpty && (!purge || _tieredManager.TryPurgeUnusedSwapFile());
             replacePinnedFinal = alreadyPinned && !skipWrite;
             if (!skipWrite)
             {
@@ -745,7 +765,10 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         }
         finally
         {
-            _stateLock.ExitReadLock();
+            if (!holdsWriteLock)
+            {
+                _stateLock.ExitReadLock();
+            }
         }
 
         LogSequenceNumber oldestRetainedLsn = skipWrite
@@ -755,9 +778,14 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 finalName,
                 retainCount,
                 _orderedTables,
-                this.RunUnderWriteLock,
+                holdsWriteLock ? static action => action() : this.RunUnderWriteLock,
                 replacePinnedFinal,
                 purge);
+        if (!skipWrite)
+        {
+            _tieredManager.DamagedPages.Clear();
+        }
+
         if (purge && !skipWrite && !_tieredManager.TryPurgeUnusedSwapFile())
         {
             throw new InvalidOperationException("Tiered pages still use the swap file after the purging checkpoint.");

@@ -547,7 +547,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         _tieredManager = manager;
-        _tieredBacking = new TieredPageBacking<TRow>(manager, this.Schema.Id, _pageSlotCapacity, compressSwap);
+        _tieredBacking = new TieredPageBacking<TRow>(manager, this.Schema.Id, _pageSlotCapacity, compressSwap, (pageId, cause) => this.RecordDamage(pageId, cause));
     }
     public void CollectTieredEvictionCandidates(ref PooledValueBuffer<TieredPageCandidate> candidates, int minResidentPagesToKeep)
     {

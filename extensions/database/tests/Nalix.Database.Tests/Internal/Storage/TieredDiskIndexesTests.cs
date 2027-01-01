@@ -123,7 +123,7 @@ public sealed class TieredDiskIndexesTests
         device.CorruptFileByte(snapName, offset: 80L);
 
         // Default (VerifyTieredPagesOnOpen = true) refuses the damaged snapshot at open.
-        _ = Assert.Throws<DatabaseCorruptionException>(() => OpenItems(device, budgetBytes: 65_536L, verifyOnOpen: true));
+        _ = Assert.Throws<DatabasePageDamagedException>(() => OpenItems(device, budgetBytes: 65_536L, verifyOnOpen: true));
 
         // Deferred verification opens cleanly and catches corruption on first access or explicit VerifyTieredIntegrity().
         using DatabaseDataSource lazy = OpenItems(device, budgetBytes: 65_536L, verifyOnOpen: false);
@@ -134,11 +134,11 @@ public sealed class TieredDiskIndexesTests
 
         // Reading a row on damaged page 0 throws DatabaseCorruptionException.
         Guid damagedId = ids[0];
-        _ = Assert.Throws<DatabaseCorruptionException>(() =>
+        _ = Assert.Throws<DatabasePageDamagedException>(() =>
             lazy.Read(snap => _ = snap.TryFindByKey<Guid, Stage3ItemRow>(damagedId, out _)));
 
         // Explicit integrity check also catches the damaged page.
-        _ = Assert.Throws<DatabaseCorruptionException>(() => lazy.VerifyTieredIntegrity());
+        _ = Assert.Throws<DatabasePageDamagedException>(() => lazy.VerifyTieredIntegrity());
     }
 
     [Fact]
@@ -159,10 +159,10 @@ public sealed class TieredDiskIndexesTests
         Assert.True(indexBlockOffset > 0L);
         device.CorruptFileByte(snapName, offset: indexBlockOffset + 10L);
 
-        _ = Assert.Throws<DatabaseCorruptionException>(() => OpenItems(device, budgetBytes: 65_536L, verifyOnOpen: true));
+        _ = Assert.Throws<DatabasePageDamagedException>(() => OpenItems(device, budgetBytes: 65_536L, verifyOnOpen: true));
 
         using DatabaseDataSource lazy = OpenItems(device, budgetBytes: 65_536L, verifyOnOpen: false);
-        _ = Assert.Throws<DatabaseCorruptionException>(() => lazy.VerifyTieredIntegrity());
+        _ = Assert.Throws<DatabasePageDamagedException>(() => lazy.VerifyTieredIntegrity());
     }
 
     [Fact]

@@ -408,6 +408,58 @@ public sealed class DirectKeyMap<TKey>
     /// <returns>The number of cached leaf blocks evicted.</returns>
     public int EvictCachedDiskBlocks() => _disk?.EvictCachedBlocks() ?? 0;
 
+    /// <summary>
+    /// Finds the lowest and the highest key whose row is on a page. It visits every entry, so it is meant for reporting damage.
+    /// </summary>
+    /// <param name="pageId">The page.</param>
+    /// <param name="lowest">Receives the lowest key.</param>
+    /// <param name="highest">Receives the highest key.</param>
+    /// <returns><see langword="false"/> if no readable entry points at the page.</returns>
+    public bool TryGetKeyRangeOfPage(uint pageId, out TKey lowest, out TKey highest)
+    {
+        KeyRange range = new(pageId);
+        this.ForEachOverlayEntry(range, static (r, key, address) => r.Add(key, address));
+        _disk?.VisitReadableEntries((key, address) =>
+        {
+            if (_overriddenDiskKeys is null || !_overriddenDiskKeys.Contains(key))
+            {
+                range.Add(key, address);
+            }
+        });
+        lowest = range.Lowest;
+        highest = range.Highest;
+        return range.HasKey;
+    }
+
+    private sealed class KeyRange(uint pageId)
+    {
+        public TKey Lowest { get; private set; } = default!;
+
+        public TKey Highest { get; private set; } = default!;
+
+        public bool HasKey { get; private set; }
+
+        public void Add(TKey key, RowAddress address)
+        {
+            if (address.PageId != pageId)
+            {
+                return;
+            }
+
+            if (!this.HasKey || DiskIndexStore<TKey>.CompareKeys(key, this.Lowest) < 0)
+            {
+                this.Lowest = key;
+            }
+
+            if (!this.HasKey || DiskIndexStore<TKey>.CompareKeys(key, this.Highest) > 0)
+            {
+                this.Highest = key;
+            }
+
+            this.HasKey = true;
+        }
+    }
+
     private void ClearOverlay()
     {
         if (_pages is not null)
