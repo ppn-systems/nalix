@@ -38,7 +38,7 @@ internal interface ITieredPageBacking<TRow>
     TRow[] ReadSnapshot(in SnapshotPageBlock block, uint pageId);
 
     /// <summary>Returns the verified raw snapshot block of a page in a pooled buffer.</summary>
-    byte[] RentSnapshotRecord(in SnapshotPageBlock block, out int length);
+    byte[] RentSnapshotRecord(in SnapshotPageBlock block, uint pageId, out int length);
 
     /// <summary>Returns the verified raw swap record of a page in a pooled buffer.</summary>
     byte[] RentSwapRecord(uint pageId, out int length);

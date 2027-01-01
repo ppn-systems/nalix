@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Options;
 
 namespace Nalix.Database;
@@ -27,7 +28,7 @@ public sealed partial class DatabaseDataSource
                 CultureInfo.InvariantCulture,
                 "DatabaseDataSource: lsn={0}, tables={1}, rows={2}, commits={3}, rollbacks={4}, walBuffered={5}B, sync={6}, encrypted={7}, " +
                 "open={8:F1}ms (snapshot={9:F1}ms, wal={10:F1}ms, evict={11:F1}ms), tieredResident={12}B, evictedPages={13}, " +
-                "swapWrites={14} ({15:F1}ms), swapReads={16} ({17:F1}ms), indexResident={18}B, walFlushFailure={19}, checkpointFailure={20}",
+                "swapWrites={14} ({15:F1}ms), swapReads={16} ({17:F1}ms), indexResident={18}B, walFlushFailure={19}, checkpointFailure={20}, damagedPages={21}",
                 _currentLsn.Value,
                 _orderedTables.Length,
                 totalRows,
@@ -48,7 +49,8 @@ public sealed partial class DatabaseDataSource
                 _tieredManager.SwapReadTime.TotalMilliseconds,
                 this.EstimateIndexResidentBytesCore(),
                 _walFlushTimer?.LastFailure?.Message ?? "none",
-                _checkpointTimer?.LastFailure?.Message ?? "none");
+                _checkpointTimer?.LastFailure?.Message ?? "none",
+                FormatDamagedPages(this.DamagedPages));
         }
         finally
         {
@@ -94,6 +96,26 @@ public sealed partial class DatabaseDataSource
             writer.WriteNumber("swapReads", _tieredManager.SwapReadCount);
             writer.WriteNumber("swapReadMs", _tieredManager.SwapReadTime.TotalMilliseconds);
             writer.WriteEndObject();
+            writer.WriteStartArray("damagedPages");
+            foreach (DatabaseDamagedPage page in this.DamagedPages)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("table", page.Table);
+                if (page.PageId is { } pageId)
+                {
+                    writer.WriteNumber("page", pageId);
+                }
+                else
+                {
+                    writer.WriteNull("page");
+                }
+
+                writer.WriteNumber("rows", page.RowCount);
+                writer.WriteString("detectedAt", page.DetectedAt);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
             writer.WriteNumber("indexResidentBytes", this.EstimateIndexResidentBytesCore());
             writer.WriteStartObject("timers");
             writer.WriteString("walFlushFailure", _walFlushTimer?.LastFailure?.Message);
@@ -106,6 +128,15 @@ public sealed partial class DatabaseDataSource
             _stateLock.ExitReadLock();
         }
     }
+
+    private static string FormatDamagedPages(IReadOnlyList<DatabaseDamagedPage> pages)
+        => pages.Count == 0
+            ? "none"
+            : string.Join(
+                "; ",
+                pages.Select(static page => string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{page.Table}/{page.PageId?.ToString(CultureInfo.InvariantCulture) ?? "index"} ({page.RowCount} rows, since {page.DetectedAt:O})")));
 
     private long EstimateIndexResidentBytesCore()
     {

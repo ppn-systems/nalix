@@ -308,16 +308,9 @@ internal sealed partial class DataPage<TRow> : IDisposable
             }
         }
 
-        ushort nextGen = unchecked((ushort)(expectedGeneration + 1));
-        _generations[slotIndex] = nextGen == 0 ? (ushort)1 : nextGen;
-        if (_freeStack is null)
-        {
-            _freeStack = new ushort[this.CapacitySlots];
-            _freePos = new ushort[this.CapacitySlots];
-        }
-
-        _freePos![slotIndex] = (ushort)_freeTop;
-        _freeStack[_freeTop++] = slotIndex;
+        _freeStack ??= new ushort[this.CapacitySlots];
+        _freePos ??= new ushort[this.CapacitySlots];
+        this.PushFreeSlot(slotIndex, expectedGeneration);
         _liveRowCount--;
     }
 
@@ -494,6 +487,16 @@ internal sealed partial class DataPage<TRow> : IDisposable
         }
 
         _block = null;
+    }
+
+    /// <summary>Puts a slot on the free stack under its next generation, so that addresses of the old row stay invalid.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PushFreeSlot(ushort slotIndex, ushort generation)
+    {
+        ushort nextGen = unchecked((ushort)(generation + 1));
+        _generations[slotIndex] = nextGen == 0 ? (ushort)1 : nextGen;
+        _freePos![slotIndex] = (ushort)_freeTop;
+        _freeStack![_freeTop++] = slotIndex;
     }
 
     private void MarkDirty()

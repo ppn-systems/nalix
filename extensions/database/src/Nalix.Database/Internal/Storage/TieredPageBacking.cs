@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Environment.Memory;
 
@@ -14,7 +15,17 @@ namespace Nalix.Database.Internal.Storage;
 /// when evicted dirty and come back from it or from the snapshot block they were loaded from.
 /// </summary>
 /// <typeparam name="TRow">The table row struct type.</typeparam>
-internal sealed class TieredPageBacking<TRow>(TieredStorageManager manager, TableId tableId, int pageSlotCapacity, bool compress)
+/// <param name="manager">The memory accounting and the swap file.</param>
+/// <param name="tableId">The table.</param>
+/// <param name="pageSlotCapacity">The number of slots of a page.</param>
+/// <param name="compress">Whether records are compressed.</param>
+/// <param name="describeDamage">Records that a page cannot be read from its snapshot block and returns the exception to throw.</param>
+internal sealed class TieredPageBacking<TRow>(
+    TieredStorageManager manager,
+    TableId tableId,
+    int pageSlotCapacity,
+    bool compress,
+    Func<uint, Exception, Exception> describeDamage)
     : ITieredPageBacking<TRow>
     where TRow : struct, ITableRow<TRow>
 {
@@ -22,6 +33,7 @@ internal sealed class TieredPageBacking<TRow>(TieredStorageManager manager, Tabl
     private readonly TableId _tableId = tableId;
     private readonly int _pageSlotCapacity = pageSlotCapacity;
     private readonly bool _compress = compress;
+    private readonly Func<uint, Exception, Exception> _describeDamage = describeDamage;
 
     public bool IsReadOnly => _manager.IsReadOnly;
 
@@ -50,10 +62,10 @@ internal sealed class TieredPageBacking<TRow>(TieredStorageManager manager, Tabl
 
     public TRow[] ReadSnapshot(in SnapshotPageBlock block, uint pageId)
     {
-        byte[] record = block.Source.RentBlock(block.Offset, block.Length, block.Hash);
+        byte[] record = this.RentSnapshotRecord(in block, pageId, out int length);
         try
         {
-            return TieredPageCodec.DecodeRecord<TRow>(record.AsSpan(0, block.Length), _tableId, pageId, _pageSlotCapacity, default);
+            return TieredPageCodec.DecodeRecord<TRow>(record.AsSpan(0, length), _tableId, pageId, _pageSlotCapacity, default);
         }
         finally
         {
@@ -61,10 +73,17 @@ internal sealed class TieredPageBacking<TRow>(TieredStorageManager manager, Tabl
         }
     }
 
-    public byte[] RentSnapshotRecord(in SnapshotPageBlock block, out int length)
+    public byte[] RentSnapshotRecord(in SnapshotPageBlock block, uint pageId, out int length)
     {
         length = block.Length;
-        return block.Source.RentBlock(block.Offset, block.Length, block.Hash);
+        try
+        {
+            return block.Source.RentBlock(block.Offset, block.Length, block.Hash);
+        }
+        catch (Exception ex) when (RescueRecorder.IsDamage(ex))
+        {
+            throw _describeDamage(pageId, ex);
+        }
     }
 
     public byte[] RentSwapRecord(uint pageId, out int length)

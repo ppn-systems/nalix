@@ -133,15 +133,6 @@ internal sealed class SnapshotPageSource
             throw;
         }
     }
-
-    /// <summary>
-    /// Verifies the <c>XxHash32</c> checksum of one snapshot block without retaining its bytes.
-    /// </summary>
-    public void VerifyBlock(long offset, int length, uint expectedHash)
-    {
-        byte[] buffer = this.RentBlock(offset, length, expectedHash);
-        BufferLease.ByteArrayPool.Return(buffer);
-    }
 }
 
 /// <summary>

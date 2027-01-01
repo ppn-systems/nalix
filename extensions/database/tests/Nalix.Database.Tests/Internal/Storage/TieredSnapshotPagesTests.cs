@@ -239,7 +239,7 @@ public sealed class TieredSnapshotPagesTests
         device.CorruptFileByte(snapFile, offset: 80L);
 
         // Normal open must still refuse the damaged snapshot.
-        _ = Assert.Throws<DatabaseCorruptionException>(() => OpenInMemory(device, budgetBytes: 8192L));
+        _ = Assert.Throws<DatabasePageDamagedException>(() => OpenInMemory(device, budgetBytes: 8192L));
 
         using DatabaseRescueResult rescue = new DatabaseDataSourceBuilder()
             .UseStorageDevice(device)

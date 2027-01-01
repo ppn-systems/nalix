@@ -143,4 +143,21 @@ internal interface ITableStorage : IDisposable
     int EvictCachedDiskIndexBlocks();
 
     void VerifyTieredIntegrity();
+
+    /// <summary>
+    /// Reads a block that was damaged when the store was open before, which records the damage again if it is still there.
+    /// </summary>
+    /// <param name="pageId">The page, or <see langword="null"/> for the blocks of the indexes.</param>
+    void RecheckDamage(uint? pageId);
+
+    /// <summary>
+    /// Finds every evicted page that cannot be read, and returns <see langword="null"/> when no block of the table is damaged.
+    /// </summary>
+    List<uint>? FindDamagedPages();
+
+    /// <summary>
+    /// Empties <paramref name="damagedPages"/> and builds the indexes again from the other pages.
+    /// </summary>
+    /// <returns>The number of rows that were on the damaged pages.</returns>
+    int DiscardPages(List<uint> damagedPages);
 }

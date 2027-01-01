@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Environment.Memory;
 
@@ -107,12 +108,20 @@ internal sealed partial class DataPage<TRow>
 
         lock (_pageGate!)
         {
+            TRow[]? slots = Volatile.Read(ref _slots);
             if (this.IsSnapshotClean)
             {
-                return _backing!.RentSnapshotRecord(_block!.Value, out length);
+                try
+                {
+                    return _backing!.RentSnapshotRecord(_block!.Value, this.PageId, out length);
+                }
+                catch (DatabasePageDamagedException) when (slots is not null)
+                {
+                    // The copy in memory is intact. It is now the only one, so an eviction has to write it to the swap file.
+                    _dirtySnapshot = true;
+                }
             }
 
-            TRow[]? slots = Volatile.Read(ref _slots);
             if (slots is not null)
             {
                 return _backing!.EncodeRecord(this.PageId, slots, _occupiedBits, _liveRowCount, out length);
@@ -255,9 +264,42 @@ internal sealed partial class DataPage<TRow>
             }
             else if (this.IsSnapshotClean)
             {
-                SnapshotPageBlock blk = _block!.Value;
-                blk.Source.VerifyBlock(blk.Offset, blk.Length, blk.Hash);
+                byte[] rented = _backing!.RentSnapshotRecord(_block!.Value, this.PageId, out _);
+                BufferLease.ByteArrayPool.Return(rented);
             }
+        }
+    }
+
+    /// <summary>
+    /// Empties an evicted page without reading it, because its rows can no longer be read.
+    /// </summary>
+    /// <returns>The number of rows that were on the page.</returns>
+    public int DiscardEvictedRows()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_pageGate!)
+        {
+            if (_slots is not null || _liveRowCount == 0)
+            {
+                throw new InvalidOperationException($"Page {this.PageId} is not evicted.");
+            }
+
+            int discarded = _liveRowCount;
+            _freeStack ??= new ushort[this.CapacitySlots];
+            _freePos ??= new ushort[this.CapacitySlots];
+            this.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+            while (this.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
+            {
+                this.ClearBit(slotIndex);
+                this.PushFreeSlot(slotIndex, generation);
+            }
+
+            _liveRowCount = 0;
+            _block = null;
+            _extraBytesKnown = true;
+            _backing!.AddEvictedPages(-1);
+            this.MarkDirty();
+            return discarded;
         }
     }
 
