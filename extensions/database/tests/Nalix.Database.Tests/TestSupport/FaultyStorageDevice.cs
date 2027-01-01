@@ -45,6 +45,9 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
     /// <summary>Gets or sets a value indicating whether deleting a file throws <see cref="IOException"/>.</summary>
     public bool FailDeletes { get; set; }
 
+    /// <summary>Gets or sets which files another program holds: they can be read, but not written, replaced or deleted.</summary>
+    public Func<string, bool>? HeldFiles { get; set; }
+
     /// <summary>Gets or sets how many files may still be moved before a move throws, or <see langword="null"/> for no limit.</summary>
     public int? RemainingMoves { get; set; }
 
@@ -59,6 +62,8 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
             throw new IOException("Simulated delete failure.");
         }
 
+        this.ThrowIfHeld(relativePath);
+
         inner.DeleteFile(relativePath);
     }
 
@@ -69,6 +74,8 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
             throw new IOException("Simulated move failure.");
         }
 
+        this.ThrowIfHeld(sourceRelativePath);
+        this.ThrowIfHeld(destinationRelativePath);
         if (this.RemainingMoves is int moves && --moves < 0)
         {
             throw new IOException("Simulated power cut before a move.");
@@ -79,9 +86,24 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
     }
 
     public IStorageFile OpenFile(string relativePath, bool writable, bool truncate = false)
-        => this.FailOpen?.Invoke(relativePath) == true
+    {
+        if (writable)
+        {
+            this.ThrowIfHeld(relativePath);
+        }
+
+        return this.FailOpen?.Invoke(relativePath) == true
             ? throw new UnauthorizedAccessException("Simulated access denied.")
             : new FaultyStorageFile(this, relativePath, inner.OpenFile(relativePath, writable, truncate));
+    }
+
+    private void ThrowIfHeld(string path)
+    {
+        if (this.HeldFiles?.Invoke(path) == true && inner.FileExists(path))
+        {
+            throw new IOException($"The process cannot access the file '{path}' because it is being used by another process.");
+        }
+    }
 
     public void Dispose()
     {

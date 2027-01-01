@@ -4,6 +4,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Win32.SafeHandles;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Storage;
 
 namespace Nalix.Database.Storage;
 
@@ -21,6 +22,8 @@ public sealed class FileSystemStorageDevice : IStorageDevice
 
     private readonly string _rootFullPath;
     private readonly bool _restrictFilePermissions;
+    private readonly Action<string> _syncDirectory;
+    private volatile bool _hasUnsyncedMove;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FileSystemStorageDevice"/> class.
@@ -39,11 +42,18 @@ public sealed class FileSystemStorageDevice : IStorageDevice
     /// Whether to restrict directory (<c>0700</c>) and newly opened writable file (<c>0600</c>) permissions to the current user on Unix platforms.
     /// </param>
     public FileSystemStorageDevice(string rootDirectory, bool restrictFilePermissions)
+        : this(rootDirectory, restrictFilePermissions, DirectorySync.Flush)
+    {
+    }
+
+    /// <summary>Initializes a device that makes changed file names durable through <paramref name="syncDirectory"/>.</summary>
+    internal FileSystemStorageDevice(string rootDirectory, bool restrictFilePermissions, Action<string> syncDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
 
         _rootFullPath = Path.GetFullPath(rootDirectory);
         _restrictFilePermissions = restrictFilePermissions;
+        _syncDirectory = syncDirectory;
         _ = Directory.CreateDirectory(_rootFullPath);
 
         if (_restrictFilePermissions && !OperatingSystem.IsWindows())
@@ -85,16 +95,34 @@ public sealed class FileSystemStorageDevice : IStorageDevice
         string path = this.ResolvePath(relativePath);
         if (File.Exists(path))
         {
+            if (_hasUnsyncedMove)
+            {
+                // The file that replaces this one may not have its name on the disk yet.
+                this.SyncMoves();
+            }
+
             File.Delete(path);
         }
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The new name is also made durable. If that fails, the file is still moved and this does not throw, but
+    /// <see cref="DeleteFile"/> tries it again and deletes nothing until it succeeds.
+    /// </remarks>
     public void MoveFile(string sourceRelativePath, string destinationRelativePath, bool overwrite)
     {
         string source = this.ResolvePath(sourceRelativePath);
         string destination = this.ResolvePath(destinationRelativePath);
         File.Move(source, destination, overwrite);
+        _hasUnsyncedMove = true;
+        try
+        {
+            this.SyncMoves();
+        }
+        catch (IOException)
+        {
+        }
     }
 
     /// <inheritdoc/>
@@ -113,13 +141,14 @@ public sealed class FileSystemStorageDevice : IStorageDevice
             ? (FileShare.Read | FileShare.Delete)
             : (FileShare.ReadWrite | FileShare.Delete);
 
+        bool isNew = writable && !File.Exists(path);
         SafeFileHandle handle = File.OpenHandle(path, mode, access, share, FileOptions.RandomAccess);
         if (writable && _restrictFilePermissions && !OperatingSystem.IsWindows())
         {
             File.SetUnixFileMode(handle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
 
-        return new FileSystemStorageFile(handle);
+        return new FileSystemStorageFile(handle, isNew ? () => _syncDirectory(_rootFullPath) : null);
     }
 
     /// <inheritdoc/>
@@ -196,6 +225,12 @@ public sealed class FileSystemStorageDevice : IStorageDevice
         }
     }
 
+    private void SyncMoves()
+    {
+        _syncDirectory(_rootFullPath);
+        _hasUnsyncedMove = false;
+    }
+
     private string ResolvePath(string relativePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
@@ -217,9 +252,12 @@ public sealed class FileSystemStorageDevice : IStorageDevice
         return combined;
     }
 
-    private sealed class FileSystemStorageFile(SafeFileHandle handle) : IStorageFile
+    /// <param name="handle">The open file, owned by this instance.</param>
+    /// <param name="syncName">Makes the name of a file that was just created durable, or <see langword="null"/> when it already is.</param>
+    private sealed class FileSystemStorageFile(SafeFileHandle handle, Action? syncName) : IStorageFile
     {
         private readonly SafeFileHandle _handle = handle;
+        private Action? _syncName = syncName;
 
         public long Length => RandomAccess.GetLength(_handle);
 
@@ -237,6 +275,11 @@ public sealed class FileSystemStorageDevice : IStorageDevice
             if (flushToDisk)
             {
                 RandomAccess.FlushToDisk(_handle);
+                if (_syncName is not null)
+                {
+                    _syncName();
+                    _syncName = null;
+                }
             }
         }
 

@@ -106,7 +106,7 @@ public sealed class TieredReadBudgetTests
         _ = db.EvictColdPages(0L);
         _ = db.ExecuteTransaction(static tx => tx.Table<ulong, RegTieredLogRow>().Update(new RegTieredLogRow { Id = 1UL, Payload = Text(1UL) }), out _);
         db.Options.TieredMemoryBudgetBytes = Budget;
-        device.FailOpen = static name => name == TieredSwapFile.FileName;
+        device.FailOpen = static name => name.EndsWith(".swp", StringComparison.Ordinal);
 
         Assert.Equal(Rows, ScanAll(db));
     }

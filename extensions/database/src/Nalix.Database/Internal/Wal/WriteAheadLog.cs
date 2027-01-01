@@ -309,21 +309,28 @@ internal sealed partial class WriteAheadLog : IDisposable
         }
     }
 
-    public int PruneSegmentsBefore(LogSequenceNumber snapshotLsn)
+    /// <summary>
+    /// Deletes the segments that a snapshot covers, oldest first, so that what is left never has a gap.
+    /// </summary>
+    /// <param name="snapshotLsn">The LSN of the oldest snapshot that is kept.</param>
+    /// <param name="purge">
+    /// Whether a segment that cannot be deleted is an error. Otherwise it and the later ones stay, and the next checkpoint tries again.
+    /// </param>
+    public int PruneSegmentsBefore(LogSequenceNumber snapshotLsn, bool purge)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         int removed = 0;
-        for (int i = _segments.Count - 1; i >= 0; i--)
+        try
         {
-            SegmentRecord seg = _segments[i];
-            if (seg.MaxLsn <= snapshotLsn)
+            while (removed < _segments.Count && _segments[removed].MaxLsn <= snapshotLsn)
             {
-                if (i == _segments.Count - 1)
+                SegmentRecord seg = _segments[removed];
+                if (removed == _segments.Count - 1)
                 {
                     if (Volatile.Read(ref _bufferedCount) != 0)
                     {
-                        continue;
+                        break;
                     }
 
                     _activeFile?.Dispose();
@@ -331,16 +338,24 @@ internal sealed partial class WriteAheadLog : IDisposable
                     _activeWriteOffset = 0L;
                 }
 
+                // The index first: it is rebuilt when it is missing, while a listed segment must exist.
+                _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
+                _device.DeleteFile(seg.FileName);
                 if (seg.MaxLsn.Value > _lastKnownDurableLsn)
                 {
                     _lastKnownDurableLsn = seg.MaxLsn.Value;
                 }
 
-                _device.DeleteFile(seg.FileName);
-                _device.DeleteFile(WalSegmentIndex.GetIndexFileName(seg.FileName));
-                _segments.RemoveAt(i);
                 removed++;
             }
+        }
+        catch (Exception ex) when (!purge && ex is IOException or UnauthorizedAccessException)
+        {
+            // Another program holds the file. The snapshot already covers it.
+        }
+        finally
+        {
+            _segments.RemoveRange(0, removed);
         }
 
         return removed;

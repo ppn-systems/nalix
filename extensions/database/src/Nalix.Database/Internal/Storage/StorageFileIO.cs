@@ -14,6 +14,24 @@ internal static class StorageFileIO
     private const int ScanChunkSize = 4096;
 
     /// <summary>
+    /// Deletes a file that is not needed any more, when nothing depends on it being gone. On Windows another program, such as
+    /// a virus scanner, can hold it for a while. Whoever calls this must try again later.
+    /// </summary>
+    /// <returns><see langword="true"/> when the file is gone.</returns>
+    public static bool TryDeleteFile(IStorageDevice device, string fileName)
+    {
+        try
+        {
+            device.DeleteFile(fileName);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Reads exactly <paramref name="destination"/>.Length bytes starting at <paramref name="offset"/>.
     /// </summary>
     /// <returns><see langword="true"/> when the full span was filled; <see langword="false"/> on a short read.</returns>

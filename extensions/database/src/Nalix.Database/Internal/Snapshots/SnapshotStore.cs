@@ -7,6 +7,7 @@ using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Rescue;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Tables;
 
 namespace Nalix.Database.Internal.Snapshots;
@@ -87,8 +88,9 @@ internal sealed class SnapshotStore
     /// Whether to suspend open page sources and atomically replace <paramref name="finalName"/> under
     /// <paramref name="withWriteLock"/> even when it is already pinned (for example when upgrading disk indexes at the same LSN).
     /// </param>
-    /// <param name="requireRebase">
-    /// Whether a committed snapshot that cannot be opened for the pages is an error (a purge must not leave the previous one behind).
+    /// <param name="purge">
+    /// Whether the previous content must be gone afterwards. It is then an error when the committed snapshot cannot be opened for
+    /// the pages, or when an old file cannot be deleted.
     /// </param>
     public LogSequenceNumber CommitTempSnapshot(
         string tempName,
@@ -97,14 +99,14 @@ internal sealed class SnapshotStore
         IReadOnlyCollection<ITableStorage>? tablesToRebase = null,
         Action<Action>? withWriteLock = null,
         bool replacePinnedFinal = false,
-        bool requireRebase = false)
+        bool purge = false)
     {
         if (this.IsReferencedByPages(finalName))
         {
             if (replacePinnedFinal && tablesToRebase is not null && withWriteLock is not null)
             {
                 this.ReplacePinnedFinalSnapshot(tempName, finalName, tablesToRebase, withWriteLock);
-                return this.PruneSnapshots(retainedSnapshotCount);
+                return this.PruneSnapshots(retainedSnapshotCount, purge);
             }
 
             if (_device.FileExists(tempName))
@@ -113,7 +115,7 @@ internal sealed class SnapshotStore
             }
 
             ClearPendingPages(tablesToRebase);
-            return this.PruneSnapshots(retainedSnapshotCount);
+            return this.PruneSnapshots(retainedSnapshotCount, purge);
         }
 
         try
@@ -128,14 +130,23 @@ internal sealed class SnapshotStore
 
         if (tablesToRebase is not null)
         {
-            this.RebaseTables(finalName, tablesToRebase, withWriteLock, requireRebase);
+            this.RebaseTables(finalName, tablesToRebase, withWriteLock, requireRebase: purge);
         }
 
-        return this.PruneSnapshots(retainedSnapshotCount);
+        return this.PruneSnapshots(retainedSnapshotCount, purge);
     }
 
     /// <summary>Deletes what failed checkpoints left behind because it could not be deleted at once. Not while one is running.</summary>
-    public void DeleteUnfinishedSnapshots() => _ = this.DiscoverSnapshots(deleteTemps: true);
+    public void DeleteUnfinishedSnapshots()
+    {
+        foreach (string name in _device.ListFiles())
+        {
+            if (IsUnfinished(name))
+            {
+                _device.DeleteFile(name);
+            }
+        }
+    }
 
     /// <summary>Closes the handles of all page sources while their files are replaced; the next read reopens them.</summary>
     public void SuspendOpenPageSources()
@@ -159,6 +170,9 @@ internal sealed class SnapshotStore
             return _liveSources.Count == 0 ? null : [.. _liveSources];
         }
     }
+
+    private static bool IsUnfinished(string name)
+        => name.StartsWith("snap_", StringComparison.Ordinal) && name.EndsWith(".tmp", StringComparison.Ordinal);
 
     private static string FormatFinalName(LogSequenceNumber lsn)
         => string.Format(CultureInfo.InvariantCulture, "snap_{0:D20}.dat", lsn.Value);
@@ -334,8 +348,21 @@ internal sealed class SnapshotStore
         return this.IsReferencedByPages(finalName) && _device.FileExists(finalName);
     }
 
-    public LogSequenceNumber PruneSnapshots(int retainedCount)
+    /// <summary>
+    /// Deletes all but the newest snapshots, and what unfinished checkpoints left behind.
+    /// </summary>
+    /// <param name="retainedCount">How many newest snapshots to keep.</param>
+    /// <param name="purge">
+    /// Whether a file that cannot be deleted is an error. Otherwise it stays, and the next checkpoint tries again.
+    /// </param>
+    /// <returns>The LSN of the oldest snapshot to keep.</returns>
+    public LogSequenceNumber PruneSnapshots(int retainedCount, bool purge)
     {
+        if (purge)
+        {
+            this.DeleteUnfinishedSnapshots();
+        }
+
         List<(ulong Lsn, string FileName)> candidates = this.DiscoverSnapshots(deleteTemps: true);
         if (candidates.Count == 0)
         {
@@ -346,9 +373,18 @@ internal sealed class SnapshotStore
         for (int i = keepCount; i < candidates.Count; i++)
         {
             // A snapshot that evicted pages are still read from stays until a newer checkpoint has repointed them.
-            if (!this.IsReferencedByPages(candidates[i].FileName))
+            if (this.IsReferencedByPages(candidates[i].FileName))
+            {
+                continue;
+            }
+
+            if (purge)
             {
                 _device.DeleteFile(candidates[i].FileName);
+            }
+            else
+            {
+                _ = StorageFileIO.TryDeleteFile(_device, candidates[i].FileName);
             }
         }
 
@@ -626,11 +662,9 @@ internal sealed class SnapshotStore
         for (int i = 0; i < files.Count; i++)
         {
             string name = files[i];
-            if (deleteTemps &&
-                name.StartsWith("snap_", StringComparison.Ordinal) &&
-                name.EndsWith(".tmp", StringComparison.Ordinal))
+            if (deleteTemps && IsUnfinished(name))
             {
-                _device.DeleteFile(name);
+                _ = StorageFileIO.TryDeleteFile(_device, name);
                 continue;
             }
 

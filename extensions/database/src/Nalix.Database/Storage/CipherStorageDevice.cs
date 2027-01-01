@@ -8,6 +8,7 @@ using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Security;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Security;
+using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Wal;
 using Nalix.Database.Options;
 using Nalix.Environment.Memory;
@@ -105,7 +106,7 @@ public sealed class CipherStorageDevice : IStorageDevice
             {
                 if (!readOnly && _inner.FileExists(DatabaseVaultFile.VaultTempFileName))
                 {
-                    _inner.DeleteFile(DatabaseVaultFile.VaultTempFileName);
+                    _ = StorageFileIO.TryDeleteFile(_inner, DatabaseVaultFile.VaultTempFileName);
                 }
 
                 DatabaseVaultFile.VaultState vault = DatabaseVaultFile.ReadAndUnwrap(_inner, masterKey);
