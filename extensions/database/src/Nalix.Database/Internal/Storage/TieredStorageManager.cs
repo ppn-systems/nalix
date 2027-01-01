@@ -21,7 +21,6 @@ internal sealed class TieredStorageManager(
     IReadOnlyList<ITableStorage> orderedTables,
     bool isReadOnly = false)
 {
-    private readonly IStorageDevice _device = device;
     private readonly DatabaseOptions _options = options;
     private readonly IReadOnlyList<ITableStorage> _orderedTables = orderedTables;
     private readonly bool _isReadOnly = isReadOnly;
@@ -71,19 +70,7 @@ internal sealed class TieredStorageManager(
     public void IncrementEvictedPageCount(int delta)
         => _ = Interlocked.Add(ref _evictedPageCount, delta);
 
-    public void PurgeSwapFiles()
-    {
-        _swapFile.Clear();
-        IReadOnlyList<string> files = _device.ListFiles();
-        for (int i = 0; i < files.Count; i++)
-        {
-            string name = files[i];
-            if (name.StartsWith("tier_", StringComparison.Ordinal))
-            {
-                _device.DeleteFile(name);
-            }
-        }
-    }
+    public void PurgeSwapFiles() => _swapFile.Clear();
 
     public void EvictIfOverBudget()
     {

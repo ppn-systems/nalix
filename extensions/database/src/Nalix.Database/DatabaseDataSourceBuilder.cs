@@ -44,7 +44,6 @@ public sealed class DatabaseDataSourceBuilder
         CustomDevice = 5
     }
 
-    private readonly DatabaseOptions _options = new();
     private readonly List<Action<DatabaseOptions>> _configureCallbacks = [];
     private readonly List<Action<DatabaseEncryptionOptions>> _encryptionConfigureCallbacks = [];
     private readonly List<Func<ushort, int, ITableStorage>> _tableFactories = [];
@@ -56,11 +55,11 @@ public sealed class DatabaseDataSourceBuilder
     private StorageMode _storageMode;
     private Bytes32 _encryptionMasterKey;
     private bool _hasEncryptionKey;
-    private bool _hasExplicitSchemaUpgrade;
-    private bool _hasExplicitSchemaVersion;
+    private bool? _explicitSchemaUpgrade;
+    private int? _explicitSchemaVersion;
     private TimeProvider _timeProvider = Clock.TimeProvider;
 
-    internal bool HasExplicitSchemaUpgrade => _hasExplicitSchemaUpgrade;
+    internal bool HasExplicitSchemaUpgrade => _explicitSchemaUpgrade.HasValue;
 
     /// <summary>
     /// Configures engine options such as <see cref="DatabaseOptions.PageSlotCapacity"/>,
@@ -221,8 +220,7 @@ public sealed class DatabaseDataSourceBuilder
     /// <returns>This builder instance.</returns>
     public DatabaseDataSourceBuilder EnableAutomaticSchemaUpgrade(bool enabled = true)
     {
-        _hasExplicitSchemaUpgrade = true;
-        _options.AllowAutomaticSchemaUpgrade = enabled;
+        _explicitSchemaUpgrade = enabled;
         return this;
     }
 
@@ -234,8 +232,7 @@ public sealed class DatabaseDataSourceBuilder
     public DatabaseDataSourceBuilder UseSchemaVersion(int schemaVersion)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(schemaVersion);
-        _hasExplicitSchemaVersion = true;
-        _options.SchemaVersion = schemaVersion;
+        _explicitSchemaVersion = schemaVersion;
         return this;
     }
 
@@ -257,8 +254,7 @@ public sealed class DatabaseDataSourceBuilder
     {
         ArgumentNullException.ThrowIfNull(migration);
         _ = this.RegisterTable<string, MigrationHistoryRow>();
-        _hasExplicitSchemaUpgrade = true;
-        _options.AllowAutomaticSchemaUpgrade = true;
+        _explicitSchemaUpgrade = true;
         _migrations.Add(migration);
         return this;
     }
@@ -343,43 +339,21 @@ public sealed class DatabaseDataSourceBuilder
         _ = this.RegisterTable<Abstractions.Primitives.BlobId, StoredFileRow>();
         _ = this.RegisterTable<ulong, Scheduling.ScheduledJobRow>();
 
-        DatabaseOptions resolved = new();
-        if (_fallbackDefaults is { } fb)
-        {
-            resolved.DirectoryPath = fb.DirectoryPath;
-            resolved.PageSlotCapacity = fb.PageSlotCapacity;
-            resolved.MaxWalSegmentBytes = fb.MaxWalSegmentBytes;
-            resolved.WalBufferBytes = fb.WalBufferBytes;
-            resolved.SyncMode = fb.SyncMode;
-            resolved.WalFlushIntervalMs = fb.WalFlushIntervalMs;
-            resolved.AutoCheckpointIntervalSeconds = fb.AutoCheckpointIntervalSeconds;
-            resolved.PartitionQueueCapacity = fb.PartitionQueueCapacity;
-            resolved.MaxGroupCommitBatchSize = fb.MaxGroupCommitBatchSize;
-            resolved.RetainedSnapshotCount = fb.RetainedSnapshotCount;
-            resolved.CompressSnapshots = fb.CompressSnapshots;
-            resolved.AllowAutomaticSchemaUpgrade = fb.AllowAutomaticSchemaUpgrade;
-            resolved.AutoMigrateOnStartup = fb.AutoMigrateOnStartup;
-            resolved.CheckpointOnDispose = fb.CheckpointOnDispose;
-            resolved.TieredMemoryBudgetBytes = fb.TieredMemoryBudgetBytes;
-            resolved.MinResidentPagesPerTieredTable = fb.MinResidentPagesPerTieredTable;
-            resolved.VerifyTieredPagesOnOpen = fb.VerifyTieredPagesOnOpen;
-            resolved.SchedulerTickIntervalMs = fb.SchedulerTickIntervalMs;
-            resolved.SchemaVersion = fb.SchemaVersion;
-        }
+        DatabaseOptions resolved = _fallbackDefaults?.Clone() ?? new DatabaseOptions();
 
         for (int i = 0; i < _configureCallbacks.Count; i++)
         {
             _configureCallbacks[i](resolved);
         }
 
-        if (_hasExplicitSchemaUpgrade)
+        if (_explicitSchemaUpgrade.HasValue)
         {
-            resolved.AllowAutomaticSchemaUpgrade = _options.AllowAutomaticSchemaUpgrade;
+            resolved.AllowAutomaticSchemaUpgrade = _explicitSchemaUpgrade.Value;
         }
 
-        if (_hasExplicitSchemaVersion)
+        if (_explicitSchemaVersion.HasValue)
         {
-            resolved.SchemaVersion = _options.SchemaVersion;
+            resolved.SchemaVersion = _explicitSchemaVersion.Value;
         }
 
         if (_storageMode == StorageMode.VolatileMemory)

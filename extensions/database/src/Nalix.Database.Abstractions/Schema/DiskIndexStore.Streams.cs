@@ -5,6 +5,37 @@ using Nalix.Database.Abstractions.Primitives;
 
 namespace Nalix.Database.Abstractions.Schema;
 
+internal interface IDiskAddressStream
+{
+    bool TryGetNext(out RowAddress address);
+}
+
+internal interface IOrderedDiskAddressStream<TColumn>
+{
+    bool TryGetNext(out TColumn key, out RowAddress address);
+}
+
+internal sealed class FilteredNullAddressStream(RowAddress[] addresses, HashSet<RowAddress>? removed) : IDiskAddressStream
+{
+    private int _index;
+
+    public bool TryGetNext(out RowAddress address)
+    {
+        while (_index < addresses.Length)
+        {
+            RowAddress candidate = addresses[_index++];
+            if (removed is null || !removed.Contains(candidate))
+            {
+                address = candidate;
+                return true;
+            }
+        }
+
+        address = RowAddress.Null;
+        return false;
+    }
+}
+
 internal sealed partial class DiskIndexStore<TKey>
 {
     internal readonly record struct OrderedEntry(TKey Key, RowAddress Address);
@@ -31,6 +62,7 @@ internal sealed partial class DiskIndexStore<TKey>
     private sealed class PendingState(
         KeyCodec<TKey> codec,
         Comparison<TKey>? comparison,
+        IEqualityComparer<TKey>? comparer,
         bool isHashMode,
         LeafMeta[] metas,
         TKey[]? maxKeys,
@@ -41,6 +73,8 @@ internal sealed partial class DiskIndexStore<TKey>
         public KeyCodec<TKey> Codec { get; } = codec;
 
         public Comparison<TKey>? Comparison { get; } = comparison;
+
+        public IEqualityComparer<TKey>? Comparer { get; } = comparer;
 
         public bool IsHashMode { get; } = isHashMode;
 
@@ -60,7 +94,6 @@ internal sealed partial class DiskIndexStore<TKey>
         int startLeaf,
         uint targetHash,
         TKey targetKey,
-        Func<TKey, TKey, bool> equals,
         HashSet<RowAddress>? removed) : IDiskAddressStream
     {
         private int _leafIdx = startLeaf;
@@ -97,7 +130,7 @@ internal sealed partial class DiskIndexStore<TKey>
                     TKey key = _leaf.Keys[_entryIdx];
                     RowAddress candidate = _leaf.Addresses[_entryIdx];
                     _entryIdx++;
-                    if ((removed is null || !removed.Contains(candidate)) && equals(key, targetKey))
+                    if ((removed is null || !removed.Contains(candidate)) && owner.KeysEqual(key, targetKey))
                     {
                         address = candidate;
                         return true;
@@ -192,6 +225,7 @@ internal sealed partial class DiskIndexStore<TKey>
         private LeafData? _leaf;
         private int _entryIdx;
         private bool _positioned;
+        private bool _pastMin = includeMin;
         private bool _done;
 
         public bool TryGetNext(out TKey key, out RowAddress address)
@@ -211,13 +245,6 @@ internal sealed partial class DiskIndexStore<TKey>
                     {
                         _positioned = true;
                         _entryIdx = owner.BinarySearchLeafLowerBound(_leaf, minValue);
-                        if (!includeMin)
-                        {
-                            while (_entryIdx < _leaf.Count && owner.CompareOrderedKeys(_leaf.Keys[_entryIdx], minValue) == 0)
-                            {
-                                _entryIdx++;
-                            }
-                        }
                     }
                     else
                     {
@@ -228,10 +255,15 @@ internal sealed partial class DiskIndexStore<TKey>
                 while (_entryIdx < _leaf.Count)
                 {
                     TKey k = _leaf.Keys[_entryIdx];
-                    if (!includeMin && owner.CompareOrderedKeys(k, minValue) == 0)
+                    if (!_pastMin)
                     {
-                        _entryIdx++;
-                        continue;
+                        if (owner.CompareOrderedKeys(k, minValue) == 0)
+                        {
+                            _entryIdx++;
+                            continue;
+                        }
+
+                        _pastMin = true;
                     }
 
                     int maxCmp = owner.CompareOrderedKeys(k, maxValue);

@@ -37,7 +37,7 @@ public ref struct OrderedRangeAddressCursor<TColumn>
         TColumn maxValue,
         bool includeMax,
         Comparison<TColumn>? customComparison,
-        IOrderedDiskAddressStream<TColumn>? diskStream = null)
+        IOrderedDiskAddressStream<TColumn>? diskStream)
     {
         _leaves = leaves;
         _leafIndex = startLeafIndex;
@@ -60,7 +60,7 @@ public ref struct OrderedRangeAddressCursor<TColumn>
 
         if (_currentLeaf is not null)
         {
-            int maxCmp = OrderedTableIndex<byte, TColumn>.CompareKeys(_currentLeaf.MaxKey, _maxValue, _customComparison);
+            int maxCmp = DiskIndexStore<TColumn>.CompareKeys(_currentLeaf.MaxKey, _maxValue, _customComparison);
             _currentLeafWithinMax = maxCmp < 0 || (maxCmp == 0 && _includeMax);
         }
     }
@@ -111,7 +111,7 @@ public ref struct OrderedRangeAddressCursor<TColumn>
             return true;
         }
 
-        if (OrderedTableIndex<byte, TColumn>.CompareKeys(_memPeekKey, _diskPeekKey, _customComparison) <= 0)
+        if (DiskIndexStore<TColumn>.CompareKeys(_memPeekKey, _diskPeekKey, _customComparison) <= 0)
         {
             _hasMemPeek = false;
             address = _memPeekAddr;
@@ -166,7 +166,7 @@ public ref struct OrderedRangeAddressCursor<TColumn>
                 }
 
                 _currentLeaf = _leaves[_leafIndex];
-                int maxCmp = OrderedTableIndex<byte, TColumn>.CompareKeys(_currentLeaf.MaxKey, _maxValue, _customComparison);
+                int maxCmp = DiskIndexStore<TColumn>.CompareKeys(_currentLeaf.MaxKey, _maxValue, _customComparison);
                 _currentLeafWithinMax = maxCmp < 0 || (maxCmp == 0 && _includeMax);
                 continue;
             }
@@ -174,7 +174,7 @@ public ref struct OrderedRangeAddressCursor<TColumn>
             TColumn currentKey = _currentLeaf.Keys[_entryIndex];
             if (!_currentLeafWithinMax)
             {
-                int cmp = OrderedTableIndex<byte, TColumn>.CompareKeys(currentKey, _maxValue, _customComparison);
+                int cmp = DiskIndexStore<TColumn>.CompareKeys(currentKey, _maxValue, _customComparison);
                 if (cmp > 0 || (cmp == 0 && !_includeMax))
                 {
                     _leafIndex = _leaves.Count;

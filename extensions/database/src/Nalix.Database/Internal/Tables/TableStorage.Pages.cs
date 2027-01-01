@@ -196,7 +196,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                 pending.Add(new PendingPage(offset, length, hash));
             }
 
-            if (_tieredBacking is not null && this.AllSecondaryIndexesSupportDisk())
+            if (this.AllSecondaryIndexesSupportDisk())
             {
                 writer.WriteByte(1);
                 writer.WriteInt32(_secondaryIndexes.Length);
@@ -279,11 +279,9 @@ internal sealed partial class TableStorage<TKey, TRow>
         if (loadedDiskIndexes)
         {
             SnapshotPageSource? source = rowCount > 0 ? reader.PageSource : null;
-            if (source is not null && !ReferenceEquals(_pageSource, source))
+            if (source is not null)
             {
-                source.AddRef();
-                _pageSource?.Release();
-                _pageSource = source;
+                this.AttachPageSource(source);
             }
 
             for (int p = 0; p < pageCount; p++)
@@ -292,13 +290,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                 SnapshotPageBlock? block = entry.Live > 0
                     ? new SnapshotPageBlock(source!, entry.Offset, entry.Length, entry.Hash)
                     : null;
-
-                DataPage<TRow> page = this.CreatePage(entry.PageId, new SnapshotPageInit(entry.Bits, entry.Generations, entry.Live, block));
-                _pages.Add(page);
-                if (page.HasFreeSlot)
-                {
-                    this.MarkPageHasFreeSlot(entry.PageId);
-                }
+                _ = this.AddRestoredPage(entry, block);
 
                 if (verifyPagesOnOpen && block is { } verifiedBlock)
                 {
@@ -522,29 +514,39 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
+    private void AttachPageSource(SnapshotPageSource source)
+    {
+        if (!ReferenceEquals(_pageSource, source))
+        {
+            source.AddRef();
+            _pageSource?.Release();
+            _pageSource = source;
+        }
+    }
+
+    private DataPage<TRow> AddRestoredPage(PageDirectoryEntry entry, SnapshotPageBlock? block)
+    {
+        DataPage<TRow> page = this.CreatePage(entry.PageId, new SnapshotPageInit(entry.Bits, entry.Generations, entry.Live, block));
+        _pages.Add(page);
+        if (page.HasFreeSlot)
+        {
+            this.MarkPageHasFreeSlot(entry.PageId);
+        }
+
+        return page;
+    }
+
     private void RestorePage(SnapshotChunkReader reader, PageDirectoryEntry entry, RescueRecorder? rescue)
     {
         SnapshotPageBlock? block = null;
         if (entry.Live > 0)
         {
             SnapshotPageSource source = reader.PageSource;
-            if (!ReferenceEquals(_pageSource, source))
-            {
-                source.AddRef();
-                _pageSource?.Release();
-                _pageSource = source;
-            }
-
+            this.AttachPageSource(source);
             block = new SnapshotPageBlock(source, entry.Offset, entry.Length, entry.Hash);
         }
 
-        SnapshotPageInit init = new(entry.Bits, entry.Generations, entry.Live, block);
-        DataPage<TRow> page = this.CreatePage(entry.PageId, init);
-        _pages.Add(page);
-        if (page.HasFreeSlot)
-        {
-            this.MarkPageHasFreeSlot(entry.PageId);
-        }
+        DataPage<TRow> page = this.AddRestoredPage(entry, block);
 
         if (rescue is not null && entry.Live > 0 && !this.TryVerifyRestoredPage(page, reader.FileName, entry, rescue))
         {

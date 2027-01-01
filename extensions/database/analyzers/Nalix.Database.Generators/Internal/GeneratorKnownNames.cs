@@ -14,6 +14,8 @@ internal static class GeneratorKnownNames
     internal const string DatabaseContextAttributeMetadataName = "Nalix.Database.Abstractions.Attributes.DatabaseContextAttribute";
     internal const string DatabaseContextMetadataName = "Nalix.Database.DatabaseContext";
     internal const string DatabaseTableMetadataName = "Nalix.Database.DatabaseTable`2";
+    internal const string DatabaseDataSourceMetadataName = "Nalix.Database.DatabaseDataSource";
+    internal const string DatabasePartitionMetadataName = "Nalix.Database.Concurrency.DatabasePartition";
 
     internal const string GuidMetadataName = "System.Guid";
     internal const string ReadOnlyMemoryMetadataName = "System.ReadOnlyMemory`1";

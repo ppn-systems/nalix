@@ -8,7 +8,7 @@ namespace Nalix.Database.Generators;
 
 public sealed partial class DatabaseSchemaGenerator
 {
-    public enum ColumnKind : byte
+    internal enum ColumnKind : byte
     {
         Boolean = 1,
         Byte = 2,
@@ -30,7 +30,7 @@ public sealed partial class DatabaseSchemaGenerator
         Bytes32 = 18
     }
 
-    public readonly struct ColumnModel : IEquatable<ColumnModel>
+    internal readonly struct ColumnModel : IEquatable<ColumnModel>
     {
         public ushort Ordinal { get; }
         public string Name { get; }
@@ -96,7 +96,7 @@ public sealed partial class DatabaseSchemaGenerator
         }
     }
 
-    public readonly struct IndexModel : IEquatable<IndexModel>
+    internal readonly struct IndexModel : IEquatable<IndexModel>
     {
         public ushort IndexOrdinal { get; }
         public uint Id { get; }
@@ -174,7 +174,7 @@ public sealed partial class DatabaseSchemaGenerator
         }
     }
 
-    public readonly struct ForeignKeyModel : IEquatable<ForeignKeyModel>
+    internal readonly struct ForeignKeyModel : IEquatable<ForeignKeyModel>
     {
         public ushort ColumnOrdinal { get; }
         public string ColumnName { get; }
@@ -238,7 +238,7 @@ public sealed partial class DatabaseSchemaGenerator
         }
     }
 
-    public readonly struct TableDeclarationModel : IEquatable<TableDeclarationModel>
+    internal readonly struct TableDeclarationModel : IEquatable<TableDeclarationModel>
     {
         public string NamespaceName { get; }
         public string TypeName { get; }

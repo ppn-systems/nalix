@@ -215,30 +215,17 @@ internal sealed partial class DataPage<TRow> : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetResidentRow(ushort slotIndex, ushort expectedGeneration, out TRow row)
+    public ref readonly TRow GetRowReadOnlyRef(ushort slotIndex, ushort expectedGeneration)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         if (!this.IsSlotValid(slotIndex, expectedGeneration))
         {
-            row = default;
-            return false;
+            throw new InvalidOperationException("Attempted to access an invalid or stale row slot.");
         }
 
-        TRow[]? slots = Volatile.Read(ref _slots);
-        if (slots is not null)
-        {
-            if (_pageGate is not null)
-            {
-                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
-            }
-
-            row = slots[slotIndex];
-            return true;
-        }
-
-        row = default;
-        return false;
+        TRow[] slots = this.EnsureSlots();
+        return ref slots[slotIndex];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

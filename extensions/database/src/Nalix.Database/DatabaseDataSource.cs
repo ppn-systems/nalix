@@ -116,11 +116,12 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// Gets an estimate of the RAM in bytes held by the primary key maps and secondary indexes of all tables.
     /// </summary>
     /// <remarks>
-    /// Key maps and indexes always stay fully resident, also for <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/>
-    /// tables, so this memory is <b>not</b> bounded by <see cref="Options.DatabaseOptions.TieredMemoryBudgetBytes"/> and grows
-    /// with the row count. The value is a model-based estimate (entry counts times entry sizes, including hash table
-    /// load factor) rather than an exact measurement. Reading it takes the shared state lock unless the calling thread
-    /// already holds it (for example inside a transaction callback).
+    /// For checkpointed <see cref="Abstractions.Attributes.TableEvictionPolicy.Tiered"/> tables with generated key codecs,
+    /// primary and secondary indexes are backed by on-disk leaf blocks whose cached leaves are bounded by
+    /// <see cref="Options.DatabaseOptions.TieredMemoryBudgetBytes"/>; only the compact upper-level directory, cached leaf
+    /// blocks, and uncheckpointed mutation overlays reside in RAM. Non-Tiered tables keep their indexes fully resident.
+    /// The value is a model-based estimate rather than an exact measurement. Reading it takes the shared state lock unless
+    /// the calling thread already holds it (for example inside a transaction callback).
     /// </remarks>
     public long IndexResidentBytes
     {
@@ -670,58 +671,61 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         lock (_ioGate)
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-
-            _wal.Flush(flushToDisk: true);
-
-            LogSequenceNumber snapLsn;
-            string tempName = string.Empty;
-            string finalName = string.Empty;
-            bool skipWrite = false;
-            bool replacePinnedFinal = false;
-
-            _stateLock.EnterReadLock();
-            try
-            {
-                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-                snapLsn = _currentLsn;
-                bool alreadyPinned = _snapshots.HasPinnedSnapshotAt(snapLsn);
-                bool needsUpgrade = this.AnyTableNeedsDiskIndexUpgrade();
-                skipWrite = alreadyPinned && !needsUpgrade;
-                replacePinnedFinal = alreadyPinned && needsUpgrade;
-                if (!skipWrite)
-                {
-                    _snapshots.WriteSnapshotToTempFile(
-                        snapLsn,
-                        _orderedTables,
-                        this.Options.CompressSnapshots,
-                        out tempName,
-                        out finalName,
-                        this.Options.SchemaVersion);
-                }
-            }
-            finally
-            {
-                _stateLock.ExitReadLock();
-            }
-
             int retainCount = purgeRetainedSnapshots ? 1 : this.Options.RetainedSnapshotCount;
-            LogSequenceNumber oldestRetainedLsn = skipWrite
-                ? _snapshots.PruneSnapshots(retainCount)
-                : _snapshots.CommitTempSnapshot(
-                    tempName,
-                    finalName,
-                    retainCount,
-                    _orderedTables,
-                    this.RunUnderWriteLock,
-                    replacePinnedFinal);
-            if (pruneWalSegments)
-            {
-                _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
-                _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
-            }
-
-            return snapLsn;
+            return this.CreateSnapshotCore(retainCount, pruneWalSegments);
         }
+    }
+
+    private LogSequenceNumber CreateSnapshotCore(int retainCount, bool pruneWalSegments)
+    {
+        _wal.Flush(flushToDisk: true);
+
+        LogSequenceNumber snapLsn;
+        string tempName = string.Empty;
+        string finalName = string.Empty;
+        bool skipWrite;
+        bool replacePinnedFinal;
+
+        _stateLock.EnterReadLock();
+        try
+        {
+            snapLsn = _currentLsn;
+            bool alreadyPinned = _snapshots.HasPinnedSnapshotAt(snapLsn);
+            bool needsUpgrade = this.AnyTableNeedsDiskIndexUpgrade();
+            skipWrite = alreadyPinned && !needsUpgrade;
+            replacePinnedFinal = alreadyPinned && needsUpgrade;
+            if (!skipWrite)
+            {
+                _snapshots.WriteSnapshotToTempFile(
+                    snapLsn,
+                    _orderedTables,
+                    this.Options.CompressSnapshots,
+                    out tempName,
+                    out finalName,
+                    this.Options.SchemaVersion);
+            }
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+
+        LogSequenceNumber oldestRetainedLsn = skipWrite
+            ? _snapshots.PruneSnapshots(retainCount)
+            : _snapshots.CommitTempSnapshot(
+                tempName,
+                finalName,
+                retainCount,
+                _orderedTables,
+                this.RunUnderWriteLock,
+                replacePinnedFinal);
+        if (pruneWalSegments)
+        {
+            _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
+            _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
+        }
+
+        return snapLsn;
     }
 
     private bool AnyTableNeedsDiskIndexUpgrade()

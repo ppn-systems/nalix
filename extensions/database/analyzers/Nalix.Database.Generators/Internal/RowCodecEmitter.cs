@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System;
 using System.Collections.Immutable;
 using System.Text;
 
@@ -60,27 +61,13 @@ internal static class RowCodecEmitter
         EmitReadValue(sb, col, targetExpr, indent);
     }
 
-    public static void EmitKeyCodecHelperClass(
+    public static void EmitSerializedSizeBody(
         StringBuilder sb,
-        string className,
         ImmutableArray<DatabaseSchemaGenerator.ColumnModel> columns,
-        ImmutableArray<ushort> columnOrdinals)
+        ImmutableArray<ushort> columnOrdinals,
+        Func<int, DatabaseSchemaGenerator.ColumnModel, string> valueExprSelector,
+        string indent)
     {
-        string keyTypeExpr = BuildIndexKeyTypeExpr(columns, columnOrdinals);
-        bool isTuple = columnOrdinals.Length > 1;
-        bool needsCanonicalHash = NeedsCanonicalHash(columns, columnOrdinals);
-
-        _ = sb.Append("    private static class ").AppendLine(className);
-        _ = sb.AppendLine("    {");
-        _ = sb.Append("        public static readonly global::Nalix.Database.Abstractions.Schema.KeyCodec<")
-            .Append(keyTypeExpr).Append("> Instance = new(GetSize, Write, Read")
-            .Append(needsCanonicalHash ? ", WriteCanonicalHash" : string.Empty)
-            .AppendLine(");");
-        _ = sb.AppendLine();
-
-        // GetSize
-        _ = sb.Append("        private static int GetSize(in ").Append(keyTypeExpr).AppendLine(" key)");
-        _ = sb.AppendLine("        {");
         int fixedSum = 0;
         for (int i = 0; i < columnOrdinals.Length; i++)
         {
@@ -97,32 +84,64 @@ internal static class RowCodecEmitter
             }
         }
 
-        _ = sb.Append("            int total = ").Append(fixedSum).AppendLine(";");
+        _ = sb.Append(indent).Append("int total = ").Append(fixedSum).AppendLine(";");
         for (int i = 0; i < columnOrdinals.Length; i++)
         {
             DatabaseSchemaGenerator.ColumnModel col = columns[columnOrdinals[i]];
-            string expr = isTuple ? $"key.Item{i + 1}" : "key";
+            string expr = valueExprSelector(i, col);
             if (col.IsNullable)
             {
-                _ = sb.Append("            if (").Append(expr).Append(".HasValue) { total += ").Append(col.FixedSize).AppendLine("; }");
+                _ = sb.Append(indent).Append("if (").Append(expr).Append(".HasValue) { total += ").Append(col.FixedSize).AppendLine("; }");
             }
             else if (col.Kind == DatabaseSchemaGenerator.ColumnKind.String)
             {
-                _ = sb.Append("            total += 4 + (").Append(expr)
+                _ = sb.Append(indent).Append("total += 4 + (").Append(expr)
                     .Append(" is null ? 0 : global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.GetUtf8ByteCount(")
                     .Append(expr).AppendLine("));");
             }
             else if (col.Kind == DatabaseSchemaGenerator.ColumnKind.Binary)
             {
-                _ = sb.Append("            total += 4 + (").Append(expr).Append(" is null ? 0 : ").Append(expr).AppendLine(".Length);");
+                _ = sb.Append(indent).Append("total += 4 + (").Append(expr).Append(" is null ? 0 : ").Append(expr).AppendLine(".Length);");
             }
             else if (col.Kind == DatabaseSchemaGenerator.ColumnKind.ReadOnlyBinary)
             {
-                _ = sb.Append("            total += 4 + ").Append(expr).AppendLine(".Length;");
+                _ = sb.Append(indent).Append("total += 4 + ").Append(expr).AppendLine(".Length;");
             }
         }
 
-        _ = sb.AppendLine("            return total;");
+        _ = sb.Append(indent).AppendLine("return total;");
+    }
+
+    public static void EmitKeyCodecHelperClass(
+        StringBuilder sb,
+        string className,
+        ImmutableArray<DatabaseSchemaGenerator.ColumnModel> columns,
+        ImmutableArray<ushort> columnOrdinals,
+        bool allowCanonicalHash = false)
+    {
+        string keyTypeExpr = BuildIndexKeyTypeExpr(columns, columnOrdinals);
+        bool isTuple = columnOrdinals.Length > 1;
+        bool needsCanonicalHash = allowCanonicalHash && isTuple && NeedsCanonicalHash(columns, columnOrdinals);
+
+        _ = sb.Append("    private static class ").AppendLine(className);
+        _ = sb.AppendLine("    {");
+        _ = sb.Append("        public static readonly global::Nalix.Database.Abstractions.Schema.KeyCodec<")
+            .Append(keyTypeExpr).Append("> Instance = new(GetSize, Write, Read")
+            .Append(needsCanonicalHash ? ", WriteCanonicalHash" : string.Empty)
+            .AppendLine(");");
+        _ = sb.AppendLine();
+
+        // GetSize
+        _ = sb.Append("        private static int GetSize(in ").Append(keyTypeExpr).AppendLine(" key)");
+        _ = sb.AppendLine("        {");
+        EmitSerializedSizeBody(
+            sb,
+            columns,
+            columnOrdinals,
+            isTuple
+                ? static (idx, _) => $"key.Item{idx + 1}"
+                : static (_, _) => "key",
+            "            ");
         _ = sb.AppendLine("        }");
         _ = sb.AppendLine();
 

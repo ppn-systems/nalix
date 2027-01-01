@@ -25,7 +25,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             return TRow.GetSerializedSize(in _savedRows[deletedSavedRowIndex]);
         }
 
-        ref TRow rowRef = ref _pages[(int)address.PageId].GetRowRef(address.SlotIndex, address.Generation);
+        ref readonly TRow rowRef = ref _pages[(int)address.PageId].GetRowReadOnlyRef(address.SlotIndex, address.Generation);
         return TRow.GetSerializedSize(in rowRef);
     }
 
@@ -37,7 +37,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             return;
         }
 
-        ref TRow rowRef = ref _pages[(int)address.PageId].GetRowRef(address.SlotIndex, address.Generation);
+        ref readonly TRow rowRef = ref _pages[(int)address.PageId].GetRowReadOnlyRef(address.SlotIndex, address.Generation);
         TRow.Write(ref writer, in rowRef);
     }
 
@@ -67,8 +67,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                     {
                         row = tempTieredSlots[slotIndex];
                     }
-                    else if (!page.TryGetResidentRow(slotIndex, generation, out row) &&
-                             !page.TryGetRow(slotIndex, generation, out row))
+                    else if (!page.TryGetRow(slotIndex, generation, out row))
                     {
                         continue;
                     }
@@ -113,8 +112,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                     {
                         row = tempTieredSlots[slotIndex];
                     }
-                    else if (!page.TryGetResidentRow(slotIndex, generation, out row) &&
-                             !page.TryGetRow(slotIndex, generation, out row))
+                    else if (!page.TryGetRow(slotIndex, generation, out row))
                     {
                         continue;
                     }
@@ -299,62 +297,16 @@ internal sealed partial class TableStorage<TKey, TRow>
         ColumnSchema[] writerColumns,
         bool allowAutomaticSchemaUpgrade)
     {
-        DataReader reader = new(rowBytes);
-        TRow row;
-        if (writerSchemaHash != this.Schema.SchemaHash)
-        {
-            if (!allowAutomaticSchemaUpgrade)
-            {
-                throw new DatabaseSchemaMismatchException(
-                    $"WAL schema mismatch for table '{this.Schema.Name}' (expected 0x{this.Schema.SchemaHash:X8}, found 0x{writerSchemaHash:X8}).");
-            }
-
-            row = TRow.ReadCompatible(ref reader, writerColumns);
-        }
-        else
-        {
-            row = TRow.Read(ref reader);
-        }
-
-        if (reader.BytesRemaining != 0)
-        {
-            throw new DatabaseSchemaMismatchException($"WAL row byte layout mismatch for table '{this.Schema.Name}'.");
-        }
-
-        TKey key = TRow.GetKey(in row);
-
+        TRow row = this.DecodeWalRow(rowBytes, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
         switch (action)
         {
             case ChangeAction.Insert:
             case ChangeAction.Update:
-                if (_isAutoIncrement)
-                {
-                    ulong numericKey = ToUInt64(key);
-                    if (numericKey > _nextAutoIncrementValue)
-                    {
-                        _nextAutoIncrementValue = numericKey;
-                    }
-                }
-
                 this.ApplyUpsert(in row);
                 break;
 
             case ChangeAction.Delete:
-                if (_primaryIndex.TryGetValue(key, out RowAddress delAddr))
-                {
-                    DataPage<TRow> page = _pages[(int)delAddr.PageId];
-                    if (page.TryGetRow(delAddr.SlotIndex, delAddr.Generation, out TRow existing))
-                    {
-                        for (int i = 0; i < _secondaryIndexes.Length; i++)
-                        {
-                            _secondaryIndexes[i].Remove(delAddr, in existing);
-                        }
-                    }
-
-                    _ = _primaryIndex.Remove(key);
-                    page.FreeSlot(delAddr.SlotIndex, delAddr.Generation);
-                    this.MarkPageHasFreeSlot(delAddr.PageId);
-                }
+                this.DeleteByKeyForWal(TRow.GetKey(in row));
                 break;
             case ChangeAction.None:
             default:
@@ -433,22 +385,7 @@ internal sealed partial class TableStorage<TKey, TRow>
 
         if (action == ChangeAction.Delete)
         {
-            if (_primaryIndex.TryGetValue(key, out RowAddress delAddr))
-            {
-                DataPage<TRow> page = _pages[(int)delAddr.PageId];
-                if (page.TryGetRow(delAddr.SlotIndex, delAddr.Generation, out TRow existing))
-                {
-                    for (int i = 0; i < _secondaryIndexes.Length; i++)
-                    {
-                        _secondaryIndexes[i].Remove(delAddr, in existing);
-                    }
-                }
-
-                _ = _primaryIndex.Remove(key);
-                page.FreeSlot(delAddr.SlotIndex, delAddr.Generation);
-                this.MarkPageHasFreeSlot(delAddr.PageId);
-            }
-
+            this.DeleteByKeyForWal(key);
             return;
         }
 
@@ -509,6 +446,27 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         this.ApplyUpsert(in row);
+    }
+
+    private void DeleteByKeyForWal(TKey key)
+    {
+        if (!_primaryIndex.TryGetValue(key, out RowAddress delAddr))
+        {
+            return;
+        }
+
+        DataPage<TRow> page = _pages[(int)delAddr.PageId];
+        if (page.TryGetRow(delAddr.SlotIndex, delAddr.Generation, out TRow existing))
+        {
+            for (int i = 0; i < _secondaryIndexes.Length; i++)
+            {
+                _secondaryIndexes[i].Remove(delAddr, in existing);
+            }
+        }
+
+        _ = _primaryIndex.Remove(key);
+        page.FreeSlot(delAddr.SlotIndex, delAddr.Generation);
+        this.MarkPageHasFreeSlot(delAddr.PageId);
     }
 
     private TRow DecodeWalRow(

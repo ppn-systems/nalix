@@ -24,14 +24,8 @@ internal sealed partial class DiskIndexStore<TKey>
         DiskIndexStore<TKey>? existing,
         List<OrderedEntry> overlaySorted,
         Func<TKey, RowAddress, bool>? skipDiskEntry,
-        RowAddress[] nullAddresses,
-        bool overlayEmpty)
+        RowAddress[] nullAddresses)
     {
-        if (existing is not null && overlayEmpty && nullAddresses.Length == existing._nullAddresses.Length)
-        {
-            return CopyUnchanged(writer, codec, comparison, existing, nullAddresses);
-        }
-
         List<LeafMeta> metas = [];
         List<TKey> maxKeys = [];
         List<OrderedEntry> batch = new(MaxEntriesPerLeaf);
@@ -39,45 +33,8 @@ internal sealed partial class DiskIndexStore<TKey>
         int totalEntries = 0;
 
         int overlayPos = 0;
-        int diskLeaf = 0;
-        LeafData? currentDiskLeaf = null;
-        int diskPos = 0;
-
-        bool AdvanceDisk(out TKey diskKey, out RowAddress diskAddr)
-        {
-            while (true)
-            {
-                if (existing is null)
-                {
-                    diskKey = default!;
-                    diskAddr = RowAddress.Null;
-                    return false;
-                }
-
-                while (currentDiskLeaf is null || diskPos >= currentDiskLeaf.Count)
-                {
-                    if (diskLeaf >= existing._metas.Length)
-                    {
-                        diskKey = default!;
-                        diskAddr = RowAddress.Null;
-                        return false;
-                    }
-
-                    currentDiskLeaf = existing.LoadLeafUncached(diskLeaf++);
-                    diskPos = 0;
-                }
-
-                diskKey = currentDiskLeaf.Keys[diskPos];
-                diskAddr = currentDiskLeaf.Addresses[diskPos];
-                diskPos++;
-                if (skipDiskEntry is null || !skipDiskEntry(diskKey, diskAddr))
-                {
-                    return true;
-                }
-            }
-        }
-
-        bool hasDisk = AdvanceDisk(out TKey dk, out RowAddress da);
+        DiskLeafMergeCursor diskCursor = new(existing, skipDiskEntry);
+        bool hasDisk = diskCursor.TryAdvance(out _, out TKey dk, out RowAddress da);
         while (hasDisk || overlayPos < overlaySorted.Count)
         {
             OrderedEntry next;
@@ -88,16 +45,16 @@ internal sealed partial class DiskIndexStore<TKey>
             else if (overlayPos >= overlaySorted.Count)
             {
                 next = new OrderedEntry(dk, da);
-                hasDisk = AdvanceDisk(out dk, out da);
+                hasDisk = diskCursor.TryAdvance(out _, out dk, out da);
             }
             else
             {
                 OrderedEntry ov = overlaySorted[overlayPos];
-                int cmp = CompareKeysStatic(dk, ov.Key, comparison);
+                int cmp = CompareKeys(dk, ov.Key, comparison);
                 if (cmp < 0 || (cmp == 0 && CompareAddresses(da, ov.Address) <= 0))
                 {
                     next = new OrderedEntry(dk, da);
-                    hasDisk = AdvanceDisk(out dk, out da);
+                    hasDisk = diskCursor.TryAdvance(out _, out dk, out da);
                 }
                 else
                 {
@@ -129,7 +86,7 @@ internal sealed partial class DiskIndexStore<TKey>
         TKey[] maxKeyArr = [.. maxKeys];
         WriteDirectory(writer, codec, isHashMode: false, metaArr, maxKeyArr, maxHashes: null, nullAddresses, totalEntries);
         return new DiskIndexPendingHandle(
-            new PendingState(codec, comparison, isHashMode: false, metaArr, maxKeyArr, maxHashes: null, nullAddresses, totalEntries));
+            new PendingState(codec, comparison, comparer: null, isHashMode: false, metaArr, maxKeyArr, maxHashes: null, nullAddresses, totalEntries));
     }
 
     /// <summary>
@@ -138,17 +95,12 @@ internal sealed partial class DiskIndexStore<TKey>
     public static DiskIndexPendingHandle WriteMergedHash(
         IDiskIndexWriter writer,
         KeyCodec<TKey> codec,
+        IEqualityComparer<TKey>? comparer,
         DiskIndexStore<TKey>? existing,
         List<HashEntry> overlaySorted,
         Func<TKey, RowAddress, bool>? skipDiskEntry,
-        RowAddress[] nullAddresses,
-        bool overlayEmpty)
+        RowAddress[] nullAddresses)
     {
-        if (existing is not null && overlayEmpty && nullAddresses.Length == existing._nullAddresses.Length)
-        {
-            return CopyUnchanged(writer, codec, comparison: null, existing, nullAddresses);
-        }
-
         List<LeafMeta> metas = [];
         List<uint> maxHashes = [];
         List<HashEntry> batch = new(MaxEntriesPerLeaf);
@@ -156,48 +108,8 @@ internal sealed partial class DiskIndexStore<TKey>
         int totalEntries = 0;
 
         int overlayPos = 0;
-        int diskLeaf = 0;
-        LeafData? currentDiskLeaf = null;
-        int diskPos = 0;
-
-        bool AdvanceDisk(out uint diskHash, out TKey diskKey, out RowAddress diskAddr)
-        {
-            while (true)
-            {
-                if (existing is null)
-                {
-                    diskHash = 0U;
-                    diskKey = default!;
-                    diskAddr = RowAddress.Null;
-                    return false;
-                }
-
-                while (currentDiskLeaf is null || diskPos >= currentDiskLeaf.Count)
-                {
-                    if (diskLeaf >= existing._metas.Length)
-                    {
-                        diskHash = 0U;
-                        diskKey = default!;
-                        diskAddr = RowAddress.Null;
-                        return false;
-                    }
-
-                    currentDiskLeaf = existing.LoadLeafUncached(diskLeaf++);
-                    diskPos = 0;
-                }
-
-                diskHash = currentDiskLeaf.Hashes![diskPos];
-                diskKey = currentDiskLeaf.Keys[diskPos];
-                diskAddr = currentDiskLeaf.Addresses[diskPos];
-                diskPos++;
-                if (skipDiskEntry is null || !skipDiskEntry(diskKey, diskAddr))
-                {
-                    return true;
-                }
-            }
-        }
-
-        bool hasDisk = AdvanceDisk(out uint dh, out TKey dk, out RowAddress da);
+        DiskLeafMergeCursor diskCursor = new(existing, skipDiskEntry);
+        bool hasDisk = diskCursor.TryAdvance(out uint dh, out TKey dk, out RowAddress da);
         while (hasDisk || overlayPos < overlaySorted.Count)
         {
             HashEntry next;
@@ -208,7 +120,7 @@ internal sealed partial class DiskIndexStore<TKey>
             else if (overlayPos >= overlaySorted.Count)
             {
                 next = new HashEntry(dh, dk, da);
-                hasDisk = AdvanceDisk(out dh, out dk, out da);
+                hasDisk = diskCursor.TryAdvance(out dh, out dk, out da);
             }
             else
             {
@@ -217,7 +129,7 @@ internal sealed partial class DiskIndexStore<TKey>
                 if (cmp < 0 || (cmp == 0 && CompareAddresses(da, ov.Address) <= 0))
                 {
                     next = new HashEntry(dh, dk, da);
-                    hasDisk = AdvanceDisk(out dh, out dk, out da);
+                    hasDisk = diskCursor.TryAdvance(out dh, out dk, out da);
                 }
                 else
                 {
@@ -249,7 +161,51 @@ internal sealed partial class DiskIndexStore<TKey>
         uint[] maxHashArr = [.. maxHashes];
         WriteDirectory(writer, codec, isHashMode: true, metaArr, maxKeys: null, maxHashArr, nullAddresses, totalEntries);
         return new DiskIndexPendingHandle(
-            new PendingState(codec, comparison: null, isHashMode: true, metaArr, maxKeys: null, maxHashArr, nullAddresses, totalEntries));
+            new PendingState(codec, comparison: null, comparer, isHashMode: true, metaArr, maxKeys: null, maxHashArr, nullAddresses, totalEntries));
+    }
+
+    /// <summary>
+    /// Fast-copies all leaf blocks and directory metadata from an unchanged <paramref name="existing"/> disk index
+    /// into a new snapshot without decoding leaves or rebuilding overlay lists.
+    /// </summary>
+    public static DiskIndexPendingHandle CopyUnchanged(IDiskIndexWriter writer, DiskIndexStore<TKey> existing)
+    {
+        LeafMeta[] metas = existing._metas.Length == 0 ? [] : new LeafMeta[existing._metas.Length];
+        for (int i = 0; i < existing._metas.Length; i++)
+        {
+            LeafMeta old = existing._metas[i];
+            byte[] rawBlock = existing._blockReader.RentBlock(old.Offset, old.Length, old.Hash);
+            try
+            {
+                long newOffset = writer.AppendBlock(rawBlock.AsSpan(0, old.Length), out uint newHash);
+                metas[i] = new LeafMeta(newOffset, old.Length, newHash, old.Count);
+            }
+            finally
+            {
+                BufferLease.ByteArrayPool.Return(rawBlock);
+            }
+        }
+
+        WriteDirectory(
+            writer,
+            existing._codec,
+            existing._isHashMode,
+            metas,
+            existing._maxKeys,
+            existing._maxHashes,
+            existing._nullAddresses,
+            existing._entryCount);
+        return new DiskIndexPendingHandle(
+            new PendingState(
+                existing._codec,
+                existing._comparison,
+                existing._comparer,
+                existing._isHashMode,
+                metas,
+                existing._maxKeys,
+                existing._maxHashes,
+                existing._nullAddresses,
+                existing._entryCount));
     }
 
     /// <summary>
@@ -263,6 +219,7 @@ internal sealed partial class DiskIndexStore<TKey>
             blockReader,
             state.Codec,
             state.Comparison,
+            state.Comparer,
             state.IsHashMode,
             state.Metas,
             state.MaxKeys,
@@ -279,7 +236,8 @@ internal sealed partial class DiskIndexStore<TKey>
         IDiskBlockReader blockReader,
         KeyCodec<TKey> codec,
         Comparison<TKey>? comparison,
-        bool isHashMode)
+        bool isHashMode,
+        IEqualityComparer<TKey>? comparer = null)
     {
         Span<byte> lenSpan = stackalloc byte[4];
         reader.ReadDirectoryBytes(lenSpan);
@@ -371,6 +329,7 @@ internal sealed partial class DiskIndexStore<TKey>
                     blockReader,
                     codec,
                     comparison,
+                    comparer,
                     isHashMode,
                     metas,
                     maxKeys,
@@ -389,33 +348,45 @@ internal sealed partial class DiskIndexStore<TKey>
         }
     }
 
-
-    private static DiskIndexPendingHandle CopyUnchanged(
-        IDiskIndexWriter writer,
-        KeyCodec<TKey> codec,
-        Comparison<TKey>? comparison,
-        DiskIndexStore<TKey> existing,
-        RowAddress[] nullAddresses)
+    private struct DiskLeafMergeCursor(DiskIndexStore<TKey>? existing, Func<TKey, RowAddress, bool>? skipDiskEntry)
     {
-        LeafMeta[] metas = existing._metas.Length == 0 ? [] : new LeafMeta[existing._metas.Length];
-        for (int i = 0; i < existing._metas.Length; i++)
-        {
-            LeafMeta old = existing._metas[i];
-            byte[] rawBlock = existing._blockReader.RentBlock(old.Offset, old.Length, old.Hash);
-            try
-            {
-                long newOffset = writer.AppendBlock(rawBlock.AsSpan(0, old.Length), out uint newHash);
-                metas[i] = new LeafMeta(newOffset, old.Length, newHash, old.Count);
-            }
-            finally
-            {
-                BufferLease.ByteArrayPool.Return(rawBlock);
-            }
-        }
+        private int _leafIndex;
+        private LeafData? _currentLeaf;
+        private int _pos;
 
-        WriteDirectory(writer, codec, existing._isHashMode, metas, existing._maxKeys, existing._maxHashes, nullAddresses, existing._entryCount);
-        return new DiskIndexPendingHandle(
-            new PendingState(codec, comparison, existing._isHashMode, metas, existing._maxKeys, existing._maxHashes, nullAddresses, existing._entryCount));
+        public bool TryAdvance(out uint hash, out TKey key, out RowAddress address)
+        {
+            while (existing is not null)
+            {
+                while (_currentLeaf is null || _pos >= _currentLeaf.Count)
+                {
+                    if (_leafIndex >= existing._metas.Length)
+                    {
+                        hash = 0U;
+                        key = default!;
+                        address = RowAddress.Null;
+                        return false;
+                    }
+
+                    _currentLeaf = existing.LoadLeafUncached(_leafIndex++);
+                    _pos = 0;
+                }
+
+                hash = _currentLeaf.Hashes is not null ? _currentLeaf.Hashes[_pos] : 0U;
+                key = _currentLeaf.Keys[_pos];
+                address = _currentLeaf.Addresses[_pos];
+                _pos++;
+                if (skipDiskEntry is null || !skipDiskEntry(key, address))
+                {
+                    return true;
+                }
+            }
+
+            hash = 0U;
+            key = default!;
+            address = RowAddress.Null;
+            return false;
+        }
     }
 
     private static void FlushOrderedLeaf(

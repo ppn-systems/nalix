@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Nalix.Database.Analyzers.Diagnostics;
 using Nalix.Database.Analyzers.Internal;
@@ -122,7 +123,7 @@ public sealed partial class TableDeclarationAnalyzer : DiagnosticAnalyzer
                 namedType.IsAbstract ||
                 namedType.IsGenericType ||
                 namedType.ContainingType is not null ||
-                !HasPartialClassDeclaration(namedType, context.CancellationToken) ||
+                !HasPartialDeclaration<ClassDeclarationSyntax>(namedType, context.CancellationToken) ||
                 !InheritsFrom(namedType, dbContextBase))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
@@ -149,7 +150,7 @@ public sealed partial class TableDeclarationAnalyzer : DiagnosticAnalyzer
             namedType.ContainingType is not null ||
             (namedType.DeclaredAccessibility != Accessibility.Public &&
              namedType.DeclaredAccessibility != Accessibility.Internal) ||
-            !HasPartialDeclaration(namedType, context.CancellationToken))
+            !HasPartialDeclaration<StructDeclarationSyntax>(namedType, context.CancellationToken))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 DatabaseDiagnosticDescriptors.TableMustBePartialStruct,

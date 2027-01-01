@@ -48,14 +48,29 @@ internal static class IndexMemoryEstimate
 
     /// <summary>
     /// Estimates heap kept alive by an index key beyond its in-entry size (<see cref="string"/>, <see cref="byte"/>[],
-    /// and <see cref="ReadOnlyMemory{T}"/>).
+    /// and <see cref="ReadOnlyMemory{T}"/>) without boxing value types.
     /// </summary>
-    public static long KeyPayload<TColumn>(TColumn key)
-        => key switch
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long KeyPayload<TColumn>(in TColumn key)
+    {
+        if (typeof(TColumn) == typeof(string))
         {
-            string text => ObjectHeaderBytes + 6L + (2L * text.Length),
-            byte[] bytes => ObjectHeaderBytes + bytes.Length,
-            ReadOnlyMemory<byte> rom => rom.IsEmpty ? 0L : ObjectHeaderBytes + rom.Length,
-            _ => 0L
-        };
+            string? text = Unsafe.As<TColumn, string?>(ref Unsafe.AsRef(in key));
+            return text is null ? 0L : ObjectHeaderBytes + 6L + (2L * text.Length);
+        }
+
+        if (typeof(TColumn) == typeof(byte[]))
+        {
+            byte[]? bytes = Unsafe.As<TColumn, byte[]?>(ref Unsafe.AsRef(in key));
+            return bytes is null ? 0L : ObjectHeaderBytes + bytes.Length;
+        }
+
+        if (typeof(TColumn) == typeof(ReadOnlyMemory<byte>))
+        {
+            ReadOnlyMemory<byte> rom = Unsafe.As<TColumn, ReadOnlyMemory<byte>>(ref Unsafe.AsRef(in key));
+            return rom.IsEmpty ? 0L : ObjectHeaderBytes + rom.Length;
+        }
+
+        return 0L;
+    }
 }
