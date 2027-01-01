@@ -237,6 +237,7 @@ public sealed partial class DatabaseDataSource
             afterLsn = snapshotLsn;
             _currentLsn = snapshotLsn;
             Volatile.Write(ref _currentLsnValue, snapshotLsn.Value);
+            Volatile.Write(ref _checkpointedLsnValue, snapshotLsn.Value);
         }
 
         _openSnapshotLoadTime = Stopwatch.GetElapsedTime(phaseStart);

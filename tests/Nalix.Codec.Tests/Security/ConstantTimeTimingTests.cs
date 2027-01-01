@@ -45,26 +45,17 @@ public sealed class ConstantTimeTimingTests
         double tStat = MeasureWelchT(
             warmupCount: 256,
             sampleCount: SampleCount,
-            actionA: () =>
+            inputA: earlyMismatchTag,
+            inputB: lateMismatchTag,
+            action: candidateTag =>
             {
                 bool eq = false;
                 for (int i = 0; i < FastBatchIterations; i++)
                 {
-                    eq |= BitwiseOperations.FixedTimeEquals(tag, earlyMismatchTag);
+                    eq |= BitwiseOperations.FixedTimeEquals(tag, candidateTag);
                 }
 
-                _ = NalixChaCha20Poly1305.Decrypt(key, nonce, ciphertext, aad, earlyMismatchTag, scratch);
-                return eq ? 1 : 0;
-            },
-            actionB: () =>
-            {
-                bool eq = false;
-                for (int i = 0; i < FastBatchIterations; i++)
-                {
-                    eq |= BitwiseOperations.FixedTimeEquals(tag, lateMismatchTag);
-                }
-
-                _ = NalixChaCha20Poly1305.Decrypt(key, nonce, ciphertext, aad, lateMismatchTag, scratch);
+                _ = NalixChaCha20Poly1305.Decrypt(key, nonce, ciphertext, aad, candidateTag, scratch);
                 return eq ? 1 : 0;
             });
 
@@ -82,31 +73,22 @@ public sealed class ConstantTimeTimingTests
 
         byte[] earlyBytes = (byte[])baseBytes.Clone();
         earlyBytes[0] ^= 0x01;
-        Bytes32 earlyMismatch = new(earlyBytes);
 
         byte[] lateBytes = (byte[])baseBytes.Clone();
         lateBytes[31] ^= 0x01;
-        Bytes32 lateMismatch = new(lateBytes);
 
         double tStat = MeasureWelchT(
             warmupCount: 512,
             sampleCount: SampleCount,
-            actionA: () =>
+            inputA: earlyBytes,
+            inputB: lateBytes,
+            action: candidateBytes =>
             {
+                Bytes32 candidate = new(candidateBytes);
                 bool eq = false;
                 for (int i = 0; i < FastBatchIterations * 4; i++)
                 {
-                    eq |= expected.Equals(earlyMismatch);
-                }
-
-                return eq ? 1 : 0;
-            },
-            actionB: () =>
-            {
-                bool eq = false;
-                for (int i = 0; i < FastBatchIterations * 4; i++)
-                {
-                    eq |= expected.Equals(lateMismatch);
+                    eq |= expected.Equals(candidate);
                 }
 
                 return eq ? 1 : 0;
@@ -127,26 +109,21 @@ public sealed class ConstantTimeTimingTests
         byte[] lowWeightBytes = new byte[32];
         lowWeightBytes[0] = 8;
         lowWeightBytes[31] = 64;
-        Bytes32 lowWeightScalar = new(lowWeightBytes);
 
         byte[] highWeightBytes = new byte[32];
         Array.Fill(highWeightBytes, (byte)0xFF);
         highWeightBytes[0] &= 248;
         highWeightBytes[31] &= 127;
         highWeightBytes[31] |= 64;
-        Bytes32 highWeightScalar = new(highWeightBytes);
 
         double tStat = MeasureWelchT(
             warmupCount: 64,
             sampleCount: 800,
-            actionA: () =>
+            inputA: lowWeightBytes,
+            inputB: highWeightBytes,
+            action: scalarBytes =>
             {
-                Bytes32 s = X25519.Agreement(lowWeightScalar, basepoint);
-                return s.IsZero ? 1 : 0;
-            },
-            actionB: () =>
-            {
-                Bytes32 s = X25519.Agreement(highWeightScalar, basepoint);
+                Bytes32 s = X25519.Agreement(new Bytes32(scalarBytes), basepoint);
                 return s.IsZero ? 1 : 0;
             });
 
@@ -155,17 +132,72 @@ public sealed class ConstantTimeTimingTests
             $"Detected potential timing asymmetry in X25519.Agreement ladder (Welch |t| = {Math.Abs(tStat):F2}, threshold = {GrossLeakThreshold}).");
     }
 
+    /// <summary>
+    /// Positive control: the measurement must still report a comparison that stops at the first mismatch.
+    /// </summary>
+    [Fact]
+    public void EarlyExitComparison_EarlyVsLateMismatch_IsReportedAsLeak()
+    {
+        byte[] expected = new byte[32];
+        RandomNumberGenerator.Fill(expected);
+
+        byte[] earlyBytes = (byte[])expected.Clone();
+        earlyBytes[0] ^= 0x01;
+
+        byte[] lateBytes = (byte[])expected.Clone();
+        lateBytes[31] ^= 0x01;
+
+        double tStat = MeasureWelchT(
+            warmupCount: 512,
+            sampleCount: SampleCount,
+            inputA: earlyBytes,
+            inputB: lateBytes,
+            action: candidateBytes =>
+            {
+                int matched = 0;
+                for (int i = 0; i < FastBatchIterations * 4; i++)
+                {
+                    int index = 0;
+                    while (index < expected.Length && expected[index] == candidateBytes[index])
+                    {
+                        index++;
+                    }
+
+                    matched += index;
+                }
+
+                return matched;
+            });
+
+        Assert.True(
+            Math.Abs(tStat) >= GrossLeakThreshold,
+            $"The measurement missed a deliberate timing leak (Welch |t| = {Math.Abs(tStat):F2}, threshold = {GrossLeakThreshold}).");
+    }
+
+    /// <summary>
+    /// Compares the time <paramref name="action"/> takes for two inputs of equal length.
+    /// </summary>
+    /// <remarks>
+    /// Both inputs go through one delegate and one buffer, filled before the clock starts. With a delegate or an
+    /// address of its own, each input would also be measured with its own compiled code and memory alignment, which
+    /// can exceed the threshold even for two identical inputs.
+    /// </remarks>
     private static double MeasureWelchT(
         int warmupCount,
         int sampleCount,
-        Func<int> actionA,
-        Func<int> actionB)
+        byte[] inputA,
+        byte[] inputB,
+        Func<byte[], int> action)
     {
+        byte[] input = new byte[inputA.Length];
+
         int sink = 0;
         for (int i = 0; i < warmupCount; i++)
         {
-            sink ^= actionA();
-            sink ^= actionB();
+            inputA.CopyTo(input, 0);
+            sink ^= action(input);
+            inputB.CopyTo(input, 0);
+            sink ^= action(input);
         }
 
         long[] samplesA = new long[sampleCount];
@@ -182,18 +214,18 @@ public sealed class ConstantTimeTimingTests
             rng ^= rng << 5;
 
             bool pickA = idxB >= sampleCount || (idxA < sampleCount && (rng & 1u) == 0u);
+            (pickA ? inputA : inputB).CopyTo(input, 0);
+
+            long start = Stopwatch.GetTimestamp();
+            sink ^= action(input);
+            long elapsed = Stopwatch.GetTimestamp() - start;
+
             if (pickA)
             {
-                long start = Stopwatch.GetTimestamp();
-                sink ^= actionA();
-                long elapsed = Stopwatch.GetTimestamp() - start;
                 samplesA[idxA++] = elapsed;
             }
             else
             {
-                long start = Stopwatch.GetTimestamp();
-                sink ^= actionB();
-                long elapsed = Stopwatch.GetTimestamp() - start;
                 samplesB[idxB++] = elapsed;
             }
         }

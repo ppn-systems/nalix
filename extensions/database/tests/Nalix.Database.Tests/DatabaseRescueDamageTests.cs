@@ -140,7 +140,8 @@ public sealed class DatabaseRescueDamageTests
         _ = db.CreateSnapshot(pruneWalSegments: false);
         WalTestStore.Insert(db, 41UL, 60UL);
 
-        store.Device.RemainingMoves = movesBeforeCut + 1;
+        // The first two moves put the copy of the vault and the vault in place.
+        store.Device.RemainingMoves = movesBeforeCut + 2;
         _ = Assert.ThrowsAny<Exception>(() => db.RotateEncryptionKey(WalTestStore.CreateKey(0x42), reencryptFiles: true));
         using WalTestStore cut = store.Clone();
         store.Device.RemainingMoves = null;
@@ -172,7 +173,7 @@ public sealed class DatabaseRescueDamageTests
             WalTestStore.Insert(db, 21UL, 60UL);
         }
 
-        foreach (string name in seed.Files.Where(static name => name != "db.vault"))
+        foreach (string name in seed.Files.Where(static name => !name.StartsWith("db.vault", StringComparison.Ordinal)))
         {
             int length = Math.Min(260, seed.Read(name).Length);
             for (int offset = 0; offset < length; offset++)
@@ -199,7 +200,7 @@ public sealed class DatabaseRescueDamageTests
             _ = db.CreateSnapshot(pruneWalSegments: false);
         }
 
-        foreach (string name in seed.Files.Where(static name => name != "db.vault"))
+        foreach (string name in seed.Files.Where(static name => !name.StartsWith("db.vault", StringComparison.Ordinal)))
         {
             using WalTestStore store = seed.Clone();
             byte[] bytes = store.Read(name);

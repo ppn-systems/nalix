@@ -283,7 +283,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 }
 
                 if (_storageDevice is not CipherStorageDevice &&
-                    _storageDevice.FileExists(DatabaseVaultFile.VaultFileName))
+                    DatabaseVaultFile.Exists(_storageDevice))
                 {
                     throw new DatabaseEncryptionException(
                         DatabaseEncryptionErrorCode.KeyRequired,
@@ -311,6 +311,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         {
             _ = this.Migrate();
         }
+
+        this.StartMaintenanceTimers();
     }
 
     /// <summary>
@@ -765,6 +767,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         {
             _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
             _ = _wal.PruneSegmentsBefore(oldestRetainedLsn, purge);
+            Volatile.Write(ref _checkpointedLsnValue, snapLsn.Value);
         }
 
         return snapLsn;

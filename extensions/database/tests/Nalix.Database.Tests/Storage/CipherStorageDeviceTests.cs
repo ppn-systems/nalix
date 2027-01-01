@@ -900,6 +900,7 @@ public sealed class CipherStorageDeviceTests
             {
             }
 
+            inner.DeleteFile(DatabaseVaultFile.VaultBackupFileName);
             using (IStorageFile vault = inner.OpenFile(DatabaseVaultFile.VaultFileName, writable: true))
             {
                 vault.SetLength(10L);
@@ -919,6 +920,7 @@ public sealed class CipherStorageDeviceTests
             {
             }
 
+            inner.DeleteFile(DatabaseVaultFile.VaultBackupFileName);
             inner.CorruptFileByte(DatabaseVaultFile.VaultFileName, 0L, 0xFF);
             DatabaseEncryptionException ex = Assert.Throws<DatabaseEncryptionException>(() =>
             {
@@ -934,6 +936,7 @@ public sealed class CipherStorageDeviceTests
             {
             }
 
+            inner.DeleteFile(DatabaseVaultFile.VaultBackupFileName);
             using (IStorageFile vault = inner.OpenFile(DatabaseVaultFile.VaultFileName, writable: true))
             {
                 vault.WriteAt(4L, [99]);
@@ -953,6 +956,7 @@ public sealed class CipherStorageDeviceTests
             {
             }
 
+            inner.DeleteFile(DatabaseVaultFile.VaultBackupFileName);
             using (IStorageFile vault = inner.OpenFile(DatabaseVaultFile.VaultFileName, writable: true))
             {
                 vault.WriteAt(5L, [0]);
@@ -972,6 +976,7 @@ public sealed class CipherStorageDeviceTests
             {
             }
 
+            inner.DeleteFile(DatabaseVaultFile.VaultBackupFileName);
             using (IStorageFile vault = inner.OpenFile(DatabaseVaultFile.VaultFileName, writable: true))
             {
                 vault.WriteAt(8L, [0x01, 0x00, 0x00, 0x00]);
@@ -994,6 +999,7 @@ public sealed class CipherStorageDeviceTests
             }
 
             inner.DeleteFile(DatabaseVaultFile.VaultFileName);
+            inner.DeleteFile(DatabaseVaultFile.VaultBackupFileName);
             DatabaseEncryptionException ex = Assert.Throws<DatabaseEncryptionException>(() =>
             {
                 using CipherStorageDevice _ = new(inner, key);
@@ -1071,6 +1077,7 @@ public sealed class CipherStorageDeviceTests
     [InlineData(".\\db.vault")]
     [InlineData("sub/../db.vault")]
     [InlineData("db.vault.tmp")]
+    [InlineData("db.vault.bak")]
     [InlineData("wal.seg.encmig.tmp")]
     public void ReservedVaultPaths_WithTraversalAndCaseVariants_ThrowUnauthorizedAccessException(string candidatePath)
     {
