@@ -1020,6 +1020,11 @@ public sealed class CipherStorageDeviceTests
                 {
                     f.WriteAt(0L, "abc"u8);
                 }
+
+                using (IStorageFile f = cipher.OpenFile("newver.dat", writable: true, truncate: true))
+                {
+                    f.WriteAt(0L, "abc"u8);
+                }
             }
 
             using (IStorageFile rawTrunc = inner.OpenFile("trunc.dat", writable: true))
@@ -1033,6 +1038,13 @@ public sealed class CipherStorageDeviceTests
                 rawVer.WriteAt(4L, [99]);
             }
 
+            using (IStorageFile rawNew = inner.OpenFile("newver.dat", writable: true))
+            {
+                // Another version with a header that does not authenticate as the supported one.
+                rawNew.WriteAt(4L, [99]);
+                rawNew.WriteAt(12L, [1, 2, 3, 4]);
+            }
+
             using CipherStorageDevice reopened = new(inner, key);
             DatabaseEncryptionException truncEx = Assert.Throws<DatabaseEncryptionException>(() =>
                 _ = reopened.OpenFile("trunc.dat", writable: false));
@@ -1044,7 +1056,11 @@ public sealed class CipherStorageDeviceTests
 
             DatabaseEncryptionException verEx = Assert.Throws<DatabaseEncryptionException>(() =>
                 _ = reopened.OpenFile("badver.dat", writable: false));
-            Assert.Equal(DatabaseEncryptionErrorCode.UnsupportedFormatVersion, verEx.ErrorCode);
+            Assert.Equal(DatabaseEncryptionErrorCode.CorruptedFileHeader, verEx.ErrorCode);
+
+            DatabaseEncryptionException newEx = Assert.Throws<DatabaseEncryptionException>(() =>
+                _ = reopened.OpenFile("newver.dat", writable: false));
+            Assert.Equal(DatabaseEncryptionErrorCode.UnsupportedFormatVersion, newEx.ErrorCode);
         }
     }
 
@@ -1336,6 +1352,7 @@ public sealed class CipherStorageDeviceTests
         using (CipherStorageDevice cipher = new(inner, key))
         using (IStorageFile wal = cipher.OpenFile(walName, writable: true))
         {
+            wal.SetLength(0L);
             Assert.Equal(0L, wal.Length);
             wal.WriteAt(0L, payload);
             wal.Flush(flushToDisk: true);
@@ -1359,7 +1376,7 @@ public sealed class CipherStorageDeviceTests
     }
 
     [Fact]
-    public void OpenFile_WalRecordCorruptedBeforeRecordProvingLaterSync_ThrowsInsteadOfTruncating()
+    public void ReadAt_WhenWalRecordIsDamaged_ThrowsOnlyForThatRecordAndKeepsTheFile()
     {
         const string walName = "wal_00000000000000000001.seg";
         using InMemoryStorageDevice inner = new();
@@ -1370,27 +1387,54 @@ public sealed class CipherStorageDeviceTests
         using (IStorageFile wal = cipher.OpenFile(walName, writable: true, truncate: true))
         {
             wal.WriteAt(0L, Enumerable.Repeat((byte)'A', 100).ToArray());
-            wal.Flush(flushToDisk: true);
             using (IStorageFile raw = inner.OpenFile(walName, writable: false))
             {
                 recordBStart = raw.Length;
             }
 
-            // B and C are written in the same sync window, so both carry the old watermark (100).
             wal.WriteAt(100L, Enumerable.Repeat((byte)'B', 100).ToArray());
             wal.WriteAt(200L, Enumerable.Repeat((byte)'C', 100).ToArray());
             wal.Flush(flushToDisk: true);
-
-            // D carries watermark 300, proving B and C were synced.
-            wal.WriteAt(300L, Enumerable.Repeat((byte)'D', 100).ToArray());
         }
 
-        inner.CorruptFileByte(walName, recordBStart + 36L + 10L, 0xFF);
+        inner.CorruptFileByte(walName, recordBStart + 30L, 0xFF);
 
         using CipherStorageDevice reopenedCipher = new(inner, key);
-        DatabaseEncryptionException ex = Assert.Throws<DatabaseEncryptionException>(
-            () => reopenedCipher.OpenFile(walName, writable: true).Dispose());
+        using IStorageFile reopened = reopenedCipher.OpenFile(walName, writable: true);
+        byte[] part = new byte[100];
+
+        Assert.Equal(300L, reopened.Length);
+        Assert.Equal(100, reopened.ReadAt(0L, part));
+        Assert.All(part, static b => Assert.Equal((byte)'A', b));
+        Assert.Equal(100, reopened.ReadAt(200L, part));
+        Assert.All(part, static b => Assert.Equal((byte)'C', b));
+        DatabaseEncryptionException ex = Assert.Throws<DatabaseEncryptionException>(() => reopened.ReadAt(100L, part));
         Assert.Equal(DatabaseEncryptionErrorCode.AuthenticationFailed, ex.ErrorCode);
-        Assert.Contains("later synced commits", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(96L)]
+    public void OpenFile_WhenOneCopyOfTheWalHeaderIsDamaged_ReadsThroughTheOtherCopy(long copyOffset)
+    {
+        const string walName = "wal_00000000000000000001.seg";
+        for (long position = 0L; position < 28L; position++)
+        {
+            using InMemoryStorageDevice inner = new();
+            Bytes32 key = CreateKey(0x5D);
+            using (CipherStorageDevice cipher = new(inner, key))
+            using (IStorageFile wal = cipher.OpenFile(walName, writable: true, truncate: true))
+            {
+                wal.WriteAt(0L, "payload"u8);
+            }
+
+            inner.CorruptFileByte(walName, copyOffset + position, 0x01);
+
+            using CipherStorageDevice reopenedCipher = new(inner, key);
+            using IStorageFile reopened = reopenedCipher.OpenFile(walName, writable: false);
+            byte[] actual = new byte[7];
+            Assert.Equal(7, reopened.ReadAt(0L, actual));
+            Assert.Equal("payload"u8.ToArray(), actual);
+        }
     }
 }

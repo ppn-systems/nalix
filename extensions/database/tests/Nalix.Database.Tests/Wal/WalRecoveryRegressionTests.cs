@@ -140,10 +140,10 @@ public sealed class WalRecoveryRegressionTests
 
         private static int EncryptedPreambleEnd(byte[] segment)
         {
-            // 96-byte file header, then one sealed record per write: the preamble is the first record.
-            int next = segment.AsSpan(96 + 4).IndexOf("NLXR"u8);
+            // Two copies of the 96-byte file header, then one sealed record per write: the preamble is the first record.
+            int next = segment.AsSpan(192 + 4).IndexOf("NLXR"u8);
             Assert.True(next >= 0);
-            return 96 + 4 + next;
+            return 192 + 4 + next;
         }
     }
 

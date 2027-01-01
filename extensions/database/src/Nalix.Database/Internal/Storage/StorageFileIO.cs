@@ -35,6 +35,42 @@ internal static class StorageFileIO
     }
 
     /// <summary>
+    /// Finds the first occurrence of <paramref name="pattern"/> that starts at or after <paramref name="start"/>
+    /// and lies completely before <paramref name="end"/>.
+    /// </summary>
+    /// <returns>The offset of the occurrence, or <c>-1</c> when there is none.</returns>
+    public static long IndexOf(IStorageFile file, long start, long end, ReadOnlySpan<byte> pattern)
+    {
+        byte[] window = BufferLease.ByteArrayPool.Rent(ScanChunkSize);
+        try
+        {
+            long cursor = start;
+            while (end - cursor >= pattern.Length)
+            {
+                int length = (int)Math.Min(ScanChunkSize, end - cursor);
+                if (!TryReadExactly(file, cursor, window.AsSpan(0, length)))
+                {
+                    return -1L;
+                }
+
+                int found = window.AsSpan(0, length).IndexOf(pattern);
+                if (found >= 0)
+                {
+                    return cursor + found;
+                }
+
+                cursor += length - pattern.Length + 1;
+            }
+
+            return -1L;
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(window);
+        }
+    }
+
+    /// <summary>
     /// Determines whether every byte of <paramref name="file"/> is zero (an empty file counts as all-zero).
     /// </summary>
     public static bool IsAllZero(IStorageFile file)

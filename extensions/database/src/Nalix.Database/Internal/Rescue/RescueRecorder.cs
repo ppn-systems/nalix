@@ -9,7 +9,7 @@ namespace Nalix.Database.Internal.Rescue;
 
 /// <summary>
 /// Collects what a read-only rescue open used and skipped. Its presence switches the recovery code paths
-/// (snapshot loading, WAL replay, encrypted log scanning) from "refuse or repair" to "record and keep going".
+/// (snapshot loading, WAL replay) from "refuse or repair" to "record and keep going".
 /// </summary>
 internal sealed class RescueRecorder
 {
@@ -17,15 +17,13 @@ internal sealed class RescueRecorder
     private readonly Dictionary<TableId, long> _snapshotExpectedRows = [];
     private readonly Dictionary<TableId, long> _snapshotLoadedRows = [];
     private readonly List<string> _coveredSegments = [];
-    private readonly List<string> _commitlessTailSegments = [];
-    private DatabaseRescueDamage? _walDamage;
+    private readonly List<string> _commitlessSegments = [];
+    private readonly List<DatabaseRescueDamage> _walDamages = [];
     private string? _snapshotFileName;
     private LogSequenceNumber _snapshotLsn;
     private ulong _firstReplayedLsn;
     private ulong _lastReplayedLsn;
     private long _replayedCommitCount;
-
-    public bool WalReplayStopped { get; private set; }
 
     public bool HasSnapshotDamages => _snapshotDamages.Count > 0;
 
@@ -42,12 +40,7 @@ internal sealed class RescueRecorder
 
     public void NoteCoveredSegment(string fileName) => _coveredSegments.Add(fileName);
 
-    public void NoteCommitlessTailSegment(string fileName) => _commitlessTailSegments.Add(fileName);
-
-    public void StopWalReplay() => this.WalReplayStopped = true;
-
-    public bool IsWalSegmentDamaged(string fileName)
-        => _walDamage is not null && string.Equals(_walDamage.FileName, fileName, StringComparison.Ordinal);
+    public void NoteCommitlessSegment(string fileName) => _commitlessSegments.Add(fileName);
 
     public void NoteReplayedCommit(LogSequenceNumber lsn)
     {
@@ -59,48 +52,25 @@ internal sealed class RescueRecorder
         _lastReplayedLsn = lsn.Value;
     }
 
-    public void AddLostCommits(int count)
-    {
-        if (_walDamage is not null && count > 0)
-        {
-            _walDamage.LostCommitCount = (_walDamage.LostCommitCount ?? 0L) + count;
-        }
-    }
-
+    /// <param name="fileName">The damaged segment.</param>
+    /// <param name="offset">Where the damage begins.</param>
+    /// <param name="length">The bytes from there to the end of the file, when known.</param>
+    /// <param name="firstLostLsn">The first commit that is missing, or <see langword="null"/> when it is not known whether one is.</param>
+    /// <param name="reason">A human-readable description.</param>
+    /// <param name="lostCommits">The number of missing commits, or <see langword="null"/> when it is not known.</param>
     public void RecordWalDamage(
         string fileName,
         long offset,
         long? length,
-        LogSequenceNumber firstLostLsn,
+        LogSequenceNumber? firstLostLsn,
         string reason,
-        int lostCommits)
-    {
-        this.WalReplayStopped = true;
-        if (_walDamage is not null)
-        {
-            if (!this.IsWalSegmentDamaged(fileName))
-            {
-                return;
-            }
-
-            // The encrypted layer already reported this segment: keep its position, add the log-level detail.
-            _walDamage.Length = length;
-            _walDamage.FirstLostLsn = firstLostLsn;
-            _walDamage.LostCommitCount = lostCommits;
-            _walDamage.Reason = $"{_walDamage.Reason} {reason}";
-            return;
-        }
-
-        _walDamage = new DatabaseRescueDamage(DatabaseRescueDamageKind.Wal, fileName, offset, reason)
+        long? lostCommits)
+        => _walDamages.Add(new DatabaseRescueDamage(DatabaseRescueDamageKind.Wal, fileName, offset, reason)
         {
             Length = length,
             FirstLostLsn = firstLostLsn,
             LostCommitCount = lostCommits,
-        };
-    }
-
-    public void RecordStorageDamage(string fileName, long offset, string reason)
-        => _walDamage ??= new DatabaseRescueDamage(DatabaseRescueDamageKind.Wal, fileName, offset, reason);
+        });
 
     public void UseSnapshot(string fileName, LogSequenceNumber lsn)
     {
@@ -126,12 +96,7 @@ internal sealed class RescueRecorder
 
     public DatabaseRescueReport CreateReport(IReadOnlyList<ITableStorage> tables, LogSequenceNumber recoveredLsn)
     {
-        List<DatabaseRescueDamage> damages = [.. _snapshotDamages];
-        if (_walDamage is not null)
-        {
-            _walDamage.FirstLostLsn ??= new LogSequenceNumber(Math.Max(_snapshotLsn.Value, _lastReplayedLsn) + 1UL);
-            damages.Add(_walDamage);
-        }
+        List<DatabaseRescueDamage> damages = [.. _snapshotDamages, .. _walDamages];
 
         List<DatabaseRescueTableReport> tableReports = new(tables.Count);
         for (int i = 0; i < tables.Count; i++)
@@ -159,6 +124,6 @@ internal sealed class RescueRecorder
             damages,
             tableReports,
             _coveredSegments,
-            _commitlessTailSegments);
+            _commitlessSegments);
     }
 }

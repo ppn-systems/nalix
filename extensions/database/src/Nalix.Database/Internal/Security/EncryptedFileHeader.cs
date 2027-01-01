@@ -71,18 +71,14 @@ internal static class EncryptedFileHeader
         Bytes32 headerKey = default;
         Bytes32 pageKey = default;
         Span<byte> fileSalt = stackalloc byte[FileSaltSize];
+        if (DatabaseVaultFile.IsWalSegmentFileName(relativePath))
+        {
+            return CipherAppendLogFile.TryValidateWithDek(inner, relativePath, dek);
+        }
+
         try
         {
             using IStorageFile file = inner.OpenFile(relativePath, writable: false);
-            if (file.Length >= 4)
-            {
-                Span<byte> magic = stackalloc byte[4];
-                if (file.ReadAt(0L, magic) == 4 && CipherAppendLogFile.HasAppendMagic(magic))
-                {
-                    return CipherAppendLogFile.TryValidateWithDek(inner, relativePath, dek);
-                }
-            }
-
             ReadHeader(
                 file,
                 dek,
@@ -193,9 +189,15 @@ internal static class EncryptedFileHeader
         byte version = header[4];
         if (version != FormatVersion)
         {
-            throw new DatabaseEncryptionException(
-                DatabaseEncryptionErrorCode.UnsupportedFormatVersion,
-                $"Encrypted file declares unsupported format version {version}.");
+            // The version is authenticated: a header that is valid with the supported version has a damaged version field.
+            header[4] = FormatVersion;
+            throw IsAuthentic(header, dek)
+                ? new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.CorruptedFileHeader,
+                    $"Encrypted file header has a damaged format version field ({version}).")
+                : new DatabaseEncryptionException(
+                    DatabaseEncryptionErrorCode.UnsupportedFormatVersion,
+                    $"Encrypted file declares unsupported format version {version}.");
         }
 
         suite = (CipherSuiteType)header[5];
@@ -259,6 +261,34 @@ internal static class EncryptedFileHeader
         }
         finally
         {
+            MemorySecurity.ZeroMemory(plaintext);
+        }
+    }
+    private static bool IsAuthentic(ReadOnlySpan<byte> header, Bytes32 dek)
+    {
+        CipherSuiteType suite = (CipherSuiteType)header[5];
+        if (!EncryptionKeyGuards.IsSupportedAeadSuite(suite))
+        {
+            return false;
+        }
+
+        DeriveFileKeys(dek, header.Slice(12, FileSaltSize), out Bytes32 headerKey, out Bytes32 pageKey);
+        Span<byte> plaintext = stackalloc byte[HeaderPlaintextSize];
+        try
+        {
+            return EnvelopeCipher.TryDecrypt(
+                headerKey.AsSpan(),
+                header.Slice(32, HeaderPlaintextSize + EncryptionKeyGuards.GetEnvelopeOverhead(suite)),
+                plaintext,
+                header[..PrefixSize],
+                suite,
+                out _,
+                out _);
+        }
+        finally
+        {
+            Bytes32.Wipe(ref headerKey);
+            Bytes32.Wipe(ref pageKey);
             MemorySecurity.ZeroMemory(plaintext);
         }
     }

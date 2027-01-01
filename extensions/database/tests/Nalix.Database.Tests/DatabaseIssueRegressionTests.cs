@@ -267,17 +267,16 @@ public sealed class DatabaseIssueRegressionTests
                 reopened.Read(static snap => Assert.Equal(5, snap.Count<ulong, IssueMsg>()));
             }
 
-            // Mid-segment tamper at byte 130 (inside first record, followed by records 2..5)
+            // Mid-segment tamper at byte 230 (inside first record, followed by records 2..5)
             string segFile = Directory.GetFiles(dir, "wal_*.seg").Single();
             byte[] segBytes = File.ReadAllBytes(segFile);
-            segBytes[130] ^= 0xFF;
+            segBytes[230] ^= 0xFF;
             File.WriteAllBytes(segFile, segBytes);
 
-            DatabaseEncryptionException ex = Assert.Throws<DatabaseEncryptionException>(() =>
+            _ = Assert.Throws<DatabaseCorruptionException>(() =>
             {
                 using DatabaseDataSource _ = OpenTestDb(dir, encrypted: true);
             });
-            Assert.Equal(DatabaseEncryptionErrorCode.AuthenticationFailed, ex.ErrorCode);
 
             // 2. Encrypted snapshot fallback when newest snapshot is corrupted
             string snapDir = Path.Combine(dir, "snap_fallback");
@@ -907,21 +906,10 @@ public sealed class DatabaseIssueRegressionTests
             Array.Clear(damaged, midOffset, 100);
             File.WriteAllBytes(segPath, damaged);
 
-            if (encrypted)
+            _ = Assert.Throws<DatabaseCorruptionException>(() =>
             {
-                DatabaseEncryptionException ex = Assert.Throws<DatabaseEncryptionException>(() =>
-                {
-                    using DatabaseDataSource _ = OpenTestDb(dir, encrypted: true);
-                });
-                Assert.Equal(DatabaseEncryptionErrorCode.AuthenticationFailed, ex.ErrorCode);
-            }
-            else
-            {
-                _ = Assert.Throws<DatabaseCorruptionException>(() =>
-                {
-                    using DatabaseDataSource _ = OpenTestDb(dir, encrypted: false);
-                });
-            }
+                using DatabaseDataSource _ = OpenTestDb(dir, encrypted);
+            });
 
             // Original damaged file must NOT be silently truncated
             Assert.Equal(damaged.Length, new FileInfo(segPath).Length);

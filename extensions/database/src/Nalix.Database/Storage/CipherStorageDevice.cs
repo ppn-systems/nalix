@@ -7,9 +7,7 @@ using Nalix.Codec.Security.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Security;
 using Nalix.Database.Abstractions.Storage;
-using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Security;
-using Nalix.Database.Internal.Storage;
 using Nalix.Database.Options;
 using Nalix.Environment.Memory;
 using Nalix.Environment.Random;
@@ -31,7 +29,13 @@ public sealed class CipherStorageDevice : IStorageDevice
     private readonly int _pageSize;
     private Bytes32 _dek;
     private ulong _keyGeneration;
-    private readonly RescueRecorder? _rescue;
+    private readonly bool _readOnly;
+
+    /// <summary>
+    /// For a read-only open of a store whose re-encryption was cut off: the files whose re-encrypted copy was not put in
+    /// place yet. They are read from that copy; a normal open finishes the move instead.
+    /// </summary>
+    private readonly HashSet<string> _unpromotedFiles = new(StringComparer.Ordinal);
     private int _openFileCount;
     private int _disposed;
 
@@ -62,21 +66,20 @@ public sealed class CipherStorageDevice : IStorageDevice
         Bytes32 masterKey,
         DatabaseEncryptionOptions? options = null,
         bool ownsInnerDevice = false)
-        : this(innerDevice, masterKey, options, ownsInnerDevice, rescue: null)
+        : this(innerDevice, masterKey, options, ownsInnerDevice, readOnly: false)
     {
     }
 
     /// <summary>
-    /// Initializes a device that, when <paramref name="rescue"/> is set, only reads: it requires an existing
-    /// <c>db.vault</c>, never deletes or migrates anything, refuses writable opens and reports damaged log records
-    /// to <paramref name="rescue"/> instead of failing on them. A wrong key still fails.
+    /// Initializes a device that, when <paramref name="readOnly"/> is set (a rescue open), requires an existing
+    /// <c>db.vault</c>, never deletes or moves anything and refuses writable opens. A wrong key still fails.
     /// </summary>
     internal CipherStorageDevice(
         IStorageDevice innerDevice,
         Bytes32 masterKey,
         DatabaseEncryptionOptions? options,
         bool ownsInnerDevice,
-        RescueRecorder? rescue)
+        bool readOnly)
     {
         ArgumentNullException.ThrowIfNull(innerDevice);
         if (innerDevice is CipherStorageDevice)
@@ -93,13 +96,13 @@ public sealed class CipherStorageDevice : IStorageDevice
 
         _inner = innerDevice;
         _ownsInnerDevice = ownsInnerDevice;
-        _rescue = rescue;
+        _readOnly = readOnly;
 
         try
         {
             if (_inner.FileExists(DatabaseVaultFile.VaultFileName))
             {
-                if (rescue is null && _inner.FileExists(DatabaseVaultFile.VaultTempFileName))
+                if (!readOnly && _inner.FileExists(DatabaseVaultFile.VaultTempFileName))
                 {
                     _inner.DeleteFile(DatabaseVaultFile.VaultTempFileName);
                 }
@@ -110,12 +113,9 @@ public sealed class CipherStorageDevice : IStorageDevice
                 _cipherSuite = vault.CipherSuite;
                 _pageSize = vault.PageSize;
 
-                if (rescue is null)
-                {
-                    this.RecoverIncompleteMigration(_dek);
-                }
+                this.RecoverIncompleteMigration(_dek);
             }
-            else if (rescue is not null)
+            else if (readOnly)
             {
                 throw new DatabaseEncryptionException(
                     DatabaseEncryptionErrorCode.InvalidConfiguration,
@@ -263,7 +263,7 @@ public sealed class CipherStorageDevice : IStorageDevice
             throw new UnauthorizedAccessException($"Access to reserved encryption file '{relativePath}' is denied.");
         }
 
-        if (_rescue is not null && (writable || truncate))
+        if (_readOnly && (writable || truncate))
         {
             throw new NotSupportedException("The encrypted store was opened read-only for a rescue open and cannot be modified.");
         }
@@ -278,7 +278,10 @@ public sealed class CipherStorageDevice : IStorageDevice
 
         try
         {
-            IStorageFile innerFile = _inner.OpenFile(relativePath, writable, truncate);
+            string innerPath = _unpromotedFiles.Contains(relativePath)
+                ? relativePath + DatabaseVaultFile.MigrationTempSuffix
+                : relativePath;
+            IStorageFile innerFile = _inner.OpenFile(innerPath, writable, truncate);
             try
             {
                 return this.WrapOpenedFile(
@@ -445,74 +448,9 @@ public sealed class CipherStorageDevice : IStorageDevice
         bool ownsInnerFile)
     {
         bool forceNew = writable && truncate;
-        if (!forceNew && innerFile.Length >= 4L)
-        {
-            Span<byte> magic = stackalloc byte[4];
-            if (innerFile.ReadAt(0L, magic) == 4 && CipherAppendLogFile.HasAppendMagic(magic))
-            {
-                return new CipherAppendLogFile(
-                    innerFile,
-                    owner,
-                    writable,
-                    dek,
-                    _cipherSuite,
-                    forceInitializeNew: false,
-                    ownsInnerFile,
-                    _rescue,
-                    relativePath);
-            }
-
-            if (writable &&
-                DatabaseVaultFile.IsWalSegmentFileName(relativePath) &&
-                magic.IndexOfAnyExcept((byte)0) < 0 &&
-                StorageFileIO.IsAllZero(innerFile))
-            {
-                return new CipherAppendLogFile(
-                    innerFile,
-                    owner,
-                    writable,
-                    dek,
-                    _cipherSuite,
-                    forceInitializeNew: false,
-                    ownsInnerFile,
-                    _rescue,
-                    relativePath);
-            }
-
-            return new CipherStorageFile(
-                innerFile,
-                owner,
-                writable,
-                dek,
-                _cipherSuite,
-                _pageSize,
-                forceInitializeNew: false,
-                ownsInnerFile);
-        }
-
-        if (DatabaseVaultFile.IsWalSegmentFileName(relativePath))
-        {
-            return new CipherAppendLogFile(
-                innerFile,
-                owner,
-                writable,
-                dek,
-                _cipherSuite,
-                forceInitializeNew: forceNew,
-                ownsInnerFile,
-                _rescue,
-                relativePath);
-        }
-
-        return new CipherStorageFile(
-            innerFile,
-            owner,
-            writable,
-            dek,
-            _cipherSuite,
-            _pageSize,
-            forceInitializeNew: forceNew,
-            ownsInnerFile);
+        return DatabaseVaultFile.IsWalSegmentFileName(relativePath)
+            ? new CipherAppendLogFile(innerFile, owner, writable, dek, _cipherSuite, forceNew, ownsInnerFile)
+            : new CipherStorageFile(innerFile, owner, writable, dek, _cipherSuite, _pageSize, forceNew, ownsInnerFile);
     }
 
     private static Bytes32 CreateValidatedKey(ReadOnlySpan<byte> masterKey)
@@ -589,6 +527,16 @@ public sealed class CipherStorageDevice : IStorageDevice
             string name = all[i];
             if (!name.EndsWith(DatabaseVaultFile.MigrationTempSuffix, StringComparison.OrdinalIgnoreCase))
             {
+                continue;
+            }
+
+            if (_readOnly)
+            {
+                if (EncryptedFileHeader.TryValidateHeaderWithDek(_inner, name, dek))
+                {
+                    _ = _unpromotedFiles.Add(name[..^DatabaseVaultFile.MigrationTempSuffix.Length]);
+                }
+
                 continue;
             }
 

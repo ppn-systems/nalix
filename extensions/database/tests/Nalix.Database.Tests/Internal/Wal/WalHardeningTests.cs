@@ -453,8 +453,8 @@ public sealed class WalHardeningTests
         Assert.True(frame2 > frame1);
         Assert.Equal(2UL, BinaryPrimitives.ReadUInt64LittleEndian(raw.AsSpan(frame2 + 4, 8)));
 
-        // Damage the payload of LSN 2 (frame header is 40 bytes).
-        device.CorruptFileByte(walName, frame2 + 40L + 1L);
+        // Damage the payload of LSN 2 (frame header is 48 bytes).
+        device.CorruptFileByte(walName, frame2 + 48L + 1L);
 
         DatabaseCorruptionException ex = Assert.Throws<DatabaseCorruptionException>(() =>
         {
