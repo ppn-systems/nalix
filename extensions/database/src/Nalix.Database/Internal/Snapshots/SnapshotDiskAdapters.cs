@@ -2,7 +2,9 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Nalix.Database.Abstractions.Schema;
+using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Storage;
+using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Internal.Snapshots;
 
@@ -10,20 +12,33 @@ namespace Nalix.Database.Internal.Snapshots;
 /// Adapts a <see cref="SnapshotPageSource"/> and <see cref="TieredStorageManager"/> to <see cref="IDiskBlockReader"/>
 /// for on-disk Tiered indexes.
 /// </summary>
-internal sealed class SnapshotDiskBlockReader(SnapshotPageSource source, TieredStorageManager manager) : IDiskBlockReader
+internal sealed class SnapshotDiskBlockReader(
+    SnapshotPageSource source,
+    TieredStorageManager manager,
+    Func<Exception, Exception> describeDamage) : IDiskBlockReader
 {
     private const long DefaultUnbudgetedCacheBytes = 1L << 20;
 
     private readonly SnapshotPageSource _source = source;
     private readonly TieredStorageManager _manager = manager;
+    private readonly Func<Exception, Exception> _describeDamage = describeDamage;
 
     public long CacheBudgetBytes => _manager.BudgetBytes > 0L ? _manager.BudgetBytes : DefaultUnbudgetedCacheBytes;
 
     public byte[] RentBlock(long offset, int length, uint expectedHash)
-        => _source.RentBlock(offset, length, expectedHash);
+    {
+        try
+        {
+            return _source.RentBlock(offset, length, expectedHash);
+        }
+        catch (Exception ex) when (RescueRecorder.IsDamage(ex))
+        {
+            throw _describeDamage(ex);
+        }
+    }
 
     public void VerifyBlock(long offset, int length, uint expectedHash)
-        => _source.VerifyBlock(offset, length, expectedHash);
+        => BufferLease.ByteArrayPool.Return(this.RentBlock(offset, length, expectedHash));
 
     public void ReportCacheBytes(long deltaBytes)
         => _manager.ReportIndexCacheBytes(deltaBytes);

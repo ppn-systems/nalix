@@ -172,8 +172,8 @@ public sealed class TieredReadBudgetTests
     {
         using InMemoryStorageDevice device = new();
         using ReaderWriterLockSlim stateLock = new();
-        TieredStorageManager manager = new(device, new DatabaseOptions(), [], stateLock);
-        TieredPageBacking<RegTieredLogRow> backing = new(manager, RegTieredLogRow.Schema.Id, PageSlots, compress: false);
+        TieredStorageManager manager = new(device, new DatabaseOptions(), [], stateLock, TimeProvider.System);
+        TieredPageBacking<RegTieredLogRow> backing = new(manager, RegTieredLogRow.Schema.Id, PageSlots, compress: false, static (_, cause) => cause);
         using DataPage<RegTieredLogRow> page = new(0U, PageSlots, backing);
         Assert.True(page.TryAllocateSlot(out ushort slot, out ushort generation));
         page.SetRowUnchecked(slot, new RegTieredLogRow { Id = 7UL, Payload = "kept" });

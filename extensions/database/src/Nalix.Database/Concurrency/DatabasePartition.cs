@@ -322,11 +322,12 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
                     batch[count++] = node;
                 }
 
+                // Before they run, so that a caller that has awaited its transaction finds it counted.
+                workerContext.Advance(count);
                 if (count == 1)
                 {
                     batch[0].ExecuteAndComplete(_dataSource);
                     batch[0] = null!;
-                    workerContext.Advance(1);
                     workerContext.Beat();
                 }
                 else if (count > 1)
@@ -347,7 +348,6 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
                         Array.Clear(batch, 0, count);
                     }
 
-                    workerContext.Advance(count);
                     workerContext.Beat();
                 }
             }

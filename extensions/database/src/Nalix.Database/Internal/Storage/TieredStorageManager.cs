@@ -21,6 +21,7 @@ internal sealed class TieredStorageManager(
     DatabaseOptions options,
     IReadOnlyList<ITableStorage> orderedTables,
     ReaderWriterLockSlim stateLock,
+    TimeProvider timeProvider,
     bool isReadOnly = false)
 {
     private readonly DatabaseOptions _options = options;
@@ -38,6 +39,8 @@ internal sealed class TieredStorageManager(
     private long _swapReadTicks;
 
     public TieredSwapFile SwapFile => _swapFile;
+
+    public DamagedPageRegistry DamagedPages { get; } = new(device, timeProvider, isReadOnly);
 
     public bool IsReadOnly => _isReadOnly;
 

@@ -4,6 +4,7 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using Nalix.Codec.Extensions;
+using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Environment.Hashing;
 using Nalix.Environment.Memory;
@@ -86,6 +87,30 @@ internal sealed partial class DiskIndexStore<TKey>
     /// <summary>
     /// Drops all cached leaf blocks and releases their accounted cache bytes.
     /// </summary>
+    /// <summary>
+    /// Visits every entry without the cache and passes over damaged leaves.
+    /// </summary>
+    public void VisitReadableEntries(Action<TKey, RowAddress> visitor)
+    {
+        for (int i = 0; i < _metas.Length; i++)
+        {
+            LeafData leaf;
+            try
+            {
+                leaf = this.LoadLeafUncached(i);
+            }
+            catch (DatabaseCorruptionException)
+            {
+                continue;
+            }
+
+            for (int e = 0; e < leaf.Count; e++)
+            {
+                visitor(leaf.Keys[e], leaf.Addresses[e]);
+            }
+        }
+    }
+
     public int EvictCachedBlocks()
     {
         long freed;
