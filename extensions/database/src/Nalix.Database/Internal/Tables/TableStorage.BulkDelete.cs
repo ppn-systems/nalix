@@ -34,7 +34,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                 continue;
             }
 
-            page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+            page.BeginScan(out int wordIndex, out ulong currentWord);
             while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
             {
                 if (page.TryGetRow(slotIndex, generation, out TRow row) && predicate(in row, state))

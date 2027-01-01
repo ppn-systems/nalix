@@ -124,6 +124,7 @@ internal sealed partial class DataPage<TRow>
 
             if (slots is not null)
             {
+                this.DecodeRemainingRows();
                 return _backing!.EncodeRecord(this.PageId, slots, _occupiedBits, _liveRowCount, out length);
             }
 
@@ -155,14 +156,25 @@ internal sealed partial class DataPage<TRow>
                 return null;
             }
 
-            if (_hasSwapFile)
+            if (!this.HasBackingCopy)
             {
-                return _backing!.ReadSwap(this.PageId);
+                return null;
             }
 
-            return this.IsSnapshotClean ? _backing!.ReadSnapshot(_block!.Value, this.PageId) : null;
+            EncodedPage page = this.ReadBackingCopy();
+            try
+            {
+                return _backing!.DecodeRows(page);
+            }
+            finally
+            {
+                page.Release();
+            }
         }
     }
+
+    private EncodedPage ReadBackingCopy()
+        => _hasSwapFile ? _backing!.ReadSwap(this.PageId) : _backing!.ReadSnapshot(_block!.Value, this.PageId);
 
     /// <summary>
     /// Records that the page content now equals <paramref name="block"/> of a freshly committed snapshot. The swap image
@@ -185,14 +197,6 @@ internal sealed partial class DataPage<TRow>
                 }
             }
         }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private TRow[] FaultInSlotsSlow()
-    {
-        TRow[] slots = this.FaultInSlots();
-        _backing!.OnPageLoaded();
-        return slots;
     }
 
     private TRow[] FaultInSlots()
@@ -223,20 +227,153 @@ internal sealed partial class DataPage<TRow>
                 return empty;
             }
 
-            TRow[] hydrated = _hasSwapFile ? _backing!.ReadSwap(this.PageId) : _backing!.ReadSnapshot(_block!.Value, this.PageId);
-            _backing.AddEvictedPages(-1);
+            EncodedPage encoded = this.ReadBackingCopy();
+            TRow[] slots = ArrayPool<TRow>.Shared.Rent(this.CapacitySlots);
+            _backing!.AddEvictedPages(-1);
             _dirtySwap = false;
-            if (!_extraBytesKnown)
+            _cowSlab = new CowPageSlab<TRow>(slots);
+            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+
+            // In this order: a reader that sees the new slots must also see that their rows are not decoded.
+            Volatile.Write(ref _encoded, encoded);
+            Volatile.Write(ref _slots, slots);
+            _backing.AddResidentBytes(this.TotalResidentBytes);
+            return slots;
+        }
+    }
+
+    /// <summary>
+    /// Determines whether every row of <paramref name="slots"/>, which the caller took from the page without a lock, is decoded.
+    /// </summary>
+    /// <remarks>
+    /// The page can be evicted and loaded again in between. The second look at the slots makes sure that the first one at
+    /// <see cref="_encoded"/> was about the same array, because an array is not used again while another reader is active.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsDecoded(TRow[] slots)
+        => _pageGate is null || (Volatile.Read(ref _encoded) is null && ReferenceEquals(Volatile.Read(ref _slots), slots));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private TRow ReadRowOfEncodedPage(ushort slotIndex)
+    {
+        bool loaded;
+        TRow row;
+        lock (_pageGate!)
+        {
+            loaded = _slots is null;
+            TRow[] slots = this.FaultInSlots();
+            if (_encoded is not null)
             {
-                this.RecomputeSlotExtraBytes(hydrated);
+                if (_encoded.CountRead())
+                {
+                    this.DecodeRemainingRows();
+                }
+                else
+                {
+                    this.DecodeRow(slots, slotIndex);
+                }
             }
 
-            _cowSlab = new CowPageSlab<TRow>(hydrated);
-            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
-            Volatile.Write(ref _slots, hydrated);
-            _backing.AddResidentBytes(this.TotalResidentBytes);
-            return hydrated;
+            row = slots[slotIndex];
         }
+
+        if (loaded)
+        {
+            _backing!.OnPageLoaded();
+        }
+
+        return row;
+    }
+
+    /// <summary>
+    /// Starts an enumeration that reads every row, so a page that is not in memory is loaded and decoded as a whole.
+    /// </summary>
+    public void BeginScan(out int wordIndex, out ulong currentWord)
+    {
+        if (_pageGate is not null && _liveRowCount > 0)
+        {
+            _ = this.EnsureDecodedSlots();
+        }
+
+        this.BeginLiveEnumeration(out wordIndex, out currentWord);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private TRow[] EnsureDecodedSlots()
+    {
+        TRow[]? slots = Volatile.Read(ref _slots);
+        if (slots is null || !this.IsDecoded(slots))
+        {
+            return this.LoadDecodedSlots();
+        }
+
+        if (_pageGate is not null)
+        {
+            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+        }
+
+        return slots;
+    }
+
+    /// <summary>Loads and decodes the page before the memory is trimmed, so that its payload does not push out other pages.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private TRow[] LoadDecodedSlots()
+    {
+        TRow[] slots;
+        bool loaded;
+        lock (_pageGate!)
+        {
+            loaded = _slots is null;
+            slots = this.FaultInSlots();
+            this.DecodeRemainingRows();
+        }
+
+        if (loaded)
+        {
+            _backing!.OnPageLoaded();
+        }
+
+        return slots;
+    }
+
+    private void DecodeRow(TRow[] slots, ushort slotIndex)
+    {
+        if (_backing!.TryDecodeRow(_encoded!, slotIndex, out TRow row))
+        {
+            slots[slotIndex] = row;
+            this.UpdateSlotExtraBytes(slotIndex, in row, reportDelta: true);
+        }
+    }
+
+    /// <summary>Decodes what is left of a loaded page and frees its payload. The caller holds the gate.</summary>
+    private void DecodeRemainingRows()
+    {
+        if (_encoded is not { } encoded)
+        {
+            return;
+        }
+
+        TRow[] slots = _slots!;
+        long residentBytes = this.TotalResidentBytes;
+        _backing!.DecodeRows(encoded, slots);
+        if (_rowVariableBytesSelector is not null)
+        {
+            int[] slotExtra = _slotExtraBytes ??= new int[this.CapacitySlots];
+            long total = 0L;
+            this.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+            while (this.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out _))
+            {
+                int extra = _rowVariableBytesSelector(in slots[slotIndex]);
+                slotExtra[slotIndex] = extra;
+                total += extra;
+            }
+
+            _variablePayloadBytes = total;
+        }
+
+        Volatile.Write(ref _encoded, null);
+        _backing.AddResidentBytes(this.TotalResidentBytes - residentBytes);
+        encoded.Release();
     }
 
     /// <summary>
@@ -296,7 +433,6 @@ internal sealed partial class DataPage<TRow>
 
             _liveRowCount = 0;
             _block = null;
-            _extraBytesKnown = true;
             _backing!.AddEvictedPages(-1);
             this.MarkDirty();
             return discarded;
@@ -305,44 +441,26 @@ internal sealed partial class DataPage<TRow>
 
     private void DropResidentSlots(bool hasActiveReaders)
     {
+        CowPageSlab<TRow>? slab = _cowSlab;
+        long bytes = this.TotalResidentBytes;
+        long slotBytes = _residentBytes + _variablePayloadBytes;
         Volatile.Write(ref _slots, null);
-        if (!hasActiveReaders)
-        {
-            _cowSlab?.Release();
-        }
-
-        // Otherwise a reader may have taken the array just before and still copy a row from it without a lock. Keeping the
-        // page's reference unreleased means the array never goes back to the pool; the garbage collector frees it instead.
         _cowSlab = null;
-        _backing!.AddResidentBytes(-this.TotalResidentBytes);
-        if (_rowVariableBytesSelector is not null)
+        _encoded?.Release();
+        _encoded = null;
+        _backing!.AddResidentBytes(-bytes);
+        _backing.CountDroppedRowBytes(_variablePayloadBytes);
+        _slotExtraBytes = null;
+        _variablePayloadBytes = 0L;
+        if (slab is not null && hasActiveReaders)
         {
-            _slotExtraBytes = null;
-            _variablePayloadBytes = 0L;
-            _extraBytesKnown = false;
+            // A reader may have taken the array just before and still copy a row from it without a lock.
+            _backing.RetireSlots(slab, slotBytes);
         }
-    }
-
-
-    private void RecomputeSlotExtraBytes(TRow[] hydrated)
-    {
-        if (_rowVariableBytesSelector is null)
+        else
         {
-            return;
+            slab?.Release();
         }
-
-        int[] slotExtra = _slotExtraBytes ??= new int[this.CapacitySlots];
-        long total = 0;
-        this.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
-        while (this.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out _))
-        {
-            int extra = _rowVariableBytesSelector(in hydrated[slotIndex]);
-            slotExtra[slotIndex] = extra;
-            total += extra;
-        }
-
-        _variablePayloadBytes = total;
-        _extraBytesKnown = true;
     }
 
     private void DeleteSwapFileBestEffort()

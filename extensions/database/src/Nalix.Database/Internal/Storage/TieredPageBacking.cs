@@ -43,12 +43,20 @@ internal sealed class TieredPageBacking<TRow>(
 
     public void OnPageLoaded() => _manager.TrimWhileReading();
 
-    public TRow[] ReadSwap(uint pageId)
+    public EncodedPage ReadSwap(uint pageId)
     {
         long start = Stopwatch.GetTimestamp();
-        TRow[] slots = TieredPageCodec.ReadPage<TRow>(_manager.SwapFile, _tableId, pageId, _pageSlotCapacity);
-        _manager.RecordSwapRead(start);
-        return slots;
+        byte[] record = _manager.SwapFile.RentRead(_tableId, pageId, out int length);
+        try
+        {
+            EncodedPage page = TieredPageCodec.OpenRecord(record.AsSpan(0, length), _tableId, pageId, _pageSlotCapacity);
+            _manager.RecordSwapRead(start);
+            return page;
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(record);
+        }
     }
 
     public void WriteSwap(uint pageId, TRow[] slots, ulong[] occupiedBits, int liveRowCount)
@@ -60,18 +68,28 @@ internal sealed class TieredPageBacking<TRow>(
 
     public void ReleaseSwap(uint pageId) => _manager.SwapFile.Release(_tableId, pageId);
 
-    public TRow[] ReadSnapshot(in SnapshotPageBlock block, uint pageId)
+    public EncodedPage ReadSnapshot(in SnapshotPageBlock block, uint pageId)
     {
         byte[] record = this.RentSnapshotRecord(in block, pageId, out int length);
         try
         {
-            return TieredPageCodec.DecodeRecord<TRow>(record.AsSpan(0, length), _tableId, pageId, _pageSlotCapacity, default);
+            return TieredPageCodec.OpenRecord(record.AsSpan(0, length), _tableId, pageId, _pageSlotCapacity);
         }
         finally
         {
             BufferLease.ByteArrayPool.Return(record);
         }
     }
+
+    public bool TryDecodeRow(EncodedPage page, int slotIndex, out TRow row) => TieredPageCodec.TryDecodeRow(page, slotIndex, out row);
+
+    public void DecodeRows(EncodedPage page, TRow[] slots) => TieredPageCodec.DecodeRows(page, slots);
+
+    public TRow[] DecodeRows(EncodedPage page) => TieredPageCodec.DecodeRows<TRow>(page);
+
+    public void CountDroppedRowBytes(long bytes) => _manager.CountDroppedRowBytes(bytes);
+
+    public void RetireSlots(CowPageSlab<TRow> slots, long bytes) => _manager.Retire(slots, bytes);
 
     public byte[] RentSnapshotRecord(in SnapshotPageBlock block, uint pageId, out int length)
     {

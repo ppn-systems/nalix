@@ -38,6 +38,7 @@ internal sealed partial class DataPage<TRow> : IDisposable
     private long _variablePayloadBytes;
     private TRow[]? _slots;
     private CowPageSlab<TRow>? _cowSlab;
+    private EncodedPage? _encoded;
     private readonly ulong[] _occupiedBits;
     private readonly ushort[] _generations;
     private ushort[]? _freeStack;
@@ -48,7 +49,6 @@ internal sealed partial class DataPage<TRow> : IDisposable
     private SnapshotPageBlock? _block;
     private bool _dirtySwap;
     private bool _dirtySnapshot;
-    private bool _extraBytesKnown = true;
     private bool _hasSwapFile;
     private bool _disposed;
 
@@ -72,7 +72,7 @@ internal sealed partial class DataPage<TRow> : IDisposable
 
     public long ResidentBytes => this.TotalResidentBytes;
 
-    private long TotalResidentBytes => _residentBytes + _variablePayloadBytes;
+    private long TotalResidentBytes => _residentBytes + _variablePayloadBytes + (_encoded?.PayloadBytes ?? 0);
 
     public DataPage(
         uint pageId,
@@ -112,16 +112,6 @@ internal sealed partial class DataPage<TRow> : IDisposable
             _pageGate = new Lock();
             _backing = backing;
             _rowVariableBytesSelector = rowVariableBytesSelector;
-            if (_rowVariableBytesSelector is not null)
-            {
-                if (snapshotInit is null)
-                {
-                    _slotExtraBytes = new int[capacitySlots];
-                }
-
-                _extraBytesKnown = snapshotInit is null;
-            }
-
             _residentBytes = (long)capacitySlots * Math.Max(16, Unsafe.SizeOf<TRow>());
             _lastAccessSequence = Interlocked.Increment(ref s_accessClock);
             if (snapshotInit is null)
@@ -209,8 +199,19 @@ internal sealed partial class DataPage<TRow> : IDisposable
             return false;
         }
 
-        TRow[] slots = this.EnsureSlots();
-        row = slots[slotIndex];
+        TRow[]? slots = Volatile.Read(ref _slots);
+        if (_pageGate is not null)
+        {
+            if (slots is null || !this.IsDecoded(slots))
+            {
+                row = this.ReadRowOfEncodedPage(slotIndex);
+                return true;
+            }
+
+            Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
+        }
+
+        row = slots![slotIndex];
         return true;
     }
 
@@ -224,7 +225,7 @@ internal sealed partial class DataPage<TRow> : IDisposable
             throw new InvalidOperationException("Attempted to access an invalid or stale row slot.");
         }
 
-        TRow[] slots = this.EnsureSlots();
+        TRow[] slots = this.EnsureDecodedSlots();
         return ref slots[slotIndex];
     }
 
@@ -274,7 +275,6 @@ internal sealed partial class DataPage<TRow> : IDisposable
                 }
 
                 _block = null;
-                _extraBytesKnown = true;
                 if (hadBacking)
                 {
                     _backing!.AddEvictedPages(-1);
@@ -284,7 +284,7 @@ internal sealed partial class DataPage<TRow> : IDisposable
 
         this.ClearBit(slotIndex);
         TRow[]? slots = Volatile.Read(ref _slots);
-        if (slots is not null && RuntimeHelpers.IsReferenceOrContainsReferences<TRow>())
+        if (slots is not null && (_encoded is not null || RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()))
         {
             slots = this.EnsureWritableSlots();
             slots[slotIndex] = default;
@@ -373,6 +373,7 @@ internal sealed partial class DataPage<TRow> : IDisposable
             lock (_pageGate)
             {
                 _ = this.FaultInSlots();
+                this.DecodeRemainingRows();
                 slab = _cowSlab!;
                 slab.AddRef();
             }
@@ -390,7 +391,7 @@ internal sealed partial class DataPage<TRow> : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private TRow[] EnsureWritableSlots()
     {
-        TRow[] current = this.EnsureSlots();
+        TRow[] current = this.EnsureDecodedSlots();
         if (_cowSlab is { IsShared: true } shared)
         {
             TRow[] copy = ArrayPool<TRow>.Shared.Rent(this.CapacitySlots);
@@ -403,25 +404,6 @@ internal sealed partial class DataPage<TRow> : IDisposable
 
         return current;
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private TRow[] EnsureSlots()
-    {
-        TRow[]? slots = Volatile.Read(ref _slots);
-        if (slots is not null)
-        {
-            if (_pageGate is not null)
-            {
-                Volatile.Write(ref _lastAccessSequence, Interlocked.Increment(ref s_accessClock));
-            }
-
-            return slots;
-        }
-
-        return this.FaultInSlotsSlow();
-    }
-
-
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetNextLiveSlot(ref int wordIndex, ref ulong currentWord, out ushort slotIndex, out ushort generation)
@@ -472,6 +454,8 @@ internal sealed partial class DataPage<TRow> : IDisposable
                 _backing!.AddResidentBytes(-this.TotalResidentBytes);
             }
 
+            _encoded?.Release();
+            _encoded = null;
             _cowSlab?.Release();
             _cowSlab = null;
         }

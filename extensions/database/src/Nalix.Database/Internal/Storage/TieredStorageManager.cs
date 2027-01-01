@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Diagnostics;
+using System.Runtime;
 using System.Runtime.ExceptionServices;
 using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Abstractions.Exceptions;
@@ -24,11 +25,18 @@ internal sealed class TieredStorageManager(
     TimeProvider timeProvider,
     bool isReadOnly = false)
 {
+    /// <summary>A smaller amount of garbage is not worth a collection.</summary>
+    private const long MinBytesPerCollection = 32L << 20;
+
     private readonly DatabaseOptions _options = options;
     private readonly IReadOnlyList<ITableStorage> _orderedTables = orderedTables;
     private readonly ReaderWriterLockSlim _stateLock = stateLock;
     private readonly bool _isReadOnly = isReadOnly;
     private readonly Lock _readTrimGate = new();
+    private readonly List<IPooledSlots> _retiredSlots = [];
+    private long _retiredBytes;
+    private long _droppedRowBytes;
+    private int _lastCollectionCount;
     private readonly TieredSwapFile _swapFile = new(device);
     private long _residentBytes;
     private long _indexCacheBytes;
@@ -104,6 +112,7 @@ internal sealed class TieredStorageManager(
         try
         {
             _ = this.EvictToTarget(budget, _options.MinResidentPagesPerTieredTable);
+            this.CollectDroppedRows(budget);
         }
         catch (Exception ex) when (IsIgnorableEvictionFailure(ex))
         {
@@ -139,7 +148,81 @@ internal sealed class TieredStorageManager(
         }
         finally
         {
+            this.RecycleRetiredSlots(budget / 8L);
+            this.CollectDroppedRows(budget);
             _readTrimGate.Exit();
+        }
+    }
+
+    /// <summary>
+    /// Keeps the slots of a page that was evicted beside readers, one of which may still copy a row from them without a lock.
+    /// Called only from <see cref="TrimWhileReading"/>, under its gate.
+    /// </summary>
+    public void Retire(IPooledSlots slots, long bytes)
+    {
+        _retiredSlots.Add(slots);
+        _retiredBytes += bytes;
+    }
+
+    /// <summary>
+    /// Returns retired slots to the pool when this thread is the only reader: the slots were taken out of their pages before, so a
+    /// reader that starts now cannot get them, and this thread holds no row between two reads.
+    /// </summary>
+    /// <param name="maxWaitingBytes">What may wait for that moment. Beyond it the slots are left to the garbage collector.</param>
+    private void RecycleRetiredSlots(long maxWaitingBytes)
+    {
+        if (_retiredSlots.Count == 0)
+        {
+            return;
+        }
+
+        // The pages must be seen without the slots before the readers are counted.
+        Interlocked.MemoryBarrier();
+        if (_stateLock.CurrentReadCount == 1)
+        {
+            for (int i = 0; i < _retiredSlots.Count; i++)
+            {
+                _retiredSlots[i].Release();
+            }
+        }
+        else if (_retiredBytes <= maxWaitingBytes)
+        {
+            return;
+        }
+
+        _retiredSlots.Clear();
+        _retiredBytes = 0L;
+    }
+
+    /// <summary>
+    /// Counts the strings and blobs of a page that leaves the memory. Only the garbage collector can free them.
+    /// The caller holds the state lock exclusively or the gate of <see cref="TrimWhileReading"/>.
+    /// </summary>
+    public void CountDroppedRowBytes(long bytes) => _droppedRowBytes += bytes;
+
+    /// <summary>
+    /// Runs a collection when the rows dropped since the last one exceed twice the budget.
+    /// </summary>
+    /// <remarks>
+    /// On a computer with a large cache the runtime lets hundreds of megabytes pile up before it collects, which makes the budget
+    /// meaningless for the memory of the process. Where the runtime collects more often by itself, as with the small caches of a
+    /// phone, this does nothing. The server collector is a choice for throughput over memory and is left alone.
+    /// </remarks>
+    private void CollectDroppedRows(long budget)
+    {
+        int collectionCount = GC.CollectionCount(0);
+        if (collectionCount != _lastCollectionCount)
+        {
+            _lastCollectionCount = collectionCount;
+            _droppedRowBytes = 0L;
+            return;
+        }
+
+        if (_droppedRowBytes >= Math.Max(MinBytesPerCollection, 2L * budget) && !GCSettings.IsServerGC)
+        {
+            GC.Collect(1, GCCollectionMode.Forced, blocking: true);
+            _lastCollectionCount = GC.CollectionCount(0);
+            _droppedRowBytes = 0L;
         }
     }
 

@@ -539,7 +539,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         for (int p = 0; p < _pages.Count && copied < destination.Length; p++)
         {
             DataPage<TRow> page = _pages[p];
-            page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+            page.BeginScan(out int wordIndex, out ulong currentWord);
             while (copied < destination.Length &&
                    page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
             {
@@ -561,7 +561,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         for (int p = 0; p < _pages.Count; p++)
         {
             DataPage<TRow> page = _pages[p];
-            page.BeginLiveEnumeration(out int wordIndex, out ulong currentWord);
+            page.BeginScan(out int wordIndex, out ulong currentWord);
             while (page.TryGetNextLiveSlot(ref wordIndex, ref currentWord, out ushort slotIndex, out ushort generation))
             {
                 if (page.TryGetRow(slotIndex, generation, out TRow row) && predicate(row))
