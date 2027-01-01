@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using Nalix.Database.Abstractions.Exceptions;
@@ -180,6 +181,32 @@ public sealed partial class DatabaseDataSource
         }
     }
 
+    /// <summary>
+    /// Closes everything after an open that failed, without a checkpoint. The caller must see why the open failed, so a
+    /// failure in here is dropped.
+    /// </summary>
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "It would replace the exception that made the open fail.")]
+    private void ReleaseAfterFailedOpen()
+    {
+        Volatile.Write(ref _disposed, 1);
+        this.StopMaintenanceTimers();
+        try
+        {
+            lock (_ioGate)
+            {
+                this.ReleaseResourcesOnDispose();
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        _stateLock.Dispose();
+    }
+
     private void WriteCheckpointOnDispose()
     {
         if (!_initialized ||
@@ -216,7 +243,7 @@ public sealed partial class DatabaseDataSource
 
                 _tables.Clear();
                 _wal.Dispose();
-                if (_rescue is null)
+                if (_initialized && _rescue is null)
                 {
                     _tieredManager.PurgeSwapFiles();
                     this.Files.CleanTempSpools();
