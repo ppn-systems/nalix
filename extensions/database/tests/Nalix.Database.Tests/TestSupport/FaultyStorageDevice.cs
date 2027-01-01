@@ -27,6 +27,9 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
     /// <summary>Gets the number of reads from any file.</summary>
     public int ReadCount { get; private set; }
 
+    /// <summary>Gets the number of files that are open.</summary>
+    public int OpenFileCount { get; private set; }
+
     /// <summary>Gets or sets a value indicating whether every <c>SetLength</c> throws <see cref="IOException"/>.</summary>
     public bool FailSetLength { get; set; }
 
@@ -92,9 +95,14 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
             this.ThrowIfHeld(relativePath);
         }
 
-        return this.FailOpen?.Invoke(relativePath) == true
-            ? throw new UnauthorizedAccessException("Simulated access denied.")
-            : new FaultyStorageFile(this, relativePath, inner.OpenFile(relativePath, writable, truncate));
+        if (this.FailOpen?.Invoke(relativePath) == true)
+        {
+            throw new UnauthorizedAccessException("Simulated access denied.");
+        }
+
+        FaultyStorageFile file = new(this, relativePath, inner.OpenFile(relativePath, writable, truncate));
+        this.OpenFileCount++;
+        return file;
     }
 
     private void ThrowIfHeld(string path)
@@ -111,6 +119,8 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
 
     private sealed class FaultyStorageFile(FaultyStorageDevice owner, string path, IStorageFile file) : IStorageFile
     {
+        private bool _disposed;
+
         public long Length => file.Length;
 
         public int ReadAt(long offset, Span<byte> destination)
@@ -166,6 +176,15 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
             file.Flush(flushToDisk);
         }
 
-        public void Dispose() => file.Dispose();
+        public void Dispose()
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                owner.OpenFileCount--;
+            }
+
+            file.Dispose();
+        }
     }
 }

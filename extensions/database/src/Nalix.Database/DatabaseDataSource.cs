@@ -268,7 +268,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         }
         catch
         {
-            _directoryLock?.Dispose();
+            // The caller never gets this instance, so nobody else can close what the open left behind.
+            this.ReleaseAfterFailedOpen();
             throw;
         }
     }
