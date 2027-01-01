@@ -12,6 +12,7 @@ using Nalix.Database.Internal.Collections;
 using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
+using Nalix.Database.Internal.Wal;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Internal.Tables;
@@ -207,56 +208,37 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    public void ReadSnapshotStream(
+    public void ReadSnapshot(
         SnapshotChunkReader reader,
-        int rowCount,
-        ulong nextAutoIncrementValue,
-        bool verifyPagesOnOpen = true,
-        RescueRecorder? rescue = null)
-        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: false, default, verifyPagesOnOpen, rescue);
-
-    public void ReadSnapshotStreamCompatible(
-        SnapshotChunkReader reader,
-        int rowCount,
-        ulong nextAutoIncrementValue,
-        ReadOnlySpan<ColumnSchema> sourceColumns,
-        bool verifyPagesOnOpen = true,
-        RescueRecorder? rescue = null)
-        => this.ReadSnapshotCore(reader, rowCount, nextAutoIncrementValue, compatible: true, sourceColumns, verifyPagesOnOpen, rescue);
-
-    private void ReadSnapshotCore(
-        SnapshotChunkReader reader,
-        int rowCount,
-        ulong nextAutoIncrementValue,
-        bool compatible,
+        in SnapshotTableHeader header,
         ReadOnlySpan<ColumnSchema> sourceColumns,
         bool verifyPagesOnOpen,
         RescueRecorder? rescue)
     {
         this.ClearAll();
-        _nextAutoIncrementValue = nextAutoIncrementValue;
+        _nextAutoIncrementValue = header.NextAutoIncrementValue;
 
         byte layout = reader.ReadByte();
         switch (layout)
         {
             case SnapshotLayoutRows when rescue is not null && reader.CanSkipDamage:
-                this.RescueSnapshotRows(reader, compatible, sourceColumns, rescue);
+                this.RescueSnapshotRows(reader, sourceColumns, rescue);
                 break;
             case SnapshotLayoutRows:
-                this.ReadSnapshotRows(reader, rowCount, compatible, sourceColumns);
+                this.ReadSnapshotRows(reader, header.RowCount, sourceColumns);
                 break;
             case SnapshotLayoutPages when rescue is not null && reader.CanSkipDamage:
-                this.RescueSnapshotPages(reader, rowCount, nextAutoIncrementValue, compatible, sourceColumns, rescue);
+                this.RescueSnapshotPages(reader, header.RowCount, header.NextAutoIncrementValue, sourceColumns, rescue);
                 break;
             case SnapshotLayoutPages:
-                this.ReadSnapshotPages(reader, rowCount, compatible, sourceColumns, verifyPagesOnOpen, rescue);
+                this.ReadSnapshotPages(reader, header.RowCount, sourceColumns, verifyPagesOnOpen, rescue);
                 break;
             default:
                 throw new DatabaseCorruptionException($"Snapshot table '{this.Schema.Name}' has an unknown payload layout {layout}.");
         }
     }
 
-    private void ReadSnapshotRows(SnapshotChunkReader reader, int rowCount, bool compatible, ReadOnlySpan<ColumnSchema> sourceColumns)
+    private void ReadSnapshotRows(SnapshotChunkReader reader, int rowCount, ReadOnlySpan<ColumnSchema> sourceColumns)
     {
         if (rowCount == 0)
         {
@@ -268,7 +250,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         {
             for (int i = 0; i < rowCount; i++)
             {
-                this.ReadSnapshotRow(reader, ref rowBuf, compatible, sourceColumns);
+                this.ReadSnapshotRow(reader, ref rowBuf, sourceColumns);
             }
         }
         finally
@@ -280,7 +262,6 @@ internal sealed partial class TableStorage<TKey, TRow>
     /// <summary>Reads every row that is still there: behind a damaged chunk it goes on with the next row that starts in an intact one.</summary>
     private void RescueSnapshotRows(
         SnapshotChunkReader reader,
-        bool compatible,
         ReadOnlySpan<ColumnSchema> sourceColumns,
         RescueRecorder rescue)
     {
@@ -292,7 +273,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             {
                 try
                 {
-                    this.ReadSnapshotRow(reader, ref rowBuf, compatible, sourceColumns);
+                    this.ReadSnapshotRow(reader, ref rowBuf, sourceColumns);
                     hasRow = reader.HasMoreRows;
                 }
                 catch (Exception ex) when (RescueRecorder.IsDamage(ex))
@@ -308,7 +289,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    private void ReadSnapshotRow(SnapshotChunkReader reader, ref byte[] rowBuf, bool compatible, ReadOnlySpan<ColumnSchema> sourceColumns)
+    private void ReadSnapshotRow(SnapshotChunkReader reader, ref byte[] rowBuf, ReadOnlySpan<ColumnSchema> sourceColumns)
     {
         int rowLen = reader.ReadInt32();
         if (rowLen < 0)
@@ -326,25 +307,20 @@ internal sealed partial class TableStorage<TKey, TRow>
         reader.ReadExact(rowSpan);
 
         DataReader rowReader = new(rowSpan);
-        TRow row = compatible ? TRow.ReadCompatible(ref rowReader, sourceColumns) : TRow.Read(ref rowReader);
+        TRow row = sourceColumns.IsEmpty ? TRow.Read(ref rowReader) : TRow.ReadCompatible(ref rowReader, sourceColumns);
         if (rowReader.BytesRemaining != 0)
         {
             throw new DatabaseSchemaMismatchException(
-                $"{(compatible ? "Compatible snapshot" : "Snapshot")} row byte layout mismatch for table '{this.Schema.Name}'.");
+                $"{(sourceColumns.IsEmpty ? "Snapshot" : "Compatible snapshot")} row byte layout mismatch for table '{this.Schema.Name}'.");
         }
 
         this.ApplyUpsert(in row);
     }
 
-    public void ApplyWalOperation(
-        ChangeAction action,
-        ReadOnlySpan<byte> rowBytes,
-        uint writerSchemaHash,
-        ColumnSchema[] writerColumns,
-        bool allowAutomaticSchemaUpgrade)
+    public void ApplyWalOperation(in WalOperation operation, bool allowAutomaticSchemaUpgrade)
     {
-        TRow row = this.DecodeWalRow(rowBytes, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
-        switch (action)
+        TRow row = this.DecodeWalRow(in operation, allowAutomaticSchemaUpgrade);
+        switch (operation.Action)
         {
             case ChangeAction.Insert:
             case ChangeAction.Update:
@@ -360,16 +336,11 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    public bool TrySalvageWalOperation(
-        ChangeAction action,
-        ReadOnlySpan<byte> rowBytes,
-        uint writerSchemaHash,
-        ColumnSchema[] writerColumns,
-        bool allowAutomaticSchemaUpgrade)
+    public bool TrySalvageWalOperation(in WalOperation operation, bool allowAutomaticSchemaUpgrade)
     {
-        if (action is ChangeAction.Insert or ChangeAction.Update && _secondaryIndexes.Length > 0)
+        if (operation.Action is ChangeAction.Insert or ChangeAction.Update && _secondaryIndexes.Length > 0)
         {
-            TRow row = this.DecodeWalRow(rowBytes, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
+            TRow row = this.DecodeWalRow(in operation, allowAutomaticSchemaUpgrade);
             bool exists = _primaryIndex.TryGetValue(TRow.GetKey(in row), out RowAddress address);
             TRow oldRow = exists ? _pages[(int)address.PageId].GetRowRef(address.SlotIndex, address.Generation) : default;
             try
@@ -392,7 +363,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             }
         }
 
-        this.ApplyWalOperation(action, rowBytes, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
+        this.ApplyWalOperation(in operation, allowAutomaticSchemaUpgrade);
         return true;
     }
 
@@ -450,28 +421,23 @@ internal sealed partial class TableStorage<TKey, TRow>
         _ = unchecked(_mutationVersion++);
     }
 
-    public void PrepareWalBatchOperation(
-        ChangeAction action,
-        ReadOnlySpan<byte> rowPayload,
-        uint writerSchemaHash,
-        ColumnSchema[] writerColumns,
-        bool allowAutomaticSchemaUpgrade)
+    public void PrepareWalBatchOperation(in WalOperation operation, bool allowAutomaticSchemaUpgrade)
     {
-        if (action is ChangeAction.None or ChangeAction.Insert)
+        if (operation.Action is ChangeAction.None or ChangeAction.Insert)
         {
             return;
         }
 
-        TRow row = this.DecodeWalRow(rowPayload, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
+        TRow row = this.DecodeWalRow(in operation, allowAutomaticSchemaUpgrade);
         TKey key = TRow.GetKey(in row);
 
-        if (action == ChangeAction.Delete)
+        if (operation.Action == ChangeAction.Delete)
         {
             this.DeleteByKeyForWal(key);
             return;
         }
 
-        if (action == ChangeAction.Update && _primaryIndex.TryGetValue(key, out RowAddress addr))
+        if (operation.Action == ChangeAction.Update && _primaryIndex.TryGetValue(key, out RowAddress addr))
         {
             DataPage<TRow> page = _pages[(int)addr.PageId];
             if (page.TryGetRow(addr.SlotIndex, addr.Generation, out TRow existing))
@@ -487,22 +453,17 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
     }
 
-    public void CommitWalBatchOperation(
-        ChangeAction action,
-        ReadOnlySpan<byte> rowPayload,
-        uint writerSchemaHash,
-        ColumnSchema[] writerColumns,
-        bool allowAutomaticSchemaUpgrade)
+    public void CommitWalBatchOperation(in WalOperation operation, bool allowAutomaticSchemaUpgrade)
     {
-        if (action is ChangeAction.None or ChangeAction.Delete)
+        if (operation.Action is ChangeAction.None or ChangeAction.Delete)
         {
             return;
         }
 
-        TRow row = this.DecodeWalRow(rowPayload, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
+        TRow row = this.DecodeWalRow(in operation, allowAutomaticSchemaUpgrade);
         TKey key = TRow.GetKey(in row);
 
-        if (action == ChangeAction.Update &&
+        if (operation.Action == ChangeAction.Update &&
             _primaryIndex.TryGetValue(key, out RowAddress addr) &&
             _walDetachedAddresses is not null &&
             _walDetachedAddresses.Remove(addr))
@@ -552,23 +513,19 @@ internal sealed partial class TableStorage<TKey, TRow>
         this.MarkPageHasFreeSlot(delAddr.PageId);
     }
 
-    private TRow DecodeWalRow(
-        ReadOnlySpan<byte> rowPayload,
-        uint writerSchemaHash,
-        ColumnSchema[] writerColumns,
-        bool allowAutomaticSchemaUpgrade)
+    private TRow DecodeWalRow(in WalOperation operation, bool allowAutomaticSchemaUpgrade)
     {
-        DataReader reader = new(rowPayload);
+        DataReader reader = new(operation.Row);
         TRow row;
-        if (writerSchemaHash != this.Schema.SchemaHash)
+        if (operation.WriterSchemaHash != this.Schema.SchemaHash)
         {
             if (!allowAutomaticSchemaUpgrade)
             {
                 throw new DatabaseSchemaMismatchException(
-                    $"WAL schema mismatch for table '{this.Schema.Name}' (expected 0x{this.Schema.SchemaHash:X8}, found 0x{writerSchemaHash:X8}).");
+                    $"WAL schema mismatch for table '{this.Schema.Name}' (expected 0x{this.Schema.SchemaHash:X8}, found 0x{operation.WriterSchemaHash:X8}).");
             }
 
-            row = TRow.ReadCompatible(ref reader, writerColumns);
+            row = TRow.ReadCompatible(ref reader, operation.WriterColumns);
         }
         else
         {

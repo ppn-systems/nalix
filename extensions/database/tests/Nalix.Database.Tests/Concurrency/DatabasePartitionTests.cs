@@ -422,6 +422,30 @@ public sealed class DatabasePartitionTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_WhenCalledRepeatedly_ReusesWorkNodes()
+    {
+        const int Calls = 400;
+        using TaskManager taskManager = new();
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .RegisterTable<ulong, PartitionCounter>()
+            .Build();
+        await using DatabasePartition partition = new(db, taskManager);
+
+        // Only the call itself is measured, which runs on this thread: the node is the one thing it may have to allocate.
+        long allocated = 0L;
+        for (int i = 0; i < Calls; i++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            ValueTask<LogSequenceNumber> commit = partition.ExecuteAsync(i, static (_, _) => { });
+            allocated += GC.GetAllocatedBytesForCurrentThread() - before;
+            _ = await commit;
+        }
+
+        // A node takes more than 80 bytes. Some calls need a new one, when the worker has not let go of the last one yet.
+        Assert.InRange(allocated, 0L, Calls * 40L);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WhenBatchFailsAfterNodesWerePublished_KeepsWorkerAlive()
     {
         using TaskManager taskManager = new();

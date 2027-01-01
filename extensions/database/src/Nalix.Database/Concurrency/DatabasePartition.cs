@@ -10,7 +10,6 @@ using Nalix.Abstractions.Concurrency;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Mvcc;
 using Nalix.Framework.Injection;
-using Nalix.Framework.Memory.Pools;
 using Nalix.Framework.Options;
 using Nalix.Framework.Tasks;
 
@@ -27,7 +26,6 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
     private readonly int _instanceId;
     private readonly DatabaseDataSource _dataSource;
     private readonly ITaskManager _taskManager;
-    private readonly ObjectPool _workPool = new();
     private readonly Channel<IPartitionWorkNode> _channel;
     private readonly IWorkerHandle _workerHandle;
     private readonly IRecurringHandle? _schedulerHandle;
@@ -103,8 +101,8 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
 
-        ActionWorkNode node = _workPool.Get<ActionWorkNode>();
-        node.Initialize(command, _workPool);
+        ActionWorkNode node = WorkNodePool<ActionWorkNode>.Rent();
+        node.Initialize(command);
         ValueTask<LogSequenceNumber> vt = node.Task;
 
         return _channel.Writer.TryWrite(node)
@@ -129,8 +127,8 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
 
-        StateWorkNode<TState> node = _workPool.Get<StateWorkNode<TState>>();
-        node.Initialize(state, command, _workPool);
+        StateWorkNode<TState> node = WorkNodePool<StateWorkNode<TState>>.Rent();
+        node.Initialize(state, command);
         ValueTask<LogSequenceNumber> vt = node.Task;
 
         return _channel.Writer.TryWrite(node)
@@ -156,8 +154,8 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
 
-        ResultWorkNode<TState, TResult> node = _workPool.Get<ResultWorkNode<TState, TResult>>();
-        node.Initialize(state, command, _workPool);
+        ResultWorkNode<TState, TResult> node = WorkNodePool<ResultWorkNode<TState, TResult>>.Rent();
+        node.Initialize(state, command);
         ValueTask<(LogSequenceNumber Lsn, TResult Result)> vt = node.Task;
 
         return _channel.Writer.TryWrite(node)

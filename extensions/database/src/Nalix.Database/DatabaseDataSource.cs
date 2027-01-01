@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Nalix.Abstractions;
 using Nalix.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Exceptions;
@@ -10,6 +11,8 @@ using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Files;
+using Nalix.Database.Internal.Locking;
+using Nalix.Database.Internal.Migrations;
 using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Security;
 using Nalix.Database.Internal.Snapshots;
@@ -41,7 +44,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     private readonly TableDirectory _tables;
     private readonly ITableStorage[] _orderedTables;
     private readonly ITableStorage[] _ephemeralTables;
-    private readonly List<IDatabaseMigration> _migrations;
+    private readonly DatabaseMigrator _migrator;
     private readonly WriteAheadLog _wal;
     private readonly RescueRecorder? _rescue;
     private readonly SnapshotStore _snapshots;
@@ -201,7 +204,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         _ownsStorageDevice = ownsStorageDevice;
         _timeProvider = timeProvider;
         _orderedTables = new ITableStorage[tableFactories.Count];
-        _migrations = migrations is null ? [] : [.. migrations];
+        _migrator = new DatabaseMigrator(this, timeProvider, migrations ?? []);
 
         int ephemeralCount = 0;
         for (int i = 0; i < tableFactories.Count; i++)
@@ -283,47 +286,43 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
     internal void Initialize()
     {
-        lock (_ioGate)
+        using (ExclusiveScope scope = new(_ioGate, _stateLock))
         {
-            _stateLock.EnterWriteLock();
-            try
+            if (_initialized)
             {
-                if (_initialized)
-                {
-                    return;
-                }
-
-                if (_storageDevice is not CipherStorageDevice &&
-                    DatabaseVaultFile.Exists(_storageDevice))
-                {
-                    throw new DatabaseEncryptionException(
-                        DatabaseEncryptionErrorCode.KeyRequired,
-                        $"Encrypted database vault '{DatabaseVaultFile.VaultFileName}' was detected, but no encryption key was configured. Call UseEncryption(...) on the builder.");
-                }
-
-                _initialized = true;
-                long openStart = Stopwatch.GetTimestamp();
-                if (_rescue is null)
-                {
-                    _tieredManager.PurgeSwapFiles();
-                    this.Files.CleanTempSpools();
-                }
-
-                this.RecoverState();
-                _openTotalTime = Stopwatch.GetElapsedTime(openStart);
+                return;
             }
-            finally
-            {
-                _stateLock.ExitWriteLock();
-            }
+
+            this.OpenStore();
         }
 
-        if (_rescue is null && this.Options.AutoMigrateOnStartup && _migrations.Count > 0)
+        if (_rescue is null && this.Options.AutoMigrateOnStartup && !_migrator.IsEmpty)
         {
             _ = this.Migrate();
         }
 
         this.StartMaintenanceTimers();
+    }
+
+    private void OpenStore()
+    {
+        if (_storageDevice is not CipherStorageDevice && DatabaseVaultFile.Exists(_storageDevice))
+        {
+            throw new DatabaseEncryptionException(
+                DatabaseEncryptionErrorCode.KeyRequired,
+                $"Encrypted database vault '{DatabaseVaultFile.VaultFileName}' was detected, but no encryption key was configured. Call UseEncryption(...) on the builder.");
+        }
+
+        _initialized = true;
+        long openStart = Stopwatch.GetTimestamp();
+        if (_rescue is null)
+        {
+            _tieredManager.PurgeSwapFiles();
+            this.Files.CleanTempSpools();
+        }
+
+        this.RecoverState();
+        _openTotalTime = Stopwatch.GetElapsedTime(openStart);
     }
 
     /// <summary>
@@ -336,51 +335,36 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// </param>
     public void RotateEncryptionKey(Bytes32 newMasterKey, bool reencryptFiles = false)
     {
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-        this.ThrowIfReadOnly();
-        this.ThrowIfStateLockHeld();
         EncryptionKeyGuards.ValidateMasterKey(newMasterKey);
 
-        lock (_ioGate)
+        using ExclusiveScope scope = this.EnterExclusive();
+        if (_storageDevice is not CipherStorageDevice cipherDevice)
         {
-            _stateLock.EnterWriteLock();
-            try
-            {
-                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            throw new DatabaseEncryptionException(
+                DatabaseEncryptionErrorCode.InvalidConfiguration,
+                "Cannot rotate encryption key because encryption-at-rest is not enabled on this data source.");
+        }
 
-                if (_storageDevice is not CipherStorageDevice cipherDevice)
-                {
-                    throw new DatabaseEncryptionException(
-                        DatabaseEncryptionErrorCode.InvalidConfiguration,
-                        "Cannot rotate encryption key because encryption-at-rest is not enabled on this data source.");
-                }
+        if (!reencryptFiles)
+        {
+            cipherDevice.RotateMasterKey(newMasterKey, reencryptFiles: false);
+            return;
+        }
 
-                if (!reencryptFiles)
-                {
-                    cipherDevice.RotateMasterKey(newMasterKey, reencryptFiles: false);
-                    return;
-                }
+        // First, because it copies the swap file and fails on a full disk, before anything else is closed.
+        _tieredManager.SuspendSwapFile();
 
-                // First, because it copies the swap file and fails on a full disk, before anything else is closed.
-                _tieredManager.SuspendSwapFile();
-
-                // A cut off one may not even have a complete header, so it could not be encrypted again.
-                _snapshots.DeleteUnfinishedSnapshots();
-                _wal.SuspendActiveFile();
-                _snapshots.SuspendOpenPageSources();
-                try
-                {
-                    cipherDevice.RotateMasterKey(newMasterKey, reencryptFiles: true);
-                }
-                finally
-                {
-                    _wal.ResumeActiveFile();
-                }
-            }
-            finally
-            {
-                _stateLock.ExitWriteLock();
-            }
+        // A cut off one may not even have a complete header, so it could not be encrypted again.
+        _snapshots.DeleteUnfinishedSnapshots();
+        _wal.SuspendActiveFile();
+        _snapshots.SuspendOpenPageSources();
+        try
+        {
+            cipherDevice.RotateMasterKey(newMasterKey, reencryptFiles: true);
+        }
+        finally
+        {
+            _wal.ResumeActiveFile();
         }
     }
 
@@ -398,23 +382,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// <returns>The number of pages evicted to disk.</returns>
     public int EvictColdPages(long targetResidentBytes = 0L)
     {
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-        this.ThrowIfReadOnly();
-        this.ThrowIfStateLockHeld();
-
-        lock (_ioGate)
-        {
-            _stateLock.EnterWriteLock();
-            try
-            {
-                ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-                return _tieredManager.EvictToTarget(targetResidentBytes, this.Options.MinResidentPagesPerTieredTable);
-            }
-            finally
-            {
-                _stateLock.ExitWriteLock();
-            }
-        }
+        using ExclusiveScope scope = this.EnterExclusive();
+        return _tieredManager.EvictToTarget(targetResidentBytes, this.Options.MinResidentPagesPerTieredTable);
     }
 
     /// <summary>
@@ -444,45 +413,34 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         out LogSequenceNumber snapshotLsn,
         out uint rowCount)
     {
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        using ReadScope scope = this.EnterRead();
 
-        _stateLock.EnterReadLock();
+        if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
+        {
+            throw new KeyNotFoundException($"TableId {tableId} is not registered.");
+        }
+
+        int payloadSize = storage.GetSnapshotPayloadSize(out int count);
+        snapshotLsn = _currentLsn;
+        rowCount = (uint)count;
+
+        if (payloadSize == 0)
+        {
+            return BufferLease.Rent(0);
+        }
+
+        BufferLease lease = BufferLease.Rent(payloadSize);
         try
         {
-            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-            _undoLog.ThrowIfFailed();
-
-            if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
-            {
-                throw new KeyNotFoundException($"TableId {tableId} is not registered.");
-            }
-
-            int payloadSize = storage.GetSnapshotPayloadSize(out int count);
-            snapshotLsn = _currentLsn;
-            rowCount = (uint)count;
-
-            if (payloadSize == 0)
-            {
-                return BufferLease.Rent(0);
-            }
-
-            BufferLease lease = BufferLease.Rent(payloadSize);
-            try
-            {
-                DataWriter writer = new(lease.SpanFull);
-                storage.WriteSnapshotRows(ref writer);
-                lease.CommitLength(writer.WrittenCount);
-                return lease;
-            }
-            catch
-            {
-                lease.Dispose();
-                throw;
-            }
+            DataWriter writer = new(lease.SpanFull);
+            storage.WriteSnapshotRows(ref writer);
+            lease.CommitLength(writer.WrittenCount);
+            return lease;
         }
-        finally
+        catch
         {
-            _stateLock.ExitReadLock();
+            lease.Dispose();
+            throw;
         }
     }
 
@@ -556,25 +514,14 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         out LogSequenceNumber committedLsn)
     {
         ArgumentNullException.ThrowIfNull(command);
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-        this.ThrowIfReadOnly();
-        this.ThrowIfStateLockHeld();
 
         TResult result;
-        lock (_ioGate)
+        using (this.EnterExclusive())
         {
-            _stateLock.EnterWriteLock();
-            try
-            {
-                result = this.ExecuteTransactionCore(state, command, deferDiskFlush: false, out committedLsn);
-            }
-            finally
-            {
-                _stateLock.ExitWriteLock();
-            }
+            result = this.ExecuteTransactionCore(state, command, deferDiskFlush: false, out committedLsn);
         }
 
-        this.Subscriptions.FlushCommittedDeltas(_orderedTables);
+        this.PublishCommittedDeltas();
         return result;
     }
 
@@ -585,19 +532,9 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public void Read(Action<ReadOnlySnapshot> reader)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
 
-        _stateLock.EnterReadLock();
-        try
-        {
-            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-            _undoLog.ThrowIfFailed();
-            reader(new ReadOnlySnapshot(_tables, this));
-        }
-        finally
-        {
-            _stateLock.ExitReadLock();
-        }
+        using ReadScope scope = this.EnterRead();
+        reader(new ReadOnlySnapshot(_tables, this));
     }
 
     /// <summary>
@@ -609,19 +546,9 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public TResult Read<TResult>(Func<ReadOnlySnapshot, TResult> reader)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
 
-        _stateLock.EnterReadLock();
-        try
-        {
-            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-            _undoLog.ThrowIfFailed();
-            return reader(new ReadOnlySnapshot(_tables, this));
-        }
-        finally
-        {
-            _stateLock.ExitReadLock();
-        }
+        using ReadScope scope = this.EnterRead();
+        return reader(new ReadOnlySnapshot(_tables, this));
     }
 
     /// <summary>
@@ -635,19 +562,9 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     public TResult Read<TState, TResult>(TState state, Func<ReadOnlySnapshot, TState, TResult> reader)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
 
-        _stateLock.EnterReadLock();
-        try
-        {
-            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
-            _undoLog.ThrowIfFailed();
-            return reader(new ReadOnlySnapshot(_tables, this), state);
-        }
-        finally
-        {
-            _stateLock.ExitReadLock();
-        }
+        using ReadScope scope = this.EnterRead();
+        return reader(new ReadOnlySnapshot(_tables, this), state);
     }
 
     /// <summary>
@@ -813,6 +730,72 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
         return false;
     }
+
+    /// <summary>
+    /// Enters the lock for a change to the store. Dispose the scope before calling <see cref="PublishCommittedDeltas"/>.
+    /// </summary>
+    internal ExclusiveScope EnterExclusive()
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        this.ThrowIfReadOnly();
+        this.ThrowIfStateLockHeld();
+
+        ExclusiveScope scope = new(_ioGate, _stateLock);
+        if (this.IsDisposed)
+        {
+            scope.Dispose();
+            throw new ObjectDisposedException(nameof(DatabaseDataSource));
+        }
+
+        return scope;
+    }
+
+    /// <summary>
+    /// Enters the lock for a read of committed rows.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ReadScope EnterRead()
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+
+        _stateLock.EnterReadLock();
+        ReadScope scope = new(_stateLock);
+        if (this.IsDisposed || _undoLog.HasFailed)
+        {
+            scope.Dispose();
+            ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
+        }
+
+        return scope;
+    }
+
+    /// <summary>
+    /// Reads like <see cref="Read{TState, TResult}"/>, also for a caller that is inside a read or a transaction.
+    /// </summary>
+    internal TResult ReadNested<TState, TResult>(TState state, Func<ReadOnlySnapshot, TState, TResult> reader)
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        return this.IsAnyStateLockHeld ? reader(new ReadOnlySnapshot(_tables), state) : this.Read(state, reader);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="command"/> in the transaction that the caller is inside, or in one of its own.
+    /// </summary>
+    internal TResult ExecuteNested<TState, TResult>(TState state, Func<DatabaseTransaction, TState, TResult> command)
+    {
+        ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        return this.IsWriteLockHeld
+            ? command(new DatabaseTransaction(_tables, _undoLog, _changeLog, _timeProvider), state)
+            : this.ExecuteTransaction(state, command, out _);
+    }
+
+    /// <summary>
+    /// Hands the changes of committed transactions to the subscriptions. The caller holds no lock.
+    /// </summary>
+    internal void PublishCommittedDeltas() => this.Subscriptions.FlushCommittedDeltas(_orderedTables);
+
+    internal bool HasTable(TableId tableId) => _tables.ContainsKey(tableId);
 
     private void RunUnderWriteLock(Action action)
     {

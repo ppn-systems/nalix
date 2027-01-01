@@ -4,7 +4,6 @@
 using System.Globalization;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
-using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Storage;
@@ -573,6 +572,7 @@ internal sealed class SnapshotStore
                     $"Snapshot '{fileName}' was written by schema version {reader.SchemaVersion}, which is newer than the current application schema version {currentSchemaVersion}.");
             }
 
+            SnapshotLoadOptions options = new(allowAutomaticSchemaUpgrade, verifyTieredPagesOnOpen, partialRescue);
             ITableStorage? current = null;
             try
             {
@@ -583,56 +583,14 @@ internal sealed class SnapshotStore
                         reader.BeginTable(t);
                     }
 
-                    TableId tableId = new(reader.ReadUInt32());
-                    uint schemaHash = reader.ReadUInt32();
-                    ulong nextAutoInc = reader.ReadUInt64();
-                    int rowCount = reader.ReadInt32();
-                    int columnCount = reader.ReadInt32();
-
-                    if (rowCount < 0 || columnCount < 0)
-                    {
-                        throw new DatabaseCorruptionException($"Snapshot '{fileName}' contains negative table metadata counts.");
-                    }
-
-                    ColumnSchema[] savedColumns = new ColumnSchema[columnCount];
-                    for (int c = 0; c < columnCount; c++)
-                    {
-                        ushort colOrdinal = reader.ReadUInt16();
-                        ColumnDataType colType = (ColumnDataType)reader.ReadByte();
-                        bool isKey = reader.ReadByte() != 0;
-                        byte flags = reader.ReadByte();
-                        bool isAutoInc = (flags & 1) != 0;
-                        bool isNullable = (flags & 2) != 0;
-                        string colName = reader.ReadString();
-                        savedColumns[c] = new ColumnSchema(colOrdinal, colName, colType, isKey, isAutoInc, isNullable);
-                    }
-
-                    if (tables.TryGetValue(tableId, out ITableStorage? container))
-                    {
-                        current = container;
-                        partialRescue?.NoteSnapshotTableExpected(tableId, rowCount);
-                        if (container.Schema.SchemaHash == schemaHash)
-                        {
-                            container.ReadSnapshotStream(reader, rowCount, nextAutoInc, verifyTieredPagesOnOpen, partialRescue);
-                        }
-                        else if (allowAutomaticSchemaUpgrade)
-                        {
-                            container.ReadSnapshotStreamCompatible(reader, rowCount, nextAutoInc, savedColumns, verifyTieredPagesOnOpen, partialRescue);
-                        }
-                        else
-                        {
-                            throw new DatabaseSchemaMismatchException(
-                                $"Snapshot '{fileName}' schema mismatch for table '{container.Schema.Name}' " +
-                                $"(expected 0x{container.Schema.SchemaHash:X8}, found 0x{schemaHash:X8}).");
-                        }
-
-                        partialRescue?.NoteSnapshotTableLoaded(tableId, container.Count);
-                    }
-                    else
+                    SnapshotTableHeader header = new(reader, fileName);
+                    if (!tables.TryGetValue(header.TableId, out current))
                     {
                         throw new DatabaseSchemaMismatchException(
-                            $"Snapshot '{fileName}' contains unregistered table 0x{tableId.Value:X8}.");
+                            $"Snapshot '{fileName}' contains unregistered table 0x{header.TableId.Value:X8}.");
                     }
+
+                    LoadTable(current, in header, reader, fileName, in options);
                 }
 
                 if (!reader.CanSkipDamage)
@@ -666,6 +624,26 @@ internal sealed class SnapshotStore
 
             throw;
         }
+    }
+
+    private static void LoadTable(
+        ITableStorage table,
+        in SnapshotTableHeader header,
+        SnapshotChunkReader reader,
+        string fileName,
+        in SnapshotLoadOptions options)
+    {
+        options.Rescue?.NoteSnapshotTableExpected(header.TableId, header.RowCount);
+        bool sameSchema = table.Schema.SchemaHash == header.SchemaHash;
+        if (!sameSchema && !options.AllowSchemaUpgrade)
+        {
+            throw new DatabaseSchemaMismatchException(
+                $"Snapshot '{fileName}' schema mismatch for table '{table.Schema.Name}' " +
+                $"(expected 0x{table.Schema.SchemaHash:X8}, found 0x{header.SchemaHash:X8}).");
+        }
+
+        table.ReadSnapshot(reader, in header, sameSchema ? null : header.Columns, options.VerifyTieredPages, options.Rescue);
+        options.Rescue?.NoteSnapshotTableLoaded(header.TableId, table.Count);
     }
 
     private static SnapshotDirectory? TryReadDirectory(IStorageFile file)

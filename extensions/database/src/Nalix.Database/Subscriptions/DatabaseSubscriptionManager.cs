@@ -56,8 +56,7 @@ public sealed class DatabaseSubscriptionManager
             IDisposable? pending = null;
             try
             {
-                _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
-                try
+                using (_dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn))
                 {
                     TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
                     pending = hub.AddPredicate(initialLsn, filter, callback, this.DecrementActiveCount);
@@ -67,10 +66,6 @@ public sealed class DatabaseSubscriptionManager
                     {
                         initial = CollectMatchingRows(table, filter);
                     }
-                }
-                finally
-                {
-                    _dataSource.ExitSubscriptionRegistration();
                 }
 
                 if (initial is { Count: > 0 })
@@ -118,8 +113,7 @@ public sealed class DatabaseSubscriptionManager
             IDisposable? pending = null;
             try
             {
-                _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
-                try
+                using (_dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn))
                 {
                     TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
                     pending = hub.AddStatefulPredicate(initialLsn, state, filter, callback, this.DecrementActiveCount);
@@ -136,10 +130,6 @@ public sealed class DatabaseSubscriptionManager
                             }
                         }
                     }
-                }
-                finally
-                {
-                    _dataSource.ExitSubscriptionRegistration();
                 }
 
                 if (initial is { Count: > 0 })
@@ -189,8 +179,7 @@ public sealed class DatabaseSubscriptionManager
             IDisposable? pending = null;
             try
             {
-                _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
-                try
+                using (_dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn))
                 {
                     TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
                     pending = hub.AddByColumn(initialLsn, selector, value, callback, this.DecrementActiveCount);
@@ -207,10 +196,6 @@ public sealed class DatabaseSubscriptionManager
                             }
                         }
                     }
-                }
-                finally
-                {
-                    _dataSource.ExitSubscriptionRegistration();
                 }
 
                 if (initial is { Count: > 0 })
@@ -254,8 +239,7 @@ public sealed class DatabaseSubscriptionManager
             IDisposable? pending = null;
             try
             {
-                _dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn);
-                try
+                using (_dataSource.EnterSubscriptionRegistration(out IRowTableStorage<TRow> table, out initialLsn))
                 {
                     TableSubscriptionHub<TRow> hub = table.GetOrCreateSubscriptionHub();
                     pending = hub.AddBinaryPredicate(initialLsn, filter, callback, this.DecrementActiveCount);
@@ -265,10 +249,6 @@ public sealed class DatabaseSubscriptionManager
                     {
                         initial = CollectMatchingRows(table, filter);
                     }
-                }
-                finally
-                {
-                    _dataSource.ExitSubscriptionRegistration();
                 }
 
                 if (initial is { Count: > 0 })

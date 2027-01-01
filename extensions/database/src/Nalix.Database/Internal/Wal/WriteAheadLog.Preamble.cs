@@ -5,7 +5,6 @@ using System.Buffers.Binary;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Storage;
-using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Security;
 using Nalix.Database.Internal.Storage;
 using Nalix.Environment.Hashing;
@@ -179,118 +178,6 @@ internal sealed partial class WriteAheadLog
             // Unreadable here; the regular pass reports the damage itself.
             return false;
         }
-    }
-
-    /// <summary>
-    /// Sets aside the leading segments that are kept only as a fallback for an older snapshot, because every commit in
-    /// them is at or before <paramref name="afterLsn"/>. They are neither replayed nor verified. The proof is the anchor
-    /// of any later segment, so damage in some of them does not matter.
-    /// </summary>
-    /// <returns>The index of the first segment that replay needs.</returns>
-    private int SkipCoveredSegments(List<SegmentRecord> segments, LogSequenceNumber afterLsn, RescueRecorder? rescue)
-    {
-        int first = 0;
-        while (first < segments.Count - 1 && segments[first].BaseLsn <= afterLsn)
-        {
-            first++;
-        }
-
-        ulong anchorLsn = 0UL;
-        while (first > 0 && !(this.TryReadAnchor(segments[first], out anchorLsn) && anchorLsn <= afterLsn.Value))
-        {
-            first--;
-        }
-
-        for (int i = first - 1; i >= 0; i--)
-        {
-            segments[i].MaxLsn = new LogSequenceNumber(anchorLsn);
-            segments[i].IsUnverified = true;
-            segments[i].IsSealed = true;
-            if (i > 0 && this.TryReadAnchor(segments[i], out ulong ownAnchorLsn))
-            {
-                anchorLsn = ownAnchorLsn;
-            }
-        }
-
-        for (int i = 0; i < first; i++)
-        {
-            _segments.Add(segments[i]);
-            rescue?.NoteCoveredSegment(segments[i].FileName);
-        }
-
-        return first;
-    }
-
-    /// <summary>
-    /// Moves trailing segments that never held a commit from <paramref name="discovered"/> to <paramref name="emptyTail"/>,
-    /// and hands back the open (writable) file and preamble of the last segment that does hold commits.
-    /// </summary>
-    /// <returns><see langword="true"/> when a rescue open had to leave out a newest segment it cannot decrypt.</returns>
-    private bool SetAsideEmptyTailSegments(
-        List<SegmentRecord> discovered,
-        List<(SegmentRecord Segment, ulong AnchorLsn)> emptyTail,
-        RescueRecorder? rescue,
-        out IStorageFile? lastSegmentFile,
-        out SegmentPreamble lastSegmentPreamble)
-    {
-        bool leftOutUnreadable = false;
-        lastSegmentFile = null;
-        lastSegmentPreamble = default;
-
-        while (discovered.Count > 0)
-        {
-            SegmentRecord candidate = discovered[^1];
-            IStorageFile? file = null;
-            bool keepOpen = false;
-            try
-            {
-                file = this.OpenSegmentForRecovery(candidate.FileName, writable: rescue is null);
-                SegmentPreamble preamble = this.ReadPreamble(file, candidate);
-                bool commitless;
-                if (preamble.State == PreambleState.Valid)
-                {
-                    commitless = file.Length == preamble.End;
-                }
-                else
-                {
-                    // Commits are only written behind a preamble that is on the disk. So a cut during the creation leaves
-                    // at most the bytes of one preamble, and a longer file without an intact one is damaged.
-                    commitless = this.CanBeTornCreation(file, discovered) &&
-                        StorageFileIO.IndexOf(file, 0L, file.Length, CommitMagic) < 0L;
-                    if (commitless && preamble.State == PreambleState.UnsupportedVersion)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{candidate.FileName}' {preamble.Detail}.");
-                    }
-                }
-
-                if (!commitless)
-                {
-                    lastSegmentFile = file;
-                    lastSegmentPreamble = preamble;
-                    keepOpen = true;
-                    return leftOutUnreadable;
-                }
-
-                emptyTail.Add((candidate, preamble.PrevMaxLsn));
-            }
-            catch (Exception ex) when (rescue is not null && RescueRecorder.IsPassedOver(ex))
-            {
-                // Nothing in the file can be judged, so whether it held a commit stays unknown.
-                rescue.RecordWalDamage(candidate.FileName, 0L, null, null, ex.Message, null);
-                leftOutUnreadable = true;
-            }
-            finally
-            {
-                if (!keepOpen)
-                {
-                    file?.Dispose();
-                }
-            }
-
-            discovered.RemoveAt(discovered.Count - 1);
-        }
-
-        return leftOutUnreadable;
     }
 
     /// <summary>
