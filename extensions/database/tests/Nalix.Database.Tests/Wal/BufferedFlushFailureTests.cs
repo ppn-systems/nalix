@@ -1,9 +1,12 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Concurrency;
 using Nalix.Database.Options;
 using Nalix.Database.Storage;
 using Nalix.Database.Tests.TestSupport;
+using Nalix.Framework.Tasks;
 
 namespace Nalix.Database.Tests.Wal;
 
@@ -145,8 +148,115 @@ public sealed class BufferedFlushFailureTests
         Assert.True(Has(db, 1UL));
     }
 
-    private static DatabaseDataSource Open(FaultyStorageDevice device, WalSyncMode mode = WalSyncMode.Buffered)
-        => new DatabaseDataSourceBuilder()
+    [Fact]
+    public void ExecuteTransaction_WhenWalRollbackFailed_DoesNotBringFailedTransactionBackAtReopen()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit))
+        {
+            Insert(db, 1UL);
+
+            // The frame is in the file, the flush fails and so does cutting the frame off again.
+            device.FailFlush = true;
+            device.FailSetLength = true;
+            _ = Assert.Throws<IOException>(() => Insert(db, 2UL));
+            Assert.False(Has(db, 2UL));
+
+            // While the frame cannot be removed nothing else is written: a commit or a checkpoint would be followed by it.
+            device.FailFlush = false;
+            _ = Assert.Throws<IOException>(() => Insert(db, 3UL));
+            _ = Assert.Throws<IOException>(() => db.CreateSnapshot());
+            Assert.Equal(1UL, db.CurrentLsn.Value);
+
+            device.FailSetLength = false;
+        }
+
+        using DatabaseDataSource reopened = Open(device, WalSyncMode.FlushPerCommit);
+        Assert.True(Has(reopened, 1UL));
+        Assert.False(Has(reopened, 2UL));
+        Assert.False(Has(reopened, 3UL));
+        Insert(reopened, 2UL);
+        Assert.Equal(2UL, reopened.CurrentLsn.Value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExecuteTransaction_WhenNewSegmentCannotBeWritten_LeavesNoBrokenSegmentBehind(bool encrypted)
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit, encrypted))
+        {
+            // The file of the first segment is created, but neither written nor deleted again.
+            device.FailWrites = true;
+            device.FailDelete = true;
+            _ = Assert.Throws<IOException>(() => Insert(db, 1UL));
+            device.FailWrites = false;
+            device.FailDelete = false;
+
+            // Takes the LSN of the failed commit without writing to the log, so the next segment gets another name.
+            _ = db.ExecuteTransaction(static tx => { _ = tx.Insert(new TxEvent { Kind = "only in memory" }); });
+            Insert(db, 2UL);
+        }
+
+        using DatabaseDataSource reopened = Open(device, WalSyncMode.FlushPerCommit, encrypted);
+        Assert.False(Has(reopened, 1UL));
+        Assert.True(Has(reopened, 2UL));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenFlushedCommitWasRolledBack_DoesNotMarkLaterCommitsAsSynced()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using TaskManager taskManager = new();
+        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit))
+        {
+            Insert(db, 1UL);
+
+            // The commit reaches the disk, then its index entry cannot be written and the commit is rolled back.
+            device.FailOpen = static path => path.EndsWith(".idx", StringComparison.Ordinal);
+            _ = Assert.Throws<UnauthorizedAccessException>(() => Insert(db, 2UL));
+            device.FailOpen = null;
+
+            await using DatabasePartition partition = new(db, taskManager);
+            using ManualResetEventSlim entered = new(false);
+            using ManualResetEventSlim release = new(false);
+            Task gate = partition.ExecuteAsync(_ =>
+            {
+                entered.Set();
+                release.Wait();
+            }).AsTask();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Task first = partition.ExecuteAsync(static tx => { _ = tx.Insert(new IssueMsg { Id = 3UL, Body = "three" }); }).AsTask();
+            Task second = partition.ExecuteAsync(static tx => { _ = tx.Insert(new IssueMsg { Id = 4UL, Body = "four" }); }).AsTask();
+            release.Set();
+            await Task.WhenAll(gate, first, second);
+        }
+
+        // Power was lost before the flush of the last two commits, and only the later one had reached the disk.
+        using (IStorageFile log = inner.OpenFile(inner.ListFiles().Single(static f => f.EndsWith(".seg", StringComparison.Ordinal)), writable: true))
+        {
+            byte[] content = new byte[log.Length];
+            Assert.Equal(content.Length, log.ReadAt(0L, content));
+            int last = content.AsSpan().LastIndexOf("NLXC"u8);
+            int previous = content.AsSpan(0, last).LastIndexOf("NLXC"u8);
+            log.WriteAt(previous, new byte[last - previous]);
+        }
+
+        using DatabaseDataSource reopened = Open(device, WalSyncMode.FlushPerCommit);
+        Assert.True(Has(reopened, 1UL));
+        Assert.Equal(1UL, reopened.CurrentLsn.Value);
+    }
+
+    private static DatabaseDataSource Open(
+        FaultyStorageDevice device,
+        WalSyncMode mode = WalSyncMode.Buffered,
+        bool encrypted = false)
+    {
+        DatabaseDataSourceBuilder builder = new DatabaseDataSourceBuilder()
             .UseStorageDevice(device)
             .Configure(opts =>
             {
@@ -154,7 +264,17 @@ public sealed class BufferedFlushFailureTests
                 opts.WalFlushIntervalMs = 0;
             })
             .RegisterTable<IssueMsg>()
-            .Build();
+            .RegisterTable<TxEvent>();
+        if (encrypted)
+        {
+            byte[] key = new byte[32];
+            key[0] = 1;
+            _ = builder.UseEncryption(key.AsSpan());
+        }
+
+        return builder.Build();
+    }
+
     private static void SeedPendingBuffer(DatabaseDataSource db)
     {
         Insert(db, 1UL);

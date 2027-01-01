@@ -358,7 +358,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         page.RestoreSlotAt(address.SlotIndex, address.Generation, in restored);
 
         TKey key = TRow.GetKey(in restored);
-        _ = _primaryIndex.TryAdd(key, address);
+        _ = _primaryIndex.TryAddInMemory(key, address);
 
         for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
@@ -439,6 +439,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             page.NotifyRowUpdated(addr.SlotIndex, in row);
             for (int i = 0; i < _secondaryIndexes.Length; i++)
             {
+                _secondaryIndexes[i].ValidateInsert(in row);
                 _secondaryIndexes[i].Insert(addr, in row);
             }
 
@@ -518,6 +519,7 @@ internal sealed partial class TableStorage<TKey, TRow>
             ref TRow oldRef = ref page.GetRowRef(existingAddr.SlotIndex, existingAddr.Generation);
             for (int i = 0; i < _secondaryIndexes.Length; i++)
             {
+                _secondaryIndexes[i].ValidateUpdate(in oldRef, in row);
                 _secondaryIndexes[i].Update(existingAddr, in oldRef, in row);
             }
 

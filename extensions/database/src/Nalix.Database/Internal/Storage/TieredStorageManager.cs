@@ -103,6 +103,7 @@ internal sealed class TieredStorageManager(
         }
         catch (Exception ex) when (IsIgnorableEvictionFailure(ex))
         {
+            // Only memory use depends on it, and it also runs after a commit, which must not be reported as failed.
         }
     }
 

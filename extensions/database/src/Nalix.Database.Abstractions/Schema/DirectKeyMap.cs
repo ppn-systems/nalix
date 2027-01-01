@@ -185,6 +185,27 @@ public sealed class DirectKeyMap<TKey>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryAdd(TKey key, RowAddress address)
     {
+        if (_disk is not null &&
+            key is not null &&
+            (_overriddenDiskKeys is null || !_overriddenDiskKeys.Contains(key)) &&
+            _disk.TryFindOrderedUnique(key, out _))
+        {
+            return false;
+        }
+
+        return this.TryAddInMemory(key, address);
+    }
+
+    /// <summary>
+    /// Adds <paramref name="key"/> mapped to <paramref name="address"/> without reading the on-disk index snapshot, so it cannot
+    /// fail on a storage error. The caller already knows that the snapshot does not map <paramref name="key"/>: it looked the key
+    /// up before, or it undoes a <see cref="Remove"/>.
+    /// </summary>
+    /// <param name="key">The key to insert.</param>
+    /// <param name="address">The physical row address.</param>
+    /// <returns><see langword="true"/> if inserted; <see langword="false"/> if already present in memory.</returns>
+    public bool TryAddInMemory(TKey key, RowAddress address)
+    {
         if (key is null)
         {
             throw new ArgumentNullException(nameof(key));
@@ -196,13 +217,6 @@ public sealed class DirectKeyMap<TKey>
         }
 
         if (_sparseMap is { Count: > 0 } && _sparseMap.ContainsKey(key))
-        {
-            return false;
-        }
-
-        if (_disk is not null &&
-            (_overriddenDiskKeys is null || !_overriddenDiskKeys.Contains(key)) &&
-            _disk.TryFindOrderedUnique(key, out _))
         {
             return false;
         }

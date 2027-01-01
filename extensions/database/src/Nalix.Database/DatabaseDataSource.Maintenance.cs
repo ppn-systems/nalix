@@ -179,6 +179,7 @@ public sealed partial class DatabaseDataSource
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
 
             if (_migrations.Count == 0)
             {
@@ -391,6 +392,7 @@ public sealed partial class DatabaseDataSource
             try
             {
                 ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+                _undoLog.ThrowIfFailed();
 
                 HashSet<BlobId> liveBlobs = [];
                 for (int i = 0; i < _orderedTables.Length; i++)
@@ -538,6 +540,7 @@ public sealed partial class DatabaseDataSource
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
 
             IMvccTableSnapshot[] tables = new IMvccTableSnapshot[_orderedTables.Length];
             for (int i = 0; i < _orderedTables.Length; i++)
@@ -579,6 +582,7 @@ public sealed partial class DatabaseDataSource
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
             if (!_tables.TryGetValue(TRow.Schema.Id, out ITableStorage? storage) ||
                 storage is not IRowTableStorage<TRow> typed)
             {

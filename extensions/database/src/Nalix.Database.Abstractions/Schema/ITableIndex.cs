@@ -34,6 +34,10 @@ public interface ITableIndex<TRow>
     /// <summary>
     /// Inserts <paramref name="address"/> into the index for <paramref name="row"/>.
     /// </summary>
+    /// <remarks>
+    /// Works in memory only, so it cannot fail on a storage error half-way through a row change or its undo. Uniqueness against
+    /// entries of the on-disk snapshot is therefore not checked here: call <see cref="ValidateInsert"/> first.
+    /// </remarks>
     /// <param name="address">The physical row address.</param>
     /// <param name="row">The inserted row.</param>
     void Insert(RowAddress address, in TRow row);
@@ -41,13 +45,16 @@ public interface ITableIndex<TRow>
     /// <summary>
     /// Updates the index entry for <paramref name="address"/> from <paramref name="oldRow"/> to <paramref name="newRow"/>.
     /// </summary>
+    /// <remarks>
+    /// Works in memory only, like <see cref="Insert"/>: call <see cref="ValidateUpdate"/> first.
+    /// </remarks>
     /// <param name="address">The physical row address.</param>
     /// <param name="oldRow">The prior row value.</param>
     /// <param name="newRow">The new row value.</param>
     void Update(RowAddress address, in TRow oldRow, in TRow newRow);
 
     /// <summary>
-    /// Removes <paramref name="address"/> from the index for <paramref name="row"/>.
+    /// Removes <paramref name="address"/> from the index for <paramref name="row"/>. Works in memory only.
     /// </summary>
     /// <param name="address">The physical row address.</param>
     /// <param name="row">The removed row.</param>

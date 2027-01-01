@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
@@ -39,11 +40,23 @@ internal sealed partial class WriteAheadLog : IDisposable
     private readonly List<SegmentRecord> _segments = [];
     private byte[] _writeBuffer;
     private int _bufferedCount;
+
+    [SuppressMessage(
+        "Usage",
+        "CA2213:Disposable fields should be disposed",
+        Justification = "Dispose closes it; the analyzer loses track of the field through the rollback retried there.")]
     private IStorageFile? _activeFile;
+
     private long _activeWriteOffset;
     private LogSequenceNumber _activeMaxLsn;
     private ulong _lastSyncedLsn;
     private ulong _lastKnownDurableLsn;
+
+    /// <summary>
+    /// A rollback the device refused. What it had to remove is still in the files and would be replayed at the next open, so nothing
+    /// else uses the log before this rollback has succeeded.
+    /// </summary>
+    private WalSavepoint? _pendingRollback;
     private bool _readOnly;
     private bool _disposed;
 
@@ -89,6 +102,7 @@ internal sealed partial class WriteAheadLog : IDisposable
     public WalSavepoint CaptureSavepoint()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        this.CompletePendingRollback();
 
         if (Volatile.Read(ref _bufferedCount) > 0)
         {
@@ -108,6 +122,7 @@ internal sealed partial class WriteAheadLog : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        _pendingRollback = savepoint;
         try
         {
             while (_segments.Count > savepoint.SegmentCount)
@@ -134,12 +149,25 @@ internal sealed partial class WriteAheadLog : IDisposable
                 _activeFile?.Dispose();
                 _activeFile = null;
             }
+
+            _pendingRollback = null;
         }
         finally
         {
             _activeWriteOffset = savepoint.ActiveWriteOffset;
             Volatile.Write(ref _bufferedCount, savepoint.BufferedCount);
             _activeMaxLsn = savepoint.ActiveMaxLsn;
+
+            // The commit that gets a rolled back LSN next is not on disk yet.
+            _lastSyncedLsn = Math.Min(_lastSyncedLsn, savepoint.ActiveMaxLsn.Value);
+        }
+    }
+
+    private void CompletePendingRollback()
+    {
+        if (_pendingRollback is WalSavepoint savepoint)
+        {
+            this.RollbackToSavepoint(savepoint);
         }
     }
 
@@ -227,6 +255,7 @@ internal sealed partial class WriteAheadLog : IDisposable
             return;
         }
 
+        this.CompletePendingRollback();
         this.FlushBufferInternal(flushToDisk);
     }
 
@@ -237,7 +266,7 @@ internal sealed partial class WriteAheadLog : IDisposable
             return;
         }
 
-        this.FlushBufferInternal(flushToDisk: true);
+        this.Flush(flushToDisk: true);
         _activeFile?.Dispose();
         _activeFile = null;
     }
@@ -317,9 +346,10 @@ internal sealed partial class WriteAheadLog : IDisposable
 
         try
         {
+            this.CompletePendingRollback();
             this.FlushBufferInternal(flushToDisk: true);
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
         {
             // Best-effort flush on teardown; avoid throwing from Dispose.
         }
@@ -391,7 +421,10 @@ internal sealed partial class WriteAheadLog : IDisposable
         byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables, _schemaVersion, prevMaxLsn);
         int preambleBytes = SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayload.Length;
 
-        IStorageFile file = _device.OpenFile(fileName, writable: true, truncate: true);
+        // Tracked before the file exists: the savepoint rollback of a failed commit then removes whatever was created of it. Left on
+        // disk, a partial preamble would later sit between valid segments and fail recovery.
+        _segments.Add(new SegmentRecord(fileName, lsn, lsn));
+        _activeFile = _device.OpenFile(fileName, writable: true, truncate: true);
         byte[] preambleBuf = BufferLease.ByteArrayPool.Rent(preambleBytes);
         try
         {
@@ -411,36 +444,16 @@ internal sealed partial class WriteAheadLog : IDisposable
                 schemaPayload.AsSpan().CopyTo(preambleBuf.AsSpan(SegmentHeaderSize + SchemaFrameHeaderSize));
             }
 
-            file.WriteAt(0L, preambleBuf.AsSpan(0, preambleBytes));
-            file.Flush(flushToDisk: true);
-        }
-        catch
-        {
-            file.Dispose();
-
-            // The new segment is not tracked in _segments, so a savepoint rollback would not remove it.
-            // Left on disk, its partial preamble would later sit between valid segments and fail recovery.
-            try
-            {
-                _device.DeleteFile(fileName);
-                _device.DeleteFile(WalSegmentIndex.GetIndexFileName(fileName));
-            }
-            catch (IOException)
-            {
-                // Best effort; keep the original failure.
-            }
-
-            throw;
+            _activeFile.WriteAt(0L, preambleBuf.AsSpan(0, preambleBytes));
+            _activeFile.Flush(flushToDisk: true);
         }
         finally
         {
             BufferLease.ByteArrayPool.Return(preambleBuf);
         }
 
-        _activeFile = file;
         _activeWriteOffset = preambleBytes;
         _activeMaxLsn = lsn;
-        _segments.Add(new SegmentRecord(fileName, lsn, lsn));
     }
 
     private static void WriteFrame(
@@ -503,7 +516,7 @@ internal sealed partial class WriteAheadLog : IDisposable
             return 0;
         }
 
-        this.FlushBufferInternal(flushToDisk: false);
+        this.Flush(flushToDisk: false);
 
         int replayed = 0;
         Span<byte> hdr = stackalloc byte[CommitHeaderSize];
