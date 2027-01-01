@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Text.Json;
+using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Mvcc;
 using Nalix.Database.Options;
@@ -73,6 +74,30 @@ public sealed class TieredReadBudgetTests
     }
 
     [Fact]
+    public void Read_WhenKeptPagesExceedBudget_KeepsHotIndexBlocksLoaded()
+    {
+        using InMemoryStorageDevice inner = new();
+        FaultyStorageDevice device = new(inner);
+        using DatabaseDataSource db = OpenSeeded(device, budgetBytes: 160L * 1024L, checkpointed: true, pageSlots: 1024);
+        ulong[] hotIds = [1UL, 2_000UL, 4_000UL];
+        LookUp(rounds: 1);
+        Assert.True(db.TieredResidentBytes > 160L * 1024L);
+        int before = device.ReadCount;
+
+        LookUp(rounds: 100);
+
+        Assert.Equal(before, device.ReadCount);
+
+        void LookUp(int rounds)
+        {
+            for (int i = 0; i < rounds * hotIds.Length; i++)
+            {
+                Assert.True(db.Read(hotIds[i % hotIds.Length], static (snap, key) => snap.TryFindByKey<ulong, RegTieredLogRow>(key, out _)));
+            }
+        }
+    }
+
+    [Fact]
     public async Task Read_WhenManyReadersAndCapturesShareTinyBudget_ReturnsCorrectRows()
     {
         using InMemoryStorageDevice device = new();
@@ -94,7 +119,6 @@ public sealed class TieredReadBudgetTests
         }
 
         await Task.WhenAll(readers).WaitAsync(TimeSpan.FromMinutes(1));
-
     }
 
     [Fact]
@@ -178,13 +202,13 @@ public sealed class TieredReadBudgetTests
         Assert.True(db.TieredResidentBytes <= Budget, $"Resident memory stayed at {db.TieredResidentBytes} bytes.");
     }
 
-    private static DatabaseDataSource OpenSeeded(InMemoryStorageDevice device, long budgetBytes, bool checkpointed)
+    private static DatabaseDataSource OpenSeeded(IStorageDevice device, long budgetBytes, bool checkpointed, int pageSlots = PageSlots)
     {
         DatabaseDataSource db = new DatabaseDataSourceBuilder()
             .UseStorageDevice(device)
             .Configure(options =>
             {
-                options.PageSlotCapacity = PageSlots;
+                options.PageSlotCapacity = pageSlots;
                 options.TieredMemoryBudgetBytes = budgetBytes;
                 options.SyncMode = WalSyncMode.Buffered;
             })

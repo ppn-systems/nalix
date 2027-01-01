@@ -29,6 +29,7 @@ internal sealed class TieredStorageManager(
     private readonly Lock _readTrimGate = new();
     private readonly TieredSwapFile _swapFile = new(device);
     private long _residentBytes;
+    private long _indexCacheBytes;
     private int _evictedPageCount;
     private long _swapWriteCount;
     private long _swapWriteTicks;
@@ -69,6 +70,17 @@ internal sealed class TieredStorageManager(
 
     public void AddResidentBytes(long delta)
         => _ = Interlocked.Add(ref _residentBytes, delta);
+
+    /// <summary>Counts a change of the cached on-disk index blocks, which are part of the resident memory.</summary>
+    public void ReportIndexCacheBytes(long delta)
+    {
+        _ = Interlocked.Add(ref _indexCacheBytes, delta);
+        this.AddResidentBytes(delta);
+        if (delta > 0L)
+        {
+            this.TrimWhileReading();
+        }
+    }
 
     public void IncrementEvictedPageCount(int delta)
         => _ = Interlocked.Add(ref _evictedPageCount, delta);
@@ -166,7 +178,10 @@ internal sealed class TieredStorageManager(
                 }
             }
 
-            if (this.ResidentBytes > targetResidentBytes || targetResidentBytes == 0L)
+            // While reading, index blocks are dropped only once they hold an eighth of the budget. When the pages that must stay
+            // already exceed the budget, each lookup would otherwise drop the block it has just read.
+            bool evictIndexBlocks = !hasActiveReaders || Volatile.Read(ref _indexCacheBytes) >= this.BudgetBytes / 8L;
+            if (evictIndexBlocks && (this.ResidentBytes > targetResidentBytes || targetResidentBytes == 0L))
             {
                 for (int i = 0; i < _orderedTables.Count; i++)
                 {

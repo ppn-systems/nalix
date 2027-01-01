@@ -114,9 +114,10 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     /// </para>
     /// <para>
     /// It is a target, not a hard limit. Above it stay the pages kept by <see cref="MinResidentPagesPerTieredTable"/>, one
-    /// more page per Tiered table for every concurrent reader, and every page a transaction touches until that transaction
-    /// ends. Memory that an open <see cref="Mvcc.MvccSnapshot"/> holds (all rows of all tables at that moment) is not counted,
-    /// and evicted memory is returned by the garbage collector, so the process can use more for a while.
+    /// more page per Tiered table for every concurrent reader, index blocks of about an eighth of the budget while only
+    /// reading, and every page a transaction touches until that transaction ends. Memory that an open
+    /// <see cref="Mvcc.MvccSnapshot"/> holds (all rows of all tables at that moment) is not counted, and evicted memory is
+    /// returned by the garbage collector, so the process can use more for a while.
     /// </para>
     /// <para>
     /// A page is loaded whole. A query that visits rows in an order unrelated to the order they were inserted in can load the
