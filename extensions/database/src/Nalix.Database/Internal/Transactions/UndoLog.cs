@@ -43,19 +43,31 @@ internal sealed class UndoLog
 
     private UndoEntry[] _entries = new UndoEntry[64];
     private int _count;
+    private bool _rowChangeOpen;
 
     public int Count => _count;
 
     /// <summary>Gets the error that left the tables half changed, or <see langword="null"/> while they are consistent.</summary>
     public Exception? Failure { get; private set; }
 
-    /// <summary>Records that a change or an undo stopped half-way, so the tables in memory can no longer be trusted.</summary>
-    public void MarkFailed(Exception exception) => this.Failure ??= exception;
+    /// <summary>
+    /// Marks the start of a change to one row and its index entries. If <see cref="EndRowChange"/> is not reached, the row cannot be
+    /// undone. A flag and not a catch block, because that made each row of a bulk change measurably slower.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An earlier change or undo failed and the callback went on.</exception>
+    public void BeginRowChange()
+    {
+        this.ThrowIfFailed();
+        _rowChangeOpen = true;
+    }
+
+    /// <summary>Marks the row change as complete and recorded.</summary>
+    public void EndRowChange() => _rowChangeOpen = false;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ThrowIfFailed()
     {
-        if (this.Failure is not null)
+        if (_rowChangeOpen || this.Failure is not null)
         {
             ThrowFailed(this.Failure);
         }
@@ -86,6 +98,11 @@ internal sealed class UndoLog
         Justification = "Any failed undo step leaves the tables half changed and is recorded in Failure.")]
     public void RollbackTo(int savepoint, bool skipEphemeral = false)
     {
+        if (_rowChangeOpen)
+        {
+            this.Failure ??= new InvalidOperationException("The change of a row stopped half-way.");
+        }
+
         if (this.Failure is null)
         {
             try
@@ -94,7 +111,7 @@ internal sealed class UndoLog
             }
             catch (Exception ex)
             {
-                this.MarkFailed(ex);
+                this.Failure = ex;
             }
         }
 
@@ -134,7 +151,7 @@ internal sealed class UndoLog
     }
 
     [DoesNotReturn]
-    private static void ThrowFailed(Exception failure)
+    private static void ThrowFailed(Exception? failure)
         => throw new InvalidOperationException(
             "A failed transaction could not be undone completely, so the tables in memory are not consistent and this data source " +
             "no longer reads, writes or checkpoints them. Dispose and reopen it: the committed state on disk is intact. " +

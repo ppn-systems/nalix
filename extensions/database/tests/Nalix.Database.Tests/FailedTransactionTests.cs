@@ -210,6 +210,71 @@ public sealed class FailedTransactionTests
         Assert.Equal(1, delivered);
     }
 
+    [Theory]
+    [InlineData("insert", false)]
+    [InlineData("insert", true)]
+    [InlineData("update", false)]
+    [InlineData("update", true)]
+    [InlineData("delete", false)]
+    [InlineData("delete", true)]
+    public void ExecuteTransaction_WhenRowChangeStopsHalfWay_IsUndoneOrRefusesFurtherUse(string change, bool swallowed)
+    {
+        int refusals = 0;
+        for (int reads = 0; ; reads++)
+        {
+            using InMemoryStorageDevice device = new();
+            bool failed = false;
+            using (DatabaseDataSource db = OpenProbes(device))
+            {
+                _ = db.ExecuteTransaction(static tx => { _ = tx.Insert(new UndoProbeRow { Id = 1UL, Mark = 10L, Other = 1L }); });
+                _ = Record.Exception(() => db.ExecuteTransaction(tx =>
+                {
+                    UndoProbeRow.Probe.ReadsBeforeFailure.Value = reads;
+                    try
+                    {
+                        ChangeProbe(tx, change);
+                    }
+                    catch (NotSupportedException)
+                    {
+                        failed = true;
+                        if (!swallowed)
+                        {
+                            throw;
+                        }
+
+                        // Going on with a change that alters nothing must not hide that the one before stopped half-way.
+                        UndoProbeRow.Probe.ReadsBeforeFailure.Value = -1;
+                        _ = Record.Exception(() => tx.Update(new UndoProbeRow { Id = 1UL, Mark = 10L, Other = 1L }));
+                    }
+                    finally
+                    {
+                        UndoProbeRow.Probe.ReadsBeforeFailure.Value = -1;
+                    }
+                }));
+
+                if (failed)
+                {
+                    Exception? refusal = Record.Exception(() => AssertOnlyFirstProbe(db));
+                    if (refusal is not null)
+                    {
+                        _ = Assert.IsType<InvalidOperationException>(refusal);
+                        refusals++;
+                    }
+                }
+            }
+
+            if (!failed)
+            {
+                break;
+            }
+
+            using DatabaseDataSource reopened = OpenProbes(device);
+            AssertOnlyFirstProbe(reopened);
+        }
+
+        Assert.True(refusals > 0);
+    }
+
     [Fact]
     public void ExecuteTransaction_WhenSwapFileCannotBeOpenedAfterCommit_DoesNotReportCommitAsFailed()
     {
@@ -296,6 +361,33 @@ public sealed class FailedTransactionTests
             return fail;
         };
     }
+
+    private static DatabaseDataSource OpenProbes(InMemoryStorageDevice device)
+        => new DatabaseDataSourceBuilder().UseStorageDevice(device).RegisterTable<UndoProbeRow>().Build();
+
+    private static void ChangeProbe(DatabaseTransaction tx, string change)
+    {
+        switch (change)
+        {
+            case "insert":
+                _ = tx.Insert(new UndoProbeRow { Id = 2UL, Mark = 20L, Other = 2L });
+                break;
+            case "update":
+                _ = tx.Update(new UndoProbeRow { Id = 1UL, Mark = 30L, Other = 3L });
+                break;
+            default:
+                Assert.True(tx.Table<ulong, UndoProbeRow>().Delete(1UL));
+                break;
+        }
+    }
+
+    private static void AssertOnlyFirstProbe(DatabaseDataSource db)
+        => db.Read(static snap =>
+        {
+            ReadTableSet<ulong, UndoProbeRow> probes = snap.Table<ulong, UndoProbeRow>();
+            UndoProbeRow row = Assert.Single(probes.AsQuery().ToList());
+            Assert.Equal((1UL, 10L, 1L), (row.Id, row.Mark, row.Other));
+        });
 
     private static void Apply(DatabaseTransaction tx, string load)
     {

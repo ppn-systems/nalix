@@ -37,3 +37,31 @@ public partial struct UndoPartRow
     [Index(IsUnique = true)]
     public string Label;
 }
+
+/// <summary>A row whose indexed column can fail to be read, which stops a change of its index entries at any chosen point.</summary>
+[Table("undo_probes")]
+public partial struct UndoProbeRow
+{
+    private long _mark;
+
+    [Key]
+    public ulong Id;
+
+    [Index(IsOrdered = true)]
+    public long Mark
+    {
+        readonly get => Probe.ReadsBeforeFailure.Value-- == 0
+            ? throw new NotSupportedException("Simulated column failure.")
+            : _mark;
+        set => _mark = value;
+    }
+
+    [Index]
+    public long Other;
+
+    /// <summary>Counts the reads of <see cref="Mark"/>; a negative value never fails.</summary>
+    internal static class Probe
+    {
+        internal static readonly ThreadLocal<int> ReadsBeforeFailure = new(static () => -1);
+    }
+}

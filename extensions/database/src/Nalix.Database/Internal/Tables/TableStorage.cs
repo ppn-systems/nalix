@@ -327,25 +327,19 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         RowAddress address = this.AllocateSlot(out DataPage<TRow> page);
-        try
-        {
-            // Everything that reads the disk is done: from here on only memory changes.
-            page.SetRowUnchecked(address.SlotIndex, in row);
-            _ = _primaryIndex.TryAddInMemory(key, address);
-            for (int i = 0; i < _secondaryIndexes.Length; i++)
-            {
-                _secondaryIndexes[i].Insert(address, in row);
-            }
 
-            undoLog.RecordInsert(this, address);
-            changeLog.RecordInsert(this, address);
-        }
-        catch (Exception ex)
+        // Everything that reads the disk is done: from here on only memory changes.
+        undoLog.BeginRowChange();
+        page.SetRowUnchecked(address.SlotIndex, in row);
+        _ = _primaryIndex.TryAddInMemory(key, address);
+        for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
-            undoLog.MarkFailed(ex);
-            throw;
+            _secondaryIndexes[i].Insert(address, in row);
         }
 
+        undoLog.RecordInsert(this, address);
+        changeLog.RecordInsert(this, address);
+        undoLog.EndRowChange();
         _ = unchecked(_mutationVersion++);
         return row;
     }
@@ -374,24 +368,17 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
         int savedIdx = this.SaveRow(in existingRef);
         ref TRow slotRef = ref page.GetRowRef(address.SlotIndex, address.Generation);
-        try
+        undoLog.BeginRowChange();
+        for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
-            for (int i = 0; i < _secondaryIndexes.Length; i++)
-            {
-                _secondaryIndexes[i].Update(address, in _savedRows[savedIdx], in row);
-            }
-
-            slotRef = row;
-            page.NotifyRowUpdated(address.SlotIndex, in row);
-            undoLog.RecordUpdate(this, address, savedIdx);
-            changeLog.RecordUpdate(this, address, savedIdx);
-        }
-        catch (Exception ex)
-        {
-            undoLog.MarkFailed(ex);
-            throw;
+            _secondaryIndexes[i].Update(address, in _savedRows[savedIdx], in row);
         }
 
+        slotRef = row;
+        page.NotifyRowUpdated(address.SlotIndex, in row);
+        undoLog.RecordUpdate(this, address, savedIdx);
+        changeLog.RecordUpdate(this, address, savedIdx);
+        undoLog.EndRowChange();
         _ = unchecked(_mutationVersion++);
         return true;
     }
@@ -524,26 +511,19 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
             int savedIdx = this.SaveRow(in existingRow);
 
+            undoLog.BeginRowChange();
             _ = _primaryIndex.Remove(key);
-            try
+            for (int i = 0; i < _secondaryIndexes.Length; i++)
             {
-                for (int i = 0; i < _secondaryIndexes.Length; i++)
-                {
-                    _secondaryIndexes[i].Remove(address, in existingRow);
-                }
-
-                page.FreeSlot(address.SlotIndex, address.Generation);
-                this.MarkPageHasFreeSlot(address.PageId);
-
-                undoLog.RecordDelete(this, address, savedIdx);
-                changeLog.RecordDelete(this, address, savedIdx);
-            }
-            catch (Exception ex)
-            {
-                undoLog.MarkFailed(ex);
-                throw;
+                _secondaryIndexes[i].Remove(address, in existingRow);
             }
 
+            page.FreeSlot(address.SlotIndex, address.Generation);
+            this.MarkPageHasFreeSlot(address.PageId);
+
+            undoLog.RecordDelete(this, address, savedIdx);
+            changeLog.RecordDelete(this, address, savedIdx);
+            undoLog.EndRowChange();
             _ = unchecked(_mutationVersion++);
             return true;
         }
