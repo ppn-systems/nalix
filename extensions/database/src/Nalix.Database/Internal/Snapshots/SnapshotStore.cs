@@ -87,15 +87,26 @@ internal sealed class SnapshotStore
     /// <param name="retainedSnapshotCount">How many newest snapshots to keep.</param>
     /// <param name="tablesToRebase">The tables written to the snapshot, or <see langword="null"/> when no page may be repointed (shutdown).</param>
     /// <param name="withWriteLock">Optional lock scope that acquires the engine write lock while repointing tables.</param>
+    /// <param name="replacePinnedFinal">
+    /// Whether to suspend open page sources and atomically replace <paramref name="finalName"/> under
+    /// <paramref name="withWriteLock"/> even when it is already pinned (for example when upgrading disk indexes at the same LSN).
+    /// </param>
     public LogSequenceNumber CommitTempSnapshot(
         string tempName,
         string finalName,
         int retainedSnapshotCount,
         IReadOnlyCollection<ITableStorage>? tablesToRebase = null,
-        Action<Action>? withWriteLock = null)
+        Action<Action>? withWriteLock = null,
+        bool replacePinnedFinal = false)
     {
         if (this.IsReferencedByPages(finalName))
         {
+            if (replacePinnedFinal && tablesToRebase is not null && withWriteLock is not null)
+            {
+                this.ReplacePinnedFinalSnapshot(tempName, finalName, tablesToRebase, withWriteLock);
+                return this.PruneSnapshots(retainedSnapshotCount);
+            }
+
             if (_device.FileExists(tempName))
             {
                 _device.DeleteFile(tempName);
@@ -175,6 +186,68 @@ internal sealed class SnapshotStore
         }
     }
 
+    private void ReplacePinnedFinalSnapshot(
+        string tempName,
+        string finalName,
+        IReadOnlyCollection<ITableStorage> tables,
+        Action<Action> withWriteLock)
+    {
+        withWriteLock(() =>
+        {
+            foreach (ITableStorage table in tables)
+            {
+                if (table.HasPendingSnapshotPages && !table.CanAdoptPendingSnapshotPages)
+                {
+                    if (_device.FileExists(tempName))
+                    {
+                        _device.DeleteFile(tempName);
+                    }
+
+                    foreach (ITableStorage t in tables)
+                    {
+                        t.ClearPendingSnapshotPages();
+                    }
+
+                    return;
+                }
+            }
+
+            this.SuspendOpenPageSources();
+            try
+            {
+                _device.MoveFile(tempName, finalName, overwrite: true);
+                SnapshotPageSource source = this.OpenPageSource(finalName);
+                try
+                {
+                    foreach (ITableStorage table in tables)
+                    {
+                        if (table.HasPendingSnapshotPages)
+                        {
+                            table.AdoptCommittedSnapshot(source);
+                        }
+                    }
+                }
+                finally
+                {
+                    source.Release();
+                }
+            }
+            catch
+            {
+                foreach (ITableStorage table in tables)
+                {
+                    table.ClearPendingSnapshotPages();
+                }
+
+                throw;
+            }
+            finally
+            {
+                this.ResumeOpenPageSources();
+            }
+        });
+    }
+
     private void RebaseTables(string finalName, IReadOnlyCollection<ITableStorage> tables, Action<Action>? withWriteLock)
     {
         bool any = false;
@@ -200,6 +273,11 @@ internal sealed class SnapshotStore
         catch (IOException)
         {
             // The snapshot is committed; pages keep pointing at the previous file (still pinned) until the next checkpoint.
+            foreach (ITableStorage table in tables)
+            {
+                table.ClearPendingSnapshotPages();
+            }
+
             return;
         }
 
@@ -349,7 +427,7 @@ internal sealed class SnapshotStore
                     tables,
                     allowAutomaticSchemaUpgrade,
                     currentSchemaVersion,
-                    verifyTieredPagesOnOpen);
+                    verifyTieredPagesOnOpen: rescue is not null || verifyTieredPagesOnOpen);
                 if (rescue is not null)
                 {
                     rescue.UseSnapshot(fileName, snapshotLsn);
@@ -421,6 +499,11 @@ internal sealed class SnapshotStore
                 currentSchemaVersion,
                 verifyTieredPagesOnOpen: true,
                 rescue);
+            if (!rescue.HasSnapshotDamages && skipped.Count > 0)
+            {
+                RecordSkippedSnapshots(rescue, skipped);
+            }
+
             rescue.UseSnapshot(newestFileName, snapshotLsn);
             return true;
         }

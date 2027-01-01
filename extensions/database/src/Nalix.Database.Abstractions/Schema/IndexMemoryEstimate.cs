@@ -47,8 +47,15 @@ internal static class IndexMemoryEstimate
     }
 
     /// <summary>
-    /// Estimates heap kept alive by an index key beyond its in-entry size; only <see cref="string"/> keys own extra memory.
+    /// Estimates heap kept alive by an index key beyond its in-entry size (<see cref="string"/>, <see cref="byte"/>[],
+    /// and <see cref="ReadOnlyMemory{T}"/>).
     /// </summary>
     public static long KeyPayload<TColumn>(TColumn key)
-        => key is string text ? ObjectHeaderBytes + 6L + (2L * text.Length) : 0L;
+        => key switch
+        {
+            string text => ObjectHeaderBytes + 6L + (2L * text.Length),
+            byte[] bytes => ObjectHeaderBytes + bytes.Length,
+            ReadOnlyMemory<byte> rom => rom.IsEmpty ? 0L : ObjectHeaderBytes + rom.Length,
+            _ => 0L
+        };
 }

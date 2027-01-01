@@ -55,10 +55,21 @@ internal interface ITableStorage : IDisposable
         RescueRecorder? rescue = null);
 
     /// <summary>
+    /// Gets a value indicating whether this Tiered table can persist on-disk indexes in a snapshot but currently
+    /// holds its indexes only in RAM (for example after schema evolution added or changed an index).
+    /// </summary>
+    bool NeedsDiskIndexUpgrade { get; }
+
+    /// <summary>
     /// Gets a value indicating whether the last snapshot write recorded page blocks that are waiting to be adopted
     /// once the snapshot file is committed.
     /// </summary>
     bool HasPendingSnapshotPages { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether this table has not mutated since its pending snapshot blocks were captured.
+    /// </summary>
+    bool CanAdoptPendingSnapshotPages { get; }
 
     /// <summary>
     /// Points the pages of a Tiered table at their blocks in the just committed snapshot <paramref name="source"/>.

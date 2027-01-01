@@ -110,9 +110,21 @@ public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<
             this.TryLocateKey(oldValue, out int leafIdx, out int entryIdx))
         {
             OrderedLeafBlock<TColumn> leaf = _leaves[leafIdx];
-            if (leaf.Buckets[entryIdx].Count == 1 &&
+            ref AddressBucket bucket = ref leaf.Buckets[entryIdx];
+            if (bucket.Overflow is null &&
+                bucket.Count == 1 &&
+                bucket.GetInline(0) == address &&
                 this.IsStrictlyBetweenNeighbors(leafIdx, entryIdx, newValue))
             {
+                if (_isUnique &&
+                    _disk is not null &&
+                    _disk.TryFindOrderedUnique(newValue, out RowAddress existingDisk) &&
+                    (_removedAddresses is null || !_removedAddresses.Contains(existingDisk)))
+                {
+                    throw new DuplicateKeyException(
+                        $"Duplicate value '{newValue}' violates unique index '{this.Schema.Name}'.");
+                }
+
                 leaf.Keys[entryIdx] = newValue;
                 return;
             }
@@ -159,10 +171,10 @@ public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<
     /// <inheritdoc/>
     public void Clear()
     {
-        this.ClearOverlay();
+        this.ClearOverlay(releaseBuffers: true);
         _ = _disk?.EvictCachedBlocks();
         _disk = null;
-        _removedAddresses?.Clear();
+        _removedAddresses = null;
     }
 
     /// <inheritdoc/>

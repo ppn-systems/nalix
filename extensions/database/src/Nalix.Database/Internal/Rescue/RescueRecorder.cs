@@ -27,6 +27,8 @@ internal sealed class RescueRecorder
 
     public bool WalReplayStopped { get; private set; }
 
+    public bool HasSnapshotDamages => _snapshotDamages.Count > 0;
+
     /// <summary>
     /// Determines whether <paramref name="exception"/> describes damaged persisted data (as opposed to a wrong key,
     /// a schema mismatch or an I/O failure) that a rescue open may skip.

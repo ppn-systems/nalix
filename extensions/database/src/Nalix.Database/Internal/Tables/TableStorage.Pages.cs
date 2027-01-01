@@ -36,7 +36,18 @@ internal sealed partial class TableStorage<TKey, TRow>
     private DiskIndexPendingHandle[]? _pendingSecondaryIndexes;
     private uint _pendingMutationVersion;
 
+    public bool NeedsDiskIndexUpgrade
+        => _tieredBacking is not null &&
+           _pages.Count > 0 &&
+           this.AllSecondaryIndexesSupportDisk() &&
+           !_primaryIndex.HasDiskSnapshot;
+
     public bool HasPendingSnapshotPages => _pendingPages is not null;
+
+    public bool CanAdoptPendingSnapshotPages
+        => _pendingPages is not null &&
+           _pendingPages.Count == _pages.Count &&
+           _pendingMutationVersion == _mutationVersion;
 
     public void ClearPendingSnapshotPages()
     {
@@ -63,16 +74,24 @@ internal sealed partial class TableStorage<TKey, TRow>
             return;
         }
 
+        bool hasNonEmptyPage = false;
         for (int p = 0; p < pending.Count; p++)
         {
             PendingPage entry = pending[p];
+            if (entry.Length > 0)
+            {
+                hasNonEmptyPage = true;
+            }
+
             _pages[p].RebaseOnSnapshot(entry.Length > 0 ? new SnapshotPageBlock(source, entry.Offset, entry.Length, entry.Hash) : null);
         }
 
+        bool adoptedDiskIndex = false;
         if (pendingPrimary is not null && _tieredManager is not null)
         {
             SnapshotDiskBlockReader blockReader = new(source, _tieredManager);
             _primaryIndex.AdoptDiskSnapshot(blockReader, pendingPrimary);
+            adoptedDiskIndex = hasNonEmptyPage;
             if (pendingSecondary is not null)
             {
                 for (int i = 0; i < pendingSecondary.Length && i < _secondaryIndexes.Length; i++)
@@ -83,8 +102,16 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         SnapshotPageSource? previous = _pageSource;
-        source.AddRef();
-        _pageSource = source;
+        if (hasNonEmptyPage || adoptedDiskIndex)
+        {
+            source.AddRef();
+            _pageSource = source;
+        }
+        else
+        {
+            _pageSource = null;
+        }
+
         previous?.Release();
     }
 
@@ -251,7 +278,7 @@ internal sealed partial class TableStorage<TKey, TRow>
 
         if (loadedDiskIndexes)
         {
-            SnapshotPageSource? source = pageCount > 0 ? reader.PageSource : null;
+            SnapshotPageSource? source = rowCount > 0 ? reader.PageSource : null;
             if (source is not null && !ReferenceEquals(_pageSource, source))
             {
                 source.AddRef();
@@ -338,13 +365,6 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         SnapshotPageSource source = reader.PageSource;
-        if (!ReferenceEquals(_pageSource, source))
-        {
-            source.AddRef();
-            _pageSource?.Release();
-            _pageSource = source;
-        }
-
         SnapshotDiskBlockReader blockReader = new(source, _tieredManager!);
         SnapshotDiskIndexReader diskReader = new(reader);
 

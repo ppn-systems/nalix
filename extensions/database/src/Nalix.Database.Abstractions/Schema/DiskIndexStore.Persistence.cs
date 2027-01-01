@@ -304,15 +304,29 @@ internal sealed partial class DiskIndexStore<TKey>
                     throw new DatabaseCorruptionException("Disk index directory contains negative counts.");
                 }
 
+                const long AddressSizeBytes = 8L;
+                long minLeafEntryBytes = isHashMode ? 24L : 20L;
+                long requiredMinBytes = (nullCount * AddressSizeBytes) + (leafCount * minLeafEntryBytes);
+                if (requiredMinBytes > dr.BytesRemaining)
+                {
+                    throw new DatabaseCorruptionException("Disk index directory counts exceed available payload bytes.");
+                }
+
                 RowAddress[] nullAddresses = nullCount == 0 ? [] : new RowAddress[nullCount];
                 for (int i = 0; i < nullCount; i++)
                 {
                     nullAddresses[i] = ReadAddress(ref dr);
                 }
 
+                if (dr.IsFailed)
+                {
+                    throw new DatabaseCorruptionException("Disk index directory null address table is truncated.");
+                }
+
                 LeafMeta[] metas = leafCount == 0 ? [] : new LeafMeta[leafCount];
                 TKey[]? maxKeys = !isHashMode && leafCount > 0 ? new TKey[leafCount] : null;
                 uint[]? maxHashes = isHashMode && leafCount > 0 ? new uint[leafCount] : null;
+                long leafEntryTotal = 0L;
 
                 for (int i = 0; i < leafCount; i++)
                 {
@@ -325,6 +339,7 @@ internal sealed partial class DiskIndexStore<TKey>
                         throw new DatabaseCorruptionException($"Disk index directory entry {i} is invalid.");
                     }
 
+                    leafEntryTotal += count;
                     metas[i] = new LeafMeta(offset, length, hash, count);
                     if (isHashMode)
                     {
@@ -344,6 +359,12 @@ internal sealed partial class DiskIndexStore<TKey>
                 if (dr.BytesRemaining != 0)
                 {
                     throw new DatabaseCorruptionException("Disk index directory contains unexpected trailing bytes.");
+                }
+
+                if (leafEntryTotal != entryCount)
+                {
+                    throw new DatabaseCorruptionException(
+                        $"Disk index directory entry count ({entryCount}) does not match leaf total ({leafEntryTotal}).");
                 }
 
                 return new DiskIndexStore<TKey>(
@@ -615,6 +636,12 @@ internal sealed partial class DiskIndexStore<TKey>
                 raw = rawBuf.AsSpan(0, rawLength);
             }
 
+            long minEntryBytes = _isHashMode ? 12L : 8L;
+            if (count * minEntryBytes > raw.Length)
+            {
+                throw new DatabaseCorruptionException($"Disk index leaf {leafIndex} entry count ({count}) exceeds payload size ({raw.Length}).");
+            }
+
             TKey[] keys = new TKey[count];
             RowAddress[] addresses = new RowAddress[count];
             uint[]? hashes = _isHashMode ? new uint[count] : null;
@@ -639,7 +666,7 @@ internal sealed partial class DiskIndexStore<TKey>
 
                     keys[i] = key;
                     addresses[i] = addr;
-                    payloadExtraBytes += IndexMemoryEstimate.KeyPayload(key);
+                    payloadExtraBytes += EstimateKeyPayloadBytes(_codec, in key);
                 }
 
                 if (dr.BytesRemaining != 0)
