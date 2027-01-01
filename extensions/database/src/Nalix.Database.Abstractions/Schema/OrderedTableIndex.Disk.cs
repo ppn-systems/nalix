@@ -100,8 +100,8 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
         ArgumentNullException.ThrowIfNull(blockReader);
         ArgumentNullException.ThrowIfNull(pending);
 
-        this.ClearOverlay();
-        _removedAddresses?.Clear();
+        this.ClearOverlay(releaseBuffers: true);
+        _removedAddresses = null;
         _ = _disk?.EvictCachedBlocks();
         _disk = DiskIndexStore<TColumn>.FromPending(blockReader, pending);
     }
@@ -114,7 +114,7 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public int EvictCachedDiskBlocks() => _disk?.EvictCachedBlocks() ?? 0;
 
-    private void ClearOverlay()
+    private void ClearOverlay(bool releaseBuffers = false)
     {
         for (int i = 0; i < _leaves.Count; i++)
         {
@@ -126,10 +126,19 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
                 leaf.Count = 0;
             }
 
-            this.ReturnLeaf(leaf);
+            if (!releaseBuffers)
+            {
+                this.ReturnLeaf(leaf);
+            }
         }
 
         _leaves.Clear();
+        if (releaseBuffers)
+        {
+            _leaves.TrimExcess();
+            _freeLeaves.Clear();
+        }
+
         _hasNullUnique = false;
         _nullUniqueAddress = default;
         _nullBucket = default;
@@ -142,6 +151,10 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
         {
             copied += this.CopyNullEntries(destination);
             copied += _disk!.CopyNulls(_removedAddresses, destination[copied..]);
+            if (copied >= destination.Length)
+            {
+                return copied;
+            }
         }
 
         IOrderedDiskAddressStream<TColumn>? diskStream = _disk!.OpenOrderedFullStream(descending, _removedAddresses);

@@ -362,6 +362,7 @@ public sealed class DatabaseDataSourceBuilder
             resolved.CheckpointOnDispose = fb.CheckpointOnDispose;
             resolved.TieredMemoryBudgetBytes = fb.TieredMemoryBudgetBytes;
             resolved.MinResidentPagesPerTieredTable = fb.MinResidentPagesPerTieredTable;
+            resolved.VerifyTieredPagesOnOpen = fb.VerifyTieredPagesOnOpen;
             resolved.SchedulerTickIntervalMs = fb.SchedulerTickIntervalMs;
             resolved.SchemaVersion = fb.SchemaVersion;
         }

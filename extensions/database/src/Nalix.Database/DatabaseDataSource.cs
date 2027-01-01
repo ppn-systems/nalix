@@ -676,15 +676,19 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             LogSequenceNumber snapLsn;
             string tempName = string.Empty;
             string finalName = string.Empty;
-            bool alreadyPinned = false;
+            bool skipWrite = false;
+            bool replacePinnedFinal = false;
 
             _stateLock.EnterReadLock();
             try
             {
                 ObjectDisposedException.ThrowIf(this.IsDisposed, this);
                 snapLsn = _currentLsn;
-                alreadyPinned = _snapshots.HasPinnedSnapshotAt(snapLsn);
-                if (!alreadyPinned)
+                bool alreadyPinned = _snapshots.HasPinnedSnapshotAt(snapLsn);
+                bool needsUpgrade = this.AnyTableNeedsDiskIndexUpgrade();
+                skipWrite = alreadyPinned && !needsUpgrade;
+                replacePinnedFinal = alreadyPinned && needsUpgrade;
+                if (!skipWrite)
                 {
                     _snapshots.WriteSnapshotToTempFile(
                         snapLsn,
@@ -701,14 +705,15 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
             }
 
             int retainCount = purgeRetainedSnapshots ? 1 : this.Options.RetainedSnapshotCount;
-            LogSequenceNumber oldestRetainedLsn = alreadyPinned
+            LogSequenceNumber oldestRetainedLsn = skipWrite
                 ? _snapshots.PruneSnapshots(retainCount)
                 : _snapshots.CommitTempSnapshot(
                     tempName,
                     finalName,
                     retainCount,
                     _orderedTables,
-                    this.RunUnderWriteLock);
+                    this.RunUnderWriteLock,
+                    replacePinnedFinal);
             if (pruneWalSegments)
             {
                 _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
@@ -717,6 +722,19 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
 
             return snapLsn;
         }
+    }
+
+    private bool AnyTableNeedsDiskIndexUpgrade()
+    {
+        for (int i = 0; i < _orderedTables.Length; i++)
+        {
+            if (_orderedTables[i].NeedsDiskIndexUpgrade)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void RunUnderWriteLock(Action action)

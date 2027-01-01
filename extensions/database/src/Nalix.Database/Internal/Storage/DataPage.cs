@@ -163,6 +163,13 @@ internal sealed partial class DataPage<TRow> : IDisposable
             return false;
         }
 
+        if (_pageGate is not null)
+        {
+            // Fault in or allocate the writable slot array before mutating metadata so a fault-in failure leaves
+            // occupancy/live counts intact and RecomputeSlotExtraBytes never reads an uninitialized new slot.
+            _ = this.EnsureWritableSlots();
+        }
+
         slotIndex = _freeStack![--_freeTop];
         generation = _generations[slotIndex];
         this.SetBit(slotIndex);

@@ -60,7 +60,7 @@ internal sealed partial class DiskIndexStore<TKey>
         _maxHashes = maxHashes;
         _nullAddresses = nullAddresses;
         _entryCount = entryCount;
-        _directoryBytes = ComputeDirectoryBytes(metas, maxKeys, maxHashes, nullAddresses);
+        _directoryBytes = ComputeDirectoryBytes(codec, metas, maxKeys, maxHashes, nullAddresses);
     }
 
     public int EntryCount => _entryCount;
@@ -102,7 +102,7 @@ internal sealed partial class DiskIndexStore<TKey>
             freed = _cachedBytes;
             _cacheMap.Clear();
             _lru.Clear();
-            _cachedBytes = 0L;
+            Volatile.Write(ref _cachedBytes, 0L);
         }
 
         if (freed > 0L)
@@ -324,42 +324,35 @@ internal sealed partial class DiskIndexStore<TKey>
     {
         if (typeof(TKey) == typeof(double))
         {
-            double d = Unsafe.As<TKey, double>(ref Unsafe.AsRef(in key));
-            if (d == 0.0)
-            {
-                d = 0.0; // Normalize -0.0 to +0.0.
-            }
+            return HashDouble(Unsafe.As<TKey, double>(ref Unsafe.AsRef(in key)));
+        }
 
-            Span<byte> b = stackalloc byte[8];
-            BinaryPrimitives.WriteDoubleLittleEndian(b, d);
-            return XxHash32.Compute(b);
+        if (typeof(TKey) == typeof(double?))
+        {
+            double? nullable = Unsafe.As<TKey, double?>(ref Unsafe.AsRef(in key));
+            return nullable.HasValue ? HashDouble(nullable.Value) : 0U;
         }
 
         if (typeof(TKey) == typeof(float))
         {
-            float f = Unsafe.As<TKey, float>(ref Unsafe.AsRef(in key));
-            if (f == 0.0f)
-            {
-                f = 0.0f;
-            }
+            return HashSingle(Unsafe.As<TKey, float>(ref Unsafe.AsRef(in key)));
+        }
 
-            Span<byte> b = stackalloc byte[4];
-            BinaryPrimitives.WriteSingleLittleEndian(b, f);
-            return XxHash32.Compute(b);
+        if (typeof(TKey) == typeof(float?))
+        {
+            float? nullable = Unsafe.As<TKey, float?>(ref Unsafe.AsRef(in key));
+            return nullable.HasValue ? HashSingle(nullable.Value) : 0U;
         }
 
         if (typeof(TKey) == typeof(decimal))
         {
-            decimal dec = NormalizeDecimal(Unsafe.As<TKey, decimal>(ref Unsafe.AsRef(in key)));
-            Span<int> bits = stackalloc int[4];
-            _ = decimal.GetBits(dec, bits);
-            Span<byte> b = stackalloc byte[16];
-            for (int i = 0; i < 4; i++)
-            {
-                BinaryPrimitives.WriteInt32LittleEndian(b.Slice(i * 4, 4), bits[i]);
-            }
+            return HashDecimal(Unsafe.As<TKey, decimal>(ref Unsafe.AsRef(in key)));
+        }
 
-            return XxHash32.Compute(b);
+        if (typeof(TKey) == typeof(decimal?))
+        {
+            decimal? nullable = Unsafe.As<TKey, decimal?>(ref Unsafe.AsRef(in key));
+            return nullable.HasValue ? HashDecimal(nullable.Value) : 0U;
         }
 
         int size = codec.GetSize(in key);
@@ -374,7 +367,7 @@ internal sealed partial class DiskIndexStore<TKey>
             DataWriter writer = new(rented.AsSpan(0, size));
             try
             {
-                codec.Write(ref writer, in key);
+                codec.WriteCanonicalHash(ref writer, in key);
             }
             finally
             {
@@ -387,6 +380,52 @@ internal sealed partial class DiskIndexStore<TKey>
         {
             BufferLease.ByteArrayPool.Return(rented);
         }
+    }
+
+    private static uint HashDouble(double d)
+    {
+        if (double.IsNaN(d))
+        {
+            d = double.NaN;
+        }
+        else if (d == 0.0)
+        {
+            d = 0.0; // Normalize -0.0 to +0.0.
+        }
+
+        Span<byte> b = stackalloc byte[8];
+        BinaryPrimitives.WriteDoubleLittleEndian(b, d);
+        return XxHash32.Compute(b);
+    }
+
+    private static uint HashSingle(float f)
+    {
+        if (float.IsNaN(f))
+        {
+            f = float.NaN;
+        }
+        else if (f == 0.0f)
+        {
+            f = 0.0f;
+        }
+
+        Span<byte> b = stackalloc byte[4];
+        BinaryPrimitives.WriteSingleLittleEndian(b, f);
+        return XxHash32.Compute(b);
+    }
+
+    private static uint HashDecimal(decimal value)
+    {
+        decimal dec = NormalizeDecimal(value);
+        Span<int> bits = stackalloc int[4];
+        _ = decimal.GetBits(dec, bits);
+        Span<byte> b = stackalloc byte[16];
+        for (int i = 0; i < 4; i++)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(b.Slice(i * 4, 4), bits[i]);
+        }
+
+        return XxHash32.Compute(b);
     }
 
     private static decimal NormalizeDecimal(decimal value)
@@ -428,17 +467,19 @@ internal sealed partial class DiskIndexStore<TKey>
             LinkedListNode<CacheEntry> added = new(new CacheEntry(leafIndex, loaded));
             _lru.AddFirst(added);
             _cacheMap[leafIndex] = added;
-            _cachedBytes += loaded.EstimatedBytes;
+            long updatedCachedBytes = _cachedBytes + loaded.EstimatedBytes;
             bytesDelta += loaded.EstimatedBytes;
 
-            while (_lru.Count > 1 && _cachedBytes > budget)
+            while (_lru.Count > 1 && updatedCachedBytes > budget)
             {
                 LinkedListNode<CacheEntry> tail = _lru.Last!;
                 _lru.RemoveLast();
                 _ = _cacheMap.Remove(tail.Value.LeafIndex);
-                _cachedBytes -= tail.Value.Data.EstimatedBytes;
+                updatedCachedBytes -= tail.Value.Data.EstimatedBytes;
                 bytesDelta -= tail.Value.Data.EstimatedBytes;
             }
+
+            Volatile.Write(ref _cachedBytes, updatedCachedBytes);
         }
 
         if (bytesDelta != 0L)
@@ -589,7 +630,29 @@ internal sealed partial class DiskIndexStore<TKey>
         return new RowAddress(pageId, slot, gen);
     }
 
-    private static long ComputeDirectoryBytes(LeafMeta[] metas, TKey[]? maxKeys, uint[]? maxHashes, RowAddress[] nullAddresses)
+    private static long EstimateKeyPayloadBytes(KeyCodec<TKey> codec, in TKey key)
+    {
+        if (!RuntimeHelpers.IsReferenceOrContainsReferences<TKey>())
+        {
+            return 0L;
+        }
+
+        long direct = IndexMemoryEstimate.KeyPayload(key);
+        if (direct > 0L)
+        {
+            return direct;
+        }
+
+        int serialized = codec.GetSize(in key);
+        return serialized > Unsafe.SizeOf<TKey>() ? serialized : 0L;
+    }
+
+    private static long ComputeDirectoryBytes(
+        KeyCodec<TKey> codec,
+        LeafMeta[] metas,
+        TKey[]? maxKeys,
+        uint[]? maxHashes,
+        RowAddress[] nullAddresses)
     {
         long bytes = 64L + 24L + ((long)metas.Length * Unsafe.SizeOf<LeafMeta>())
                          + 24L + ((long)nullAddresses.Length * Unsafe.SizeOf<RowAddress>());
@@ -603,7 +666,7 @@ internal sealed partial class DiskIndexStore<TKey>
             bytes += 24L + ((long)maxKeys.Length * Unsafe.SizeOf<TKey>());
             for (int i = 0; i < maxKeys.Length; i++)
             {
-                bytes += IndexMemoryEstimate.KeyPayload(maxKeys[i]);
+                bytes += EstimateKeyPayloadBytes(codec, in maxKeys[i]);
             }
         }
 

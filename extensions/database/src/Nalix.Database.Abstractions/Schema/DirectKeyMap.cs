@@ -90,7 +90,7 @@ public sealed class DirectKeyMap<TKey>
         if (_sparseMap is not null)
         {
             bytes += IndexMemoryEstimate.Dictionary(_sparseMap.Count, Unsafe.SizeOf<TKey>(), Unsafe.SizeOf<RowAddress>());
-            if (typeof(TKey) == typeof(string))
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<TKey>())
             {
                 foreach (TKey key in _sparseMap.Keys)
                 {
@@ -102,7 +102,7 @@ public sealed class DirectKeyMap<TKey>
         if (_overriddenDiskKeys is { Count: > 0 })
         {
             bytes += IndexMemoryEstimate.HashSet(_overriddenDiskKeys.Count, Unsafe.SizeOf<TKey>());
-            if (typeof(TKey) == typeof(string))
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<TKey>())
             {
                 foreach (TKey key in _overriddenDiskKeys)
                 {
@@ -297,14 +297,20 @@ public sealed class DirectKeyMap<TKey>
     }
 
     /// <summary>
+    /// Gets a value indicating whether this map is currently backed by an on-disk index snapshot.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public bool HasDiskSnapshot => _disk is not null;
+
+    /// <summary>
     /// Removes all entries and resets the sliding window.
     /// </summary>
     public void Clear()
     {
-        this.ClearOverlay();
+        this.ClearOverlay(releaseBuffers: true);
         _ = _disk?.EvictCachedBlocks();
         _disk = null;
-        _overriddenDiskKeys?.Clear();
+        _overriddenDiskKeys = null;
     }
 
     /// <summary>
@@ -371,8 +377,8 @@ public sealed class DirectKeyMap<TKey>
         ArgumentNullException.ThrowIfNull(blockReader);
         ArgumentNullException.ThrowIfNull(pending);
 
-        this.ClearOverlay();
-        _overriddenDiskKeys?.Clear();
+        this.ClearOverlay(releaseBuffers: true);
+        _overriddenDiskKeys = null;
         _ = _disk?.EvictCachedBlocks();
         _disk = DiskIndexStore<TKey>.FromPending(blockReader, pending);
     }
@@ -390,7 +396,7 @@ public sealed class DirectKeyMap<TKey>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public int EvictCachedDiskBlocks() => _disk?.EvictCachedBlocks() ?? 0;
 
-    private void ClearOverlay()
+    private void ClearOverlay(bool releaseBuffers = false)
     {
         if (_pages is not null)
         {
@@ -401,7 +407,10 @@ public sealed class DirectKeyMap<TKey>
                 {
                     Array.Clear(page);
                     _pages[i] = null;
-                    this.PoolPage(page);
+                    if (!releaseBuffers)
+                    {
+                        this.PoolPage(page);
+                    }
                 }
             }
         }
@@ -411,11 +420,20 @@ public sealed class DirectKeyMap<TKey>
             Array.Clear(_pageCounts, 0, _windowPageCount);
         }
 
+        if (releaseBuffers)
+        {
+            _freePages?.Clear();
+            _sparseMap = null;
+        }
+        else
+        {
+            _sparseMap?.Clear();
+        }
+
         _basePageIndex = 0;
         _windowPageCount = 0;
         _allocatedPageCount = 0;
         _directCount = 0;
-        _sparseMap?.Clear();
     }
 
     private void CollectSortedOverlay(List<DiskIndexStore<TKey>.OrderedEntry> destination)

@@ -157,28 +157,42 @@ public sealed partial class DatabaseDataSource
         try
         {
             _wal.Flush(flushToDisk: true);
-            string tempName;
-            string finalName;
+            string tempName = string.Empty;
+            string finalName = string.Empty;
+            bool skipWrite;
+            bool replacePinnedFinal;
             _stateLock.EnterReadLock();
             try
             {
-                _snapshots.WriteSnapshotToTempFile(
-                    _currentLsn,
-                    _orderedTables,
-                    this.Options.CompressSnapshots,
-                    out tempName,
-                    out finalName,
-                    this.Options.SchemaVersion);
+                bool alreadyPinned = _snapshots.HasPinnedSnapshotAt(_currentLsn);
+                bool needsUpgrade = this.AnyTableNeedsDiskIndexUpgrade();
+                skipWrite = alreadyPinned && !needsUpgrade;
+                replacePinnedFinal = alreadyPinned && needsUpgrade;
+                if (!skipWrite)
+                {
+                    _snapshots.WriteSnapshotToTempFile(
+                        _currentLsn,
+                        _orderedTables,
+                        this.Options.CompressSnapshots,
+                        out tempName,
+                        out finalName,
+                        this.Options.SchemaVersion);
+                }
             }
             finally
             {
                 _stateLock.ExitReadLock();
             }
 
-            LogSequenceNumber oldestRetainedLsn = _snapshots.CommitTempSnapshot(
-                tempName,
-                finalName,
-                this.Options.RetainedSnapshotCount);
+            LogSequenceNumber oldestRetainedLsn = skipWrite
+                ? _snapshots.PruneSnapshots(this.Options.RetainedSnapshotCount)
+                : _snapshots.CommitTempSnapshot(
+                    tempName,
+                    finalName,
+                    this.Options.RetainedSnapshotCount,
+                    _orderedTables,
+                    this.RunUnderWriteLock,
+                    replacePinnedFinal);
             _wal.SealActiveSegmentIfAtOrBefore(_currentLsn);
             _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
         }

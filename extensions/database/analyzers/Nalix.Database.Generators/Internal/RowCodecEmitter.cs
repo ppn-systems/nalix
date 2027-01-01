@@ -18,7 +18,8 @@ internal static class RowCodecEmitter
         StringBuilder sb,
         DatabaseSchemaGenerator.ColumnModel col,
         string valueExpr,
-        string indent)
+        string indent,
+        bool canonicalForHash = false)
     {
         if (col.IsNullable)
         {
@@ -29,12 +30,12 @@ internal static class RowCodecEmitter
             _ = sb.Append(indent).AppendLine("else");
             _ = sb.Append(indent).AppendLine("{");
             _ = sb.Append(indent).AppendLine("    writer.Write((byte)1);");
-            EmitWriteValue(sb, col, $"{valueExpr}.Value", indent + "    ");
+            EmitWriteValue(sb, col, $"{valueExpr}.Value", indent + "    ", canonicalForHash);
             _ = sb.Append(indent).AppendLine("}");
             return;
         }
 
-        EmitWriteValue(sb, col, valueExpr, indent);
+        EmitWriteValue(sb, col, valueExpr, indent, canonicalForHash);
     }
 
     public static void EmitReadColumn(
@@ -67,11 +68,14 @@ internal static class RowCodecEmitter
     {
         string keyTypeExpr = BuildIndexKeyTypeExpr(columns, columnOrdinals);
         bool isTuple = columnOrdinals.Length > 1;
+        bool needsCanonicalHash = NeedsCanonicalHash(columns, columnOrdinals);
 
         _ = sb.Append("    private static class ").AppendLine(className);
         _ = sb.AppendLine("    {");
         _ = sb.Append("        public static readonly global::Nalix.Database.Abstractions.Schema.KeyCodec<")
-            .Append(keyTypeExpr).AppendLine("> Instance = new(GetSize, Write, Read);");
+            .Append(keyTypeExpr).Append("> Instance = new(GetSize, Write, Read")
+            .Append(needsCanonicalHash ? ", WriteCanonicalHash" : string.Empty)
+            .AppendLine(");");
         _ = sb.AppendLine();
 
         // GetSize
@@ -135,6 +139,22 @@ internal static class RowCodecEmitter
 
         _ = sb.AppendLine("        }");
         _ = sb.AppendLine();
+
+        if (needsCanonicalHash)
+        {
+            _ = sb.Append("        private static void WriteCanonicalHash(ref global::Nalix.Environment.Memory.DataWriter writer, in ")
+                .Append(keyTypeExpr).AppendLine(" key)");
+            _ = sb.AppendLine("        {");
+            for (int i = 0; i < columnOrdinals.Length; i++)
+            {
+                DatabaseSchemaGenerator.ColumnModel col = columns[columnOrdinals[i]];
+                string expr = isTuple ? $"key.Item{i + 1}" : "key";
+                EmitWriteColumn(sb, col, expr, "            ", canonicalForHash: true);
+            }
+
+            _ = sb.AppendLine("        }");
+            _ = sb.AppendLine();
+        }
 
         // Read
         _ = sb.Append("        private static ").Append(keyTypeExpr)
@@ -423,11 +443,30 @@ internal static class RowCodecEmitter
         };
     }
 
+    private static bool NeedsCanonicalHash(
+        ImmutableArray<DatabaseSchemaGenerator.ColumnModel> columns,
+        ImmutableArray<ushort> columnOrdinals)
+    {
+        for (int i = 0; i < columnOrdinals.Length; i++)
+        {
+            DatabaseSchemaGenerator.ColumnKind kind = columns[columnOrdinals[i]].Kind;
+            if (kind is DatabaseSchemaGenerator.ColumnKind.Single
+                or DatabaseSchemaGenerator.ColumnKind.Double
+                or DatabaseSchemaGenerator.ColumnKind.Decimal)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static void EmitWriteValue(
         StringBuilder sb,
         DatabaseSchemaGenerator.ColumnModel col,
         string valueExpr,
-        string indent)
+        string indent,
+        bool canonicalForHash = false)
     {
         switch (col.Kind)
         {
@@ -440,13 +479,51 @@ internal static class RowCodecEmitter
             case DatabaseSchemaGenerator.ColumnKind.UInt32:
             case DatabaseSchemaGenerator.ColumnKind.Int64:
             case DatabaseSchemaGenerator.ColumnKind.UInt64:
-            case DatabaseSchemaGenerator.ColumnKind.Single:
-            case DatabaseSchemaGenerator.ColumnKind.Double:
                 _ = sb.Append(indent).Append("writer.Write(").Append(valueExpr).AppendLine(");");
                 break;
+            case DatabaseSchemaGenerator.ColumnKind.Single:
+                if (canonicalForHash)
+                {
+                    _ = sb.Append(indent).Append("float normF_").Append(col.Ordinal).Append(" = ").Append(valueExpr).AppendLine(";");
+                    _ = sb.Append(indent).Append("writer.Write(float.IsNaN(normF_").Append(col.Ordinal)
+                        .Append(") ? float.NaN : (normF_").Append(col.Ordinal).Append(" == 0.0f ? 0.0f : normF_")
+                        .Append(col.Ordinal).AppendLine("));");
+                }
+                else
+                {
+                    _ = sb.Append(indent).Append("writer.Write(").Append(valueExpr).AppendLine(");");
+                }
+
+                break;
+            case DatabaseSchemaGenerator.ColumnKind.Double:
+                if (canonicalForHash)
+                {
+                    _ = sb.Append(indent).Append("double normD_").Append(col.Ordinal).Append(" = ").Append(valueExpr).AppendLine(";");
+                    _ = sb.Append(indent).Append("writer.Write(double.IsNaN(normD_").Append(col.Ordinal)
+                        .Append(") ? double.NaN : (normD_").Append(col.Ordinal).Append(" == 0.0 ? 0.0 : normD_")
+                        .Append(col.Ordinal).AppendLine("));");
+                }
+                else
+                {
+                    _ = sb.Append(indent).Append("writer.Write(").Append(valueExpr).AppendLine(");");
+                }
+
+                break;
             case DatabaseSchemaGenerator.ColumnKind.Decimal:
-                _ = sb.Append(indent).Append("global::System.Span<int> decBits_").Append(col.Ordinal).AppendLine(" = stackalloc int[4];");
-                _ = sb.Append(indent).Append("_ = decimal.GetBits(").Append(valueExpr).Append(", decBits_").Append(col.Ordinal).AppendLine(");");
+                if (canonicalForHash)
+                {
+                    _ = sb.Append(indent).Append("decimal normDec_").Append(col.Ordinal).Append(" = ").Append(valueExpr).AppendLine(";");
+                    _ = sb.Append(indent).Append("normDec_").Append(col.Ordinal).Append(" = normDec_").Append(col.Ordinal)
+                        .Append(" == 0m ? 0m : normDec_").Append(col.Ordinal).AppendLine(" / 1.000000000000000000000000000000000m;");
+                    _ = sb.Append(indent).Append("global::System.Span<int> decBits_").Append(col.Ordinal).AppendLine(" = stackalloc int[4];");
+                    _ = sb.Append(indent).Append("_ = decimal.GetBits(normDec_").Append(col.Ordinal).Append(", decBits_").Append(col.Ordinal).AppendLine(");");
+                }
+                else
+                {
+                    _ = sb.Append(indent).Append("global::System.Span<int> decBits_").Append(col.Ordinal).AppendLine(" = stackalloc int[4];");
+                    _ = sb.Append(indent).Append("_ = decimal.GetBits(").Append(valueExpr).Append(", decBits_").Append(col.Ordinal).AppendLine(");");
+                }
+
                 _ = sb.Append(indent).Append("writer.Write(decBits_").Append(col.Ordinal).AppendLine("[0]);");
                 _ = sb.Append(indent).Append("writer.Write(decBits_").Append(col.Ordinal).AppendLine("[1]);");
                 _ = sb.Append(indent).Append("writer.Write(decBits_").Append(col.Ordinal).AppendLine("[2]);");
@@ -479,8 +556,8 @@ internal static class RowCodecEmitter
                 _ = sb.Append(indent).AppendLine("else");
                 _ = sb.Append(indent).AppendLine("{");
                 _ = sb.Append(indent).Append("    global::System.Span<byte> free_").Append(col.Ordinal).AppendLine(" = writer.FreeBuffer;");
-                _ = sb.Append(indent).Append("    if (free_").Append(col.Ordinal).Append(".Length >= 4 + ")
-                    .Append(valueExpr).AppendLine(".Length * 3)");
+                _ = sb.Append(indent).Append("    if (free_").Append(col.Ordinal).Append(".Length >= 4L + ((long)")
+                    .Append(valueExpr).AppendLine(".Length * 3L))");
                 _ = sb.Append(indent).AppendLine("    {");
                 _ = sb.Append(indent).Append("        int strBytes_").Append(col.Ordinal)
                     .Append(" = global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.EncodeUtf8(global::System.MemoryExtensions.AsSpan(")

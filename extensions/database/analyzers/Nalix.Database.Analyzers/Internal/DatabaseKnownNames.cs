@@ -26,6 +26,7 @@ internal static class DatabaseKnownNames
         StringComparer.Ordinal,
         "s_tableSchema",
         "s_primaryKeyCodec",
+        "IndexKeyCodec_Primary",
         "Schema",
         "TableName",
         "GetKey",

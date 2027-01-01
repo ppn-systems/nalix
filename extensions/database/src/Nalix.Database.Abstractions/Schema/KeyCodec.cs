@@ -48,7 +48,15 @@ public sealed class KeyCodec<TKey>
     /// <param name="getSize">Computes exact serialized byte length of a key.</param>
     /// <param name="write">Writes a key to a <see cref="DataWriter"/>.</param>
     /// <param name="read">Reads a key from a <see cref="DataReader"/>.</param>
-    public KeyCodec(KeySizeSelector<TKey> getSize, KeyWriter<TKey> write, KeyReader<TKey> read)
+    /// <param name="writeCanonicalHash">
+    /// Optional writer that emits canonicalized bytes (for example normalizing <c>-0.0</c>, <c>NaN</c>, and decimal scale)
+    /// for stable hash computation. Defaults to <paramref name="write"/> when <see langword="null"/>.
+    /// </param>
+    public KeyCodec(
+        KeySizeSelector<TKey> getSize,
+        KeyWriter<TKey> write,
+        KeyReader<TKey> read,
+        KeyWriter<TKey>? writeCanonicalHash = null)
     {
         ArgumentNullException.ThrowIfNull(getSize);
         ArgumentNullException.ThrowIfNull(write);
@@ -57,6 +65,7 @@ public sealed class KeyCodec<TKey>
         this.GetSize = getSize;
         this.Write = write;
         this.Read = read;
+        this.WriteCanonicalHash = writeCanonicalHash ?? write;
     }
 
     /// <summary>Gets the key size delegate.</summary>
@@ -67,6 +76,9 @@ public sealed class KeyCodec<TKey>
 
     /// <summary>Gets the key read delegate.</summary>
     public KeyReader<TKey> Read { get; }
+
+    /// <summary>Gets the canonical key write delegate used for stable hash computation.</summary>
+    public KeyWriter<TKey> WriteCanonicalHash { get; }
 }
 
 /// <summary>

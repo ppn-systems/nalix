@@ -168,12 +168,17 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
         this.ClearOverlay();
         _ = _disk?.EvictCachedBlocks();
         _disk = null;
-        _removedAddresses?.Clear();
+        _removedAddresses = null;
     }
 
     /// <inheritdoc/>
     [EditorBrowsable(EditorBrowsableState.Never)]
-    public bool SupportsDiskSnapshot => _keyCodec is not null;
+    public bool SupportsDiskSnapshot
+        => _keyCodec is not null &&
+           !(typeof(TColumn) == typeof(string) &&
+             _comparer is not null &&
+             !ReferenceEquals(_comparer, StringComparer.Ordinal) &&
+             !ReferenceEquals(_comparer, EqualityComparer<string>.Default));
 
     /// <inheritdoc/>
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -261,7 +266,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
         ArgumentNullException.ThrowIfNull(pending);
 
         this.ClearOverlay();
-        _removedAddresses?.Clear();
+        _removedAddresses = null;
         _ = _disk?.EvictCachedBlocks();
         _disk = DiskIndexStore<TColumn>.FromPending(blockReader, pending);
     }
@@ -277,7 +282,12 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
     private void ClearOverlay()
     {
         _uniqueMap?.Clear();
-        _multiMap?.Clear();
+        if (_multiMap is not null)
+        {
+            _multiMap.Clear();
+            _multiMap.TrimExcess(0);
+        }
+
         _hasNullUnique = false;
         _nullUniqueAddress = default;
         _nullBucket = default;
@@ -403,17 +413,17 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool AreValuesEqual(TColumn x, TColumn y)
     {
+        if (_comparer is not null)
+        {
+            return _comparer.Equals(x, y);
+        }
+
         if (typeof(TColumn) == typeof(string))
         {
             return string.Equals(
                 Unsafe.As<TColumn, string?>(ref x),
                 Unsafe.As<TColumn, string?>(ref y),
                 StringComparison.Ordinal);
-        }
-
-        if (_comparer is not null)
-        {
-            return _comparer.Equals(x, y);
         }
 
         return EqualityComparer<TColumn>.Default.Equals(x, y);
