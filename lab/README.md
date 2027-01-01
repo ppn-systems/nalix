@@ -1,6 +1,6 @@
 # Nalix.Harness
 
-Performance and protocol workbench for Nalix, consuming core `Nalix.*` libraries via NuGet (`14.4.7`) and `Nalix.Observability` via compiled extension DLLs in `libs/`.
+Performance and protocol workbench for Nalix, consuming core `Nalix.*` libraries via NuGet (`14.4.8`) and `Nalix.Observability` via compiled extension DLLs in `libs/`.
 
 ## Layout
 
