@@ -118,7 +118,7 @@ internal interface ITableStorage : IDisposable
 
     void CollectTieredEvictionCandidates(ref PooledValueBuffer<TieredPageCandidate> candidates, int minResidentPagesToKeep);
 
-    bool TryEvictPage(uint pageId, bool hasActiveReaders);
+    bool TryEvictPage(uint pageId, bool hasActiveReaders, bool canWriteSwap);
 
     void CollectReferencedBlobs(HashSet<BlobId> liveBlobs);
 

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using Nalix.Database.Abstractions.Attributes;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Storage;
@@ -139,6 +140,13 @@ internal sealed class TieredStorageManager(
         }
     }
 
+    /// <summary>
+    /// Evicts pages in LRU order, then cached index blocks, until the resident memory is at or below the target.
+    /// </summary>
+    /// <remarks>
+    /// A page that cannot be written to the swap file stays in memory. The pass then tries no further write, which on a full disk
+    /// would only encode page after page for nothing, but it still drops what needs none, and throws the failure at its end.
+    /// </remarks>
     public int EvictToTarget(long targetResidentBytes, int minResidentPagesPerTable, bool hasActiveReaders = false)
     {
         if (targetResidentBytes < 0L)
@@ -164,6 +172,7 @@ internal sealed class TieredStorageManager(
             }
 
             int evicted = 0;
+            ExceptionDispatchInfo? writeFailure = null;
             if (candidates.Count > 0)
             {
                 Span<TieredPageCandidate> sorted = candidates.MutableSpan;
@@ -172,9 +181,16 @@ internal sealed class TieredStorageManager(
                 for (int i = 0; i < sorted.Length && this.ResidentBytes > targetResidentBytes; i++)
                 {
                     TieredPageCandidate c = sorted[i];
-                    if (c.Table.TryEvictPage(c.PageId, hasActiveReaders))
+                    try
                     {
-                        evicted++;
+                        if (c.Table.TryEvictPage(c.PageId, hasActiveReaders, canWriteSwap: writeFailure is null))
+                        {
+                            evicted++;
+                        }
+                    }
+                    catch (Exception ex) when (writeFailure is null && IsIgnorableEvictionFailure(ex))
+                    {
+                        writeFailure = ExceptionDispatchInfo.Capture(ex);
                     }
                 }
             }
@@ -194,6 +210,7 @@ internal sealed class TieredStorageManager(
                 }
             }
 
+            writeFailure?.Throw();
             return evicted;
         }
         finally

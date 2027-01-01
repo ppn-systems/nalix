@@ -16,7 +16,8 @@ internal sealed partial class DataPage<TRow>
     /// <param name="hasActiveReaders">
     /// Whether other threads may be reading the page (the caller holds the state lock shared, not exclusively).
     /// </param>
-    public bool TryEvict(bool hasActiveReaders)
+    /// <param name="canWriteSwap">Whether the page may be written to the swap segment. If not, a page that needs it stays.</param>
+    public bool TryEvict(bool hasActiveReaders, bool canWriteSwap = true)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -27,11 +28,11 @@ internal sealed partial class DataPage<TRow>
 
         lock (_pageGate)
         {
-            return this.TryEvictCore(hasActiveReaders);
+            return this.TryEvictCore(hasActiveReaders, canWriteSwap);
         }
     }
 
-    private bool TryEvictCore(bool hasActiveReaders)
+    private bool TryEvictCore(bool hasActiveReaders, bool canWriteSwap)
     {
         if (_slots is null)
         {
@@ -49,7 +50,7 @@ internal sealed partial class DataPage<TRow>
         }
         else if (_dirtySwap || !_hasSwapFile)
         {
-            if (_backing!.IsReadOnly)
+            if (_backing!.IsReadOnly || !canWriteSwap)
             {
                 return false;
             }

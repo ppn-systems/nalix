@@ -348,9 +348,13 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                     return;
                 }
 
+                // First, because it copies the swap file and fails on a full disk, before anything else is closed.
+                _tieredManager.SuspendSwapFile();
+
+                // A cut off one may not even have a complete header, so it could not be encrypted again.
+                _snapshots.DeleteUnfinishedSnapshots();
                 _wal.SuspendActiveFile();
                 _snapshots.SuspendOpenPageSources();
-                _tieredManager.SuspendSwapFile();
                 try
                 {
                     cipherDevice.RotateMasterKey(newMasterKey, reencryptFiles: true);
@@ -374,8 +378,8 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// <remarks>
     /// The <see cref="Options.DatabaseOptions.MinResidentPagesPerTieredTable"/> hottest pages of each table stay in memory. This
     /// frees memory and removes no data from disk: a page changed since the last checkpoint is written to
-    /// <c>tier_swap.swp</c> (encrypted when the store is encrypted), and that file can keep rows that are deleted or edited
-    /// later. Call <see cref="CreateSnapshot(bool, bool)"/> with both arguments <see langword="true"/> to remove them.
+    /// <c>tier_swap.swp</c> or <c>tier_swap2.swp</c> (encrypted when the store is encrypted), and that file can keep rows that
+    /// are deleted or edited later. Call <see cref="CreateSnapshot(bool, bool)"/> with both arguments <see langword="true"/> to remove them.
     /// </remarks>
     /// <param name="targetResidentBytes">The target maximum resident bytes (<c>0</c> evicts all eligible cold pages).</param>
     /// <returns>The number of pages evicted to disk.</returns>
