@@ -47,7 +47,7 @@ internal sealed class SnapshotStore
         }
 
         tempName = string.Format(CultureInfo.InvariantCulture, "snap_{0:D20}.tmp", lsn.Value);
-        finalName = string.Format(CultureInfo.InvariantCulture, "snap_{0:D20}.dat", lsn.Value);
+        finalName = FormatFinalName(lsn);
 
         try
         {
@@ -68,11 +68,7 @@ internal sealed class SnapshotStore
         }
         catch
         {
-            foreach (ITableStorage table in tables)
-            {
-                table.ClearPendingSnapshotPages();
-            }
-
+            ClearPendingPages(tables);
             _device.DeleteFile(tempName);
             throw;
         }
@@ -112,14 +108,7 @@ internal sealed class SnapshotStore
                 _device.DeleteFile(tempName);
             }
 
-            if (tablesToRebase is not null)
-            {
-                foreach (ITableStorage table in tablesToRebase)
-                {
-                    table.ClearPendingSnapshotPages();
-                }
-            }
-
+            ClearPendingPages(tablesToRebase);
             return this.PruneSnapshots(retainedSnapshotCount);
         }
 
@@ -129,14 +118,7 @@ internal sealed class SnapshotStore
         }
         catch
         {
-            if (tablesToRebase is not null)
-            {
-                foreach (ITableStorage table in tablesToRebase)
-                {
-                    table.ClearPendingSnapshotPages();
-                }
-            }
-
+            ClearPendingPages(tablesToRebase);
             throw;
         }
 
@@ -150,15 +132,10 @@ internal sealed class SnapshotStore
 
     public void SuspendOpenPageSources()
     {
-        List<SnapshotPageSource> snapshot;
-        lock (_sourcesGate)
+        List<SnapshotPageSource>? snapshot = this.SnapshotLiveSources();
+        if (snapshot is null)
         {
-            if (_liveSources.Count == 0)
-            {
-                return;
-            }
-
-            snapshot = [.. _liveSources];
+            return;
         }
 
         for (int i = 0; i < snapshot.Count; i++)
@@ -169,20 +146,50 @@ internal sealed class SnapshotStore
 
     public void ResumeOpenPageSources()
     {
-        List<SnapshotPageSource> snapshot;
-        lock (_sourcesGate)
+        List<SnapshotPageSource>? snapshot = this.SnapshotLiveSources();
+        if (snapshot is null)
         {
-            if (_liveSources.Count == 0)
-            {
-                return;
-            }
-
-            snapshot = [.. _liveSources];
+            return;
         }
 
         for (int i = 0; i < snapshot.Count; i++)
         {
             snapshot[i].Resume(_device);
+        }
+    }
+
+    private List<SnapshotPageSource>? SnapshotLiveSources()
+    {
+        lock (_sourcesGate)
+        {
+            return _liveSources.Count == 0 ? null : [.. _liveSources];
+        }
+    }
+
+    private static string FormatFinalName(LogSequenceNumber lsn)
+        => string.Format(CultureInfo.InvariantCulture, "snap_{0:D20}.dat", lsn.Value);
+
+    private static void ClearPendingPages(IReadOnlyCollection<ITableStorage>? tables)
+    {
+        if (tables is null)
+        {
+            return;
+        }
+
+        foreach (ITableStorage table in tables)
+        {
+            table.ClearPendingSnapshotPages();
+        }
+    }
+
+    private static void AdoptPendingPages(SnapshotPageSource source, IReadOnlyCollection<ITableStorage> tables)
+    {
+        foreach (ITableStorage table in tables)
+        {
+            if (table.HasPendingSnapshotPages)
+            {
+                table.AdoptCommittedSnapshot(source);
+            }
         }
     }
 
@@ -203,11 +210,7 @@ internal sealed class SnapshotStore
                         _device.DeleteFile(tempName);
                     }
 
-                    foreach (ITableStorage t in tables)
-                    {
-                        t.ClearPendingSnapshotPages();
-                    }
-
+                    ClearPendingPages(tables);
                     return;
                 }
             }
@@ -219,13 +222,7 @@ internal sealed class SnapshotStore
                 SnapshotPageSource source = this.OpenPageSource(finalName);
                 try
                 {
-                    foreach (ITableStorage table in tables)
-                    {
-                        if (table.HasPendingSnapshotPages)
-                        {
-                            table.AdoptCommittedSnapshot(source);
-                        }
-                    }
+                    AdoptPendingPages(source, tables);
                 }
                 finally
                 {
@@ -234,11 +231,7 @@ internal sealed class SnapshotStore
             }
             catch
             {
-                foreach (ITableStorage table in tables)
-                {
-                    table.ClearPendingSnapshotPages();
-                }
-
+                ClearPendingPages(tables);
                 throw;
             }
             finally
@@ -273,34 +266,19 @@ internal sealed class SnapshotStore
         catch (IOException)
         {
             // The snapshot is committed; pages keep pointing at the previous file (still pinned) until the next checkpoint.
-            foreach (ITableStorage table in tables)
-            {
-                table.ClearPendingSnapshotPages();
-            }
-
+            ClearPendingPages(tables);
             return;
         }
 
         try
         {
-            void Adopt()
-            {
-                foreach (ITableStorage table in tables)
-                {
-                    if (table.HasPendingSnapshotPages)
-                    {
-                        table.AdoptCommittedSnapshot(source);
-                    }
-                }
-            }
-
             if (withWriteLock is not null)
             {
-                withWriteLock(Adopt);
+                withWriteLock(() => AdoptPendingPages(source, tables));
             }
             else
             {
-                Adopt();
+                AdoptPendingPages(source, tables);
             }
         }
         finally
@@ -357,7 +335,7 @@ internal sealed class SnapshotStore
 
     public bool HasPinnedSnapshotAt(LogSequenceNumber lsn)
     {
-        string finalName = string.Format(CultureInfo.InvariantCulture, "snap_{0:D20}.dat", lsn.Value);
+        string finalName = FormatFinalName(lsn);
         return this.IsReferencedByPages(finalName) && _device.FileExists(finalName);
     }
 

@@ -121,8 +121,7 @@ public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<
                     _disk.TryFindOrderedUnique(newValue, out RowAddress existingDisk) &&
                     (_removedAddresses is null || !_removedAddresses.Contains(existingDisk)))
                 {
-                    throw new DuplicateKeyException(
-                        $"Duplicate value '{newValue}' violates unique index '{this.Schema.Name}'.");
+                    throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
                 }
 
                 leaf.Keys[entryIdx] = newValue;
@@ -150,7 +149,7 @@ public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<
             OrderedLeafBlock<TColumn> leaf = _leaves[i];
             for (int e = 0; e < leaf.Count; e++)
             {
-                bytes += IndexMemoryEstimate.KeyPayload(leaf.Keys[e]);
+                bytes += IndexMemoryEstimate.KeyPayload(in leaf.Keys[e]);
                 bytes += IndexMemoryEstimate.BucketOverflow(in leaf.Buckets[e]);
             }
         }
@@ -171,7 +170,7 @@ public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<
     /// <inheritdoc/>
     public void Clear()
     {
-        this.ClearOverlay(releaseBuffers: true);
+        this.ClearOverlay();
         _ = _disk?.EvictCachedBlocks();
         _disk = null;
         _removedAddresses = null;
@@ -449,22 +448,8 @@ public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static int CompareKeys(TColumn x, TColumn y, Comparison<TColumn>? customComparison)
-    {
-        if (customComparison is not null)
-        {
-            return customComparison(x, y);
-        }
-
-        if (typeof(TColumn) == typeof(string))
-        {
-            return string.CompareOrdinal(
-                Unsafe.As<TColumn, string>(ref x),
-                Unsafe.As<TColumn, string>(ref y));
-        }
-
-        return Comparer<TColumn>.Default.Compare(x, y);
-    }
+    private static int CompareKeys(TColumn x, TColumn y, Comparison<TColumn>? customComparison)
+        => DiskIndexStore<TColumn>.CompareKeys(x, y, customComparison);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool AreKeysEqual(TColumn x, TColumn y)

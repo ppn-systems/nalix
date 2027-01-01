@@ -217,7 +217,8 @@ public sealed partial class DatabaseSchemaGenerator
                 sb,
                 $"IndexKeyCodec_{model.Indexes[i].IndexOrdinal}",
                 model.Columns,
-                model.Indexes[i].ColumnOrdinals);
+                model.Indexes[i].ColumnOrdinals,
+                allowCanonicalHash: !model.Indexes[i].IsOrdered);
 
             if (RowCodecEmitter.HasCompositeBinaryElement(model.Columns, model.Indexes[i]))
             {
@@ -277,44 +278,18 @@ public sealed partial class DatabaseSchemaGenerator
         // GetSerializedSize
         _ = sb.Append("    public static int GetSerializedSize(in ").Append(escapedTypeName).AppendLine(" row)");
         _ = sb.AppendLine("    {");
-        int fixedSum = 0;
+        ImmutableArray<ushort>.Builder allOrdinals = ImmutableArray.CreateBuilder<ushort>(model.Columns.Length);
         for (int i = 0; i < model.Columns.Length; i++)
         {
-            ColumnModel col = model.Columns[i];
-            if (col.IsNullable)
-            {
-                fixedSum += 1;
-            }
-            else if (col.Kind is not ColumnKind.String and not ColumnKind.Binary and not ColumnKind.ReadOnlyBinary)
-            {
-                fixedSum += col.FixedSize;
-            }
+            allOrdinals.Add((ushort)i);
         }
-        _ = sb.Append("        int total = ").Append(fixedSum).AppendLine(";");
-        for (int i = 0; i < model.Columns.Length; i++)
-        {
-            ColumnModel col = model.Columns[i];
-            string colIdent = SchemaModelHelpers.EscapeIdentifier(col.Name);
-            if (col.IsNullable)
-            {
-                _ = sb.Append("        if (row.").Append(colIdent).Append(".HasValue) { total += ").Append(col.FixedSize).AppendLine("; }");
-            }
-            else if (col.Kind == ColumnKind.String)
-            {
-                _ = sb.Append("        total += 4 + (row.").Append(colIdent)
-                    .Append(" is null ? 0 : global::Nalix.Database.Abstractions.Serialization.ChangeBatchFormat.GetUtf8ByteCount(row.").Append(colIdent).AppendLine("));");
-            }
-            else if (col.Kind == ColumnKind.Binary)
-            {
-                _ = sb.Append("        total += 4 + (row.").Append(colIdent)
-                    .Append(" is null ? 0 : row.").Append(colIdent).AppendLine(".Length);");
-            }
-            else if (col.Kind == ColumnKind.ReadOnlyBinary)
-            {
-                _ = sb.Append("        total += 4 + row.").Append(colIdent).AppendLine(".Length;");
-            }
-        }
-        _ = sb.AppendLine("        return total;");
+
+        RowCodecEmitter.EmitSerializedSizeBody(
+            sb,
+            model.Columns,
+            allOrdinals.MoveToImmutable(),
+            static (_, col) => $"row.{SchemaModelHelpers.EscapeIdentifier(col.Name)}",
+            "        ");
         _ = sb.AppendLine("    }");
         _ = sb.AppendLine();
 

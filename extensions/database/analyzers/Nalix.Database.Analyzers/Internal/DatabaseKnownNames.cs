@@ -25,7 +25,6 @@ internal static class DatabaseKnownNames
     internal static readonly ImmutableHashSet<string> GeneratedTableMemberNames = ImmutableHashSet.Create(
         StringComparer.Ordinal,
         "s_tableSchema",
-        "s_primaryKeyCodec",
         "IndexKeyCodec_Primary",
         "Schema",
         "TableName",

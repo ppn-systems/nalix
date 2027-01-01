@@ -15,7 +15,7 @@ namespace Nalix.Database.Generators;
 [Generator(LanguageNames.CSharp)]
 public sealed class DatabaseContextGenerator : IIncrementalGenerator
 {
-    public readonly struct ContextTableModel : IEquatable<ContextTableModel>
+    private readonly struct ContextTableModel : IEquatable<ContextTableModel>
     {
         public string PropertyName { get; }
         public string KeyTypeFullName { get; }
@@ -55,7 +55,7 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
         }
     }
 
-    public readonly struct ContextModel : IEquatable<ContextModel>
+    private readonly struct ContextModel : IEquatable<ContextModel>
     {
         public string NamespaceName { get; }
         public string ClassName { get; }
@@ -173,8 +173,8 @@ public sealed class DatabaseContextGenerator : IIncrementalGenerator
             ? string.Empty
             : symbol.ContainingNamespace.ToDisplayString();
 
-        INamedTypeSymbol? dbDataSourceSym = compilation.GetTypeByMetadataName("Nalix.Database.DatabaseDataSource");
-        INamedTypeSymbol? dbPartitionSym = compilation.GetTypeByMetadataName("Nalix.Database.Concurrency.DatabasePartition");
+        INamedTypeSymbol? dbDataSourceSym = compilation.GetTypeByMetadataName(GeneratorKnownNames.DatabaseDataSourceMetadataName);
+        INamedTypeSymbol? dbPartitionSym = compilation.GetTypeByMetadataName(GeneratorKnownNames.DatabasePartitionMetadataName);
         bool hasThreeArgCtor = false;
         ImmutableArray<IMethodSymbol> ctors = symbol.InstanceConstructors;
         for (int i = 0; i < ctors.Length; i++)

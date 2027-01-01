@@ -24,6 +24,10 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
         bool overlayHasNulls = _hasNullUnique || !_nullBucket.IsEmpty;
         bool hasRemovals = _removedAddresses is { Count: > 0 };
         bool overlayEmpty = !overlayHasEntries && !overlayHasNulls && !hasRemovals;
+        if (overlayEmpty && _disk is not null)
+        {
+            return DiskIndexStore<TColumn>.CopyUnchanged(writer, _disk);
+        }
 
         List<DiskIndexStore<TColumn>.OrderedEntry> overlaySorted = [];
         if (overlayHasEntries)
@@ -76,8 +80,7 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
             _disk,
             overlaySorted,
             skip,
-            nullAddresses,
-            overlayEmpty);
+            nullAddresses);
     }
 
     /// <inheritdoc/>
@@ -100,7 +103,7 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
         ArgumentNullException.ThrowIfNull(blockReader);
         ArgumentNullException.ThrowIfNull(pending);
 
-        this.ClearOverlay(releaseBuffers: true);
+        this.ClearOverlay();
         _removedAddresses = null;
         _ = _disk?.EvictCachedBlocks();
         _disk = DiskIndexStore<TColumn>.FromPending(blockReader, pending);
@@ -114,7 +117,7 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public int EvictCachedDiskBlocks() => _disk?.EvictCachedBlocks() ?? 0;
 
-    private void ClearOverlay(bool releaseBuffers = false)
+    private void ClearOverlay()
     {
         for (int i = 0; i < _leaves.Count; i++)
         {
@@ -125,19 +128,11 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
                 Array.Clear(leaf.Buckets, 0, leaf.Count);
                 leaf.Count = 0;
             }
-
-            if (!releaseBuffers)
-            {
-                this.ReturnLeaf(leaf);
-            }
         }
 
         _leaves.Clear();
-        if (releaseBuffers)
-        {
-            _leaves.TrimExcess();
-            _freeLeaves.Clear();
-        }
+        _leaves.TrimExcess();
+        _freeLeaves.Clear();
 
         _hasNullUnique = false;
         _nullUniqueAddress = default;
@@ -164,52 +159,61 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
         bool hasMemBucket = false;
         TColumn memBucketKey = default!;
 
-        bool AdvanceMem(ref IndexAddressCursor bucketCursor, out TColumn key, out RowAddress addr)
+        static bool AdvanceMem(
+            List<OrderedLeafBlock<TColumn>> leaves,
+            bool desc,
+            ref int leafIdx,
+            ref int entryIdx,
+            ref IndexAddressCursor bucketCursor,
+            ref bool hasBucket,
+            ref TColumn bucketKey,
+            out TColumn key,
+            out RowAddress addr)
         {
             while (true)
             {
-                if (hasMemBucket)
+                if (hasBucket)
                 {
                     if (bucketCursor.TryGetNext(out addr))
                     {
-                        key = memBucketKey;
+                        key = bucketKey;
                         return true;
                     }
 
-                    hasMemBucket = false;
-                    memEntryIdx += descending ? -1 : 1;
+                    hasBucket = false;
+                    entryIdx += desc ? -1 : 1;
                 }
 
-                while (memLeafIdx >= 0 && memLeafIdx < _leaves.Count)
+                while (leafIdx >= 0 && leafIdx < leaves.Count)
                 {
-                    OrderedLeafBlock<TColumn> leaf = _leaves[memLeafIdx];
-                    if (descending ? memEntryIdx < 0 : memEntryIdx >= leaf.Count)
+                    OrderedLeafBlock<TColumn> leaf = leaves[leafIdx];
+                    if (desc ? entryIdx < 0 : entryIdx >= leaf.Count)
                     {
-                        memLeafIdx += descending ? -1 : 1;
-                        if (memLeafIdx >= 0 && memLeafIdx < _leaves.Count)
+                        leafIdx += desc ? -1 : 1;
+                        if (leafIdx >= 0 && leafIdx < leaves.Count)
                         {
-                            memEntryIdx = descending ? _leaves[memLeafIdx].Count - 1 : 0;
+                            entryIdx = desc ? leaves[leafIdx].Count - 1 : 0;
                         }
 
                         continue;
                     }
 
-                    memBucketKey = leaf.Keys[memEntryIdx];
-                    ref AddressBucket bucket = ref leaf.Buckets[memEntryIdx];
+                    bucketKey = leaf.Keys[entryIdx];
+                    ref AddressBucket bucket = ref leaf.Buckets[entryIdx];
                     if (bucket.Overflow is null && bucket.Count == 1)
                     {
-                        key = memBucketKey;
+                        key = bucketKey;
                         addr = bucket.GetInline(0);
-                        memEntryIdx += descending ? -1 : 1;
+                        entryIdx += desc ? -1 : 1;
                         return true;
                     }
 
                     bucketCursor = new IndexAddressCursor(in bucket);
-                    hasMemBucket = true;
+                    hasBucket = true;
                     break;
                 }
 
-                if (!hasMemBucket)
+                if (!hasBucket)
                 {
                     key = default!;
                     addr = RowAddress.Null;
@@ -218,7 +222,16 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
             }
         }
 
-        bool hasMem = AdvanceMem(ref memBucket, out TColumn mk, out RowAddress ma);
+        bool hasMem = AdvanceMem(
+            _leaves,
+            descending,
+            ref memLeafIdx,
+            ref memEntryIdx,
+            ref memBucket,
+            ref hasMemBucket,
+            ref memBucketKey,
+            out TColumn mk,
+            out RowAddress ma);
         TColumn dk = default!;
         RowAddress da = RowAddress.Null;
         bool hasDisk = diskStream is not null && diskStream.TryGetNext(out dk, out da);
@@ -228,7 +241,16 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
             if (!hasDisk)
             {
                 destination[copied++] = ma;
-                hasMem = AdvanceMem(ref memBucket, out mk, out ma);
+                hasMem = AdvanceMem(
+                    _leaves,
+                    descending,
+                    ref memLeafIdx,
+                    ref memEntryIdx,
+                    ref memBucket,
+                    ref hasMemBucket,
+                    ref memBucketKey,
+                    out mk,
+                    out ma);
             }
             else if (!hasMem)
             {
@@ -242,7 +264,16 @@ public sealed partial class OrderedTableIndex<TRow, TColumn>
                 if (takeMem)
                 {
                     destination[copied++] = ma;
-                    hasMem = AdvanceMem(ref memBucket, out mk, out ma);
+                    hasMem = AdvanceMem(
+                        _leaves,
+                        descending,
+                        ref memLeafIdx,
+                        ref memEntryIdx,
+                        ref memBucket,
+                        ref hasMemBucket,
+                        ref memBucketKey,
+                        out mk,
+                        out ma);
                 }
                 else
                 {

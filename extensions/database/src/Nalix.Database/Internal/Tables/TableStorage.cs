@@ -377,7 +377,7 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
         this.EnsureEncodable(in row);
         DataPage<TRow> page = _pages[(int)address.PageId];
-        ref TRow slotRef = ref page.GetRowRef(address.SlotIndex, address.Generation);
+        ref readonly TRow existingRef = ref page.GetRowReadOnlyRef(address.SlotIndex, address.Generation);
 
         for (int i = 0; i < _outboundForeignKeys.Length; i++)
         {
@@ -386,10 +386,11 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
         for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
-            _secondaryIndexes[i].ValidateUpdate(in slotRef, in row);
+            _secondaryIndexes[i].ValidateUpdate(in existingRef, in row);
         }
 
-        int savedIdx = this.SaveRow(in slotRef);
+        int savedIdx = this.SaveRow(in existingRef);
+        ref TRow slotRef = ref page.GetRowRef(address.SlotIndex, address.Generation);
         for (int i = 0; i < _secondaryIndexes.Length; i++)
         {
             _secondaryIndexes[i].Update(address, in _savedRows[savedIdx], in row);

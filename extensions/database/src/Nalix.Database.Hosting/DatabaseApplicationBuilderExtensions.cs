@@ -175,34 +175,12 @@ public static class DatabaseApplicationBuilderExtensions
             rt?.Dispose();
         }
 
-        [System.Diagnostics.CodeAnalysis.SuppressMessage(
-            "Reliability",
-            "CA2000:Dispose objects before losing scope",
-            Justification = "Ownership transfers to HostedDatabaseRuntime; disposed in finally on exception.")]
         private static HostedDatabaseRuntime CreateDefaultRuntime(DatabaseHostRegistration registration)
         {
             DatabaseHostBuilder hostBuilder = new();
             ApplyIniFallbackDefaults(hostBuilder);
             registration.ApplyOptionsConfigurators(hostBuilder);
-            DatabaseDataSource? dataSource = null;
-            DatabasePartition? partition = null;
-
-            try
-            {
-                dataSource = hostBuilder.DataSourceBuilder.Build();
-                TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
-                partition = new(dataSource, taskManager);
-                RegisterCoreServices(dataSource, partition);
-                HostedDatabaseRuntime runtime = new(dataSource, partition);
-                partition = null;
-                dataSource = null;
-                return runtime;
-            }
-            finally
-            {
-                partition?.Dispose();
-                dataSource?.Dispose();
-            }
+            return BuildAndRegisterRuntime(hostBuilder);
         }
     }
 
@@ -313,6 +291,33 @@ public static class DatabaseApplicationBuilderExtensions
         _ = hostBuilder.DataSourceBuilder.ApplyFallbackDefaults(iniOptions);
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "Ownership transfers to HostedDatabaseRuntime; disposed in finally on exception.")]
+    private static HostedDatabaseRuntime BuildAndRegisterRuntime(DatabaseHostBuilder hostBuilder)
+    {
+        DatabaseDataSource? dataSource = null;
+        DatabasePartition? partition = null;
+
+        try
+        {
+            dataSource = hostBuilder.DataSourceBuilder.Build();
+            TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
+            partition = new(dataSource, taskManager);
+            RegisterCoreServices(dataSource, partition);
+            HostedDatabaseRuntime runtime = new(dataSource, partition);
+            partition = null;
+            dataSource = null;
+            return runtime;
+        }
+        finally
+        {
+            partition?.Dispose();
+            dataSource?.Dispose();
+        }
+    }
+
     private static void RegisterCoreServices(DatabaseDataSource dataSource, DatabasePartition partition)
     {
         InstanceManager.Instance.Register(dataSource.Options);
@@ -345,26 +350,7 @@ public static class DatabaseApplicationBuilderExtensions
             ApplyIniFallbackDefaults(hostBuilder);
             reg.ApplyOptionsConfigurators(hostBuilder);
             configureHost(hostBuilder);
-
-            DatabaseDataSource? dataSource = null;
-            DatabasePartition? partition = null;
-
-            try
-            {
-                dataSource = hostBuilder.DataSourceBuilder.Build();
-                TaskManager taskManager = InstanceManager.Instance.GetOrCreateInstance<TaskManager>();
-                partition = new(dataSource, taskManager);
-                RegisterCoreServices(dataSource, partition);
-                HostedDatabaseRuntime runtime = new(dataSource, partition);
-                partition = null;
-                dataSource = null;
-                return runtime;
-            }
-            finally
-            {
-                partition?.Dispose();
-                dataSource?.Dispose();
-            }
+            return BuildAndRegisterRuntime(hostBuilder);
         });
 
         if (added)

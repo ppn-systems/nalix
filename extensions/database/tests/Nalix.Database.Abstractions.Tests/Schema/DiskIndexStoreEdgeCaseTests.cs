@@ -422,8 +422,8 @@ public sealed class DiskIndexStoreEdgeCaseTests
         byte[] payload = new byte[16_384];
         ReadOnlyMemory<byte> rom = new(payload);
 
-        Assert.True(IndexMemoryEstimate.KeyPayload(payload) >= 16_384L);
-        Assert.True(IndexMemoryEstimate.KeyPayload(rom) >= 16_384L);
+        Assert.True(IndexMemoryEstimate.KeyPayload(in payload) >= 16_384L);
+        Assert.True(IndexMemoryEstimate.KeyPayload(in rom) >= 16_384L);
 
         IndexSchema schema = new(new IndexId(104U), "bytes_idx", [0], isUnique: false, isOrdered: false);
         TableIndex<BytesRow, byte[]> index = new(schema, static (in BytesRow r) => r.Data!, keyCodec: CreateBytesCodec());

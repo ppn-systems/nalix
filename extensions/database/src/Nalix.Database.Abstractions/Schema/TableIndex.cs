@@ -144,7 +144,8 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
             bytes += IndexMemoryEstimate.Dictionary(_multiMap.Count, Unsafe.SizeOf<TColumn>(), Unsafe.SizeOf<AddressBucket>());
             foreach (KeyValuePair<TColumn, AddressBucket> entry in _multiMap)
             {
-                bytes += IndexMemoryEstimate.KeyPayload(entry.Key);
+                TColumn key = entry.Key;
+                bytes += IndexMemoryEstimate.KeyPayload(in key);
                 bytes += IndexMemoryEstimate.BucketOverflow(entry.Value);
             }
         }
@@ -192,22 +193,17 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
         bool overlayHasNulls = _hasNullUnique || !_nullBucket.IsEmpty;
         bool hasRemovals = _removedAddresses is { Count: > 0 };
         bool overlayEmpty = !overlayHasEntries && !overlayHasNulls && !hasRemovals;
+        if (overlayEmpty && _disk is not null)
+        {
+            return DiskIndexStore<TColumn>.CopyUnchanged(writer, _disk);
+        }
 
         List<DiskIndexStore<TColumn>.HashEntry> overlaySorted = [];
         if (overlayHasEntries)
         {
             if (_uniqueMap is not null)
             {
-                List<KeyValuePair<TColumn, RowAddress>> pairs = [];
-                _uniqueMap.CopyOverlayEntries(pairs);
-                for (int i = 0; i < pairs.Count; i++)
-                {
-                    TColumn k = pairs[i].Key;
-                    overlaySorted.Add(new DiskIndexStore<TColumn>.HashEntry(
-                        DiskIndexStore<TColumn>.ComputeStableHash(codec, in k),
-                        k,
-                        pairs[i].Value));
-                }
+                _uniqueMap.CollectHashOverlay(codec, overlaySorted);
             }
             else if (_multiMap is not null)
             {
@@ -242,7 +238,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
             ? (_, addr) => removed.Contains(addr)
             : null;
 
-        return DiskIndexStore<TColumn>.WriteMergedHash(writer, codec, _disk, overlaySorted, skip, nullAddresses, overlayEmpty);
+        return DiskIndexStore<TColumn>.WriteMergedHash(writer, codec, _comparer, _disk, overlaySorted, skip, nullAddresses);
     }
 
     /// <inheritdoc/>
@@ -255,7 +251,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
             ?? throw new NotSupportedException($"Index '{this.Schema.Name}' does not have a key codec.");
 
         this.Clear();
-        _disk = DiskIndexStore<TColumn>.ReadDirectory(reader, blockReader, codec, comparison: null, isHashMode: true);
+        _disk = DiskIndexStore<TColumn>.ReadDirectory(reader, blockReader, codec, comparison: null, isHashMode: true, _comparer);
     }
 
     /// <inheritdoc/>
@@ -324,7 +320,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
             return true;
         }
 
-        return _disk is not null && _disk.TryFindHashUnique(value, this.AreValuesEqual, _removedAddresses, out address);
+        return _disk is not null && _disk.TryFindHashUnique(value, _removedAddresses, out address);
     }
 
     /// <inheritdoc/>
@@ -366,7 +362,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
 
         if (_disk is not null && copied < destination.Length)
         {
-            IDiskAddressStream? stream = _disk.OpenHashPointStream(value, this.AreValuesEqual, _removedAddresses);
+            IDiskAddressStream? stream = _disk.OpenHashPointStream(value, _removedAddresses);
             if (stream is not null)
             {
                 while (copied < destination.Length && stream.TryGetNext(out RowAddress addr))
@@ -400,7 +396,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
             return new IndexAddressCursor(in _nullBucket, nullStream);
         }
 
-        IDiskAddressStream? diskStream = _disk?.OpenHashPointStream(value, this.AreValuesEqual, _removedAddresses);
+        IDiskAddressStream? diskStream = _disk?.OpenHashPointStream(value, _removedAddresses);
         ref AddressBucket bucket = ref CollectionsMarshal.GetValueRefOrNullRef(_multiMap!, value);
         if (Unsafe.IsNullRef(ref bucket) || bucket.IsEmpty)
         {
@@ -412,22 +408,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool AreValuesEqual(TColumn x, TColumn y)
-    {
-        if (_comparer is not null)
-        {
-            return _comparer.Equals(x, y);
-        }
-
-        if (typeof(TColumn) == typeof(string))
-        {
-            return string.Equals(
-                Unsafe.As<TColumn, string?>(ref x),
-                Unsafe.As<TColumn, string?>(ref y),
-                StringComparison.Ordinal);
-        }
-
-        return EqualityComparer<TColumn>.Default.Equals(x, y);
-    }
+        => _comparer is not null ? _comparer.Equals(x, y) : EqualityComparer<TColumn>.Default.Equals(x, y);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool ContainsUnique(TColumn value)

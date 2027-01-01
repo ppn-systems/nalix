@@ -41,13 +41,13 @@ public ref struct IndexAddressCursor
         }
     }
 
-    internal IndexAddressCursor(RowAddress singleAddress, IDiskAddressStream? diskStream = null)
+    internal IndexAddressCursor(RowAddress singleAddress)
     {
         _inlineCount = 1;
         _first = singleAddress;
         _second = RowAddress.Null;
         _hasOverflow = false;
-        _diskStream = diskStream;
+        _diskStream = null;
         _overflowEnumerator = default;
         _inlineIndex = 0;
     }

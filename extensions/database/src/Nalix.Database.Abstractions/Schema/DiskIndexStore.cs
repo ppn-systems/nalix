@@ -27,6 +27,7 @@ internal sealed partial class DiskIndexStore<TKey>
     private readonly IDiskBlockReader _blockReader;
     private readonly KeyCodec<TKey> _codec;
     private readonly Comparison<TKey>? _comparison;
+    private readonly IEqualityComparer<TKey>? _comparer;
     private readonly bool _isHashMode;
     private readonly LeafMeta[] _metas;
     private readonly TKey[]? _maxKeys;
@@ -44,6 +45,7 @@ internal sealed partial class DiskIndexStore<TKey>
         IDiskBlockReader blockReader,
         KeyCodec<TKey> codec,
         Comparison<TKey>? comparison,
+        IEqualityComparer<TKey>? comparer,
         bool isHashMode,
         LeafMeta[] metas,
         TKey[]? maxKeys,
@@ -54,6 +56,7 @@ internal sealed partial class DiskIndexStore<TKey>
         _blockReader = blockReader;
         _codec = codec;
         _comparison = comparison;
+        _comparer = comparer;
         _isHashMode = isHashMode;
         _metas = metas;
         _maxKeys = maxKeys;
@@ -64,10 +67,6 @@ internal sealed partial class DiskIndexStore<TKey>
     }
 
     public int EntryCount => _entryCount;
-
-    public int LeafCount => _metas.Length;
-
-    public RowAddress[] NullAddresses => _nullAddresses;
 
     public long EstimateResidentBytes()
         => _directoryBytes + Volatile.Read(ref _cachedBytes);
@@ -146,11 +145,7 @@ internal sealed partial class DiskIndexStore<TKey>
     /// <summary>
     /// Looks up a unique key in a hash-sorted disk index, ignoring addresses present in <paramref name="removed"/>.
     /// </summary>
-    public bool TryFindHashUnique(
-        TKey key,
-        Func<TKey, TKey, bool> equals,
-        HashSet<RowAddress>? removed,
-        out RowAddress address)
+    public bool TryFindHashUnique(TKey key, HashSet<RowAddress>? removed, out RowAddress address)
     {
         if (_metas.Length == 0 || key is null)
         {
@@ -173,7 +168,7 @@ internal sealed partial class DiskIndexStore<TKey>
                 }
 
                 RowAddress candidate = leaf.Addresses[i];
-                if ((removed is null || !removed.Contains(candidate)) && equals(leaf.Keys[i], key))
+                if ((removed is null || !removed.Contains(candidate)) && this.KeysEqual(leaf.Keys[i], key))
                 {
                     address = candidate;
                     return true;
@@ -195,7 +190,7 @@ internal sealed partial class DiskIndexStore<TKey>
     /// <summary>
     /// Opens a streaming cursor over all non-removed disk addresses matching <paramref name="key"/> in a hash-sorted index.
     /// </summary>
-    public IDiskAddressStream? OpenHashPointStream(TKey key, Func<TKey, TKey, bool> equals, HashSet<RowAddress>? removed)
+    public IDiskAddressStream? OpenHashPointStream(TKey key, HashSet<RowAddress>? removed)
     {
         if (_metas.Length == 0 || key is null)
         {
@@ -206,7 +201,7 @@ internal sealed partial class DiskIndexStore<TKey>
         int leafIdx = this.FindHashLeafLowerBound(targetHash);
         return leafIdx >= _metas.Length
             ? null
-            : new HashPointStream(this, leafIdx, targetHash, key, equals, removed);
+            : new HashPointStream(this, leafIdx, targetHash, key, removed);
     }
 
     /// <summary>
@@ -580,10 +575,14 @@ internal sealed partial class DiskIndexStore<TKey>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int CompareOrderedKeys(TKey x, TKey y) => CompareKeysStatic(x, y, _comparison);
+    private bool KeysEqual(TKey x, TKey y)
+        => _comparer is not null ? _comparer.Equals(x, y) : EqualityComparer<TKey>.Default.Equals(x, y);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareKeysStatic(TKey x, TKey y, Comparison<TKey>? comparison)
+    private int CompareOrderedKeys(TKey x, TKey y) => CompareKeys(x, y, _comparison);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int CompareKeys(TKey x, TKey y, Comparison<TKey>? comparison = null)
     {
         if (comparison is not null)
         {
@@ -637,7 +636,7 @@ internal sealed partial class DiskIndexStore<TKey>
             return 0L;
         }
 
-        long direct = IndexMemoryEstimate.KeyPayload(key);
+        long direct = IndexMemoryEstimate.KeyPayload(in key);
         if (direct > 0L)
         {
             return direct;

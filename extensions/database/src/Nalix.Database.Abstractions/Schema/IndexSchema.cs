@@ -46,18 +46,6 @@ public sealed class IndexSchema
     public bool IsComposite => this.ColumnOrdinals.Count > 1;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="IndexSchema"/> class for a single-column hash index.
-    /// </summary>
-    /// <param name="id">The stable index identifier.</param>
-    /// <param name="name">The index name.</param>
-    /// <param name="columnOrdinal">The zero-based ordinal of the indexed column.</param>
-    /// <param name="isUnique">Whether the index enforces uniqueness.</param>
-    public IndexSchema(IndexId id, string name, ushort columnOrdinal, bool isUnique)
-        : this(id, name, [columnOrdinal], isUnique, isOrdered: false)
-    {
-    }
-
-    /// <summary>
     /// Initializes a new instance of the <see cref="IndexSchema"/> class.
     /// </summary>
     /// <param name="id">The stable index identifier.</param>

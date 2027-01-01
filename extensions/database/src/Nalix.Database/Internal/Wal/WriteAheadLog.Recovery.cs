@@ -9,7 +9,6 @@ using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Tables;
-using Nalix.Database.Options;
 using Nalix.Environment.Hashing;
 using Nalix.Environment.Memory;
 
@@ -462,102 +461,6 @@ internal sealed partial class WriteAheadLog
         }
 
         return first.BaseLsn;
-    }
-
-    public int StreamCommitsFrom(LogSequenceNumber afterLsn, WalCommitReplayCallback callback)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ArgumentNullException.ThrowIfNull(callback);
-
-        if (_syncMode == WalSyncMode.Disabled || _segments.Count == 0)
-        {
-            return 0;
-        }
-
-        this.FlushBufferInternal(flushToDisk: false);
-
-        int replayed = 0;
-        Span<byte> hdr = stackalloc byte[CommitHeaderSize];
-        for (int s = 0; s < _segments.Count; s++)
-        {
-            SegmentRecord seg = _segments[s];
-            if (seg.MaxLsn <= afterLsn)
-            {
-                continue;
-            }
-
-            if (seg.IsUnverified)
-            {
-                throw new InvalidOperationException(
-                    $"WAL segment '{seg.FileName}' is covered by a snapshot and was not loaded; commits up to LSN {seg.MaxLsn.Value} can no longer be streamed.");
-            }
-
-            if (seg.Index.Count == 0)
-            {
-                continue;
-            }
-
-            int startIdx = seg.Index.FindFirstEntryAfter(afterLsn);
-            if (startIdx < 0)
-            {
-                continue;
-            }
-
-            using IStorageFile file = _device.OpenFile(seg.FileName, writable: false);
-            long fileLength = file.Length;
-            for (int e = startIdx; e < seg.Index.Count; e++)
-            {
-                WalIndexEntry entry = seg.Index[e];
-                if (file.ReadAt(entry.ByteOffset, hdr) != CommitHeaderSize ||
-                    !hdr[..4].SequenceEqual(CommitMagic))
-                {
-                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading indexed commit header.");
-                }
-
-                ulong lsnVal = BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(4, 8));
-                if (lsnVal != entry.Lsn)
-                {
-                    throw new DatabaseCorruptionException(
-                        $"WAL segment '{seg.FileName}' indexed LSN mismatch (expected {entry.Lsn}, found {lsnVal}).");
-                }
-
-                long tsUnixMs = BinaryPrimitives.ReadInt64LittleEndian(hdr.Slice(12, 8));
-                int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(32, 4));
-                uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(36, 4));
-                if (payloadLen < 0 ||
-                    payloadLen > int.MaxValue - CommitHeaderSize ||
-                    entry.ByteOffset < 0L ||
-                    entry.ByteOffset + CommitHeaderSize + payloadLen > fileLength)
-                {
-                    throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' has invalid indexed commit payload length.");
-                }
-
-                int totalBytes = CommitHeaderSize + payloadLen;
-                byte[] frameBuf = BufferLease.ByteArrayPool.Rent(totalBytes);
-                try
-                {
-                    if (file.ReadAt(entry.ByteOffset, frameBuf.AsSpan(0, totalBytes)) != totalBytes)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' failed reading indexed commit payload.");
-                    }
-
-                    frameBuf.AsSpan(36, 4).Clear();
-                    if (XxHash32.Compute(frameBuf.AsSpan(0, totalBytes)) != expectedHash)
-                    {
-                        throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' checksum mismatch at LSN {lsnVal}.");
-                    }
-
-                    callback(new LogSequenceNumber(lsnVal), tsUnixMs, frameBuf.AsSpan(CommitHeaderSize, payloadLen));
-                    replayed++;
-                }
-                finally
-                {
-                    BufferLease.ByteArrayPool.Return(frameBuf);
-                }
-            }
-        }
-
-        return replayed;
     }
 
     private void HandleCorruptOrTornPlainFrame(

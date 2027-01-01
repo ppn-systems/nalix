@@ -138,6 +138,32 @@ public sealed partial class DatabaseOptions : ConfigurationLoader, IValidatableC
     public int SchemaVersion { get; set; }
 
     /// <summary>
+    /// Creates a shallow copy of all configured options.
+    /// </summary>
+    internal DatabaseOptions Clone() => new()
+    {
+        DirectoryPath = this.DirectoryPath,
+        PageSlotCapacity = this.PageSlotCapacity,
+        MaxWalSegmentBytes = this.MaxWalSegmentBytes,
+        WalBufferBytes = this.WalBufferBytes,
+        SyncMode = this.SyncMode,
+        WalFlushIntervalMs = this.WalFlushIntervalMs,
+        AutoCheckpointIntervalSeconds = this.AutoCheckpointIntervalSeconds,
+        PartitionQueueCapacity = this.PartitionQueueCapacity,
+        MaxGroupCommitBatchSize = this.MaxGroupCommitBatchSize,
+        RetainedSnapshotCount = this.RetainedSnapshotCount,
+        CompressSnapshots = this.CompressSnapshots,
+        AllowAutomaticSchemaUpgrade = this.AllowAutomaticSchemaUpgrade,
+        AutoMigrateOnStartup = this.AutoMigrateOnStartup,
+        CheckpointOnDispose = this.CheckpointOnDispose,
+        TieredMemoryBudgetBytes = this.TieredMemoryBudgetBytes,
+        MinResidentPagesPerTieredTable = this.MinResidentPagesPerTieredTable,
+        VerifyTieredPagesOnOpen = this.VerifyTieredPagesOnOpen,
+        SchedulerTickIntervalMs = this.SchedulerTickIntervalMs,
+        SchemaVersion = this.SchemaVersion,
+    };
+
+    /// <summary>
     /// Validates the configuration options.
     /// </summary>
     public void Validate()

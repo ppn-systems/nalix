@@ -3,7 +3,6 @@
 
 using System.Globalization;
 using System.Text.Json;
-using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Options;
 
 namespace Nalix.Database;
@@ -149,52 +148,14 @@ public sealed partial class DatabaseDataSource
             _rescue is not null ||
             !this.Options.CheckpointOnDispose ||
             this.Options.SyncMode == WalSyncMode.Disabled ||
-            _currentLsn.Value == 0UL)
+            this.CurrentLsn.Value == 0UL)
         {
             return;
         }
 
         try
         {
-            _wal.Flush(flushToDisk: true);
-            string tempName = string.Empty;
-            string finalName = string.Empty;
-            bool skipWrite;
-            bool replacePinnedFinal;
-            _stateLock.EnterReadLock();
-            try
-            {
-                bool alreadyPinned = _snapshots.HasPinnedSnapshotAt(_currentLsn);
-                bool needsUpgrade = this.AnyTableNeedsDiskIndexUpgrade();
-                skipWrite = alreadyPinned && !needsUpgrade;
-                replacePinnedFinal = alreadyPinned && needsUpgrade;
-                if (!skipWrite)
-                {
-                    _snapshots.WriteSnapshotToTempFile(
-                        _currentLsn,
-                        _orderedTables,
-                        this.Options.CompressSnapshots,
-                        out tempName,
-                        out finalName,
-                        this.Options.SchemaVersion);
-                }
-            }
-            finally
-            {
-                _stateLock.ExitReadLock();
-            }
-
-            LogSequenceNumber oldestRetainedLsn = skipWrite
-                ? _snapshots.PruneSnapshots(this.Options.RetainedSnapshotCount)
-                : _snapshots.CommitTempSnapshot(
-                    tempName,
-                    finalName,
-                    this.Options.RetainedSnapshotCount,
-                    _orderedTables,
-                    this.RunUnderWriteLock,
-                    replacePinnedFinal);
-            _wal.SealActiveSegmentIfAtOrBefore(_currentLsn);
-            _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
+            _ = this.CreateSnapshotCore(this.Options.RetainedSnapshotCount, pruneWalSegments: true);
         }
         catch (IOException)
         {
