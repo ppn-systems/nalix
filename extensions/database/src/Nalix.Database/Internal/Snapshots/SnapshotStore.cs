@@ -514,8 +514,15 @@ internal sealed class SnapshotStore
             using IStorageFile file = _device.OpenFile(fileName, writable: false);
             using SnapshotChunkReader reader = new(file, fileName, () => this.OpenPageSource(fileName));
 
+            if (!string.Equals(fileName, FormatFinalName(reader.Lsn), StringComparison.Ordinal))
+            {
+                throw new DatabaseCorruptionException($"Snapshot '{fileName}' header LSN does not match its file name.");
+            }
+
             if (reader.SchemaVersion > currentSchemaVersion)
             {
+                // The header is only covered by the checksum chain of the whole file: a damaged field is not a newer schema.
+                reader.VerifyChain();
                 throw new DatabaseSchemaMismatchException(
                     $"Snapshot '{fileName}' was written by schema version {reader.SchemaVersion}, which is newer than the current application schema version {currentSchemaVersion}.");
             }

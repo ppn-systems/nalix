@@ -209,6 +209,17 @@ internal sealed class SnapshotChunkReader : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reads the rest of the file to verify the checksum chain, which also covers the header.
+    /// </summary>
+    public void VerifyChain()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        while (this.LoadNextChunk())
+        {
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed)
