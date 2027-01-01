@@ -135,6 +135,7 @@ internal sealed partial class TableStorage<TKey, TRow>
     public void WriteSnapshotStream(SnapshotChunkWriter writer)
     {
         IReadOnlyList<ColumnSchema> cols = this.Schema.Columns;
+        writer.BeginTable();
         writer.WriteUInt32(this.Schema.Id.Value);
         writer.WriteUInt32(this.Schema.SchemaHash);
         writer.WriteUInt64(_nextAutoIncrementValue);
@@ -159,6 +160,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         }
 
         writer.WriteByte(SnapshotLayoutRows);
+        writer.BeginRows();
         byte[] rowBuf = BufferLease.ByteArrayPool.Rent(4096);
         try
         {
@@ -179,6 +181,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                     }
 
                     int rowBytes = TRow.GetSerializedSize(in row);
+                    writer.BeginRow();
                     writer.WriteInt32(rowBytes);
 
                     if (rowBytes == 0)
@@ -236,8 +239,14 @@ internal sealed partial class TableStorage<TKey, TRow>
         byte layout = reader.ReadByte();
         switch (layout)
         {
+            case SnapshotLayoutRows when rescue is not null && reader.CanSkipDamage:
+                this.RescueSnapshotRows(reader, compatible, sourceColumns, rescue);
+                break;
             case SnapshotLayoutRows:
                 this.ReadSnapshotRows(reader, rowCount, compatible, sourceColumns);
+                break;
+            case SnapshotLayoutPages when rescue is not null && reader.CanSkipDamage:
+                this.RescueSnapshotPages(reader, rowCount, nextAutoIncrementValue, compatible, sourceColumns, rescue);
                 break;
             case SnapshotLayoutPages:
                 this.ReadSnapshotPages(reader, rowCount, compatible, sourceColumns, verifyPagesOnOpen, rescue);
@@ -259,30 +268,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         {
             for (int i = 0; i < rowCount; i++)
             {
-                int rowLen = reader.ReadInt32();
-                if (rowLen < 0)
-                {
-                    throw new DatabaseCorruptionException($"Snapshot row length {rowLen} is invalid.");
-                }
-
-                if (rowLen > rowBuf.Length)
-                {
-                    BufferLease.ByteArrayPool.Return(rowBuf);
-                    rowBuf = BufferLease.ByteArrayPool.Rent(rowLen);
-                }
-
-                Span<byte> rowSpan = rowBuf.AsSpan(0, rowLen);
-                reader.ReadExact(rowSpan);
-
-                DataReader rowReader = new(rowSpan);
-                TRow row = compatible ? TRow.ReadCompatible(ref rowReader, sourceColumns) : TRow.Read(ref rowReader);
-                if (rowReader.BytesRemaining != 0)
-                {
-                    throw new DatabaseSchemaMismatchException(
-                        $"{(compatible ? "Compatible snapshot" : "Snapshot")} row byte layout mismatch for table '{this.Schema.Name}'.");
-                }
-
-                this.ApplyUpsert(in row);
+                this.ReadSnapshotRow(reader, ref rowBuf, compatible, sourceColumns);
             }
         }
         finally
@@ -290,6 +276,66 @@ internal sealed partial class TableStorage<TKey, TRow>
             BufferLease.ByteArrayPool.Return(rowBuf);
         }
     }
+
+    /// <summary>Reads every row that is still there: behind a damaged chunk it goes on with the next row that starts in an intact one.</summary>
+    private void RescueSnapshotRows(
+        SnapshotChunkReader reader,
+        bool compatible,
+        ReadOnlySpan<ColumnSchema> sourceColumns,
+        RescueRecorder rescue)
+    {
+        byte[] rowBuf = BufferLease.ByteArrayPool.Rent(4096);
+        try
+        {
+            bool hasRow = reader.HasMoreRows;
+            while (hasRow)
+            {
+                try
+                {
+                    this.ReadSnapshotRow(reader, ref rowBuf, compatible, sourceColumns);
+                    hasRow = reader.HasMoreRows;
+                }
+                catch (Exception ex) when (RescueRecorder.IsDamage(ex))
+                {
+                    rescue.RecordSnapshotDamage(reader.FileName, reader.CurrentChunkOffset, reader.CurrentChunkLength, ex.Message);
+                    hasRow = reader.TrySkipDamage();
+                }
+            }
+        }
+        finally
+        {
+            BufferLease.ByteArrayPool.Return(rowBuf);
+        }
+    }
+
+    private void ReadSnapshotRow(SnapshotChunkReader reader, ref byte[] rowBuf, bool compatible, ReadOnlySpan<ColumnSchema> sourceColumns)
+    {
+        int rowLen = reader.ReadInt32();
+        if (rowLen < 0)
+        {
+            throw new DatabaseCorruptionException($"Snapshot row length {rowLen} is invalid.");
+        }
+
+        if (rowLen > rowBuf.Length)
+        {
+            BufferLease.ByteArrayPool.Return(rowBuf);
+            rowBuf = BufferLease.ByteArrayPool.Rent(rowLen);
+        }
+
+        Span<byte> rowSpan = rowBuf.AsSpan(0, rowLen);
+        reader.ReadExact(rowSpan);
+
+        DataReader rowReader = new(rowSpan);
+        TRow row = compatible ? TRow.ReadCompatible(ref rowReader, sourceColumns) : TRow.Read(ref rowReader);
+        if (rowReader.BytesRemaining != 0)
+        {
+            throw new DatabaseSchemaMismatchException(
+                $"{(compatible ? "Compatible snapshot" : "Snapshot")} row byte layout mismatch for table '{this.Schema.Name}'.");
+        }
+
+        this.ApplyUpsert(in row);
+    }
+
     public void ApplyWalOperation(
         ChangeAction action,
         ReadOnlySpan<byte> rowBytes,
@@ -312,6 +358,42 @@ internal sealed partial class TableStorage<TKey, TRow>
             default:
                 break;
         }
+    }
+
+    public bool TrySalvageWalOperation(
+        ChangeAction action,
+        ReadOnlySpan<byte> rowBytes,
+        uint writerSchemaHash,
+        ColumnSchema[] writerColumns,
+        bool allowAutomaticSchemaUpgrade)
+    {
+        if (action is ChangeAction.Insert or ChangeAction.Update && _secondaryIndexes.Length > 0)
+        {
+            TRow row = this.DecodeWalRow(rowBytes, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
+            bool exists = _primaryIndex.TryGetValue(TRow.GetKey(in row), out RowAddress address);
+            TRow oldRow = exists ? _pages[(int)address.PageId].GetRowRef(address.SlotIndex, address.Generation) : default;
+            try
+            {
+                for (int i = 0; i < _secondaryIndexes.Length; i++)
+                {
+                    if (exists)
+                    {
+                        _secondaryIndexes[i].ValidateUpdate(in oldRow, in row);
+                    }
+                    else
+                    {
+                        _secondaryIndexes[i].ValidateInsert(in row);
+                    }
+                }
+            }
+            catch (DuplicateKeyException)
+            {
+                return false;
+            }
+        }
+
+        this.ApplyWalOperation(action, rowBytes, writerSchemaHash, writerColumns, allowAutomaticSchemaUpgrade);
+        return true;
     }
 
     public void UndoInsert(RowAddress address)

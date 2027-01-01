@@ -152,6 +152,7 @@ internal sealed partial class TableStorage<TKey, TRow>
         {
             writer.WriteInt32(_pages.Count);
             writer.WriteInt32(_pageSlotCapacity);
+            writer.BeginRows(_pageSlotCapacity);
 
             for (int p = 0; p < _pages.Count; p++)
             {
@@ -164,7 +165,7 @@ internal sealed partial class TableStorage<TKey, TRow>
                     byte[] record = page.RentSnapshotRecord(out length);
                     try
                     {
-                        offset = writer.AppendBlock(record.AsSpan(0, length), out hash);
+                        offset = writer.AppendPageBlock(page.PageId, record.AsSpan(0, length), out hash);
                     }
                     finally
                     {
@@ -326,6 +327,38 @@ internal sealed partial class TableStorage<TKey, TRow>
         {
             throw new DatabaseCorruptionException(
                 $"Snapshot page directory of table '{this.Schema.Name}' restored {this.Count} rows but the table header announced {rowCount}.");
+        }
+    }
+
+    /// <summary>
+    /// Restores the pages from their list as usual. When the list itself is damaged, it loads the rows of every block instead,
+    /// which the directory of the snapshot still finds.
+    /// </summary>
+    private void RescueSnapshotPages(
+        SnapshotChunkReader reader,
+        int rowCount,
+        ulong nextAutoIncrementValue,
+        bool compatible,
+        ReadOnlySpan<ColumnSchema> sourceColumns,
+        RescueRecorder rescue)
+    {
+        try
+        {
+            this.ReadSnapshotPages(reader, rowCount, compatible, sourceColumns, verifyPagesOnOpen: true, rescue);
+        }
+        catch (Exception ex) when (RescueRecorder.IsDamage(ex))
+        {
+            rescue.RecordSnapshotDamage(reader.FileName, reader.CurrentChunkOffset, reader.CurrentChunkLength, ex.Message);
+            this.ClearAll();
+            _nextAutoIncrementValue = nextAutoIncrementValue;
+            int capacity = reader.PageSlotCapacity;
+            foreach (SnapshotDirectory.PageBlock block in reader.EnumeratePageBlocks())
+            {
+                // The occupied slots are not known here, so they come from the record.
+                ulong[] bits = new ulong[(capacity + 63) >> 6];
+                PageDirectoryEntry entry = new(block.PageId, block.Offset, block.Length, block.Hash, Live: 1, bits, Generations: []);
+                this.ImportPageRows(reader, entry, capacity, compatible, sourceColumns, rescue);
+            }
         }
     }
 
@@ -634,7 +667,8 @@ internal sealed partial class TableStorage<TKey, TRow>
                     this.Schema.Id,
                     entry.PageId,
                     capacity,
-                    compatible ? sourceColumns : default);
+                    compatible ? sourceColumns : default,
+                    entry.Bits);
             }
             finally
             {

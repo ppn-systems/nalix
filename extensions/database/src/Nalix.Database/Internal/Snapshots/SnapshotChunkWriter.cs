@@ -35,6 +35,15 @@ internal sealed class SnapshotChunkWriter : IDisposable
     private long _fileOffset;
     private int _pos;
     private uint _chainHash;
+    private readonly SnapshotDirectory _directory;
+    private readonly List<byte> _tableHead = [];
+    private bool _writesTableHead;
+    private bool _hasTable;
+    private long _chunkStart;
+    private long _rowsStart;
+    private int _firstPageBlock;
+    private int _pageSlotCapacity;
+    private int _firstRow = -1;
     private bool _disposed;
 
     public bool Compress => _compress;
@@ -62,6 +71,7 @@ internal sealed class SnapshotChunkWriter : IDisposable
             BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(20, 4), schemaVersion);
 
             _chainHash = XxHash32.Compute(hdr);
+            _directory = new SnapshotDirectory(hdr);
             _file.WriteAt(0L, hdr);
             _fileOffset = HeaderSize;
         }
@@ -69,6 +79,38 @@ internal sealed class SnapshotChunkWriter : IDisposable
         {
             this.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>Starts the next table. What is written until <see cref="BeginRows"/> is its head.</summary>
+    public void BeginTable()
+    {
+        this.EndTable();
+        _hasTable = true;
+        _writesTableHead = true;
+        _firstPageBlock = _directory.PageBlocks.Count;
+    }
+
+    /// <summary>Ends the head of a table.</summary>
+    /// <param name="pageSlotCapacity">The slots per page, or zero when the rows follow one by one.</param>
+    public void BeginRows(int pageSlotCapacity = 0)
+    {
+        _writesTableHead = false;
+        _rowsStart = _chunkStart + _pos;
+        _pageSlotCapacity = pageSlotCapacity;
+    }
+
+    /// <summary>Notes that a row starts at the current position.</summary>
+    public void BeginRow()
+    {
+        if (_pos == ChunkSize)
+        {
+            this.FlushChunk();
+        }
+
+        if (_firstRow < 0)
+        {
+            _firstRow = _pos;
         }
     }
 
@@ -131,6 +173,10 @@ internal sealed class SnapshotChunkWriter : IDisposable
     public void WriteBytes(ReadOnlySpan<byte> source)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_writesTableHead)
+        {
+            _tableHead.AddRange(source);
+        }
 
         while (!source.IsEmpty)
         {
@@ -144,6 +190,14 @@ internal sealed class SnapshotChunkWriter : IDisposable
             _pos += copyLen;
             source = source[copyLen..];
         }
+    }
+
+    /// <summary>Appends the block of a table page, which a rescue open can also find without the page list of the table.</summary>
+    public long AppendPageBlock(uint pageId, ReadOnlySpan<byte> block, out uint hash)
+    {
+        long offset = this.AppendBlock(block, out hash);
+        _directory.AddPageBlock(new SnapshotDirectory.PageBlock(offset, block.Length, hash, pageId));
+        return offset;
     }
 
     /// <summary>
@@ -176,6 +230,7 @@ internal sealed class SnapshotChunkWriter : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        this.EndTable();
         this.FlushChunk();
 
         Span<byte> eof = stackalloc byte[ChunkHeaderSize];
@@ -184,6 +239,7 @@ internal sealed class SnapshotChunkWriter : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(eof.Slice(8, 4), _chainHash);
         _file.WriteAt(_fileOffset, eof);
         _fileOffset += ChunkHeaderSize;
+        _directory.Write(_file, _fileOffset);
         _file.Flush(flushToDisk: true);
     }
 
@@ -208,6 +264,24 @@ internal sealed class SnapshotChunkWriter : IDisposable
         }
     }
 
+    private void EndTable()
+    {
+        if (!_hasTable)
+        {
+            return;
+        }
+
+        _hasTable = false;
+        _directory.AddTable(new SnapshotDirectory.Table(
+            [.. _tableHead],
+            _rowsStart,
+            _chunkStart + _pos,
+            _firstPageBlock,
+            _directory.PageBlocks.Count - _firstPageBlock,
+            _pageSlotCapacity));
+        _tableHead.Clear();
+    }
+
     private void FlushChunk()
     {
         if (_pos == 0)
@@ -215,13 +289,19 @@ internal sealed class SnapshotChunkWriter : IDisposable
             return;
         }
 
+        long frameOffset = _fileOffset;
         _fileOffset = Lz4ChunkCodec.WriteChunkFrame(
             _file,
-            _fileOffset,
+            frameOffset,
             _buffer.AsSpan(0, _pos),
             _compressBuffer,
             _compress,
-            ref _chainHash);
+            ref _chainHash,
+            out uint chunkHash);
+        int storedLength = (int)(_fileOffset - frameOffset) - ChunkHeaderSize;
+        _directory.AddChunk(new SnapshotDirectory.Chunk(frameOffset, storedLength, _pos, chunkHash, _firstRow));
+        _chunkStart += _pos;
+        _firstRow = -1;
         _pos = 0;
     }
 }

@@ -90,9 +90,7 @@ internal static class EncryptedFileHeader
                 out long logicalLength,
                 out _);
 
-            long expectedPages = logicalLength <= 0L ? 0L : (logicalLength + pageSize - 1L) / pageSize;
-            int physicalPageSize = pageSize + EncryptionKeyGuards.GetEnvelopeOverhead(suite);
-            return file.Length >= FileHeaderSize + (expectedPages * physicalPageSize);
+            return file.Length >= GetEndOfPages(suite, pageSize, logicalLength);
         }
         catch (Exception ex) when (ex is DatabaseEncryptionException or IOException)
         {
@@ -150,8 +148,74 @@ internal static class EncryptedFileHeader
         }
     }
 
+    /// <summary>
+    /// Copies the header of a complete file behind its last page, so that damage to the first bytes does not make the whole file
+    /// unreadable. The next page that is written there replaces the copy.
+    /// </summary>
+    public static void WriteCopy(IStorageFile inner, long endOfPages)
+    {
+        Span<byte> header = stackalloc byte[FileHeaderSize];
+        if (StorageFileIO.TryReadExactly(inner, 0L, header))
+        {
+            inner.WriteAt(endOfPages, header);
+        }
+    }
+
+    /// <summary>
+    /// Reads and authenticates the header of a file. When it is damaged, the copy behind the last page is used if it is authentic and
+    /// belongs to a file of exactly this length.
+    /// </summary>
     public static void ReadHeader(
         IStorageFile inner,
+        Bytes32 dek,
+        out CipherSuiteType suite,
+        out int pageSize,
+        Span<byte> fileSaltOut,
+        out Bytes32 headerKey,
+        out Bytes32 pageKey,
+        out long logicalLength,
+        out uint headerSeq)
+    {
+        try
+        {
+            ReadHeaderAt(inner, 0L, dek, out suite, out pageSize, fileSaltOut, out headerKey, out pageKey, out logicalLength, out headerSeq);
+        }
+        catch (DatabaseEncryptionException) when (inner.Length >= 2 * FileHeaderSize)
+        {
+            long copyOffset = inner.Length - FileHeaderSize;
+            try
+            {
+                ReadHeaderAt(
+                    inner, copyOffset, dek, out suite, out pageSize, fileSaltOut, out headerKey, out pageKey, out logicalLength, out headerSeq);
+            }
+            catch (DatabaseEncryptionException)
+            {
+                suite = default;
+                pageSize = 0;
+                logicalLength = -1L;
+                headerSeq = 0U;
+                headerKey = default;
+                pageKey = default;
+            }
+
+            if (logicalLength < 0L || copyOffset != GetEndOfPages(suite, pageSize, logicalLength))
+            {
+                Bytes32.Wipe(ref headerKey);
+                Bytes32.Wipe(ref pageKey);
+                throw;
+            }
+        }
+    }
+
+    public static long GetEndOfPages(CipherSuiteType suite, int pageSize, long logicalLength)
+    {
+        long pages = logicalLength <= 0L ? 0L : (logicalLength + pageSize - 1L) / pageSize;
+        return checked(FileHeaderSize + (pages * (pageSize + EncryptionKeyGuards.GetEnvelopeOverhead(suite))));
+    }
+
+    private static void ReadHeaderAt(
+        IStorageFile inner,
+        long offset,
         Bytes32 dek,
         out CipherSuiteType suite,
         out int pageSize,
@@ -172,7 +236,7 @@ internal static class EncryptedFileHeader
         }
 
         Span<byte> header = stackalloc byte[FileHeaderSize];
-        if (!StorageFileIO.TryReadExactly(inner, 0L, header))
+        if (!StorageFileIO.TryReadExactly(inner, offset, header))
         {
             throw new DatabaseEncryptionException(
                 DatabaseEncryptionErrorCode.CorruptedFileHeader,

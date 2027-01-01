@@ -281,6 +281,19 @@ public sealed partial class DatabaseDataSource
                     writerColumns,
                     this.Options.AllowAutomaticSchemaUpgrade);
             },
+            onSalvagedOperation: (tableId, action, rowBytes, writerSchemaHash, writerColumns) =>
+            {
+                ITableStorage? storage = this.ResolveReplayTable(tableId);
+                if (storage?.TrySalvageWalOperation(
+                    action,
+                    rowBytes,
+                    writerSchemaHash,
+                    writerColumns,
+                    this.Options.AllowAutomaticSchemaUpgrade) == false)
+                {
+                    _rescue?.NoteConflictingRow();
+                }
+            },
             _rescue);
 
         _openWalReplayTime = Stopwatch.GetElapsedTime(phaseStart);

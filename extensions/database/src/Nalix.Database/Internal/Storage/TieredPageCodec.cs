@@ -185,13 +185,15 @@ internal static class TieredPageCodec
     /// <summary>
     /// Decodes a record into a pooled slot array indexed by slot number. When <paramref name="sourceColumns"/> is not empty
     /// the rows were written under that older column layout and are converted with <c>ReadCompatible</c>.
+    /// The slots that hold a row are marked in <paramref name="occupiedBits"/> when it is given.
     /// </summary>
     public static TRow[] DecodeRecord<TRow>(
         ReadOnlySpan<byte> record,
         TableId tableId,
         uint pageId,
         int capacitySlots,
-        ReadOnlySpan<ColumnSchema> sourceColumns)
+        ReadOnlySpan<ColumnSchema> sourceColumns,
+        ulong[]? occupiedBits = null)
         where TRow : struct, ITableRow<TRow>
     {
         byte[] rawBuf = RentVerifiedPayload(record, tableId, pageId, capacitySlots, out int liveRowCount, out int rawLength);
@@ -216,6 +218,8 @@ internal static class TieredPageCodec
                     {
                         throw Corrupt(tableId, pageId, "has a row byte length mismatch");
                     }
+
+                    _ = occupiedBits?[slotIndex >> 6] |= 1UL << (slotIndex & 63);
                 }
 
                 if (reader.BytesRemaining != 0)

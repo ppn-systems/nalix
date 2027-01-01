@@ -35,6 +35,8 @@ public sealed class WalTestStore : IDisposable
 
     public DatabaseRescueResult OpenRescue() => this.CreateBuilder(configure: null).OpenRescue();
 
+    public DatabaseRescueResult OpenRescue(DatabaseRescueOptions options) => this.CreateBuilder(configure: null).OpenRescue(options);
+
     public WalTestStore Clone()
     {
         WalTestStore clone = new(this.Encrypted);
