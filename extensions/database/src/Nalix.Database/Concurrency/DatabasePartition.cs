@@ -10,7 +10,6 @@ using Nalix.Abstractions.Concurrency;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Mvcc;
 using Nalix.Framework.Injection;
-using Nalix.Framework.Memory.Pools;
 using Nalix.Framework.Options;
 using Nalix.Framework.Tasks;
 

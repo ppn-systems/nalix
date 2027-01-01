@@ -4,10 +4,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks.Sources;
-using Nalix.Abstractions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Environment.Memory;
-using Nalix.Framework.Memory.Pools;
 
 namespace Nalix.Database.Concurrency;
 
