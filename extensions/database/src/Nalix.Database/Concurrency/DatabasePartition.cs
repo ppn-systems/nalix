@@ -9,7 +9,6 @@ using Nalix.Abstractions;
 using Nalix.Abstractions.Concurrency;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Mvcc;
-using Nalix.Database.Options;
 using Nalix.Framework.Injection;
 using Nalix.Framework.Memory.Pools;
 using Nalix.Framework.Options;
@@ -19,7 +18,7 @@ namespace Nalix.Database.Concurrency;
 
 /// <summary>
 /// Single-writer bounded partition managed by Nalix's <see cref="ITaskManager"/>,
-/// serializing write transactions without lock contention and driving optional recurring WAL flush and checkpoint jobs.
+/// serializing write transactions without lock contention and dispatching due scheduler jobs.
 /// </summary>
 public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, IDisposable
 {
@@ -31,8 +30,6 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
     private readonly ObjectPool _workPool = new();
     private readonly Channel<IPartitionWorkNode> _channel;
     private readonly IWorkerHandle _workerHandle;
-    private readonly IRecurringHandle? _walFlushHandle;
-    private readonly IRecurringHandle? _checkpointHandle;
     private readonly IRecurringHandle? _schedulerHandle;
     private readonly TaskCompletionSource _workerExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _workerState;
@@ -75,40 +72,6 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
                 Tag = TaskNaming.Tags.Worker,
                 RetainFor = TimeSpan.Zero
             });
-
-        if (dataSource.Options.SyncMode == WalSyncMode.Buffered && dataSource.Options.WalFlushIntervalMs > 0)
-        {
-            _walFlushHandle = _taskManager.ScheduleRecurring(
-                name: string.Format(CultureInfo.InvariantCulture, "db.wal.flush.{0:X8}", _instanceId),
-                interval: TimeSpan.FromMilliseconds(dataSource.Options.WalFlushIntervalMs),
-                work: ct =>
-                {
-                    _dataSource.FlushWal();
-                    return ValueTask.CompletedTask;
-                },
-                options: new RecurringOptions
-                {
-                    NonReentrant = true,
-                    Tag = TaskNaming.Tags.Sync
-                });
-        }
-
-        if (dataSource.Options.AutoCheckpointIntervalSeconds > 0)
-        {
-            _checkpointHandle = _taskManager.ScheduleRecurring(
-                name: string.Format(CultureInfo.InvariantCulture, "db.checkpoint.{0:X8}", _instanceId),
-                interval: TimeSpan.FromSeconds(dataSource.Options.AutoCheckpointIntervalSeconds),
-                work: ct =>
-                {
-                    _ = _dataSource.CreateSnapshot(pruneWalSegments: true);
-                    return ValueTask.CompletedTask;
-                },
-                options: new RecurringOptions
-                {
-                    NonReentrant = true,
-                    Tag = TaskNaming.Tags.Cleanup
-                });
-        }
 
         if (dataSource.Options.SchedulerTickIntervalMs > 0)
         {
@@ -275,8 +238,6 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
             return;
         }
 
-        _walFlushHandle?.Dispose();
-        _checkpointHandle?.Dispose();
         _schedulerHandle?.Dispose();
         _ = _channel.Writer.TryComplete();
         this.FailQueuedIfNotStarted();
@@ -292,8 +253,6 @@ public sealed partial class DatabasePartition : IReportable, IAsyncDisposable, I
             return;
         }
 
-        _walFlushHandle?.Dispose();
-        _checkpointHandle?.Dispose();
         _schedulerHandle?.Dispose();
         _ = _channel.Writer.TryComplete();
         this.FailQueuedIfNotStarted();

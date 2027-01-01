@@ -27,7 +27,7 @@ public sealed partial class DatabaseDataSource
                 CultureInfo.InvariantCulture,
                 "DatabaseDataSource: lsn={0}, tables={1}, rows={2}, commits={3}, rollbacks={4}, walBuffered={5}B, sync={6}, encrypted={7}, " +
                 "open={8:F1}ms (snapshot={9:F1}ms, wal={10:F1}ms, evict={11:F1}ms), tieredResident={12}B, evictedPages={13}, " +
-                "swapWrites={14} ({15:F1}ms), swapReads={16} ({17:F1}ms), indexResident={18}B",
+                "swapWrites={14} ({15:F1}ms), swapReads={16} ({17:F1}ms), indexResident={18}B, walFlushFailure={19}, checkpointFailure={20}",
                 _currentLsn.Value,
                 _orderedTables.Length,
                 totalRows,
@@ -46,7 +46,9 @@ public sealed partial class DatabaseDataSource
                 _tieredManager.SwapWriteTime.TotalMilliseconds,
                 _tieredManager.SwapReadCount,
                 _tieredManager.SwapReadTime.TotalMilliseconds,
-                this.EstimateIndexResidentBytesCore());
+                this.EstimateIndexResidentBytesCore(),
+                _walFlushTimer?.LastFailure?.Message ?? "none",
+                _checkpointTimer?.LastFailure?.Message ?? "none");
         }
         finally
         {
@@ -93,6 +95,10 @@ public sealed partial class DatabaseDataSource
             writer.WriteNumber("swapReadMs", _tieredManager.SwapReadTime.TotalMilliseconds);
             writer.WriteEndObject();
             writer.WriteNumber("indexResidentBytes", this.EstimateIndexResidentBytesCore());
+            writer.WriteStartObject("timers");
+            writer.WriteString("walFlushFailure", _walFlushTimer?.LastFailure?.Message);
+            writer.WriteString("checkpointFailure", _checkpointTimer?.LastFailure?.Message);
+            writer.WriteEndObject();
             writer.WriteEndObject();
         }
         finally
@@ -120,6 +126,7 @@ public sealed partial class DatabaseDataSource
             return;
         }
 
+        this.StopMaintenanceTimers();
         try
         {
             lock (_ioGate)
