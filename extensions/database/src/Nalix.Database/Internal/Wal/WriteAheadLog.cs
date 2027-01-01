@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
@@ -39,11 +40,23 @@ internal sealed partial class WriteAheadLog : IDisposable
     private readonly List<SegmentRecord> _segments = [];
     private byte[] _writeBuffer;
     private int _bufferedCount;
+
+    [SuppressMessage(
+        "Usage",
+        "CA2213:Disposable fields should be disposed",
+        Justification = "Dispose closes it; the analyzer loses track of the field through the rollback retried there.")]
     private IStorageFile? _activeFile;
+
     private long _activeWriteOffset;
     private LogSequenceNumber _activeMaxLsn;
     private ulong _lastSyncedLsn;
     private ulong _lastKnownDurableLsn;
+
+    /// <summary>
+    /// A rollback the device refused. What it had to remove is still in the files and would be replayed at the next open, so nothing
+    /// else uses the log before this rollback has succeeded.
+    /// </summary>
+    private WalSavepoint? _pendingRollback;
     private bool _readOnly;
     private bool _disposed;
 
@@ -89,6 +102,7 @@ internal sealed partial class WriteAheadLog : IDisposable
     public WalSavepoint CaptureSavepoint()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        this.CompletePendingRollback();
 
         if (Volatile.Read(ref _bufferedCount) > 0)
         {
@@ -108,6 +122,7 @@ internal sealed partial class WriteAheadLog : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        _pendingRollback = savepoint;
         try
         {
             while (_segments.Count > savepoint.SegmentCount)
@@ -134,12 +149,22 @@ internal sealed partial class WriteAheadLog : IDisposable
                 _activeFile?.Dispose();
                 _activeFile = null;
             }
+
+            _pendingRollback = null;
         }
         finally
         {
             _activeWriteOffset = savepoint.ActiveWriteOffset;
             Volatile.Write(ref _bufferedCount, savepoint.BufferedCount);
             _activeMaxLsn = savepoint.ActiveMaxLsn;
+        }
+    }
+
+    private void CompletePendingRollback()
+    {
+        if (_pendingRollback is WalSavepoint savepoint)
+        {
+            this.RollbackToSavepoint(savepoint);
         }
     }
 
@@ -227,6 +252,7 @@ internal sealed partial class WriteAheadLog : IDisposable
             return;
         }
 
+        this.CompletePendingRollback();
         this.FlushBufferInternal(flushToDisk);
     }
 
@@ -237,7 +263,7 @@ internal sealed partial class WriteAheadLog : IDisposable
             return;
         }
 
-        this.FlushBufferInternal(flushToDisk: true);
+        this.Flush(flushToDisk: true);
         _activeFile?.Dispose();
         _activeFile = null;
     }
@@ -317,9 +343,10 @@ internal sealed partial class WriteAheadLog : IDisposable
 
         try
         {
+            this.CompletePendingRollback();
             this.FlushBufferInternal(flushToDisk: true);
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
         {
             // Best-effort flush on teardown; avoid throwing from Dispose.
         }
@@ -503,7 +530,7 @@ internal sealed partial class WriteAheadLog : IDisposable
             return 0;
         }
 
-        this.FlushBufferInternal(flushToDisk: false);
+        this.Flush(flushToDisk: false);
 
         int replayed = 0;
         Span<byte> hdr = stackalloc byte[CommitHeaderSize];

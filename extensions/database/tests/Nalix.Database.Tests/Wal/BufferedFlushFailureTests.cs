@@ -145,6 +145,38 @@ public sealed class BufferedFlushFailureTests
         Assert.True(Has(db, 1UL));
     }
 
+    [Fact]
+    public void ExecuteTransaction_WhenWalRollbackFailed_DoesNotBringFailedTransactionBackAtReopen()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit))
+        {
+            Insert(db, 1UL);
+
+            // The frame is in the file, the flush fails and so does cutting the frame off again.
+            device.FailFlush = true;
+            device.FailSetLength = true;
+            _ = Assert.Throws<IOException>(() => Insert(db, 2UL));
+            Assert.False(Has(db, 2UL));
+
+            // While the frame cannot be removed nothing else is written: a commit or a checkpoint would be followed by it.
+            device.FailFlush = false;
+            _ = Assert.Throws<IOException>(() => Insert(db, 3UL));
+            _ = Assert.Throws<IOException>(() => db.CreateSnapshot());
+            Assert.Equal(1UL, db.CurrentLsn.Value);
+
+            device.FailSetLength = false;
+        }
+
+        using DatabaseDataSource reopened = Open(device, WalSyncMode.FlushPerCommit);
+        Assert.True(Has(reopened, 1UL));
+        Assert.False(Has(reopened, 2UL));
+        Assert.False(Has(reopened, 3UL));
+        Insert(reopened, 2UL);
+        Assert.Equal(2UL, reopened.CurrentLsn.Value);
+    }
+
     private static DatabaseDataSource Open(FaultyStorageDevice device, WalSyncMode mode = WalSyncMode.Buffered)
         => new DatabaseDataSourceBuilder()
             .UseStorageDevice(device)
@@ -155,6 +187,7 @@ public sealed class BufferedFlushFailureTests
             })
             .RegisterTable<IssueMsg>()
             .Build();
+
     private static void SeedPendingBuffer(DatabaseDataSource db)
     {
         Insert(db, 1UL);
