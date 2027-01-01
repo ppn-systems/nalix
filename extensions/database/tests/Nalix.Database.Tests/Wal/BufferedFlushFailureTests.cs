@@ -177,8 +177,38 @@ public sealed class BufferedFlushFailureTests
         Assert.Equal(2UL, reopened.CurrentLsn.Value);
     }
 
-    private static DatabaseDataSource Open(FaultyStorageDevice device, WalSyncMode mode = WalSyncMode.Buffered)
-        => new DatabaseDataSourceBuilder()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExecuteTransaction_WhenNewSegmentCannotBeWritten_LeavesNoBrokenSegmentBehind(bool encrypted)
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using (DatabaseDataSource db = Open(device, WalSyncMode.FlushPerCommit, encrypted))
+        {
+            // The file of the first segment is created, but neither written nor deleted again.
+            device.FailWrites = true;
+            device.FailDelete = true;
+            _ = Assert.Throws<IOException>(() => Insert(db, 1UL));
+            device.FailWrites = false;
+            device.FailDelete = false;
+
+            // Takes the LSN of the failed commit without writing to the log, so the next segment gets another name.
+            _ = db.ExecuteTransaction(static tx => { _ = tx.Insert(new TxEvent { Kind = "only in memory" }); });
+            Insert(db, 2UL);
+        }
+
+        using DatabaseDataSource reopened = Open(device, WalSyncMode.FlushPerCommit, encrypted);
+        Assert.False(Has(reopened, 1UL));
+        Assert.True(Has(reopened, 2UL));
+    }
+
+    private static DatabaseDataSource Open(
+        FaultyStorageDevice device,
+        WalSyncMode mode = WalSyncMode.Buffered,
+        bool encrypted = false)
+    {
+        DatabaseDataSourceBuilder builder = new DatabaseDataSourceBuilder()
             .UseStorageDevice(device)
             .Configure(opts =>
             {
@@ -186,7 +216,16 @@ public sealed class BufferedFlushFailureTests
                 opts.WalFlushIntervalMs = 0;
             })
             .RegisterTable<IssueMsg>()
-            .Build();
+            .RegisterTable<TxEvent>();
+        if (encrypted)
+        {
+            byte[] key = new byte[32];
+            key[0] = 1;
+            _ = builder.UseEncryption(key.AsSpan());
+        }
+
+        return builder.Build();
+    }
 
     private static void SeedPendingBuffer(DatabaseDataSource db)
     {

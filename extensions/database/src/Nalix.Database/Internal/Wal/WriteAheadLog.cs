@@ -418,7 +418,10 @@ internal sealed partial class WriteAheadLog : IDisposable
         byte[] schemaPayload = WalSchemaDirectoryCodec.BuildPayload(_orderedTables, _schemaVersion, prevMaxLsn);
         int preambleBytes = SegmentHeaderSize + SchemaFrameHeaderSize + schemaPayload.Length;
 
-        IStorageFile file = _device.OpenFile(fileName, writable: true, truncate: true);
+        // Tracked before the file exists: the savepoint rollback of a failed commit then removes whatever was created of it. Left on
+        // disk, a partial preamble would later sit between valid segments and fail recovery.
+        _segments.Add(new SegmentRecord(fileName, lsn, lsn));
+        _activeFile = _device.OpenFile(fileName, writable: true, truncate: true);
         byte[] preambleBuf = BufferLease.ByteArrayPool.Rent(preambleBytes);
         try
         {
@@ -438,36 +441,16 @@ internal sealed partial class WriteAheadLog : IDisposable
                 schemaPayload.AsSpan().CopyTo(preambleBuf.AsSpan(SegmentHeaderSize + SchemaFrameHeaderSize));
             }
 
-            file.WriteAt(0L, preambleBuf.AsSpan(0, preambleBytes));
-            file.Flush(flushToDisk: true);
-        }
-        catch
-        {
-            file.Dispose();
-
-            // The new segment is not tracked in _segments, so a savepoint rollback would not remove it.
-            // Left on disk, its partial preamble would later sit between valid segments and fail recovery.
-            try
-            {
-                _device.DeleteFile(fileName);
-                _device.DeleteFile(WalSegmentIndex.GetIndexFileName(fileName));
-            }
-            catch (IOException)
-            {
-                // Best effort; keep the original failure.
-            }
-
-            throw;
+            _activeFile.WriteAt(0L, preambleBuf.AsSpan(0, preambleBytes));
+            _activeFile.Flush(flushToDisk: true);
         }
         finally
         {
             BufferLease.ByteArrayPool.Return(preambleBuf);
         }
 
-        _activeFile = file;
         _activeWriteOffset = preambleBytes;
         _activeMaxLsn = lsn;
-        _segments.Add(new SegmentRecord(fileName, lsn, lsn));
     }
 
     private static void WriteFrame(

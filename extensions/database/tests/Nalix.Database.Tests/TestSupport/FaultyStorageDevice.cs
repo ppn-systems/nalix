@@ -26,11 +26,22 @@ public sealed class FaultyStorageDevice(IStorageDevice inner) : IStorageDevice
     /// <summary>Gets or sets a value indicating whether every <c>SetLength</c> throws <see cref="IOException"/>.</summary>
     public bool FailSetLength { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether every file deletion throws <see cref="IOException"/>.</summary>
+    public bool FailDelete { get; set; }
+
     public bool FileExists(string relativePath) => inner.FileExists(relativePath);
 
     public IReadOnlyList<string> ListFiles() => inner.ListFiles();
 
-    public void DeleteFile(string relativePath) => inner.DeleteFile(relativePath);
+    public void DeleteFile(string relativePath)
+    {
+        if (this.FailDelete)
+        {
+            throw new IOException("Simulated delete failure.");
+        }
+
+        inner.DeleteFile(relativePath);
+    }
 
     public void MoveFile(string sourceRelativePath, string destinationRelativePath, bool overwrite)
         => inner.MoveFile(sourceRelativePath, destinationRelativePath, overwrite);
