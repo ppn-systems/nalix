@@ -211,6 +211,33 @@ public sealed class FailedTransactionTests
     }
 
     [Fact]
+    public void ExecuteTransaction_WhenSwapFileCannotBeOpenedAfterCommit_DoesNotReportCommitAsFailed()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using DatabaseDataSource db = OpenSeeded(device, encrypted: false, budget: 1L);
+        _ = db.EvictColdPages(0L);
+        LogSequenceNumber before = db.CurrentLsn;
+        int refused = 0;
+        device.FailOpen = path =>
+        {
+            bool refuse = path.StartsWith("tier_", StringComparison.Ordinal);
+            refused += refuse ? 1 : 0;
+            return refuse;
+        };
+
+        // Two changed pages, one more than the budget keeps, so one of them is to be evicted once the commit is done.
+        LogSequenceNumber committed = db.ExecuteTransaction(static tx =>
+        {
+            _ = tx.Update(Item(1UL, "changed", 80_000L));
+            _ = tx.Update(Item(300UL, "changed too", 80_001L));
+        });
+
+        Assert.True(refused > 0);
+        Assert.Equal(before.Value + 1UL, committed.Value);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WhenOneTransactionOfBatchFailsAtCommit_DeliversTheOthers()
     {
         using InMemoryStorageDevice inner = new();

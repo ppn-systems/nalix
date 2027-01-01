@@ -84,8 +84,10 @@ internal sealed class TieredStorageManager(
         {
             _ = this.EvictToTarget(budget, _options.MinResidentPagesPerTieredTable);
         }
-        catch (Exception ex) when (ex is IOException or DatabaseException or InvalidOperationException or ArgumentOutOfRangeException)
+        catch (Exception ex) when (ex is
+            IOException or UnauthorizedAccessException or DatabaseException or InvalidOperationException or ArgumentOutOfRangeException)
         {
+            // Only memory use depends on it, and it also runs after a commit, which must not be reported as failed.
         }
     }
 
