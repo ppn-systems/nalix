@@ -1,17 +1,15 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Globalization;
-using Nalix.Codec.LZ4;
-using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Internal.Files;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Options;
-using Nalix.Environment.Hashing;
 using Nalix.Environment.Memory;
+using Nalix.Framework.Memory.Pools;
 
 namespace Nalix.Database.Files;
 
@@ -21,6 +19,9 @@ namespace Nalix.Database.Files;
 /// </summary>
 public sealed class DatabaseFileStore
 {
+    private const string SpoolNamePrefix = "spool_";
+    private const string SpoolNameSuffix = ".tmp";
+
     private readonly DatabaseDataSource _dataSource;
     private readonly IStorageDevice _device;
     private readonly TimeProvider _timeProvider;
@@ -40,7 +41,7 @@ public sealed class DatabaseFileStore
     /// <summary>
     /// Gets the number of stored external files tracked in <see cref="StoredFileRow"/>.
     /// </summary>
-    public int Count => _dataSource.ReadFileMetadataCount();
+    public int Count => _dataSource.ReadNested(0, static (snapshot, _) => snapshot.Count<BlobId, StoredFileRow>());
 
     /// <summary>
     /// Stores <paramref name="content"/> as a deduplicated content-addressed external file and returns its <see cref="BlobId"/>.
@@ -76,7 +77,7 @@ public sealed class DatabaseFileStore
         }
 
         long id = Interlocked.Increment(ref _nextSpoolId);
-        string tempName = string.Format(CultureInfo.InvariantCulture, "spool_{0:X16}.tmp", id);
+        string tempName = string.Create(CultureInfo.InvariantCulture, $"{SpoolNamePrefix}{id:X16}{SpoolNameSuffix}");
         bool flushToDisk = _dataSource.Options.SyncMode != WalSyncMode.Disabled;
         _activeSpools[tempName] = 0;
         try
@@ -94,13 +95,20 @@ public sealed class DatabaseFileStore
     /// Determines whether an external file with identifier <paramref name="id"/> exists.
     /// </summary>
     public bool Exists(BlobId id)
-        => !id.IsEmpty && _dataSource.TryGetStoredFileRow(id, out _) && _device.FileExists(GetBlobFileName(id));
+        => !id.IsEmpty && this.TryGetInfo(id, out _) && _device.FileExists(BlobFile.GetName(id));
 
     /// <summary>
     /// Attempts to retrieve metadata for the stored file identified by <paramref name="id"/>.
     /// </summary>
     public bool TryGetInfo(BlobId id, out StoredFileRow info)
-        => _dataSource.TryGetStoredFileRow(id, out info);
+    {
+        (bool found, info) = _dataSource.ReadNested(id, static (snapshot, key) =>
+        {
+            bool found = snapshot.TryFindByKey(key, out StoredFileRow row);
+            return (found, row);
+        });
+        return found;
+    }
 
     /// <summary>
     /// Reads and checksum-verifies the entire uncompressed file payload into a pooled <see cref="BufferLease"/>.
@@ -111,106 +119,19 @@ public sealed class DatabaseFileStore
     public BufferLease ReadLease(BlobId id)
     {
         ObjectDisposedException.ThrowIf(_dataSource.IsDisposed, _dataSource);
-        if (id.IsEmpty)
-        {
-            throw new FileNotFoundException("Blob identifier cannot be empty.");
-        }
 
-        string fileName = GetBlobFileName(id);
-        if (!_device.FileExists(fileName))
-        {
-            throw new FileNotFoundException($"Stored blob '{id}' was not found.", fileName);
-        }
-
-        using IStorageFile file = _device.OpenFile(fileName, writable: false);
-        ReadHeader(file, fileName, out bool isCompressed, out long rawLength, out uint expectedHash, out int chunkCount);
-
-        if (rawLength > int.MaxValue)
+        using BlobFile blob = BlobFile.Open(_device, id);
+        if (blob.Length > int.MaxValue)
         {
             throw new InvalidOperationException($"Blob '{id}' exceeds single-lease capacity; use ReadRange instead.");
         }
 
-        int totalLen = (int)rawLength;
-        BufferLease lease = BufferLease.Rent(totalLen);
+        int length = (int)blob.Length;
+        BufferLease lease = BufferLease.Rent(length);
         try
         {
-            if (totalLen == 0)
-            {
-                lease.CommitLength(0);
-                return lease;
-            }
-
-            Span<byte> dest = lease.SpanFull[..totalLen];
-            uint chainHash = 2166136261U;
-
-            if (!isCompressed)
-            {
-                if (file.ReadAt(DatabaseFileSpool.HeaderSize, dest) != totalLen)
-                {
-                    throw new DatabaseCorruptionException($"Blob '{fileName}' has truncated raw payload.");
-                }
-
-                chainHash = XxHash32.Compute(dest, chainHash);
-            }
-            else
-            {
-                long cursor = DatabaseFileSpool.HeaderSize;
-                int written = 0;
-                byte[] compBuf = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(DatabaseFileSpool.ChunkSize));
-                try
-                {
-                    for (int c = 0; c < chunkCount; c++)
-                    {
-                        _ = Lz4ChunkCodec.TryReadChunkHeader(
-                            file,
-                            fileName,
-                            ref cursor,
-                            out int storedLen,
-                            out int chunkRawLen,
-                            out uint chunkHash);
-
-                        if (storedLen <= 0 ||
-                            chunkRawLen <= 0 ||
-                            chunkRawLen > DatabaseFileSpool.ChunkSize ||
-                            storedLen > compBuf.Length ||
-                            chunkRawLen > totalLen - written)
-                        {
-                            throw new DatabaseCorruptionException($"Blob '{fileName}' has invalid chunk dimensions.");
-                        }
-
-                        Span<byte> chunkOut = dest.Slice(written, chunkRawLen);
-                        Lz4ChunkCodec.DecompressAndVerify(
-                            file,
-                            fileName,
-                            cursor,
-                            storedLen,
-                            chunkRawLen,
-                            chunkHash,
-                            chunkOut,
-                            compBuf);
-
-                        chainHash = XxHash32.Compute(chunkOut, chainHash);
-                        cursor += storedLen;
-                        written += chunkRawLen;
-                    }
-                }
-                finally
-                {
-                    BufferLease.ByteArrayPool.Return(compBuf);
-                }
-
-                if (written != totalLen)
-                {
-                    throw new DatabaseCorruptionException($"Blob '{fileName}' decoded length mismatch.");
-                }
-            }
-
-            if (chainHash != expectedHash)
-            {
-                throw new DatabaseCorruptionException($"Blob '{fileName}' failed overall XxHash32 verification.");
-            }
-
-            lease.CommitLength(totalLen);
+            blob.ReadAll(lease.SpanFull[..length]);
+            lease.CommitLength(length);
             return lease;
         }
         catch
@@ -245,111 +166,13 @@ public sealed class DatabaseFileStore
     {
         ObjectDisposedException.ThrowIf(_dataSource.IsDisposed, _dataSource);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        if (id.IsEmpty)
-        {
-            throw new FileNotFoundException("Blob identifier cannot be empty.");
-        }
-
-        if (destination.IsEmpty)
+        if (destination.IsEmpty && !id.IsEmpty)
         {
             return 0;
         }
 
-        string fileName = GetBlobFileName(id);
-        if (!_device.FileExists(fileName))
-        {
-            throw new FileNotFoundException($"Stored blob '{id}' was not found.", fileName);
-        }
-
-        using IStorageFile file = _device.OpenFile(fileName, writable: false);
-        ReadHeader(file, fileName, out bool isCompressed, out long rawLength, out _, out int chunkCount);
-
-        if (offset >= rawLength)
-        {
-            return 0;
-        }
-
-        int toRead = (int)Math.Min(destination.Length, rawLength - offset);
-        if (!isCompressed)
-        {
-            int actual = file.ReadAt(DatabaseFileSpool.HeaderSize + offset, destination[..toRead]);
-            if (actual != toRead)
-            {
-                throw new DatabaseCorruptionException($"Blob '{fileName}' has truncated raw payload.");
-            }
-
-            return actual;
-        }
-
-        long cursor = DatabaseFileSpool.HeaderSize;
-        long logicalPos = 0L;
-        int copied = 0;
-        long rangeEnd = offset + toRead;
-        byte[] rawBuf = BufferLease.ByteArrayPool.Rent(DatabaseFileSpool.ChunkSize);
-        byte[] compBuf = BufferLease.ByteArrayPool.Rent(LZ4BlockEncoder.GetMaxLength(DatabaseFileSpool.ChunkSize));
-        try
-        {
-            for (int c = 0; c < chunkCount && logicalPos < rangeEnd; c++)
-            {
-                _ = Lz4ChunkCodec.TryReadChunkHeader(
-                    file,
-                    fileName,
-                    ref cursor,
-                    out int storedLen,
-                    out int chunkRawLen,
-                    out uint chunkHash);
-
-                if (storedLen <= 0 ||
-                    chunkRawLen <= 0 ||
-                    chunkRawLen > DatabaseFileSpool.ChunkSize ||
-                    storedLen > compBuf.Length ||
-                    chunkRawLen > rawLength - logicalPos)
-                {
-                    throw new DatabaseCorruptionException($"Blob '{fileName}' has invalid chunk dimensions.");
-                }
-
-                long chunkEnd = logicalPos + chunkRawLen;
-                if (chunkEnd <= offset)
-                {
-                    cursor += storedLen;
-                    logicalPos = chunkEnd;
-                    continue;
-                }
-
-                Lz4ChunkCodec.DecompressAndVerify(
-                    file,
-                    fileName,
-                    cursor,
-                    storedLen,
-                    chunkRawLen,
-                    chunkHash,
-                    rawBuf,
-                    compBuf);
-
-                ReadOnlySpan<byte> chunkSpan = rawBuf.AsSpan(0, chunkRawLen);
-
-                int sliceStart = (int)Math.Max(0L, offset - logicalPos);
-                int sliceEnd = (int)Math.Min(chunkRawLen, rangeEnd - logicalPos);
-                int copyLen = sliceEnd - sliceStart;
-                chunkSpan.Slice(sliceStart, copyLen).CopyTo(destination.Slice(copied, copyLen));
-
-                copied += copyLen;
-                cursor += storedLen;
-                logicalPos = chunkEnd;
-            }
-
-            if (copied != toRead)
-            {
-                throw new DatabaseCorruptionException($"Blob '{fileName}' has truncated compressed payload.");
-            }
-
-            return copied;
-        }
-        finally
-        {
-            BufferLease.ByteArrayPool.Return(rawBuf);
-            BufferLease.ByteArrayPool.Return(compBuf);
-        }
+        using BlobFile blob = BlobFile.Open(_device, id);
+        return blob.ReadRange(offset, destination);
     }
 
     /// <summary>
@@ -369,8 +192,8 @@ public sealed class DatabaseFileStore
 
         lock (_dataSource.IoGate)
         {
-            bool removed = _dataSource.DeleteStoredFileRow(id);
-            string fileName = GetBlobFileName(id);
+            bool removed = _dataSource.ExecuteNested(id, static (tx, key) => tx.Table<BlobId, StoredFileRow>().Delete(key));
+            string fileName = BlobFile.GetName(id);
             if (_device.FileExists(fileName))
             {
                 _device.DeleteFile(fileName);
@@ -388,9 +211,18 @@ public sealed class DatabaseFileStore
     /// <param name="gracePeriod">Minimum age since last reference before an orphaned blob is deleted.</param>
     /// <returns>The number of orphaned files reclaimed.</returns>
     public int ReclaimOrphanedFiles(TimeSpan gracePeriod = default)
-        => _dataSource.ReclaimOrphanedFilesCore(gracePeriod);
+    {
+        int reclaimed;
+        using (_dataSource.EnterExclusive())
+        {
+            HashSet<BlobId> referenced = _dataSource.CollectReferencedBlobs(except: StoredFileRow.Schema.Id);
+            reclaimed = this.DeleteUnreferencedRows(referenced, gracePeriod);
+            reclaimed += this.DeleteFilesWithoutRow(referenced, includeSpools: gracePeriod <= TimeSpan.Zero);
+        }
 
-    internal bool IsSpoolActive(string tempFileName) => _activeSpools.ContainsKey(tempFileName);
+        _dataSource.PublishCommittedDeltas();
+        return reclaimed;
+    }
 
     internal void ReleaseSpool(string tempFileName) => _activeSpools.TryRemove(tempFileName, out _);
 
@@ -400,8 +232,7 @@ public sealed class DatabaseFileStore
         for (int i = 0; i < files.Count; i++)
         {
             string name = files[i];
-            if (name.StartsWith("spool_", StringComparison.Ordinal) &&
-                name.EndsWith(".tmp", StringComparison.Ordinal))
+            if (IsSpoolName(name))
             {
                 _ = StorageFileIO.TryDeleteFile(_device, name);
             }
@@ -418,8 +249,8 @@ public sealed class DatabaseFileStore
     {
         lock (_dataSource.IoGate)
         {
-            string finalName = GetBlobFileName(blobId);
-            if (_device.FileExists(finalName) && _dataSource.TryGetStoredFileRow(blobId, out StoredFileRow existing))
+            string finalName = BlobFile.GetName(blobId);
+            if (_device.FileExists(finalName) && this.TryGetInfo(blobId, out StoredFileRow existing))
             {
                 _device.DeleteFile(tempFileName);
                 storedBytes = existing.StoredSizeBytes;
@@ -431,49 +262,123 @@ public sealed class DatabaseFileStore
             }
 
             long nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-            _dataSource.UpsertStoredFileRow(blobId, rawBytes, storedBytes, isCompressed, nowMs, name);
+            StoredFileRow file = new()
+            {
+                Id = blobId,
+                SizeBytes = rawBytes,
+                StoredSizeBytes = storedBytes,
+                IsCompressed = isCompressed,
+                CreatedAtUnixMs = nowMs,
+                LastReferencedAtUnixMs = nowMs,
+                Name = name
+            };
+            _ = _dataSource.ExecuteNested(file, static (tx, row) => AddOrTouch(tx, row));
         }
     }
 
-    internal static string GetBlobFileName(BlobId id)
-        => $"blob_{id.ToHexString()}.bin";
+    private static bool IsSpoolName(string name)
+        => name.StartsWith(SpoolNamePrefix, StringComparison.Ordinal) && name.EndsWith(SpoolNameSuffix, StringComparison.Ordinal);
 
-    private static void ReadHeader(
-        IStorageFile file,
-        string fileName,
-        out bool isCompressed,
-        out long rawLength,
-        out uint expectedHash,
-        out int chunkCount)
+    /// <returns><see langword="true"/> when the file is new.</returns>
+    private static bool AddOrTouch(DatabaseTransaction transaction, StoredFileRow file)
     {
-        if (file.Length < DatabaseFileSpool.HeaderSize)
+        TableSet<BlobId, StoredFileRow> files = transaction.Table<BlobId, StoredFileRow>();
+        if (!files.TryFindByKey(file.Id, out StoredFileRow existing))
         {
-            throw new DatabaseCorruptionException($"Blob '{fileName}' has a truncated header.");
+            _ = files.Insert(file);
+            return true;
         }
 
-        Span<byte> hdr = stackalloc byte[DatabaseFileSpool.HeaderSize];
-        if (file.ReadAt(0L, hdr) != DatabaseFileSpool.HeaderSize ||
-            !hdr[..6].SequenceEqual(DatabaseFileSpool.FileMagic) ||
-            hdr[6] != DatabaseFileSpool.FormatVersion)
+        existing.LastReferencedAtUnixMs = file.LastReferencedAtUnixMs;
+        if (string.IsNullOrEmpty(existing.Name) && !string.IsNullOrEmpty(file.Name))
         {
-            throw new DatabaseCorruptionException($"Blob '{fileName}' has an invalid header.");
+            existing.Name = file.Name;
         }
 
-        isCompressed = (hdr[7] & DatabaseFileSpool.FlagCompressedChunked) != 0;
-        rawLength = BinaryPrimitives.ReadInt64LittleEndian(hdr.Slice(8, 8));
-        expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(16, 4));
-        chunkCount = BinaryPrimitives.ReadInt32LittleEndian(hdr.Slice(20, 4));
+        _ = files.Update(in existing);
+        return false;
+    }
 
-        if (rawLength < 0L ||
-            rawLength > long.MaxValue - DatabaseFileSpool.HeaderSize ||
-            chunkCount < 0)
+    private int DeleteUnreferencedRows(HashSet<BlobId> referenced, TimeSpan gracePeriod)
+    {
+        long cutoffMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() - (long)Math.Max(0.0, gracePeriod.TotalMilliseconds);
+        List<BlobId> orphans = ListPool<BlobId>.Instance.Rent();
+        try
         {
-            throw new DatabaseCorruptionException($"Blob '{fileName}' contains invalid metadata.");
+            _ = _dataSource.ReadNested((orphans, referenced, cutoffMs), static (snapshot, state) =>
+            {
+                foreach (StoredFileRow row in snapshot.Scan<BlobId, StoredFileRow>())
+                {
+                    if (!state.referenced.Contains(row.Id) && row.LastReferencedAtUnixMs <= state.cutoffMs)
+                    {
+                        state.orphans.Add(row.Id);
+                    }
+                }
+
+                return 0;
+            });
+            if (orphans.Count == 0)
+            {
+                return 0;
+            }
+
+            _ = _dataSource.ExecuteTransactionCore(orphans, static (tx, ids) =>
+            {
+                TableSet<BlobId, StoredFileRow> files = tx.Table<BlobId, StoredFileRow>();
+                for (int i = 0; i < ids.Count; i++)
+                {
+                    _ = files.Delete(ids[i]);
+                }
+
+                return 0;
+            }, deferDiskFlush: false, out _);
+
+            for (int i = 0; i < orphans.Count; i++)
+            {
+                string fileName = BlobFile.GetName(orphans[i]);
+                if (_device.FileExists(fileName))
+                {
+                    _device.DeleteFile(fileName);
+                }
+            }
+
+            return orphans.Count;
+        }
+        finally
+        {
+            ListPool<BlobId>.Instance.Return(orphans);
+        }
+    }
+
+    private int DeleteFilesWithoutRow(HashSet<BlobId> referenced, bool includeSpools)
+    {
+        int deleted = 0;
+        IReadOnlyList<string> fileNames = _device.ListFiles();
+        for (int i = 0; i < fileNames.Count; i++)
+        {
+            string fileName = fileNames[i];
+            if (BlobFile.TryParseName(fileName, out BlobId id))
+            {
+                if (!referenced.Contains(id) && !this.TryGetInfo(id, out _))
+                {
+                    _device.DeleteFile(fileName);
+                    deleted++;
+                }
+            }
+            else if (includeSpools && IsSpoolName(fileName) && !_activeSpools.ContainsKey(fileName))
+            {
+                try
+                {
+                    _device.DeleteFile(fileName);
+                    deleted++;
+                }
+                catch (IOException)
+                {
+                    // Another process's upload may hold an exclusive handle on its temp spool.
+                }
+            }
         }
 
-        if (!isCompressed && DatabaseFileSpool.HeaderSize + rawLength > file.Length)
-        {
-            throw new DatabaseCorruptionException($"Blob '{fileName}' has truncated raw payload.");
-        }
+        return deleted;
     }
 }

@@ -8,6 +8,7 @@ using Nalix.Database.Internal.Rescue;
 using Nalix.Database.Internal.Snapshots;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Internal.Subscriptions;
+using Nalix.Database.Internal.Wal;
 using Nalix.Environment.Memory;
 
 namespace Nalix.Database.Internal.Tables;
@@ -83,38 +84,18 @@ internal interface ITableStorage : IDisposable
 
     void BindForeignKeys(Dictionary<TableId, ITableStorage> tables);
 
-    void ApplyWalOperation(
-        ChangeAction action,
-        ReadOnlySpan<byte> rowBytes,
-        uint writerSchemaHash,
-        ColumnSchema[] writerColumns,
-        bool allowAutomaticSchemaUpgrade);
+    void ApplyWalOperation(in WalOperation operation, bool allowAutomaticSchemaUpgrade);
 
     /// <summary>
     /// Applies a logged change whose predecessors are missing. A row that would break a unique index, because the change that
     /// freed the value was lost, is left out.
     /// </summary>
     /// <returns><see langword="false"/> when the row was left out.</returns>
-    bool TrySalvageWalOperation(
-        ChangeAction action,
-        ReadOnlySpan<byte> rowBytes,
-        uint writerSchemaHash,
-        ColumnSchema[] writerColumns,
-        bool allowAutomaticSchemaUpgrade);
+    bool TrySalvageWalOperation(in WalOperation operation, bool allowAutomaticSchemaUpgrade);
 
-    void PrepareWalBatchOperation(
-        ChangeAction action,
-        ReadOnlySpan<byte> rowPayload,
-        uint writerSchemaHash,
-        ColumnSchema[] writerColumns,
-        bool allowAutomaticSchemaUpgrade);
+    void PrepareWalBatchOperation(in WalOperation operation, bool allowAutomaticSchemaUpgrade);
 
-    void CommitWalBatchOperation(
-        ChangeAction action,
-        ReadOnlySpan<byte> rowPayload,
-        uint writerSchemaHash,
-        ColumnSchema[] writerColumns,
-        bool allowAutomaticSchemaUpgrade);
+    void CommitWalBatchOperation(in WalOperation operation, bool allowAutomaticSchemaUpgrade);
 
     void UndoInsert(RowAddress address);
 

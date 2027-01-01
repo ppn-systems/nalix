@@ -328,7 +328,7 @@ public sealed partial class DatabaseDataSource
         "Design",
         "CA1031:Do not catch general exception types",
         Justification = "Commit observer exceptions must not abort post-commit cleanup or misreport a committed transaction.")]
-    private TResult ExecuteTransactionCore<TState, TResult>(
+    internal TResult ExecuteTransactionCore<TState, TResult>(
         TState state,
         Func<DatabaseTransaction, TState, TResult> command,
         bool deferDiskFlush,
