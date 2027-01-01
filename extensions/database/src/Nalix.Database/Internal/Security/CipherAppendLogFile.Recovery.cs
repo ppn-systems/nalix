@@ -21,15 +21,16 @@ internal sealed partial class CipherAppendLogFile
         Span<byte> fileSaltOut,
         out CipherSuiteType suite,
         out Bytes32 headerKey,
-        out Bytes32 pageKey)
+        out Bytes32 pageKey,
+        out ulong lastLsnWhenCopied)
     {
         try
         {
-            ReadHeaderCopy(file, HeaderCopySize, dek, fileSaltOut, out suite, out headerKey, out pageKey);
+            ReadHeaderCopy(file, HeaderCopySize, dek, fileSaltOut, out suite, out headerKey, out pageKey, out lastLsnWhenCopied);
         }
         catch (DatabaseEncryptionException)
         {
-            ReadHeaderCopy(file, 0L, dek, fileSaltOut, out suite, out headerKey, out pageKey);
+            ReadHeaderCopy(file, 0L, dek, fileSaltOut, out suite, out headerKey, out pageKey, out lastLsnWhenCopied);
         }
     }
 
@@ -40,7 +41,8 @@ internal sealed partial class CipherAppendLogFile
         Span<byte> fileSaltOut,
         out CipherSuiteType suite,
         out Bytes32 headerKey,
-        out Bytes32 pageKey)
+        out Bytes32 pageKey,
+        out ulong lastLsnWhenCopied)
     {
         headerKey = default;
         pageKey = default;
@@ -94,7 +96,7 @@ internal sealed partial class CipherAppendLogFile
                 out int written,
                 out _) ||
                 written != HeaderPlaintextSize ||
-                !EncryptionKeyGuards.ConstantTimeEquals(plaintext, HeaderCanary))
+                !EncryptionKeyGuards.ConstantTimeEquals(plaintext[..HeaderCanary.Length], HeaderCanary))
             {
                 Bytes32.Wipe(ref headerKey);
                 Bytes32.Wipe(ref pageKey);
@@ -102,6 +104,8 @@ internal sealed partial class CipherAppendLogFile
                     DatabaseEncryptionErrorCode.AuthenticationFailed,
                     "Encrypted WAL header failed AEAD authentication.");
             }
+
+            lastLsnWhenCopied = BinaryPrimitives.ReadUInt64LittleEndian(plaintext[HeaderCanary.Length..]);
         }
         finally
         {

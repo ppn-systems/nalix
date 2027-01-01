@@ -150,11 +150,12 @@ internal sealed partial class WriteAheadLog
         ulong lastLsn = 0UL;
         long end = start;
         long cursor = start;
-        while ((cursor = StorageFileIO.IndexOf(file, cursor, fileLength, CommitMagic)) >= 0L)
+        while (cursor >= 0L)
         {
+            // Frames normally follow each other, so only search where there is none: a search reads a whole window.
             if (!TryReadFrame(file, baseLsn, cursor, fileLength, out CommitFrame frame, out byte[] buffer, out _))
             {
-                cursor++;
+                cursor = StorageFileIO.IndexOf(file, cursor + 1L, fileLength, CommitMagic);
                 continue;
             }
 

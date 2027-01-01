@@ -264,6 +264,7 @@ internal static class EncryptedFileHeader
             MemorySecurity.ZeroMemory(plaintext);
         }
     }
+
     private static bool IsAuthentic(ReadOnlySpan<byte> header, Bytes32 dek)
     {
         CipherSuiteType suite = (CipherSuiteType)header[5];

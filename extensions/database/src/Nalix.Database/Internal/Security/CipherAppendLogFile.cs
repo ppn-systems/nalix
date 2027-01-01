@@ -30,7 +30,7 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
     public const int AppendHeaderSize = 2 * HeaderCopySize;
     private const int HeaderCopySize = 96;
     private const int PrefixSize = 24;
-    private const int HeaderPlaintextSize = 8;
+    private const int HeaderPlaintextSize = 16;
     private const int RecordPrefixSize = 20;
     private const int RecordAadSize = EncryptedFileHeader.FileSaltSize + RecordPrefixSize;
     private const byte FormatVersion = 3;
@@ -74,7 +74,8 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
         Bytes32 dek,
         CipherSuiteType defaultSuite,
         bool forceInitializeNew,
-        bool ownsInnerFile = true)
+        bool ownsInnerFile = true,
+        ulong lastLsnWhenCopied = 0UL)
     {
         _inner = inner;
         _owner = owner;
@@ -88,6 +89,7 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
             {
                 _cipherSuite = defaultSuite;
                 _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
+                this.LastLsnWhenCopied = lastLsnWhenCopied;
                 this.InitializeNewHeader(dek);
             }
             else if (inner.Length <= AppendHeaderSize || StorageFileIO.IsAllZero(inner))
@@ -108,7 +110,8 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
             }
             else
             {
-                ReadHeader(_inner, dek, _fileSalt, out _cipherSuite, out _headerKey, out _pageKey);
+                ReadHeader(_inner, dek, _fileSalt, out _cipherSuite, out _headerKey, out _pageKey, out ulong lastLsn);
+                this.LastLsnWhenCopied = lastLsn;
                 _envelopeOverhead = EncryptionKeyGuards.GetEnvelopeOverhead(_cipherSuite);
                 this.ScanRecords();
             }
@@ -138,7 +141,7 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
                 return false;
             }
 
-            ReadHeader(file, dek, fileSalt, out _, out headerKey, out pageKey);
+            ReadHeader(file, dek, fileSalt, out _, out headerKey, out pageKey, out _);
             return true;
         }
         catch (Exception ex) when (ex is DatabaseEncryptionException or IOException)
@@ -161,6 +164,12 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
 
     /// <summary>Gets a value indicating whether the file was opened with nothing behind its header, or all zero.</summary>
     public bool IsUnwritten { get; }
+
+    /// <summary>
+    /// Gets the last commit that the log held when the file was written as a whole by a re-encryption, or zero. Such a file
+    /// was complete on the disk before it was used, so a missing end up to that commit is damage and not a torn write.
+    /// </summary>
+    public ulong LastLsnWhenCopied { get; private set; }
 
     /// <summary>Gets the bytes that one append adds to the file in excess of its plaintext.</summary>
     public int RecordOverhead => RecordPrefixSize + _envelopeOverhead;
@@ -305,6 +314,7 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
             _records.Clear();
             _logicalLength = 0L;
             _physicalLength = 0L;
+            this.LastLsnWhenCopied = 0UL;
             _inner.SetLength(0L);
             return;
         }
@@ -414,6 +424,7 @@ internal sealed partial class CipherAppendLogFile : IStorageFile
             _fileSalt.AsSpan().CopyTo(header.Slice(8, EncryptedFileHeader.FileSaltSize));
 
             HeaderCanary.CopyTo(plaintext);
+            BinaryPrimitives.WriteUInt64LittleEndian(plaintext[HeaderCanary.Length..], this.LastLsnWhenCopied);
             EnvelopeCipher.Encrypt(
                 _headerKey.AsSpan(),
                 plaintext,

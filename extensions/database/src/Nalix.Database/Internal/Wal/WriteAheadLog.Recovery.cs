@@ -7,6 +7,7 @@ using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Serialization;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Rescue;
+using Nalix.Database.Internal.Security;
 using Nalix.Database.Internal.Tables;
 using Nalix.Environment.Memory;
 
@@ -399,15 +400,18 @@ internal sealed partial class WriteAheadLog
             return later.ResumeOffset;
         }
 
-        if (preambleState != PreambleState.Valid && cursor == 0L)
+        // A re-encrypted file says which commits it held, so its start is not needed when all of them are recovered.
+        ulong copiedLsn = (file as CipherAppendLogFile)?.LastLsnWhenCopied ?? 0UL;
+        if (preambleState != PreambleState.Valid && cursor == 0L && (copiedLsn == 0UL || copiedLsn > recoveredLsn))
         {
             throw new DatabaseCorruptionException($"WAL segment '{seg.FileName}' {problem}.");
         }
 
+        requiredTailLsn = Math.Max(requiredTailLsn, copiedLsn);
         if (recoveredLsn < requiredTailLsn)
         {
             throw new DatabaseCorruptionException(
-                $"WAL segment '{seg.FileName}' {problem} before commit {requiredTailLsn} that the next segment depends on.");
+                $"WAL segment '{seg.FileName}' {problem} before commit {requiredTailLsn}, which is known to have been on the disk.");
         }
 
         if (later.Found && later.MaxSyncedLsn > recoveredLsn)
@@ -591,6 +595,38 @@ internal sealed partial class WriteAheadLog
                last.ByteOffset + frame.TotalLength == fileLength;
     }
 
+    /// <summary>
+    /// Finds the last commit in <paramref name="file"/> that no missing commit precedes, or zero when it holds none or is not
+    /// a log segment. Commits behind a gap do not count: recovery drops them when a cut left the gap.
+    /// </summary>
+    internal static ulong FindLastLsn(string fileName, IStorageFile file)
+    {
+        if (!TryParseBaseLsn(fileName, out ulong baseLsn) || baseLsn == 0UL)
+        {
+            return 0UL;
+        }
+
+        ulong lastLsn = baseLsn - 1UL;
+        long length = file.Length;
+        FrameScan next = ScanFrames(file, baseLsn, 0L, length, lastLsn);
+        while (next.ResumeOffset >= 0L)
+        {
+            lastLsn = next.LastLsn;
+            next = ScanFrames(file, baseLsn, next.End, length, lastLsn);
+        }
+
+        return lastLsn >= baseLsn ? lastLsn : 0UL;
+    }
+
+    private static bool TryParseBaseLsn(string name, out ulong baseLsn)
+    {
+        baseLsn = 0UL;
+        return name.Length == 28 &&
+            name.StartsWith("wal_", StringComparison.Ordinal) &&
+            name.EndsWith(".seg", StringComparison.Ordinal) &&
+            ulong.TryParse(name.AsSpan(4, 20), NumberStyles.None, CultureInfo.InvariantCulture, out baseLsn);
+    }
+
     private List<SegmentRecord> DiscoverSegments()
     {
         IReadOnlyList<string> files = _device.ListFiles();
@@ -599,10 +635,7 @@ internal sealed partial class WriteAheadLog
         for (int i = 0; i < files.Count; i++)
         {
             string name = files[i];
-            if (name.StartsWith("wal_", StringComparison.Ordinal) &&
-                name.EndsWith(".seg", StringComparison.Ordinal) &&
-                name.Length == 28 &&
-                ulong.TryParse(name.AsSpan(4, 20), NumberStyles.None, CultureInfo.InvariantCulture, out ulong baseLsn))
+            if (TryParseBaseLsn(name, out ulong baseLsn))
             {
                 result.Add(new SegmentRecord(name, new LogSequenceNumber(baseLsn), new LogSequenceNumber(baseLsn)));
             }

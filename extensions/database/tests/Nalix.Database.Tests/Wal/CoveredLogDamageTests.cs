@@ -3,6 +3,8 @@
 
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
+using Nalix.Database.Abstractions.Security;
+using Nalix.Database.Options;
 using Nalix.Database.Tests.TestSupport;
 
 namespace Nalix.Database.Tests.Wal;
@@ -204,6 +206,103 @@ public sealed class CoveredLogDamageTests
             Assert.Equal(WalTestStore.Ids(5UL), WalTestStore.ReadIds(rescue.DataSource));
             Assert.Contains(rescue.Report.Damages, static damage => damage.FirstLostLsn?.Value == 6UL);
         }
+    }
+
+    [Theory]
+    [InlineData(WalSyncMode.Buffered, 0.01)]
+    [InlineData(WalSyncMode.Buffered, 0.5)]
+    [InlineData(WalSyncMode.Buffered, 0.99)]
+    [InlineData(WalSyncMode.FlushPerCommit, 0.5)]
+    [InlineData(WalSyncMode.FlushPerCommit, 0.99)]
+    public void Open_WhenAReencryptedLogIsDamaged_FailsOnlyWhenTheSnapshotDoesNotCoverIt(WalSyncMode syncMode, double position)
+    {
+        foreach (bool covered in new bool[] { false, true })
+        {
+            using WalTestStore store = new(encrypted: true);
+            using (DatabaseDataSource db = OpenLarge(store))
+            {
+                for (ulong id = 1UL; id <= 100UL; id++)
+                {
+                    WalTestStore.Insert(db, id, bodyLength: 2000);
+                }
+
+                db.RotateEncryptionKey(WalTestStore.CreateKey(0x42), reencryptFiles: true);
+                if (covered)
+                {
+                    _ = db.CreateSnapshot(pruneWalSegments: false);
+                }
+            }
+
+            string log = Assert.Single(store.LogFiles);
+            store.FlipBit(log, (long)(store.Read(log).Length * position));
+            if (covered)
+            {
+                using DatabaseDataSource db = OpenLarge(store);
+                Assert.Equal(WalTestStore.Ids(100UL), WalTestStore.ReadIds(db));
+            }
+            else
+            {
+                _ = Assert.Throws<DatabaseCorruptionException>(() => OpenLarge(store).Dispose());
+            }
+        }
+
+        DatabaseDataSource OpenLarge(WalTestStore store) => store.Open(options =>
+        {
+            options.SyncMode = syncMode;
+            options.MaxWalSegmentBytes = 1L << 20;
+        });
+    }
+
+    [Fact]
+    public void Open_WhenAPlainStoreWithATornEndIsEncryptedInPlace_RecoversLikeThePlainStore()
+    {
+        using WalTestStore store = new(encrypted: false);
+        string log;
+        int tornAt;
+        using (DatabaseDataSource db = store.Open(static options => options.SyncMode = WalSyncMode.Buffered))
+        {
+            WalTestStore.Insert(db, 1UL, 5UL);
+            db.FlushWal();
+            log = Assert.Single(store.LogFiles);
+            tornAt = store.Read(log).Length;
+            WalTestStore.Insert(db, 6UL, 8UL);
+        }
+
+        // A cut may keep a later write and lose an earlier one as long as neither was flushed.
+        byte[] bytes = store.Read(log);
+        bytes.AsSpan(tornAt, 60).Clear();
+        store.Write(log, bytes);
+
+        using WalTestStore encrypted = store.Clone();
+        using (DatabaseDataSource plain = store.Open())
+        {
+            Assert.Equal(WalTestStore.Ids(5UL), WalTestStore.ReadIds(plain));
+        }
+
+        using DatabaseDataSource db2 = new DatabaseDataSourceBuilder()
+            .UseStorageDevice(encrypted.Device)
+            .UseEncryption(WalTestStore.CreateKey(0x42), static options => options.PlaintextPolicy = DatabasePlaintextPolicy.EncryptInPlace)
+            .RegisterTable<IssueMsg>()
+            .RegisterTable<IssueBlobRow>()
+            .Build();
+        Assert.Equal(WalTestStore.Ids(5UL), WalTestStore.ReadIds(db2));
+    }
+
+    [Fact]
+    public void RotateEncryptionKey_WhenOnlyCoveredLogAndAnIndexAreDamaged_ReencryptsTheStore()
+    {
+        using WalTestStore store = CreateStore(encrypted: true, commits: 200UL, snapshotAt: 199UL);
+        string log = store.LogFiles[0];
+        store.FlipBit(log, store.Read(log).Length / 2);
+        store.Write(Path.ChangeExtension(log, ".idx"), new byte[] { 1, 2, 3 });
+        using (DatabaseDataSource db = store.Open())
+        {
+            db.RotateEncryptionKey(WalTestStore.CreateKey(0x42), reencryptFiles: true);
+            WalTestStore.Insert(db, 201UL);
+        }
+
+        using DatabaseDataSource reopened = store.Open();
+        Assert.Equal(WalTestStore.Ids(201UL), WalTestStore.ReadIds(reopened));
     }
 
     private static WalTestStore CreateStore(bool encrypted, ulong commits, ulong snapshotAt)
