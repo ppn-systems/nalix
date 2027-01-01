@@ -457,6 +457,7 @@ public readonly struct TableSet<TKey, TRow> : IEquatable<TableSet<TKey, TRow>>
             throw new InvalidOperationException("TableSet cannot be accessed outside its active DatabaseTransaction callback.");
         }
 
+        _undoLog?.ThrowIfFailed();
         return _storage ?? throw new InvalidOperationException("TableSet is not initialized.");
     }
 

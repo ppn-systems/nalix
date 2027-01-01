@@ -418,7 +418,7 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
     {
         if (_isUnique)
         {
-            if (this.ContainsUnique(value))
+            if (value is null ? _hasNullUnique : !_uniqueMap!.TryAdd(value, address))
             {
                 throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
             }
@@ -427,10 +427,8 @@ public sealed class TableIndex<TRow, TColumn> : ITypedTableIndex<TRow, TColumn>
             {
                 _hasNullUnique = true;
                 _nullUniqueAddress = address;
-                return;
             }
 
-            _ = _uniqueMap!.TryAdd(value, address);
             return;
         }
 

@@ -428,6 +428,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
 
             if (!_tables.TryGetValue(tableId, out ITableStorage? storage))
             {
@@ -568,6 +569,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
             reader(new ReadOnlySnapshot(_tables, this));
         }
         finally
@@ -591,6 +593,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
             return reader(new ReadOnlySnapshot(_tables, this));
         }
         finally
@@ -616,6 +619,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         try
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
             return reader(new ReadOnlySnapshot(_tables, this), state);
         }
         finally
@@ -671,6 +675,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         lock (_ioGate)
         {
             ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+            _undoLog.ThrowIfFailed();
             int retainCount = purgeRetainedSnapshots ? 1 : this.Options.RetainedSnapshotCount;
             return this.CreateSnapshotCore(retainCount, pruneWalSegments);
         }

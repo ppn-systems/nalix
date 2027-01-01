@@ -116,14 +116,6 @@ public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<
                 bucket.GetInline(0) == address &&
                 this.IsStrictlyBetweenNeighbors(leafIdx, entryIdx, newValue))
             {
-                if (_isUnique &&
-                    _disk is not null &&
-                    _disk.TryFindOrderedUnique(newValue, out RowAddress existingDisk) &&
-                    (_removedAddresses is null || !_removedAddresses.Contains(existingDisk)))
-                {
-                    throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
-                }
-
                 leaf.Keys[entryIdx] = newValue;
                 return;
             }
@@ -503,15 +495,15 @@ public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<
 
     private void InsertValue(RowAddress address, TColumn value)
     {
-        if (_isUnique && this.ContainsUnique(value))
-        {
-            throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
-        }
-
         if (value is null)
         {
             if (_isUnique)
             {
+                if (_hasNullUnique)
+                {
+                    throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
+                }
+
                 _hasNullUnique = true;
                 _nullUniqueAddress = address;
                 return;
@@ -537,6 +529,11 @@ public sealed partial class OrderedTableIndex<TRow, TColumn> : ITypedTableIndex<
 
         if (pos >= 0)
         {
+            if (_isUnique)
+            {
+                throw new DuplicateKeyException($"Duplicate value for unique index '{this.Schema.Name}'.");
+            }
+
             leaf.Buckets[pos].Add(address);
             return;
         }

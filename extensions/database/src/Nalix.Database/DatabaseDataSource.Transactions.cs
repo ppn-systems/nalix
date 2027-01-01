@@ -212,6 +212,7 @@ public sealed partial class DatabaseDataSource
         out Exception? ioFailure)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        _undoLog.ThrowIfFailed();
 
         int undoSavepoint = _undoLog.Count;
         _changeLog.Clear();
@@ -224,6 +225,7 @@ public sealed partial class DatabaseDataSource
         try
         {
             result = command(tx, state);
+            _undoLog.ThrowIfFailed();
         }
         catch
         {
@@ -326,6 +328,7 @@ public sealed partial class DatabaseDataSource
         out LogSequenceNumber committedLsn)
     {
         ObjectDisposedException.ThrowIf(this.IsDisposed, this);
+        _undoLog.ThrowIfFailed();
 
         _undoLog.Clear();
         _changeLog.Clear();
@@ -338,6 +341,7 @@ public sealed partial class DatabaseDataSource
         try
         {
             result = command(tx, state);
+            _undoLog.ThrowIfFailed();
         }
         catch
         {
@@ -369,46 +373,56 @@ public sealed partial class DatabaseDataSource
         ReadOnlySpan<ChangeLog.ChangeRecord> records = _changeLog.Records;
         Action<LogSequenceNumber, ReadOnlySpan<byte>>? observer = Volatile.Read(ref _commitObserver);
         bool writeWal = this.Options.SyncMode != WalSyncMode.Disabled;
-        MeasureCommittedChanges(
-            records,
-            writeWal,
-            observer is not null,
-            out int walOps,
-            out int walPayloadBytes,
-            out int obsPayloadBytes);
-
         LogSequenceNumber nextLsn = _currentLsn.Next();
-        if (writeWal && walOps > 0)
+        int obsPayloadBytes;
+        bool stageDeltas = this.Subscriptions.HasActiveSubscriptions;
+        WalSavepoint? walSavepoint = null;
+        try
         {
-            // CaptureSavepoint writes the buffer left by earlier Buffered commits and can fail, so it must sit inside
-            // the rollback scope. A failed write leaves those earlier bytes pending in the buffer (they are retried by the
-            // next flush), so there is no WAL position to restore and only this transaction's in-memory effects are undone.
-            WalSavepoint? walSavepoint = null;
-            try
+            // Measuring and staging read the changed rows, and a page evicted during the transaction comes back from the swap file
+            // for that, so both can fail and must happen before the commit is in the log, inside the rollback scope.
+            MeasureCommittedChanges(
+                records,
+                writeWal,
+                observer is not null,
+                out int walOps,
+                out int walPayloadBytes,
+                out obsPayloadBytes);
+
+            if (stageDeltas)
             {
+                this.StageSubscriptionDeltas(nextLsn, records);
+            }
+
+            if (writeWal && walOps > 0)
+            {
+                // CaptureSavepoint writes the buffer left by earlier Buffered commits and can fail. A failed write leaves those
+                // earlier bytes pending in the buffer (they are retried by the next flush), so there is no WAL position to restore
+                // and only this transaction's in-memory effects are undone.
                 walSavepoint = _wal.CaptureSavepoint();
                 long tsUnixMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
                 _wal.AppendCommit(nextLsn, tsUnixMs, records, walOps, walPayloadBytes, deferDiskFlush);
             }
-            catch
+        }
+        catch
+        {
+            _undoLog.RollbackAll();
+            if (walSavepoint is not null)
             {
-                _undoLog.RollbackAll();
-                if (walSavepoint is not null)
+                try
                 {
-                    try
-                    {
-                        _wal.RollbackToSavepoint(walSavepoint.Value);
-                    }
-                    catch
-                    {
-                    }
+                    _wal.RollbackToSavepoint(walSavepoint.Value);
                 }
-
-                _changeLog.Clear();
-                this.ResetTableScratch();
-                _ = Interlocked.Increment(ref _rolledBackTransactionCount);
-                throw;
+                catch
+                {
+                }
             }
+
+            this.DiscardStagedSubscriptionDeltas();
+            _changeLog.Clear();
+            this.ResetTableScratch();
+            _ = Interlocked.Increment(ref _rolledBackTransactionCount);
+            throw;
         }
 
         _currentLsn = nextLsn;
@@ -416,9 +430,8 @@ public sealed partial class DatabaseDataSource
         committedLsn = nextLsn;
         _ = Interlocked.Increment(ref _committedTransactionCount);
 
-        if (this.Subscriptions.HasActiveSubscriptions)
+        if (stageDeltas)
         {
-            this.StageSubscriptionDeltas(nextLsn, records);
             this.CommitStagedSubscriptionDeltas();
         }
 

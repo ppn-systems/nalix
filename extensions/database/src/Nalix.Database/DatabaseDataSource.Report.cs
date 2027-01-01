@@ -146,6 +146,7 @@ public sealed partial class DatabaseDataSource
     {
         if (!_initialized ||
             _rescue is not null ||
+            _undoLog.Failure is not null ||
             !this.Options.CheckpointOnDispose ||
             this.Options.SyncMode == WalSyncMode.Disabled ||
             this.CurrentLsn.Value == 0UL)

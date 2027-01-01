@@ -224,6 +224,8 @@ public readonly struct DatabaseTransaction : IEquatable<DatabaseTransaction>
         {
             throw new InvalidOperationException("DatabaseTransaction cannot be accessed outside its active transaction callback.");
         }
+
+        _undoLog?.ThrowIfFailed();
     }
 
     /// <inheritdoc/>

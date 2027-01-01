@@ -327,42 +327,25 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
         }
 
         RowAddress address = this.AllocateSlot(out DataPage<TRow> page);
-        bool addedToPrimary = false;
-        int insertedIdx = 0;
         try
         {
+            // Everything that reads the disk is done: from here on only memory changes.
             page.SetRowUnchecked(address.SlotIndex, in row);
-
-            if (!_primaryIndex.TryAdd(key, address))
+            _ = _primaryIndex.TryAddInMemory(key, address);
+            for (int i = 0; i < _secondaryIndexes.Length; i++)
             {
-                throw new DuplicateKeyException($"Duplicate primary key '{key}' in table '{this.Schema.Name}'.");
+                _secondaryIndexes[i].Insert(address, in row);
             }
 
-            addedToPrimary = true;
-            for (; insertedIdx < _secondaryIndexes.Length; insertedIdx++)
-            {
-                _secondaryIndexes[insertedIdx].Insert(address, in row);
-            }
+            undoLog.RecordInsert(this, address);
+            changeLog.RecordInsert(this, address);
         }
-        catch
+        catch (Exception ex)
         {
-            for (int j = insertedIdx - 1; j >= 0; j--)
-            {
-                _secondaryIndexes[j].Remove(address, in row);
-            }
-
-            if (addedToPrimary)
-            {
-                _ = _primaryIndex.Remove(key);
-            }
-
-            page.FreeSlot(address.SlotIndex, address.Generation);
-            this.MarkPageHasFreeSlot(address.PageId);
+            undoLog.MarkFailed(ex);
             throw;
         }
 
-        undoLog.RecordInsert(this, address);
-        changeLog.RecordInsert(this, address);
         _ = unchecked(_mutationVersion++);
         return row;
     }
@@ -391,15 +374,24 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
 
         int savedIdx = this.SaveRow(in existingRef);
         ref TRow slotRef = ref page.GetRowRef(address.SlotIndex, address.Generation);
-        for (int i = 0; i < _secondaryIndexes.Length; i++)
+        try
         {
-            _secondaryIndexes[i].Update(address, in _savedRows[savedIdx], in row);
+            for (int i = 0; i < _secondaryIndexes.Length; i++)
+            {
+                _secondaryIndexes[i].Update(address, in _savedRows[savedIdx], in row);
+            }
+
+            slotRef = row;
+            page.NotifyRowUpdated(address.SlotIndex, in row);
+            undoLog.RecordUpdate(this, address, savedIdx);
+            changeLog.RecordUpdate(this, address, savedIdx);
+        }
+        catch (Exception ex)
+        {
+            undoLog.MarkFailed(ex);
+            throw;
         }
 
-        slotRef = row;
-        page.NotifyRowUpdated(address.SlotIndex, in row);
-        undoLog.RecordUpdate(this, address, savedIdx);
-        changeLog.RecordUpdate(this, address, savedIdx);
         _ = unchecked(_mutationVersion++);
         return true;
     }
@@ -533,16 +525,25 @@ internal sealed partial class TableStorage<TKey, TRow> : IRowTableStorage<TRow>
             int savedIdx = this.SaveRow(in existingRow);
 
             _ = _primaryIndex.Remove(key);
-            for (int i = 0; i < _secondaryIndexes.Length; i++)
+            try
             {
-                _secondaryIndexes[i].Remove(address, in existingRow);
+                for (int i = 0; i < _secondaryIndexes.Length; i++)
+                {
+                    _secondaryIndexes[i].Remove(address, in existingRow);
+                }
+
+                page.FreeSlot(address.SlotIndex, address.Generation);
+                this.MarkPageHasFreeSlot(address.PageId);
+
+                undoLog.RecordDelete(this, address, savedIdx);
+                changeLog.RecordDelete(this, address, savedIdx);
+            }
+            catch (Exception ex)
+            {
+                undoLog.MarkFailed(ex);
+                throw;
             }
 
-            page.FreeSlot(address.SlotIndex, address.Generation);
-            this.MarkPageHasFreeSlot(address.PageId);
-
-            undoLog.RecordDelete(this, address, savedIdx);
-            changeLog.RecordDelete(this, address, savedIdx);
             _ = unchecked(_mutationVersion++);
             return true;
         }
