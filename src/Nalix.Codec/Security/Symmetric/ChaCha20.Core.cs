@@ -13,12 +13,14 @@ namespace Nalix.Codec.Security.Symmetric;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Four keystream paths are provided and selected once per call by hardware capability, in the
+/// Five keystream paths are provided and selected once per call by hardware capability, in the
 /// same style as <see cref="Hashing.Keccak256"/>:
 /// </para>
 /// <list type="bullet">
 /// <item><description><see cref="XorEightBlocks"/> — eight blocks per pass (AVX2), one state word of
 /// all eight blocks per register, so the rounds need no shuffles; XORed straight into the output.</description></item>
+/// <item><description><see cref="XorFourBlocks"/> — the same with four blocks per pass and
+/// <see cref="Vector128{T}"/> registers (ARM64, and x86 without AVX2).</description></item>
 /// <item><description><see cref="KeyStreamTwoBlocks"/> — two blocks per pass, one per 128-bit lane
 /// of a <see cref="Vector256{T}"/> (AVX2).</description></item>
 /// <item><description><see cref="KeyStreamOneBlock"/> — one block held in four
@@ -27,7 +29,7 @@ namespace Nalix.Codec.Security.Symmetric;
 /// round function stays free of span bounds checks.</description></item>
 /// </list>
 /// <para>
-/// All four produce byte-identical output to RFC 8439 §2.3; the vector paths differ from the
+/// All five produce byte-identical output to RFC 8439 §2.3; the vector paths differ from the
 /// scalar one only in how the same additions, XORs and rotations are scheduled.
 /// </para>
 /// </remarks>
@@ -43,6 +45,9 @@ internal static class ChaCha20Core
 
     /// <summary>True when <see cref="XorEightBlocks"/> can be used on this machine.</summary>
     internal static bool EightBlockPathSupported => Avx2.IsSupported;
+
+    /// <summary>True when <see cref="XorFourBlocks"/> can be used on this machine.</summary>
+    internal static bool FourBlockPathSupported => AdvSimd.Arm64.IsSupported || Ssse3.IsSupported;
 
     /// <summary>True when <see cref="KeyStreamOneBlock"/> is expected to beat <see cref="KeyStreamScalar"/>.</summary>
     /// <remarks>
@@ -158,6 +163,163 @@ internal static class ChaCha20Core
     }
 
     #endregion Keystream — eight blocks (AVX2, word-sliced)
+
+    #region Keystream — four blocks (Vector128, word-sliced)
+
+    /// <summary>
+    /// XORs four blocks of keystream, for block counters <paramref name="counter"/> to
+    /// <paramref name="counter"/> + 3, into <paramref name="dst"/>: <c>dst[..256] = src[..256] ^ keystream</c>.
+    /// The caller advances <c>state[12]</c> and checks <see cref="FourBlockPathSupported"/>, as for
+    /// <see cref="XorEightBlocks"/>.
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    internal static void XorFourBlocks(
+        scoped System.ReadOnlySpan<uint> state,
+        uint counter,
+        scoped System.ReadOnlySpan<byte> src,
+        scoped System.Span<byte> dst)
+    {
+        // Register i holds word i of the four blocks; only the counter word differs between them.
+        Vector128<uint> x0 = Vector128.Create(state[0]), x1 = Vector128.Create(state[1]);
+        Vector128<uint> x2 = Vector128.Create(state[2]), x3 = Vector128.Create(state[3]);
+        Vector128<uint> x4 = Vector128.Create(state[4]), x5 = Vector128.Create(state[5]);
+        Vector128<uint> x6 = Vector128.Create(state[6]), x7 = Vector128.Create(state[7]);
+        Vector128<uint> x8 = Vector128.Create(state[8]), x9 = Vector128.Create(state[9]);
+        Vector128<uint> x10 = Vector128.Create(state[10]), x11 = Vector128.Create(state[11]);
+        Vector128<uint> x12 = Vector128.Create(counter) + Vector128.Create(0u, 1u, 2u, 3u);
+        Vector128<uint> x13 = Vector128.Create(state[13]), x14 = Vector128.Create(state[14]);
+        Vector128<uint> x15 = Vector128.Create(state[15]);
+        Vector128<uint> counters = x12;
+
+        for (int i = 0; i < DoubleRounds; i++)
+        {
+            // Column rounds.
+            AddXorRotate(ref x0, ref x1, ref x2, ref x3, x4, x5, x6, x7, ref x12, ref x13, ref x14, ref x15, 16);
+            AddXorRotate(ref x8, ref x9, ref x10, ref x11, x12, x13, x14, x15, ref x4, ref x5, ref x6, ref x7, 12);
+            AddXorRotate(ref x0, ref x1, ref x2, ref x3, x4, x5, x6, x7, ref x12, ref x13, ref x14, ref x15, 8);
+            AddXorRotate(ref x8, ref x9, ref x10, ref x11, x12, x13, x14, x15, ref x4, ref x5, ref x6, ref x7, 7);
+
+            // Diagonal rounds.
+            AddXorRotate(ref x0, ref x1, ref x2, ref x3, x5, x6, x7, x4, ref x15, ref x12, ref x13, ref x14, 16);
+            AddXorRotate(ref x10, ref x11, ref x8, ref x9, x15, x12, x13, x14, ref x5, ref x6, ref x7, ref x4, 12);
+            AddXorRotate(ref x0, ref x1, ref x2, ref x3, x5, x6, x7, x4, ref x15, ref x12, ref x13, ref x14, 8);
+            AddXorRotate(ref x10, ref x11, ref x8, ref x9, x15, x12, x13, x14, ref x5, ref x6, ref x7, ref x4, 7);
+        }
+
+        x0 += Vector128.Create(state[0]); x1 += Vector128.Create(state[1]);
+        x2 += Vector128.Create(state[2]); x3 += Vector128.Create(state[3]);
+        x4 += Vector128.Create(state[4]); x5 += Vector128.Create(state[5]);
+        x6 += Vector128.Create(state[6]); x7 += Vector128.Create(state[7]);
+        x8 += Vector128.Create(state[8]); x9 += Vector128.Create(state[9]);
+        x10 += Vector128.Create(state[10]); x11 += Vector128.Create(state[11]);
+        x12 += counters; x13 += Vector128.Create(state[13]);
+        x14 += Vector128.Create(state[14]); x15 += Vector128.Create(state[15]);
+
+        src = src[..256];
+        dst = dst[..256];
+
+        // Each transpose yields four words, 16 bytes, of every block.
+        XorTransposed(x0, x1, x2, x3, src, dst, 0);
+        XorTransposed(x4, x5, x6, x7, src, dst, 16);
+        XorTransposed(x8, x9, x10, x11, src, dst, 32);
+        XorTransposed(x12, x13, x14, x15, src, dst, 48);
+    }
+
+    /// <summary>
+    /// One step of four quarter rounds: <c>a += b; d = (d ^ a) rotated left by bits</c>. The four are interleaved because the
+    /// compiler keeps this order, and a processor that executes in order would otherwise wait for every single result.
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void AddXorRotate(
+        ref Vector128<uint> a0, ref Vector128<uint> a1, ref Vector128<uint> a2, ref Vector128<uint> a3,
+        Vector128<uint> b0, Vector128<uint> b1, Vector128<uint> b2, Vector128<uint> b3,
+        ref Vector128<uint> d0, ref Vector128<uint> d1, ref Vector128<uint> d2, ref Vector128<uint> d3,
+        byte bits)
+    {
+        a0 += b0; a1 += b1; a2 += b2; a3 += b3;
+        d0 ^= a0; d1 ^= a1; d2 ^= a2; d3 ^= a3;
+        d0 = RotateLeftSliced(d0, bits); d1 = RotateLeftSliced(d1, bits);
+        d2 = RotateLeftSliced(d2, bits); d3 = RotateLeftSliced(d3, bits);
+    }
+
+    /// <summary>
+    /// As <see cref="RotateLeft(Vector128{uint}, byte)"/>, with one ARM64 instruction (rev32 or tbl) for the byte-aligned rotations.
+    /// </summary>
+    /// <remarks>
+    /// Only for interleaved rounds. In the one-block path every instruction waits for the one before it, and small cores are estimated
+    /// to take longer for these two than for shift, shift and or. The same holds for shl with sri, which is not used at all.
+    /// </remarks>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> RotateLeftSliced(Vector128<uint> v, byte bits)
+    {
+        if (bits == 16 && AdvSimd.IsSupported)
+        {
+            return AdvSimd.ReverseElement16(v);
+        }
+
+        if (bits == 8 && AdvSimd.Arm64.IsSupported)
+        {
+            return AdvSimd.Arm64.VectorTableLookup(
+                v.AsByte(), Vector128.Create((byte)3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14)).AsUInt32();
+        }
+
+        return RotateLeft(v, bits);
+    }
+
+    /// <summary>
+    /// Transposes four registers of word-sliced state (register i = word i of blocks 0-3) into four runs of four
+    /// consecutive words, one per block, and XORs run k into the 16 bytes at <c>64k + offset</c>.
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void XorTransposed(
+        Vector128<uint> r0, Vector128<uint> r1, Vector128<uint> r2, Vector128<uint> r3,
+        scoped System.ReadOnlySpan<byte> src,
+        scoped System.Span<byte> dst,
+        int offset)
+    {
+        Vector128<ulong> t0 = InterleaveLow(r0, r1).AsUInt64(), t1 = InterleaveHigh(r0, r1).AsUInt64();
+        Vector128<ulong> t2 = InterleaveLow(r2, r3).AsUInt64(), t3 = InterleaveHigh(r2, r3).AsUInt64();
+
+        XorRun(InterleaveLow(t0, t2), src, dst, offset);
+        XorRun(InterleaveHigh(t0, t2), src, dst, 64 + offset);
+        XorRun(InterleaveLow(t1, t3), src, dst, 128 + offset);
+        XorRun(InterleaveHigh(t1, t3), src, dst, 192 + offset);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> InterleaveLow(Vector128<uint> left, Vector128<uint> right)
+        => AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.ZipLow(left, right) : Sse2.UnpackLow(left, right);
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> InterleaveHigh(Vector128<uint> left, Vector128<uint> right)
+        => AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.ZipHigh(left, right) : Sse2.UnpackHigh(left, right);
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ulong> InterleaveLow(Vector128<ulong> left, Vector128<ulong> right)
+        => AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.ZipLow(left, right) : Sse2.UnpackLow(left, right);
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ulong> InterleaveHigh(Vector128<ulong> left, Vector128<ulong> right)
+        => AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.ZipHigh(left, right) : Sse2.UnpackHigh(left, right);
+
+    /// <summary>
+    /// XORs 16 bytes of keystream into the output. .NET runs the supported processors in little-endian mode only, so the words are
+    /// already in output order.
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void XorRun(Vector128<ulong> keystream, scoped System.ReadOnlySpan<byte> src, scoped System.Span<byte> dst, int offset)
+        => (Vector128.Create(src.Slice(offset, 16)) ^ keystream.AsByte()).CopyTo(dst.Slice(offset, 16));
+
+    #endregion Keystream — four blocks (Vector128, word-sliced)
 
     #region Keystream — two blocks (Vector256)
 
