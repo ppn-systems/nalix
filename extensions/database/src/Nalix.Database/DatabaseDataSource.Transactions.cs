@@ -264,6 +264,12 @@ public sealed partial class DatabaseDataSource
                 out walPayloadBytes,
                 out int obsPayloadBytes);
 
+            if (this.Subscriptions.HasActiveSubscriptions)
+            {
+                this.StageSubscriptionDeltas(nextLsn, records);
+            }
+
+            // Last, so that a transaction failing here never reaches the observer together with the rest of the batch.
             if (observerPayloads is not null && obsPayloadBytes > 0)
             {
                 BufferLease obsLease = BufferLease.Rent(obsPayloadBytes);
@@ -279,16 +285,17 @@ public sealed partial class DatabaseDataSource
                     throw;
                 }
             }
-
-            if (this.Subscriptions.HasActiveSubscriptions)
-            {
-                this.StageSubscriptionDeltas(nextLsn, records);
-            }
         }
         catch
         {
             _undoLog.RollbackTo(undoSavepoint);
-            this.DiscardStagedSubscriptionDeltas();
+
+            // Transactions before this one in the batch still commit, so only what this one staged is dropped.
+            for (int i = 0; i < _orderedTables.Length; i++)
+            {
+                _orderedTables[i].SubscriptionHub?.DiscardStaged(nextLsn);
+            }
+
             _changeLog.Clear();
             _ = Interlocked.Increment(ref _rolledBackTransactionCount);
             throw;

@@ -559,6 +559,8 @@ internal sealed class TableSubscriptionHub<TRow>(IRowTableStorage<TRow> storage)
 
     public void DiscardStaged() => _uncommitted.Clear();
 
+    public void DiscardStaged(LogSequenceNumber lsn) => _uncommitted.RemoveAll(m => m.Lsn == lsn);
+
     public void FlushCommitted()
     {
         while (true)

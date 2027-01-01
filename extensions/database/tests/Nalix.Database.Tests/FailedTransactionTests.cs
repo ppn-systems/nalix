@@ -5,9 +5,12 @@ using System.Globalization;
 using System.Text;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Storage;
+using Nalix.Database.Concurrency;
 using Nalix.Database.Options;
 using Nalix.Database.Storage;
+using Nalix.Database.Subscriptions;
 using Nalix.Database.Tests.TestSupport;
+using Nalix.Framework.Tasks;
 
 namespace Nalix.Database.Tests;
 
@@ -205,6 +208,51 @@ public sealed class FailedTransactionTests
         }
 
         Assert.Equal(1, delivered);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenOneTransactionOfBatchFailsAtCommit_DeliversTheOthers()
+    {
+        using InMemoryStorageDevice inner = new();
+        using FaultyStorageDevice device = new(inner);
+        using TaskManager taskManager = new();
+        using DatabaseDataSource db = OpenSeeded(device, encrypted: false, budget: 1L);
+        List<ulong> delivered = [];
+        int observed = 0;
+        db.SetCommitObserver((_, _) => observed++);
+        using IDisposable subscription = db.Subscriptions.Subscribe<UndoItemRow>((_, changes) =>
+        {
+            foreach (RowChange<UndoItemRow> change in changes)
+            {
+                delivered.Add(change.Row.Id);
+            }
+        });
+
+        await using (DatabasePartition partition = new(db, taskManager))
+        {
+            using ManualResetEventSlim entered = new(false);
+            using ManualResetEventSlim release = new(false);
+            Task<LogSequenceNumber> gate = partition.ExecuteAsync(_ =>
+            {
+                entered.Set();
+                release.Wait();
+            }).AsTask();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+
+            Task<LogSequenceNumber> first = partition.ExecuteAsync(static tx => { _ = tx.Insert(Item(7_001UL, "first", 70_001L)); }).AsTask();
+            Task<LogSequenceNumber> failing = partition.ExecuteAsync(tx => UpdateThenFailFirstSwapRead(tx, device)).AsTask();
+            Task<LogSequenceNumber> last = partition.ExecuteAsync(static tx => { _ = tx.Insert(Item(7_002UL, "last", 70_002L)); }).AsTask();
+            release.Set();
+
+            _ = await gate;
+            _ = await first;
+            _ = await Assert.ThrowsAsync<IOException>(() => failing);
+            _ = await last;
+        }
+
+        Assert.Equal([7_001UL, 7_002UL], delivered);
+        Assert.Equal(2, observed);
+        Assert.True(db.Read(static snap => snap.TryFindByKey<ulong, UndoItemRow>(1UL, out UndoItemRow row) && row.Code == "c1"));
     }
 
     private static void UpdateThenFailFirstSwapRead(DatabaseTransaction tx, FaultyStorageDevice device)
