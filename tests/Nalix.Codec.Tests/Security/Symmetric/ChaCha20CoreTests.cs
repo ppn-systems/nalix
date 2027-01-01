@@ -174,10 +174,45 @@ public sealed class ChaCha20CoreTests
         }
     }
 
+    [Theory]
+    [InlineData(0, 0u)]
+    [InlineData(7, 1u)]
+    [InlineData(0x1234, 0xFFFFFFFCu)]
+    public void XorFourBlocks_WithSeededState_MatchesScalarKeyStreamForEachCounter(int seed, uint counter)
+    {
+        if (!ChaCha20Core.FourBlockPathSupported)
+        {
+            return;
+        }
+
+        uint[] state = StateFrom(seed);
+        byte[] src = new byte[4 * ChaCha20.BlockSize];
+        for (int i = 0; i < src.Length; i++)
+        {
+            src[i] = (byte)(i * 7);
+        }
+
+        byte[] actual = new byte[src.Length];
+        ChaCha20Core.XorFourBlocks(state, counter, src, actual);
+
+        for (int block = 0; block < 4; block++)
+        {
+            state[12] = counter + (uint)block;
+            byte[] keystream = new byte[ChaCha20.BlockSize];
+            ChaCha20Core.KeyStreamScalar(state, keystream);
+
+            for (int i = 0; i < ChaCha20.BlockSize; i++)
+            {
+                int at = (block * ChaCha20.BlockSize) + i;
+                Assert.Equal((byte)(src[at] ^ keystream[i]), actual[at]);
+            }
+        }
+    }
+
     [Fact]
     public void Encrypt_ForLengthsAcrossEveryPath_MatchesScalarKeyStream()
     {
-        // Lengths around the 8-, 2- and 1-block boundaries, so each path hands over to the next one.
+        // Lengths around the 8-, 4-, 2- and 1-block boundaries, so each path hands over to the next one.
         byte[] key = new byte[ChaCha20.KeySize];
         byte[] nonce = new byte[12];
         for (int i = 0; i < key.Length; i++)
@@ -187,7 +222,7 @@ public sealed class ChaCha20CoreTests
 
         nonce[3] = 0x4A;
 
-        foreach (int length in new[] { 0, 1, 63, 64, 65, 127, 128, 129, 511, 512, 513, 640, 1023, 1024, 1200, 1471, 4096 + 77 })
+        foreach (int length in new[] { 0, 1, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512, 513, 640, 1023, 1024, 1200, 1471, 4096 + 77 })
         {
             byte[] plaintext = new byte[length];
             for (int i = 0; i < length; i++)
@@ -216,6 +251,24 @@ public sealed class ChaCha20CoreTests
         byte[] plaintext = new byte[8 * ChaCha20.BlockSize];
         byte[] output = new byte[plaintext.Length];
         ChaCha20 cipher = new(new byte[ChaCha20.KeySize], new byte[12], 0xFFFFFFFCu);
+
+        _ = Assert.ThrowsAny<CipherException>(() => cipher.Encrypt(plaintext, output));
+        Assert.All(output, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Encrypt_WhenTheCounterWouldWrapInsideFourBlocks_ThrowsBeforeWritingOutput()
+    {
+        // Counters 0xFFFFFFFE.. would wrap to 0 inside the first four-block pass: no keystream may be reused.
+        // (The one- and two-block paths write the blocks of valid counters first, then throw.)
+        if (ChaCha20Core.TwoBlockPathSupported || !ChaCha20Core.FourBlockPathSupported)
+        {
+            return;
+        }
+
+        byte[] plaintext = new byte[4 * ChaCha20.BlockSize];
+        byte[] output = new byte[plaintext.Length];
+        ChaCha20 cipher = new(new byte[ChaCha20.KeySize], new byte[12], 0xFFFFFFFEu);
 
         _ = Assert.ThrowsAny<CipherException>(() => cipher.Encrypt(plaintext, output));
         Assert.All(output, b => Assert.Equal(0, b));

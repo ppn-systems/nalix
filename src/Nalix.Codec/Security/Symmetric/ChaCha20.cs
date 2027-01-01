@@ -378,6 +378,22 @@ public struct ChaCha20
                 remaining -= pairSize;
             }
         }
+        else if (ChaCha20Core.FourBlockPathSupported)
+        {
+            // Four blocks per pass, keystream XORed in registers.
+            const int fourSize = 4 * BlockSize;
+
+            while (remaining >= fourSize)
+            {
+                // As above: a counter overflow throws before any output uses a wrapped counter.
+                uint counter = stateSpan[12];
+                AdvanceCounter(stateSpan, 4);
+                ChaCha20Core.XorFourBlocks(stateSpan, counter, src[offset..], dst[offset..]);
+
+                offset += fourSize;
+                remaining -= fourSize;
+            }
+        }
 
         while (remaining > 0)
         {
