@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Text.Json;
+using Nalix.Database.Abstractions.Schema;
 using Nalix.Database.Abstractions.Storage;
 using Nalix.Database.Internal.Storage;
 using Nalix.Database.Mvcc;
@@ -146,6 +147,52 @@ public sealed class TieredReadBudgetTests
             for (int i = 0; i < rounds * hotIds.Length; i++)
             {
                 Assert.True(db.Read(hotIds[i % hotIds.Length], static (snap, key) => snap.TryFindByKey<ulong, RegTieredLogRow>(key, out _)));
+            }
+        }
+    }
+
+    [Fact]
+    public void Read_WhenOtherTableWasUsedMoreBefore_KeepsPagesInUseLoaded()
+    {
+        const int HotPages = 12;
+        const int ColdPages = 60;
+        const ulong ColdRows = ColdPages * PageSlots;
+        using InMemoryStorageDevice device = new();
+        using DatabaseDataSource db = new DatabaseDataSourceBuilder()
+            .UseStorageDevice(device)
+            .Configure(static options =>
+            {
+                options.PageSlotCapacity = PageSlots;
+                options.TieredMemoryBudgetBytes = 4L * Budget;
+                options.SyncMode = WalSyncMode.Buffered;
+            })
+            .RegisterTable<ulong, RegTieredLogRow>()
+            .RegisterTable<ulong, UndoItemRow>()
+            .Build();
+        _ = db.ExecuteTransaction(static tx =>
+        {
+            for (ulong id = 1UL; id <= ColdRows; id++)
+            {
+                _ = tx.Table<ulong, RegTieredLogRow>().Insert(new RegTieredLogRow { Payload = Text(id) });
+                _ = tx.Table<ulong, UndoItemRow>().Insert(new UndoItemRow { Id = id, Code = Text(id), Rank = (long)id, Payload = [] });
+            }
+        });
+        for (int i = 0; i < 50 * ColdPages; i++)
+        {
+            Assert.True(Find<RegTieredLogRow>(db, i % ColdPages));
+        }
+
+        UseHotPages(rounds: 1);
+        long before = ReadSwapReads(db);
+        UseHotPages(rounds: 50);
+
+        Assert.InRange(ReadSwapReads(db) - before, 0L, HotPages);
+
+        void UseHotPages(int rounds)
+        {
+            for (int i = 0; i < rounds * HotPages; i++)
+            {
+                Assert.True(Find<UndoItemRow>(db, i % HotPages));
             }
         }
     }
@@ -327,6 +374,10 @@ public sealed class TieredReadBudgetTests
 
         return seen;
     }
+
+    private static bool Find<TRow>(DatabaseDataSource db, int page)
+        where TRow : struct, IKeyedTableRow<TRow, ulong>
+        => db.Read(((ulong)page * PageSlots) + 1UL, static (snap, key) => snap.TryFindByKey<ulong, TRow>(key, out _));
 
     private static long ReadSwapReads(DatabaseDataSource db)
     {
