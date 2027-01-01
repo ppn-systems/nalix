@@ -1,6 +1,7 @@
 // Copyright (c) 2026 PPN Corporation. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
+using System.Runtime.ExceptionServices;
 using Nalix.Database.Abstractions.Exceptions;
 using Nalix.Database.Abstractions.Primitives;
 using Nalix.Database.Abstractions.Storage;
@@ -27,8 +28,12 @@ internal sealed class TieredSwapFile(IStorageDevice device)
 {
     public const string FileName = "tier_swap.swp";
 
-    /// <summary>A key rotation moves the slots from one of the two files to the other.</summary>
-    private const string AlternateFileName = "tier_swap2.swp";
+    /// <summary>
+    /// One of these is used at a time. A key rotation moves the slots to another one, and a name that another program holds is
+    /// passed over.
+    /// </summary>
+    private static readonly string[] s_fileNames = [FileName, "tier_swap2.swp", "tier_swap3.swp", "tier_swap4.swp"];
+
     private const int MinBlockSize = 4096;
 
     private readonly IStorageDevice _device = device;
@@ -114,11 +119,12 @@ internal sealed class TieredSwapFile(IStorageDevice device)
     /// <summary>
     /// Closes the segment, forgets every slot, and deletes the file from the device. The instance stays usable.
     /// </summary>
+    /// <remarks>A file that another program holds stays for now. It is not used, and the next call deletes it.</remarks>
     public void Clear()
     {
         lock (_gate)
         {
-            this.ClearCore();
+            _ = this.ClearCore();
         }
     }
 
@@ -136,7 +142,7 @@ internal sealed class TieredSwapFile(IStorageDevice device)
                 return false;
             }
 
-            this.ClearCore();
+            this.ClearCore()?.Throw();
             return true;
         }
     }
@@ -152,29 +158,29 @@ internal sealed class TieredSwapFile(IStorageDevice device)
     {
         lock (_gate)
         {
-            if (_slots.Count == 0)
+            if (_slots.Count > 0)
             {
-                this.ClearCore();
+                this.MoveSlotsToNewFile();
+                _file?.Dispose();
+                _file = null;
+                this.DeleteFilesExcept(_activeName)?.Throw();
                 return;
             }
 
-            this.MoveSlotsToNewFile();
-            _file?.Dispose();
-            _file = null;
+            this.ClearCore()?.Throw();
         }
     }
 
     private void MoveSlotsToNewFile()
     {
-        string oldName = _activeName;
-        string newName = oldName == FileName ? AlternateFileName : FileName;
+        string newName;
         Dictionary<ulong, SwapSlot> moved = new(_slots.Count);
         long endOffset = 0L;
         IStorageFile source = this.EnsureFile();
         IStorageFile? target = null;
         try
         {
-            target = _device.OpenFile(newName, writable: true, truncate: true);
+            target = this.OpenNewFile(exceptName: _activeName, out newName);
             foreach ((ulong key, SwapSlot slot) in _slots)
             {
                 byte[] record = ReadSlot(source, slot) ??
@@ -208,11 +214,10 @@ internal sealed class TieredSwapFile(IStorageDevice device)
         {
             _slots[key] = slot;
         }
-
-        _device.DeleteFile(oldName);
     }
 
-    private void ClearCore()
+    /// <returns>The first failure to delete a file, or <see langword="null"/> when no file is left.</returns>
+    private ExceptionDispatchInfo? ClearCore()
     {
         _slots.Clear();
         _freeSlots.Clear();
@@ -221,21 +226,61 @@ internal sealed class TieredSwapFile(IStorageDevice device)
         _file?.Dispose();
         _file = null;
 
-        _activeName = FileName;
+        return this.DeleteFilesExcept(keptName: null);
+    }
 
-        if (_device.FileExists(FileName))
+    private ExceptionDispatchInfo? DeleteFilesExcept(string? keptName)
+    {
+        ExceptionDispatchInfo? failure = null;
+        foreach (string name in s_fileNames)
         {
-            _device.DeleteFile(FileName);
+            try
+            {
+                if (name != keptName && _device.FileExists(name))
+                {
+                    _device.DeleteFile(name);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failure ??= ExceptionDispatchInfo.Capture(ex);
+            }
         }
 
-        if (_device.FileExists(AlternateFileName))
-        {
-            _device.DeleteFile(AlternateFileName);
-        }
+        return failure;
     }
 
     private IStorageFile EnsureFile()
-        => _file ??= _device.OpenFile(_activeName, writable: true, truncate: _endOffset == 0L);
+        => _file ??= _endOffset == 0L
+            ? this.OpenNewFile(exceptName: null, out _activeName)
+            : _device.OpenFile(_activeName, writable: true);
+
+    /// <summary>Opens the first file that is free and empties it.</summary>
+    private IStorageFile OpenNewFile(string? exceptName, out string openedName)
+    {
+        ExceptionDispatchInfo? failure = null;
+        foreach (string name in s_fileNames)
+        {
+            if (name == exceptName)
+            {
+                continue;
+            }
+
+            try
+            {
+                IStorageFile file = _device.OpenFile(name, writable: true, truncate: true);
+                openedName = name;
+                return file;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failure ??= ExceptionDispatchInfo.Capture(ex);
+            }
+        }
+
+        failure!.Throw();
+        throw failure.SourceException;
+    }
 
     private long AllocateSlot(int blocks)
     {

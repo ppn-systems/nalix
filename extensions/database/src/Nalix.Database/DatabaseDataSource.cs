@@ -380,7 +380,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// <remarks>
     /// The <see cref="Options.DatabaseOptions.MinResidentPagesPerTieredTable"/> hottest pages of each table stay in memory. This
     /// frees memory and removes no data from disk: a page changed since the last checkpoint is written to
-    /// <c>tier_swap.swp</c> or <c>tier_swap2.swp</c> (encrypted when the store is encrypted), and that file can keep rows that
+    /// <c>tier_swap.swp</c> or a numbered one such as <c>tier_swap2.swp</c> (encrypted when the store is encrypted), and that file can keep rows that
     /// are deleted or edited later. Call <see cref="CreateSnapshot(bool, bool)"/> with both arguments <see langword="true"/> to remove them.
     /// </remarks>
     /// <param name="targetResidentBytes">The target maximum resident bytes (<c>0</c> evicts all eligible cold pages).</param>
@@ -691,6 +691,10 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
     /// call throws, or the process ends before it returns, old files can remain: call it again. The swap file is also deleted
     /// when the store is opened and when it is closed.
     /// </para>
+    /// <para>
+    /// A purge throws when another program holds an old file so that it cannot be deleted. Any other checkpoint succeeds
+    /// once its snapshot is in place, and the next one deletes such files.
+    /// </para>
     /// </remarks>
     public LogSequenceNumber CreateSnapshot(bool pruneWalSegments, bool purgeRetainedSnapshots)
     {
@@ -745,7 +749,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         }
 
         LogSequenceNumber oldestRetainedLsn = skipWrite
-            ? _snapshots.PruneSnapshots(retainCount)
+            ? _snapshots.PruneSnapshots(retainCount, purge)
             : _snapshots.CommitTempSnapshot(
                 tempName,
                 finalName,
@@ -753,7 +757,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
                 _orderedTables,
                 this.RunUnderWriteLock,
                 replacePinnedFinal,
-                requireRebase: purge);
+                purge);
         if (purge && !skipWrite && !_tieredManager.TryPurgeUnusedSwapFile())
         {
             throw new InvalidOperationException("Tiered pages still use the swap file after the purging checkpoint.");
@@ -762,7 +766,7 @@ public sealed partial class DatabaseDataSource : IReportable, IDisposable, IAsyn
         if (pruneWalSegments)
         {
             _wal.SealActiveSegmentIfAtOrBefore(snapLsn);
-            _ = _wal.PruneSegmentsBefore(oldestRetainedLsn);
+            _ = _wal.PruneSegmentsBefore(oldestRetainedLsn, purge);
             Volatile.Write(ref _checkpointedLsnValue, snapLsn.Value);
         }
 

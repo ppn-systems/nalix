@@ -403,7 +403,7 @@ public sealed class DatabaseFileStore
             if (name.StartsWith("spool_", StringComparison.Ordinal) &&
                 name.EndsWith(".tmp", StringComparison.Ordinal))
             {
-                _device.DeleteFile(name);
+                _ = StorageFileIO.TryDeleteFile(_device, name);
             }
         }
     }
