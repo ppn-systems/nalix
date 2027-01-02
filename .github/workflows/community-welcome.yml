@@ -5,8 +5,6 @@ env:
 on:
   issues:
     types: [opened]
-  pull_request_target:
-    types: [opened]
   discussion:
     types: [created]
 
@@ -18,11 +16,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       issues: write
-      pull-requests: write
+      pull-requests: read # first-interaction also looks for earlier pull requests
       discussions: write
     steps:
       - uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d # v3.1.0
-        if: github.event_name == 'issues' || github.event_name == 'pull_request_target'
+        if: github.event_name == 'issues'
         continue-on-error: true
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -33,13 +31,7 @@ jobs:
             - Need help? See the [project documentation](https://github.com/ppn-systems/Nalix#readme) or join Discussions.
 
             We appreciate your contribution!
-          pr_message: |
-            👋 Hi **@${{ github.actor }}**, thank you for submitting your first pull request!
-            - Please ensure your PR follows our [Contributing Guidelines](https://github.com/ppn-systems/Nalix/blob/master/CONTRIBUTING.md).
-            - CI checks will run automatically — watch for any failures.
-            - If your PR addresses an issue, please mention it in the description (e.g. `Closes #123`).
-
-            Our maintainers will review your contribution as soon as possible. Thanks for helping!
+          pr_message: "Unused, but the action fails without it."
 
       - name: "Welcome first-time discussion author"
         if: github.event_name == 'discussion' && (github.event.discussion.author_association == 'FIRST_TIMER' || github.event.discussion.author_association == 'FIRST_TIME_CONTRIBUTOR')
